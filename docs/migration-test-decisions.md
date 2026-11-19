@@ -3129,3 +3129,50 @@ Gate 206 выявил, что проверка принадлежности уж
 После исправления прошли 182 теста библиотеки core (два прежних ignore),
 сохранённые сценарии типизированного SQL и частичного CASE, а также повторная
 Lua-проверка (113 тестов, 33 пропуска).
+
+## Сохранённые SQL-фикстуры шага 5, первая порция
+
+База gate 207. Команда `typeql-check spec.sql_suite` включена в gate.
+Модуль содержит независимые строки и ожидаемые результаты для SQLite.
+Свежий Lua-контекст читает только входной манифест без владельца модели.
+Компиляция обращается к сохранённым Names и явным views в проекте
+`spec/sql_models`. Результат компиляции проходит проверку Snowflake AST
+(упорядоченный WITH без вложенных WITH и derived tables) и исполняется на исходном зерне.
+
+| Исторический сценарий | Текущая проверка |
+|---|---|
+| `sample.join`, `same_table`, `pullback` | Точные исходные строки, включая две строки с видимым id=1. У этих фактов разные явные ключи `row_key`. Прямой sensor остаётся ссылкой, опубликованные total/mean читаются по связи. Отдельная проверка SQL сверяет два разделяемых JOIN для join, отсутствие JOIN для same_table и два lookup по ключу без таблицы sensors для pullback. |
+| `sample.shared_union`, `count`, `empty`, `flags` | Точные проверки. shared_union возвращает 3 вместо прежних 2: совпадение отображаемого id не склеивает два факта. count=6, пустой count=null, false/true/null сохранены. |
+| `sample.cube`, `nested_cube` | cube сохраняет north=40, south=7, итог=47 и проверяет роли level и данные идентичности. Физический контракт повторного подсчёта групп на уровне subtotal и на детальном уровне выполняет `nested_cube_counts_seller_groups_at_the_selected_subtotal`. |
+| `sample.parameter`, `sensors`, reverse-only parameter | Точные результаты 3, 4 и шесть строк score соответственно. Скалярный параметр в предикате агрегата теперь попадает в SQL metadata. Список имеет роль set и encoding json_array. Score offset существует только в используемом декодере; соседние запросы имеют пустой список параметров. Диапазоны и типизированное числовое множество проверяет `f2_saved_list_and_range_parameters_keep_their_binding_contracts`. |
+| `sample.window`, `window_cube`, `window_filter`, `row_number`, `row_number_filtered`, `top`, `top_cube` | Точные строки в `saved_group_and_cube_windows_order_population_keys`, `saved_row_windows_keep_grain_under_display_and_predicate_filters` и `saved_top_ranks_summed_categories_and_labels_every_original_row`. |
+| `sample.union`, `set_union.conflict`, `conflict_count` | Удалён механизм legacy assign/select, задававший двум видам одного факта разные значения исчисляемого поля. Точная дедупликация сохраняется в `overlap`, `count`, `repeated` и `nested`, row metadata не участвует в идентичности. Различные базы с одинаковым ключом сохраняются в `distinct`, `distinct_count`, `independent_count`, ветви задаются явным case. |
+| `set_union.projection`, `projection_count`, `sum`, `groups`, `cube_count`, `product_count`, `empty_projection` | Точные результаты. projection и empty_projection сами сверяют кратность, включая две равные проекции amount=5. Повторные product и cube сохраняют факт и уровень. |
+| `set_union.parameter_count`, `finite_count` | `hidden_union_identity_still_uses_its_parameter_and_preserves_equal_labels` проверяет ровно две строки с одинаковым label и обязательный identity_salt. Конечные каталоги выполняются в `h_builtin_examples_catalogs_and_typed_sql_keep_original_expected_rows`; точный overlap 3 строк `a,b,c` для `{a,b} ∪ {b,c}` остаётся на следующий перенос. |
+| `reverse_sources`, `reverse_sources_filtered`, `reverse_sources_archive` | Те же две таблицы и все прежние точные строки, включая сгруппированные копии с nullable String/Bool, пустой ID, архивный приоритет, составной ключ и два одинаковых локальных ID из разных источников. Добавлены точные count 6, 4, 5 поверх действующих декодеров. H.7 активен. |
+| H.6 | `h_aggregate_storage_retains_the_summary_but_requires_original_metrics_to_restore_rows` выполняет сумму из сохранённого представления на отдельном Summary. Декодер исходной базы с одним вымышленным id отклоняется из-за отсутствия amount. |
+| `golden_spec` | Сняты три динамические и одна статическая отсрочка. `saved_relation_union_and_metric_relation_sql_are_stable_across_independent_builds` сопоставляет SQL и параметры двух независимых проектов с обратным порядком загрузки. Точные строки исполняет включённая команда. Исторические `spec/golden/*.sql` сохранены. |
+| `compiler_spec` | Сняты семь статических отсрочек. Пересборка binding и точная ошибка отсутствия реализации покрыты `h_named_handle_survives_module_reopen_and_storage_edits_leave_logical_cells_identical` и `h_no_recovery_is_discovered_and_duplicate_contracts_are_rejected`; физические циклы и неподключённые источники покрыты `h_rejects_unselected_terminal_reads_and_logical_recovery_cycles`. WITH, единичный физический read, общие joins, GROUP BY, счёт исходных фактов, scalar/list metadata и параметры целевого декодера покрываются активными SQL-фикстурами. Полный терминальный CTE ещё читает `ingestion` и другие неиспользуемые поля. Декодер и итоговая проекция выбирают нужные метрики, а сужение единого терминального CTE относится к оптимизации шага 7. |
+| `sample.previous_calendar_day` | Точные старые результаты `(1,null), (1,null), (2,20), (3,null), (4,null), (5,null)` ожидают сохранённую приёмку compound lookup. Простая подстановка `lag` изменила бы календарный контракт. Минимальное расширение сохранённого sample воспроизводит `no metric at`: `local day=Reading.timestamp:to_day(); local key=sensor.id:coalesce(''); local total=Reading.value:sum{by=tq.tuple{day=day,sensor=key}}; query('previous_calendar_day', Reading, {id=Reading.id,previous=total:at(tq.tuple{day=day-tq.days(1),sensor=key})})`. Импорт schema активен, объявленное время называется timestamp. Локальный составной сдвиг проверяет `keeps shifted calendar dates compatible with compound lookup keys`, сохранённый скалярный asof имеет отдельные точные строки. |
+| `imports`, `money`, `products`, `normalization`, `constants`, `finite_actors` | Старые fixture-модули сохранены для следующей порции. Активные проверки импортов, nullable CASE, структур и конечных каталогов покрывают часть контракта; сверка каждой строки и вывода этих групп остаётся в инвентаре. |
+
+Снято 8 статических и 3 динамические Lua-отсрочки. Команда выполняет
+30 SQL-проверок в пяти группах. Остаётся 21 статическая отсрочка шага 5:
+dimensions 2, import 1, money 1, namespaces 1, rust_core 5, warmup 11.
+Отдельно остаются шесть SQL-групп и указанные выше сценарии compound lookup
+и конечного overlap. Семантическая версия 20 и её дайджест сохранены.
+
+На совпадающем debug прошли `cargo check --tests --features sql-check`,
+99 тестов `declarations_api`, 113 Lua-тестов (22 пропуска), 30 SQL-проверок
+и 12 тестов инструмента `typeql-dev`. Тест чтения манифеста проверяет
+сохранённую правку зависимого модуля между вызовами, включая false, 0 и null.
+
+| `typeql-dev metrics` | Gate 207 | SQL-порция |
+|---|---:|---:|
+| Production Rust LOC | 58 294 | 58 301 |
+| Test Rust LOC | 24 521 | 24 662 |
+| Lua SDK LOC | 5 937 | 5 937 |
+| Ignore/skip в исходниках | 49 | 40 |
+
+Метрика исходников считает динамическую регистрацию SQL golden как одну
+строку. При выполнении она давала три пропущенных теста.

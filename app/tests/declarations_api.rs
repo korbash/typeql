@@ -1146,3 +1146,133 @@ fn model_code_cannot_read_inferred_types_or_semantic_proofs() {
     let result = model.rpc("typeql/inspect", json!({"cell":metric(&current,"core","result")}));
     assert_eq!(result["result"]["type"]["Metric"]["result"], json!({"Base":{"Builtin":"Number"}}), "{result}");
 }
+
+#[test]
+fn h_aggregate_storage_retains_the_summary_but_requires_original_metrics_to_restore_rows() {
+    let storage = r#"
+local tq = require('typeql')
+local schema = tq.namespace('storage_contract')
+schema.Item = tq.dimension(tq.Number)
+schema.Summary = tq.dimension(tq.String)
+local Item = schema.Item.with_namespace(schema)
+Item:declare('id', tq.Number, {inverse=true})
+Item:declare('amount', tq.Number)
+local sum = Item.amount:sum()
+local summary = tq.defined(sum).with_namespace(tq.file_namespace('summary'))
+summary.total = sum
+local stored = summary:materialized_as{database='main', table='item_summary'}
+local decoded = tq.file_namespace('decoder')
+"#;
+    let valid = format!(
+        r#"{storage}
+local Summary = schema.Summary.with_namespace(schema)
+Summary:declare('id', tq.String, {{inverse=true}})
+Summary:declare('total', tq.Number | nil)
+Summary:from(stored, function(read)
+  local raw = read.with_namespace(stored.columns)
+  local out = read.with_namespace(decoded)
+  out.id = 'total'
+  out.total = raw.total
+  return out
+end, {{identity='id'}})
+return Summary
+"#
+    );
+    let model = Model::new(&[("demo/model.lua", &valid)]);
+    assert_eq!(model.rebuild()["errors"], json!([]));
+    let compiled = aggregate_sql(&model, "demo/model.lua");
+    let group = json!({
+        "tables":[{
+            "database":"main", "name":"item_summary",
+            "fields":[{"name":"total","kind":"number"}], "rows":[{"total":13}]
+        }],
+        "queries":[{
+            "name":"stored summary", "sql":compiled["sql"], "parameters":compiled["parameters"],
+            "expected":[{"id":"total","total":13}]
+        }]
+    });
+    assert_eq!(sql_execution::check(&group, false), 1);
+
+    let invalid = format!(
+        r#"{storage}
+Item:from(stored, function(read)
+  local out = read.with_namespace(decoded)
+  out.id = 1
+  return out
+end, {{identity='id'}})
+return Item
+"#
+    );
+    let errors = Model::new(&[("demo/model.lua", &invalid)]).rebuild()["errors"].to_string();
+    assert!(errors.contains("missing target metric amount"), "{errors}");
+}
+
+#[test]
+fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_builds() {
+    let test_models = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../spec/sql_models");
+    let support = fs::read_to_string(test_models.join("support.lua")).unwrap();
+    let sample = fs::read_to_string(test_models.join("sample.lua")).unwrap();
+    let union = fs::read_to_string(test_models.join("set_union.lua")).unwrap();
+    let build = |source| {
+        let model = Model::new(&[
+            ("demo/model.lua", source),
+            ("support.lua", &support),
+            ("sample.lua", &sample),
+            ("set_union.lua", &union),
+        ]);
+        let report = model.rebuild();
+        assert_eq!(report["errors"], json!([]), "{report}");
+        (model, report)
+    };
+    let compile = |model: &Model, report: &Value, namespace: &str, name: &str| {
+        let saved = report["names"].as_array().unwrap().iter()
+            .find(|entry| entry[0] == namespace && entry[1] == name).unwrap();
+        let packet = json!({
+            "selector":{"saved":{"cell":saved[2]["cell"],"namespace":namespace,"name":name}},
+            "scope":{"path":model.0.join("demo/model.lua"),"namespace":format!("{namespace}.{name}")}
+        });
+        model.rpc("typeql/explorer", json!({"args":["--compile",packet.to_string()]}))
+    };
+    let (first, first_report) = build("require('sample'); require('set_union'); return true");
+    let (second, second_report) = build("require('set_union'); require('sample'); return true");
+    for (namespace, name) in [
+        ("sql.sample", "join"),
+        ("sql.set_union", "distinct"),
+        ("sql.sample", "pullback"),
+    ] {
+        let a = compile(&first, &first_report, namespace, name);
+        let b = compile(&second, &second_report, namespace, name);
+        assert!(a["sql"].is_string(), "{name}: {a}");
+        assert_eq!(a["sql"], b["sql"], "{name}");
+        assert_eq!(a["parameters"], json!([]), "{name}");
+        assert_eq!(a["parameters"], b["parameters"], "{name}");
+        let sql = a["sql"].as_str().unwrap();
+        if name == "join" {
+            assert_eq!(sql.matches("LEFT JOIN").count(), 2, "{sql}");
+        } else if name == "pullback" {
+            assert_eq!(sql.matches("LEFT JOIN").count(), 2, "{sql}");
+            assert!(sql.contains("GROUP BY"), "{sql}");
+            assert!(!sql.contains(r#""fixture"."sensors""#), "{sql}");
+        }
+    }
+    let shared = compile(&first, &first_report, "sql.sample", "shared_union");
+    let sql = shared["sql"].as_str().unwrap();
+    assert_eq!(sql.matches(r#"FROM "fixture"."readings""#).count(), 1, "{sql}");
+
+    let parameter = |name, binding, role| {
+        let compiled = compile(&first, &first_report, "sql.sample", name);
+        let params = compiled["parameters"].as_array().unwrap();
+        assert_eq!(params.len(), 1, "{name}: {compiled}");
+        assert_eq!(params[0]["name"], binding, "{name}");
+        assert_eq!(params[0]["role"], role, "{name}");
+        params[0].clone()
+    };
+    parameter("parameter", "minimum", "value");
+    let sensors = parameter("sensors", "sensors", "set");
+    assert_eq!(sensors["encoding"], "json_array");
+    parameter("reverse_parameter", "score_offset", "value");
+    let same_table = compile(&first, &first_report, "sql.sample", "same_table");
+    assert_eq!(same_table["parameters"], json!([]), "{same_table}");
+    assert!(!same_table["sql"].as_str().unwrap().contains("JOIN"), "{same_table}");
+}

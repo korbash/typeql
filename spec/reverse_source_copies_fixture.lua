@@ -1,5 +1,5 @@
 -- Explicit grouping distinguishes copies of one event from independent events
--- with the same external ID in different sources (reverse_sources_fixture).
+-- with the same external ID in different sources (spec.sql_suite).
 local tq=require('typeql')
 return function(label)
   local schema=tq.namespace(label)

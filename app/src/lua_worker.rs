@@ -247,6 +247,54 @@ fn to_lua(lua: &Lua, value: &Value) -> mlua::Result<LuaValue> {
         _ => lua.to_value(value)?,
     })
 }
+fn install_json_values(lua: &Lua, module: &Table) -> mlua::Result<()> {
+    let array = lua.array_metatable();
+    array.raw_set("__metatable", LuaValue::Nil)?;
+    array.raw_set("__typeql_json_kind", "array")?;
+    module.set("array_metatable", array)?;
+    let null = lua.create_table()?;
+    let null_mt = lua.create_table()?;
+    null_mt.raw_set("__typeql_json_kind", "null")?;
+    null.set_metatable(Some(null_mt))?;
+    lua.set_named_registry_value("typeql.null", null.clone())?;
+    module.set("null", null)?;
+    Ok(())
+}
+
+fn module_paths(library: &str, root: &str) -> [String; 7] {
+    [
+        format!("{library}/lua/?.lua"),
+        format!("{library}/lua/?/init.lua"),
+        format!("{root}/lua/?.lua"),
+        format!("{root}/lua/?/init.lua"),
+        format!("{root}/?.lua"),
+        format!("{root}/?/init.lua"),
+        format!("{library}/?.lua"),
+    ]
+}
+
+/// Fixture manifests are input data. Read them in a fresh Lua invocation
+/// without a model or a construction host, independent of any saved-model owner.
+pub(crate) fn read_fixture_manifest(
+    workspace: &crate::workspace::Workspace,
+    name: &str,
+) -> mlua::Result<Value> {
+    let lua = Lua::new_with(
+        StdLib::PACKAGE | StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8,
+        LuaOptions::default(),
+    )?;
+    let package: Table = lua.globals().get("package")?;
+    let library = crate::platform::normalized(&workspace.library);
+    let root = crate::platform::normalized(&workspace.root);
+    package.set("path", module_paths(&library, &root).join(";"))?;
+    let host = lua.create_table()?;
+    install_json_values(&lua, &host)?;
+    let loaded: Table = package.get("loaded")?;
+    loaded.set("typeql._host", host)?;
+    let value = lua.load("return require(...)").call::<LuaValue>(name)?;
+    from_lua(&lua, value)
+}
+
 pub struct Vm {
     lua: Lua,
     transport: Channel,
@@ -332,16 +380,7 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
                 body.call::<MultiValue>(())
             })?,
         )?;
-        let array = lua.array_metatable();
-        array.raw_set("__metatable", LuaValue::Nil)?;
-        array.raw_set("__typeql_json_kind", "array")?;
-        module.set("array_metatable", array)?;
-        let null = lua.create_table()?;
-        let null_mt = lua.create_table()?;
-        null_mt.raw_set("__typeql_json_kind", "null")?;
-        null.set_metatable(Some(null_mt))?;
-        lua.set_named_registry_value("typeql.null", null.clone())?;
-        module.set("null", null)?;
+        install_json_values(&lua, &module)?;
         let channel = transport.clone();
         module.set(
             "reference_generation",
@@ -607,15 +646,7 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         let root = std::env::var("TYPEQL_ROOT")
             .map_err(external)?
             .replace('\\', "/");
-        let mut paths = vec![
-            format!("{library}/lua/?.lua"),
-            format!("{library}/lua/?/init.lua"),
-            format!("{root}/lua/?.lua"),
-            format!("{root}/lua/?/init.lua"),
-            format!("{root}/?.lua"),
-            format!("{root}/?/init.lua"),
-            format!("{library}/?.lua"),
-        ];
+        let mut paths = module_paths(&library, &root).to_vec();
         paths.push(package.get::<String>("path")?);
         package.set("path", paths.join(";"))?;
         if redirect {
@@ -739,4 +770,33 @@ pub fn run(arguments: &[String]) -> Result<i32, String> {
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod fixture_manifest_tests {
+    use super::*;
+
+    #[test]
+    fn fixture_manifest_reads_current_saved_seed_modules() {
+        let root = std::env::temp_dir().join(format!("typeql-seeds-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let workspace = crate::workspace::Workspace {
+            library: Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().into(),
+            root: root.clone(),
+            entrypoint: "project".into(),
+        };
+        std::fs::write(root.join("manifest.lua"), "return require('rows')").unwrap();
+        let rows = root.join("rows.lua");
+        for label in ["first", "revised"] {
+            std::fs::write(
+                &rows,
+                format!("local json=require('typeql.json'); return {{'{label}',false,0,json.null}}"),
+            ).unwrap();
+            assert_eq!(
+                read_fixture_manifest(&workspace, "manifest").unwrap(),
+                json!([label, false, 0, null]),
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

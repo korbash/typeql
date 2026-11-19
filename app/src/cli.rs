@@ -46,87 +46,69 @@ fn inspect(w: Workspace, args: &[String]) -> Result<Value> {
     }
 }
 
-fn export_group(b: &mut Bridge, g: &Value) -> Result<Value> {
-    let project = b.get(g, "project")?;
-    let tables = b.get(g, "tables")?;
-    let queries = b.get(g, "queries")?;
-    let rows = b.get(g, "rows")?;
-    let expected = b.get(g, "expected")?;
-    let expected_errors = b.get(g, "expected_errors")?;
-    let bindings = b.get(g, "bindings")?;
-    let mut ts = vec![];
-    for name in b.keys(&tables)? {
-        let table = b.get(&tables, name.as_str())?;
-        let storage = b.method(&table, "materialization", vec![])?;
-        let storage = b.data(&storage)?;
-        let fields = b.request(json!({"op":"fields","object":table}))?;
-        let data = if rows.is_null() {
-            json!([])
-        } else {
-            let v = b.get(&rows, name.as_str())?;
-            if v.is_null() {
-                json!([])
-            } else {
-                b.data(&v)?
-            }
-        };
-        ts.push(json!({"database":storage["database"],"name":storage["table"],"fields":fields,"rows":data}));
-    }
-    let mut qs = vec![];
-    for name in b.keys(&queries)? {
-        let q = b.get(&queries, name.as_str())?;
-        let sql = b
-            .method(&project, "compile_sql", vec![q.clone()])
-            .map_err(|error| format!("query {name}: {error}"))?;
-        let params = b.method(&project, "parameters", vec![q])?;
-        let params = b.data(&params)?;
-        let exp = if expected.is_null() {
-            Value::Null
-        } else {
-            let v = b.get(&expected, name.as_str())?;
-            b.data(&v)?
-        };
-        let mut entry = json!({"name":name,"sql":sql,"parameters":params});
-        if !exp.is_null() {
-            entry["expected"] = exp;
-        }
-        if !expected_errors.is_null() {
-            let error = b.get(&expected_errors, name.as_str())?;
-            if !error.is_null() {
-                entry["expected_error"] = b.data(&error)?;
-            }
-        }
-        qs.push(entry);
-    }
-    let normalize = b.get(g, "normalize_dates")?;
-    let mut result = json!({"tables":ts,"queries":qs});
-    if !bindings.is_null() {
-        result["bindings"] = b.data(&bindings)?;
-    }
-    if !normalize.is_null() {
-        result["normalize_dates"] = normalize;
-    }
-    Ok(result)
-}
 pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
-    let mut b = Bridge::new(w)?;
-    let m = b.module(module)?;
-    let kind = b.request(json!({"op":"type","object":m}))?;
-    let groups = if kind == "function" {
-        b.call(&m, vec![])?
-    } else {
-        m
-    };
-    let mut result = Map::new();
-    for name in b.keys(&groups)? {
-        let group = b.get(&groups, name.as_str())?;
-        let exported = export_group(&mut b, &group)
-            .map_err(|error| format!("fixture group {name}: {error}"))?;
-        result.insert(name, exported);
+    let manifest = crate::lua_worker::read_fixture_manifest(w, module).map_err(|error| error.to_string())?;
+    let fixture_project = manifest["project"]
+        .as_str()
+        .ok_or("fixture module requires a project path")?;
+    let workspace = Workspace::load(&w.library.join(fixture_project))?;
+    let path = crate::scheduler::module_path(&workspace, &workspace.entrypoint)
+        .ok_or("fixture project entrypoint does not exist")?;
+    let path = crate::platform::normalized(&path);
+    let model = crate::model_builder::ModelBuilder::shared(workspace)?;
+    let report = model.rebuild(|| false)?;
+    if report["errors"].as_array().is_some_and(|errors| !errors.is_empty()) {
+        return Err(report["errors"].to_string());
     }
-    b.request(json!({"op":"validate"}))?;
+    let names = report["names"]
+        .as_array()
+        .ok_or("fixture rebuild did not return names")?;
+    let groups = manifest["groups"]
+        .as_object()
+        .ok_or("fixture groups must be an object")?;
+    let mut result = Map::new();
+    for (group_name, group) in groups {
+        let queries = group["queries"]
+            .as_array()
+            .filter(|queries| !queries.is_empty())
+            .ok_or_else(|| format!("{group_name}: queries must be a nonempty array"))?;
+        let mut compiled_queries = Vec::with_capacity(queries.len());
+        for query in queries {
+            let selector = query["selector"]
+                .as_str()
+                .ok_or_else(|| format!("{group_name}: query requires a selector"))?;
+            if !query["expected"].is_array() && !query["expected_error"].is_string() {
+                return Err(format!("{selector}: query requires expected rows or a SQL error"));
+            }
+            let (namespace, name) = selector
+                .rsplit_once('.')
+                .ok_or("fixture selector requires a qualified name")?;
+            let cell = names
+                .iter()
+                .find(|entry| entry[0] == namespace && entry[1] == name)
+                .and_then(|entry| entry[2]["cell"].as_str())
+                .ok_or_else(|| format!("{group_name}: no saved name {selector}"))?;
+            let scope = query["view"].as_str().unwrap_or(selector);
+            let packet = json!({
+                "selector":{"saved":{"namespace":namespace,"name":name,"cell":cell}},
+                "scope":{"path":path,"namespace":scope}
+            }).to_string();
+            let compiled = model
+                .execute_saved("explorer", json!({"args":["--compile",packet]}), None, || false)
+                .map_err(|error| format!("fixture query {selector}: {error}"))?;
+            let mut query = query.clone();
+            query["name"] = json!(name);
+            query["sql"] = compiled["sql"].clone();
+            query["parameters"] = compiled["parameters"].clone();
+            compiled_queries.push(query);
+        }
+        let mut group = group.clone();
+        group["queries"] = json!(compiled_queries);
+        result.insert(group_name.clone(), group);
+    }
     Ok(json!(result))
 }
+
 fn schema(b: &mut Bridge, r: &Value) -> Result<Value> {
     let tables = b.get(r, "tables")?;
     let mut result = vec![];

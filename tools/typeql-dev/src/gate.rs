@@ -234,7 +234,7 @@ fn rust(sdk: &Path, project: &str, production: bool, diagnostics: &mut Vec<Strin
         Err(format!("{project} tests failed").into())
     }
 }
-/// The gate owns only these two SDK fixture roots. The owner lock, rather than
+/// These SDK fixture roots belong to the gate. The owner lock, rather than
 /// discovery metadata or a PID, proves whether a process still owns the root.
 fn owner_running(root: &Path) -> Result<bool> {
     let file = match fs::OpenOptions::new()
@@ -254,7 +254,7 @@ fn owner_running(root: &Path) -> Result<bool> {
 }
 fn stop_owners_with(sdk: &Path, mut stop: impl FnMut(&Path) -> Result<()>) -> Result<()> {
     let mut errors = Vec::new();
-    for root in [sdk.to_path_buf(), sdk.join("examples")] {
+    for root in [sdk.to_path_buf(), sdk.join("examples"), sdk.join("spec/sql_models")] {
         if !owner_running(&root)? {
             continue;
         }
@@ -494,17 +494,19 @@ mod owner_cleanup_tests {
         file
     }
     #[test]
-    fn stops_both_fixture_owners_and_accepts_already_stopped_roots() {
+    fn stops_fixture_owners_and_accepts_already_stopped_roots() {
         let root = fixture();
-        let mut locks = [Some(hold(&root)), Some(hold(&root.join("examples")))];
+        let paths = [root.clone(), root.join("examples"), root.join("spec/sql_models")];
+        fs::create_dir_all(paths[2].join(".typeql")).unwrap();
+        let mut locks = paths.iter().map(|path| Some(hold(path))).collect::<Vec<_>>();
         let mut calls = Vec::new();
         stop_owners_with(&root, |path| {
             calls.push(path.to_path_buf());
-            locks[usize::from(path != root)].take();
+            locks[paths.iter().position(|candidate| candidate == path).unwrap()].take();
             Ok(())
         })
         .unwrap();
-        assert_eq!(calls, vec![root.clone(), root.join("examples")]);
+        assert_eq!(calls, paths);
         stop_owners_with(&root, |_| panic!("already stopped")).unwrap();
         fs::remove_dir_all(root).unwrap();
     }

@@ -98,12 +98,6 @@ fn walk(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     }
     Ok(())
 }
-fn sql_fixture_migration_deferral(command: &str, fixture: &str) -> Option<&'static str> {
-    match (command, fixture) {
-        ("typeql-check", "spec.sql_suite") => Some("step 5: direct fixture construction fails in import_sql_fixtures import with an unresolved native project reference; restore owned import/physical fixture construction"),
-        _ => None,
-    }
-}
 fn sql_and_lua(sdk: &Path) -> Result<()> {
     cargo(sdk, "app", "test", &["--example", "sql_check"])?;
     for args in [
@@ -139,10 +133,6 @@ fn sql_and_lua(sdk: &Path) -> Result<()> {
         .arg(sdk)
         .arg("spec/dimension_sql_fixtures.lua")
         .env("TYPEQL_STORE_FILE", ":memory:"))?;
-    if let Some(reason) = sql_fixture_migration_deferral("typeql-check", "spec.sql_suite") {
-        eprintln!("SQL fixture command SKIP: typeql-check spec.sql_suite: {reason}");
-        return Ok(());
-    }
     run(
         Command::new(sdk.join(format!("bin/typeql-check{}", env::consts::EXE_SUFFIX)))
             .current_dir(sdk)
@@ -258,25 +248,4 @@ fn package(sdk: &Path) -> Result<()> {
 fn crate_package_file(path: &Path) -> bool {
     path.extension()
         .is_none_or(|ext| ext != "so" && ext != "dll" && ext != "rockspec")
-}
-
-
-#[cfg(test)]
-mod sql_fixture_deferral_tests {
-    use super::sql_fixture_migration_deferral as deferral;
-    #[test]
-    fn only_the_legacy_sql_suite_is_deferred() {
-        assert!(deferral("sql_check", "spec/dimension_sql_fixtures.lua").is_none());
-        assert!(deferral("typeql-check", "spec.sql_suite").unwrap().contains("import_sql_fixtures"));
-    }
-    #[test]
-    fn supported_kernels_other_fixtures_and_commands_are_not_deferred() {
-        for (command, fixture) in [
-            ("sql_check", "--unit-tests"),
-            ("sql_check", "spec/unlisted_sql_fixtures.lua"),
-            ("typeql-check", "spec.other_suite"),
-            ("lua", "spec.sql_suite"),
-            ("sql_check", "spec/run.lua"),
-        ] { assert!(deferral(command, fixture).is_none(), "{command} {fixture}"); }
-    }
 }

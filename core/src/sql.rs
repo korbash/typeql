@@ -1720,6 +1720,11 @@ impl Compiler {
             let e = self.expr(id)?;
             match e.tag() {
                 "parameter" => c.add(e.text(crate::formula::Field::Name)?, &e, "value")?,
+                "aggregate" => {
+                    if let Some(predicate) = e.meta().dimension_filter {
+                        self.parameter_expression(predicate, c)?;
+                    }
+                }
                 "range_contains" => {
                     let parameter = self.expr(e.id(crate::formula::Field::Parameter)?)?;
                     c.add(
