@@ -1214,12 +1214,16 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
     let support = fs::read_to_string(test_models.join("support.lua")).unwrap();
     let sample = fs::read_to_string(test_models.join("sample.lua")).unwrap();
     let union = fs::read_to_string(test_models.join("set_union.lua")).unwrap();
+    let imports = fs::read_to_string(test_models.join("imports.lua")).unwrap();
+    let money = fs::read_to_string(test_models.join("money.lua")).unwrap();
     let build = |source| {
         let model = Model::new(&[
             ("demo/model.lua", source),
             ("support.lua", &support),
             ("sample.lua", &sample),
             ("set_union.lua", &union),
+            ("imports.lua", &imports),
+            ("money.lua", &money),
         ]);
         let report = model.rebuild();
         assert_eq!(report["errors"], json!([]), "{report}");
@@ -1234,12 +1238,20 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
         });
         model.rpc("typeql/explorer", json!({"args":["--compile",packet.to_string()]}))
     };
-    let (first, first_report) = build("require('sample'); require('set_union'); return true");
-    let (second, second_report) = build("require('set_union'); require('sample'); return true");
+    let (first, first_report) = build(
+        "require('sample'); require('set_union'); require('imports'); require('money'); return true",
+    );
+    let (second, second_report) = build(
+        "require('money'); require('imports'); require('set_union'); require('sample'); return true",
+    );
     for (namespace, name) in [
         ("sql.sample", "join"),
         ("sql.set_union", "distinct"),
         ("sql.sample", "pullback"),
+        ("sql.imports", "public"),
+        ("sql.imports", "diagnostic"),
+        ("sql.money", "nested"),
+        ("sql.money", "identifiers"),
     ] {
         let a = compile(&first, &first_report, namespace, name);
         let b = compile(&second, &second_report, namespace, name);
@@ -1254,6 +1266,24 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
             assert_eq!(sql.matches("LEFT JOIN").count(), 2, "{sql}");
             assert!(sql.contains("GROUP BY"), "{sql}");
             assert!(!sql.contains(r#""fixture"."sensors""#), "{sql}");
+        }
+        if matches!((namespace, name), ("sql.imports", "public") | ("sql.money", "identifiers")) {
+            let id = a["inspection"]["columns"].as_array().unwrap().iter()
+                .find(|column| column["name"] == "id").unwrap();
+            let types: std::collections::BTreeSet<_> = id["type"]["name"].as_str().unwrap()
+                .split(" | ").collect();
+            assert_eq!(types, ["Number", "String"].into_iter().collect(), "{id}");
+        }
+        if name == "public" {
+            assert_eq!(column_names(&a["inspection"]), ["amount", "extra", "id"]);
+        } else if name == "diagnostic" {
+            assert_eq!(column_names(&a["inspection"]), ["backend", "id"]);
+        } else if name == "nested" {
+            let flag = a["inspection"]["columns"].as_array().unwrap().iter()
+                .find(|column| column["name"] == "flag").unwrap();
+            assert_eq!(flag["value"]["type"]["Base"]["Builtin"], "Bool", "{flag}");
+            assert_eq!(flag["nullable"], false, "{flag}");
+            assert!(sql.contains("ARRAY_CONSTRUCT("), "{sql}");
         }
     }
     let shared = compile(&first, &first_report, "sql.sample", "shared_union");
@@ -1275,4 +1305,46 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
     let same_table = compile(&first, &first_report, "sql.sample", "same_table");
     assert_eq!(same_table["parameters"], json!([]), "{same_table}");
     assert!(!same_table["sql"].as_str().unwrap().contains("JOIN"), "{same_table}");
+}
+
+#[test]
+fn saved_views_reject_hidden_metrics_and_incomplete_product_decoders() {
+    let models = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../spec/sql_models");
+    let support = fs::read_to_string(models.join("support.lua")).unwrap();
+    let imports = fs::read_to_string(models.join("imports.lua")).unwrap();
+    let hidden = r#"
+local tq = require('typeql')
+require('imports')
+local public = tq.namespace('sql.imports').public.with_namespace(tq.namespace('sql.imports.public'))
+local out = public.with_namespace(tq.file_namespace('out'))
+out.backend = public.backend
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", hidden), ("support.lua", &support), ("imports.lua", &imports)]);
+    let errors = model.rebuild()["errors"].to_string();
+    assert!(errors.contains("no metric backend"), "{errors}");
+
+    let incomplete = r#"
+local tq = require('typeql')
+local schema = tq.file_namespace('input')
+schema.Row = tq.dimension(tq.Number)
+local Row = schema.Row.with_namespace(schema)
+Row:declare('id', tq.Number, {inverse=true})
+Row:declare('price', tq.product{amount=tq.Number,currency=tq.String})
+local view = Row.with_namespace(tq.file_namespace('flat'))
+view.id = Row.id
+view.amount = Row.price.amount
+local source = view:materialized_as{database='fixture',table='AmountOnly'}
+local decoder = tq.file_namespace('decoder')
+Row:from(source, function(read)
+  local raw = read.with_namespace(source.columns)
+  local out = read.with_namespace(decoder)
+  out.id = raw.id
+  out.price = tq.tuple{amount=raw.amount,other=raw.amount}
+  return out
+end, {identity='id'})
+return Row
+"#;
+    let errors = Model::new(&[("demo/model.lua", incomplete)]).rebuild()["errors"].to_string();
+    assert!(errors.contains("price") && errors.contains("incompatible type"), "{errors}");
 }

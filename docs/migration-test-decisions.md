@@ -3190,3 +3190,83 @@ dimensions 2, import 1, money 1, namespaces 1, rust_core 5, warmup 11.
 Календарный запрос проходит через действующий evaluator сохранённых формул.
 Порция выполняет 41 SQL-проверку в восьми группах на семантической версии 20.
 Остались четыре группы `imports`, `money`, `normalization`, `finite_actors`.
+
+
+### Шаг 5. SQL-фикстуры импортов и валютных произведений
+
+База gate 209. Команда исполняет 54 проверки в 10 группах:
+`calendar_gap` 1, `constants` 5, `imports` 7, `money` 6, `products` 2,
+три режима `reverse_sources` по 2, `sample` 12 и `set_union` 15.
+
+| Сценарий | Проверка |
+|---|---|
+| `imports` | Все шесть исходных запросов. Две физические копии A восстанавливаются одним фактом через явную группировку по id; значения одинаковы по контракту. Public и diagnostic имеют разные точные колонки, счёт без полей равен 2, фильтр сохраняет 2/4 и 3/6, два алиаса одного Person сохраняют исходную принадлежность. Отдельная проекция двух одинаковых label проверяет кратность при скрытых ключах. |
+| `money` | Все пять исходных запросов. Явные декодеры восстанавливают плоские колонки как именованные вложенные произведения, в том числе Currency, нулевую сумму, отсутствующую сумму и оба Bool. Исходные три факта сохраняются при выводе одинаковых label без id. |
+| Идентификаторы Number и String | Старый SQLite golden ожидает сериализацию значения VARIANT в строку, например `1.0` и `"b"`. Сохранённый явный CASE даёт в SQLite точные логические числа 1, 2 и строки b, two. Независимая проверка inspection сверяет тип `Number \| String`, поэтому строка с цифрой не заменяет число. Адаптер и исторический SQL не менялись. |
+| Две прежние Lua-отсрочки `import_spec`, `money_spec` | Новая проверка сохранённых моделей сверяет области видимости и типы, а также SQL двух независимых сборок с обратным порядком загрузки модулей. Отдельные ошибочные сборки проверяют отсутствие backend в public и невозможность восстановить Product без currency. Старые проверки auto reverse и select/view API сняты вместе с этими механизмами. |
+| `normalization`, `finite_actors` | Полное покрытие блокирует применение метрики к двум разным номинальным фактам с одинаковым скалярным ключом. Исходные fixture-файлы и ожидаемые строки сохранены для исправления общего SQL lowering. |
+
+Минимальный сценарий для сохранённого проекта `spec/sql_models` с существующим
+`support.lua`:
+
+```lua
+local tq = require('typeql')
+local fixture = require('support')
+local schema = tq.file_namespace('schema')
+
+local function catalog(name, properties, row)
+  schema[name] = tq.dimension(tq.String)
+  local dimension = schema[name]
+  local view = dimension.with_namespace(schema)
+  view:declare('id', tq.String, {inverse=true})
+  for field, dtype in pairs(properties) do view:declare(field, dtype) end
+  local source = tq.catalog{schema=view, rows={row}}
+  fixture.bind(view, {source=source,namespace='sql.repro.' .. name}, function(out, raw)
+    out.id = raw.id
+    for field in pairs(properties) do out[field] = raw[field] end
+  end)
+  return dimension
+end
+
+local User = catalog('User', {}, {id='shared'})
+local Bot = catalog('Bot', {bot_type=tq.String}, {id='shared',bot_type='interactive'})
+local Actor = tq.one_of{User,Bot}
+fixture.queries('actor_repro')('actors', Actor, {
+  kind=Actor.with_namespace(schema).bot_type,
+})
+```
+
+Компилируется Name `sql.actor_repro.actors` в одноимённом view. Строки двух
+каталогов заданы в модуле, внешних таблиц нет. Ожидаемые строки SQLite
+`[{"kind":null},{"kind":"interactive"}]`, наблюдаемые строки
+`[{"kind":"interactive"},{"kind":"interactive"}]`. Дедупликация уже сохраняет
+обе строки. Последующие `IN (SELECT "__value" ...)` и `LEFT JOIN` сопоставляют
+только carrier id. Номинальная ветвь теряется после объединения.
+
+Та же ошибка воспроизводится у скалярной ссылки. В перенесённой пробе
+`finite_actors.references` явный discriminator выбирает inverse User или Bot.
+При добавлении `{id=6,actor_id='shared',variant='user'}` и
+`{id=7,actor_id='shared',variant='bot'}` ожидаются `(6,null,null)` и
+`(7,'interactive','Requests')`, но получены `(6,'interactive','Requests')`
+и `(7,'interactive','Requests')`. Исходные ссылки с разными ключами и
+проверка отсутствующего ключа проходят. У `normalization` отдельно проходят
+`kinds`, `kind_details`, `flags`, `partial_names`, `references`,
+`reference_details`; запросы по объединению зависят от закрепления номинального
+ключа в общем SQL lowering.
+
+Сняты две статические отсрочки шага 5. Остаются 19: dimensions 2, namespaces 1,
+rust_core 5, warmup 11. Динамических SQL-отсрочек и отсрочек команды нет.
+Семантическая версия 20 и исторические эталоны сохранены.
+
+
+Конфликт разных источников для одного tuple продолжает проверяться в
+`disambiguates same-type roles in named cross joins`. Терминальные CTE пока
+могут читать физическое поле backend, исключённое из public view. Проверка
+точной проекции и недоступного имени отделена от оптимизации CTE шага 7.
+
+| `typeql-dev metrics` | Gate 209 | Импорты и деньги |
+|---|---:|---:|
+| Production Rust LOC | 58 301 | 58 301 |
+| Test Rust LOC | 24 662 | 24 734 |
+| Lua SDK LOC | 5 937 | 5 937 |
+| Ignore/skip в исходниках | 40 | 38 |

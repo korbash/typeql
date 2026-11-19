@@ -4,6 +4,8 @@ require('sample')
 require('set_union')
 require('constants')
 require('products')
+require('imports')
+require('money')
 
 for _, mode in ipairs {'plain', 'filtered', 'archive'} do
   local namespace = 'sql.reverse_' .. mode

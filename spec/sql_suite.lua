@@ -68,6 +68,8 @@ return {
     },
     constants=require('spec.constants_sql_fixtures'),
     products=require('spec.product_sql_fixtures'),
+    imports=require('spec.import_sql_fixtures'),
+    money=require('spec.money_sql_fixtures'),
     set_union=require('spec.set_union_sql_fixtures'),
     reverse_sources=reverse('plain', {a,b,d,c,n,e}),
     reverse_sources_filtered=reverse('filtered', {a,d,c,e}),

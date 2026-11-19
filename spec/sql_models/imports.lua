@@ -1,0 +1,62 @@
+local tq = require('typeql')
+local fixture = require('support')
+local query = fixture.queries('imports')
+local input = tq.file_namespace('input')
+input.A = tq.dimension(tq.Number)
+input.B = tq.dimension(tq.String)
+input.Person = tq.dimension(tq.String)
+
+local A = input.A.with_namespace(input)
+A:declare('id', tq.Number, {inverse=true})
+A:declare('amount', tq.Number)
+A:declare('backend', tq.String)
+local a = A:materialized_as{database='fixture',table='ImportAStorage'}
+local decoded = tq.file_namespace('grouped_a')
+A:from(a, function(read)
+  local raw = read.with_namespace(a.columns)
+  local key = raw.id
+  local grouped = tq.defined(read:count{by=key})
+  local out = grouped.with_namespace(decoded)
+  -- Copies have identical values for each declared key.
+  out.id = grouped:fact()
+  out.amount = raw.amount:min{by=key}
+  out.backend = raw.backend:min{by=key}
+  return out
+end, {identity='id'})
+
+local B = input.B.with_namespace(input)
+B:declare('id', tq.String, {inverse=true})
+B:declare('amount', tq.Number)
+B:declare('extra', tq.Bool)
+local b = B:materialized_as{database='fixture',table='ImportBStorage'}
+fixture.bind(B, {namespace='sql.imports.b',source=b}, function(out,raw)
+  out.id = raw.id
+  out.amount = raw.amount
+  out.extra = raw.extra
+end)
+
+local both = tq.one_of{input.A,input.B}
+local id = both:case{{input.A,A.id},{input.B,B.id}}
+local amount = both:case{{input.A,A.amount},{input.B,B.amount}}
+local public = query('public', both, {id=id,amount=amount,extra=B.extra})
+query('diagnostic', both, {id=id,backend=A.backend})
+query('empty_count', tq.Unit, {value=both:count()})
+query('hidden_identity', both, {label='same'})
+
+local filtered = both:filter(public.amount:gt(1))
+local computed = tq.file_namespace('computed')
+filtered.with_namespace(computed).twice = public.amount * 2
+local renamed = filtered.with_namespace(computed:rename{twice='double_amount'})
+query('filtered', filtered, {amount=public.amount,double_amount=renamed.double_amount})
+
+local Person = input.Person.with_namespace(input)
+Person:declare('id', tq.String, {inverse=true})
+local people = Person:materialized_as{database='fixture',table='ImportPeople'}
+fixture.bind(Person, {namespace='sql.imports.people',source=people}, function(out,raw) out.id = raw.id end)
+local aliases = Person.with_namespace(tq.file_namespace('aliases'))
+aliases.user = Person:fact()
+aliases.user_id = aliases.user
+local selected = Person:filter(Person.id:eq('u1'))
+query('membership', Person, {id=Person.id,selected=aliases.user:is(selected)})
+local matching = Person:filter(aliases.user_id:is(selected))
+query('identity_aliases', matching, {id=Person.id})
