@@ -1,6 +1,8 @@
 //! Active file-scope/namespace acceptance against the matching executable.
 #[path="../examples/support/sql.rs"]
 mod sql_execution;
+#[path="support/saved_lua_contracts.rs"]
+mod saved_lua_contracts;
 use serde_json::{json,Value};
 use std::{fs,path::PathBuf,process::{Command,Output}};
 struct Model(PathBuf);

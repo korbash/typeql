@@ -935,7 +935,7 @@ member/composition publication → шаг 6; physical SQL/reverse/bindings/finit
 | Решение | Тесты |
 |---|---|
 | переписать/включить: step 5: owned Product public type DTO materialization missing SDK definition in the full Lua suite; restore exact falsy literal and positional metadata assertions | `constructs owned tuple and pair values with exact falsy literals` |
-| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `keeps exact source-free tuple values including false and empty strings`, `accepts mixed tuples in either field order and binds constant declarations` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `keeps exact source-free tuple values including false and empty strings`, `includes mixed tuples in either field order and binds constant declarations` |
 | переписать/включить: step 5: legacy operation validation does not produce the expected checked rejection; restore this constructor validation through owned results | `requires an explicit domain when no field supplies rows` |
 
 ### `spec/constants_sql_fixtures.lua`
@@ -1028,7 +1028,7 @@ member/composition publication → шаг 6; physical SQL/reverse/bindings/finit
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `projects logical dimension products without physical bindings`, `projects owned public tuple and pair values through selected nullable metrics`, `keeps each same-type field alias and origin in the saved native shape`, `names record shapes without changing their structural identity`, `canonicalizes fields and includes names in type identity and set operations` |
+| оставить на месте; полный semantic audit не выполнен | `projects logical dimension products without physical bindings`, `projects owned public tuple and pair values through selected nullable metrics`, `public_dimension_product_sources_and_projections_rebind_without_consumer_lua`, `names record shapes without changing their structural identity`, `canonicalizes fields and includes names in type identity and set operations` |
 | переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `projects arbitrary arity and nested fields through physical recovery and nullable unions`, `projects inherited metrics and disambiguates same-type roles in named cross joins` |
 
 ### `spec/namespace_fixture.lua`
@@ -1267,7 +1267,7 @@ Runtime skips этой инвентаризацией не измеряются;
 | `spec/logical_checks_spec.lua` | `builds total boolean symbolic checks and complements without reading values` | step 4: 4.4 retained behavior requires target declaration API |
 | `spec/named_product_spec.lua` | `projects logical dimension products without physical bindings` | step 5: physical fixture requires explicit target bindings |
 | `spec/named_product_spec.lua` | `projects owned public tuple and pair values through selected nullable metrics` | step 4: 4.4 retained behavior requires target declaration API |
-| `spec/named_product_spec.lua` | `keeps each same-type field alias and origin in the saved native shape` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/named_product_spec.lua` | `public_dimension_product_sources_and_projections_rebind_without_consumer_lua` | step 4: 4.4 retained behavior requires target declaration API |
 | `spec/namespaces_spec.lua` | `retains shared type origins and rejects repeated factory exports` | step 4: 4.4 retained behavior requires target declaration API |
 | `spec/namespaces_spec.lua` | `creates stable global namespaces and validates names and values` | step 4: 4.4 retained behavior requires target declaration API |
 | `spec/namespaces_spec.lua` | `publishes logical dimensions and metrics to the catalog and imports` | step 4: 4.4 retained behavior requires target declaration API |
@@ -1420,7 +1420,7 @@ Name-doc теста и сохранён отдельным ignore 4.5, поэт�
 | `spec/dimensions_spec.lua` | `uses one imported binding for a dimension and its subtype`; `keeps namespace values separate from transformed file names and Lua locals`; `selects broad and narrow declarations without namespace priority`; `resolves a helper in its definition file rather than its caller` |
 | `spec/inference_spec.lua` | `keeps conditional branches and null guards without dropping false zero or empty text`; `uses ordered coalesce fallbacks without treating false zero or empty text as missing` |
 | `spec/logical_checks_spec.lua` | `builds total boolean symbolic checks and complements without reading values` |
-| `spec/named_product_spec.lua` | `projects owned public tuple and pair values through selected nullable metrics`; `keeps each same-type field alias and origin in the saved native shape` |
+| `spec/named_product_spec.lua` | `projects owned public tuple and pair values through selected nullable metrics`; `public_dimension_product_sources_and_projections_rebind_without_consumer_lua` |
 | `spec/namespaces_spec.lua` | `retains shared type origins and rejects repeated factory exports`; `creates stable global namespaces and validates names and values`; `publishes logical dimensions and metrics to the catalog and imports`; `publishes compound-domain metrics independently of a row owner`; `shares registration with export and reports the first binding on every replacement`; `refreshes file imports and receiver lookup after direct registration`; `requires explicit reexports and resolves equal-domain conflicts by renamed file imports` |
 | `spec/nil_spec.lua` | `preserves first middle and trailing nil operands and distinguishes omitted arguments` |
 | `spec/set_union_spec.lua` | `uses metric inputs as Defined(f), including repeated and empty populations` |
@@ -2819,7 +2819,7 @@ HTTP/worker, 2 CLI, 6 persistent model, A.8, 5 C.4 и 3 проверки H дл�
 | `core_spec`: shares one return contract between schema and navigation | Nullable навигация в `infers optional explicitly declared keys through relation navigation`, точные типы физических полей в `keeps ordinary name, kind and property metric names available`, документация и метаданные в `saved_named_dimension_accepts_another_module_field_without_lua_replay`. Lua-идентичность contract удалена. |
 | `core_spec`: keeps nested result fields when applying a local metric; retains public grouping handles after collecting temporary adapters | `keeps nested aggregate fields available through ordinary metric reads` публикует кортеж на Unit после GC, выводит Integer \| Null и компилирует COUNT через поле кортежа. Исключены tq.result и обратное отображение выражения в Lua handle. |
 | `core_spec`: keeps unused sibling fields out of a scalar dependency | `does not read an unselected property through the selected source`. Чтение id успешно, hidden отсутствует в SQL, явное обращение к hidden диагностируется. Исправлено lowering: необеспеченное объявленное свойство ранее порождало ссылку на колонку, отсутствующую в CTE. |
-| `constants_spec`: accepts mixed tuples in either field order and binds constant declarations; requires an explicit domain when no field supplies rows | `includes mixed tuples in either field order and displays constants on an explicit domain`. Проекции литералов сохраняют точные значения, опубликованные метрики имеют скалярные типы, физический источник выбран явно, SQL без JOIN и WHERE. Проверка ошибки конструктора p:derive снята вместе с конструкцией. |
+| `constants_spec`: includes mixed tuples in either field order and binds constant declarations; requires an explicit domain when no field supplies rows | `includes mixed tuples in either field order and displays constants on an explicit domain`. Проекции литералов сохраняют точные значения, опубликованные метрики имеют скалярные типы, физический источник выбран явно, SQL без JOIN и WHERE. Проверка ошибки конструктора p:derive снята вместе с конструкцией. |
 | `inference_spec`: preserves missing referenced identities without a primitive cast | `infers optional explicitly declared keys through relation navigation`. Nullable String остаётся при точечной навигации по объявленному id и публикации результата. |
 | `inference_spec`: uses identity carrier types in aggregate lookups and record projections | `uses declared identity types in aggregate lookups and product projections`. Объявленные Day и структурный ключ, lookup Number \| Null, String после публикации проекции. |
 | `inference_spec`: infers declared formula metrics and retains explicit source contracts | `infers declared formulas while keeping declared source types`. Исходный Number \| Null и Bool, вычисленный nullable результат и non-null после проверки. Старые ошибки аннотаций вычисленного callback сняты вместе с p:metric. |
@@ -3338,3 +3338,97 @@ Lua-тестов. Динамических SQL-отсрочек
 | Test Rust LOC | 24 734 | 24 734 |
 | Lua SDK LOC | 5 937 | 5 937 |
 | Ignore/skip в исходниках | 36 | 36 |
+
+## Остаток Lua-проверок после gate 213
+
+Закрыты прежние 17 статических Lua-отсрочек шага 5. Девять поведенческих
+сценариев включены полностью, один перенесён с активной и отложенной частями,
+пять объединены с точными активными проверками, два проверяли удалённый
+механизм. Lua-отсрочек шага 5 нет. Точная Rust-приёмка динамического
+номинального сужения остаётся в шаге 5. Все 82 сохранённых SQL-проверки
+в 13 группах остаются активными.
+
+| Файл и прежняя проверка | Решение и активное покрытие |
+|---|---|
+| `rust_core_spec`: constructs builtin formulas and infers public results in one Rust operation | `records borrowed methods and grouped formulas without construction barriers` сохраняет снятые с receiver методы gt/choose/sum, точные положительный и запасной литералы, CASE, GROUP BY и ноль барьеров. Число внутренних вызовов через старый Rust транспорт больше не проверяется. |
+| `rust_core_spec`: records case branches without synchronous construction and preserves false, null and row sources | `keeps the row source and false and null in ordered symbolic cases` проверяет false, недостижимую ветвь, nullable и non-null поля и SQL CASE без JOIN. Фактические литералы и порядок проверяет `case_public_literals_order_defaults_and_retired_names`. Синтаксические аргументы и исходные причины проверяет `saved_constructor_errors_keep_independent_causes_and_repair`. |
+| `rust_core_spec`: narrows an entire record once and reports the narrowed type in its interface | `shows the narrowed optional metric for its defined facts` проверяет один отображаемый String без Null, IS NOT NULL и сохранение исходного nullable объявления. `defined_direct_member_removes_null_but_a_self_relation_does_not` исполняет SQL для обеих форм и проверяет тип из завершённой модели. Сняты счётчики старого Lua-каталога. |
+| `rust_core_spec`: computes union schemas together, including typed missing fields | Объединён с `f2_named_operation_branches_narrow_exact_fields_and_keep_the_wide_union_nullable` и `spec.sql_suite` imports/money. Проверяются числовые nullable колонки, точные строки с отсутствующей метрикой и ноль барьеров построения. Типизированное отсутствующее значение добавляет Rust; старая Lua-копия схемы и конкретная форма SQL CAST сняты. |
+| `rust_core_spec`: infers builder results through the shared Rust public operation API | Объединён с `records borrowed methods and grouped formulas without construction barriers`: снятый с id метод literal даёт точное значение builder после построения. Типизированные литералы дополнительно исполняются в `typed_literals_keep_their_saved_carrier_and_sql_representation`. |
+| `warmup_spec`: changes the reverse cell when an inverse declaration changes | `selected_inverse_key_changes_recovered_facts_and_invalid_key_repairs` меняет выбранный inverse id на account, сохраняя логические CellId полей, и исполняет SQL с ключами 1 и 99. Утрата обратимости диагностируется, исправление возвращает прежний SQL. Отдельная reverse cell старого фасада больше не проверяется. |
+| `warmup_spec`: records derive, physical sources and reverse builders without synchronous exchanges | `records physical representations and one explicit decoder call without barriers` проверяет один вызов builder, сырой PUBLIC_ID, восстановление amount из amount_cents и ноль барьеров. Nullable ссылки и явный inverse отдельно в `d9_binding_runtime_keeps_relation_references_direct_and_nullable_rows_present` и `declared_inverse_navigates_identity_and_returns_null_for_a_missing_key`. |
+| `warmup_spec`: records SDK rows, imports, grouping keys and results without synchronous exchanges | Объединён с `construction_barriers.lua` на examples.dimensions, `normalizes symbolic support to Unit and uses their defined facts`, `includes mixed tuples in either field order and displays constants on an explicit domain` и `spec.sql_suite` products/imports/set_union. Они покрывают Defined и свидетелей, ложные значения, конечные строки, кортежи, повторный union, группировки и непосредственный показ. p:values, tq.result и порядковые ключи прежнего результата сняты. |
+| `warmup_spec`: resolves projected contract types before hashing and keeps unused fields out of selected data | Объединён с `d1_named_bases_are_independent_and_computed_formulas_share`, `public_projection_value_type_name_rebinding_errors_and_repair_use_saved_parent` и `does not read an unselected property through the selected source`. Проверяются точный тип и hash сохранённого выражения, перепривязка входа, отсутствие hidden в SQL и исходная ошибка его чтения. Анонимное p:derive поле и восстановление его DTO сняты. |
+| `warmup_spec`: keeps inherited metrics after narrowing and prefers the more specific declarations | `declared_bot_subtype_keeps_five_inherited_and_two_specific_bindings` проверяет все семь колонок и конкретные победившие namespace на объявленной подобласти Bot. Отдельная `direct_fact_filter_keeps_five_inherited_and_two_specific_bindings` сохраняет полный контракт для `User:filter(User:fact():is(Bot))`; её причина и текущие победители указаны ниже. Изначальные семь SQL запросов примера не менялись. |
+| `warmup_spec`: keeps conversion formats and temporal method arguments in symbolic calls | `preserves conversion arguments from symbolic calls in compiled SQL` проверяет девять выходных метрик, 1000, YYYY-MM-DD, 999.99, needle, hour и UTC после символьного построения. Ошибки unit и точные временные типы — `keeps scalar temporal formats, units and arguments` и `temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hover_without_consumer_lua`. |
+| `warmup_spec`: retains anonymous type names and declared aliases when publishing member compositions | Снята проверка Definition DTO, восстановления id и объекта Member Composition. Анонимный nullable и точные aliases проверяют `saved_type_aliases_format_exact_nullable_and_shortest_union_covers` и `saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports`; именованные поля отображаются в `h_reverse_sources_example_executes_composite_keys_nulls_filters_and_archive_priority` и `public_dimension_product_sources_and_projections_rebind_without_consumer_lua`. |
+| `warmup_spec`: prefers group keys to ambiguous applicable declarations in editor catalogues | Снят старый автоматический приоритет ключа :keys и metric catalogue. Именованные роли общего ключа и явный выбор отображения проверяют `saved_cube_sql_counts_original_rows_and_keeps_equal_user_keys_in_distinct_roles` и `partial_cube_keeps_fixed_axis_and_rename_keeps_grouping_identity`; настоящую неоднозначность проверяет `d9_ambiguity_is_an_error_and_inapplicable_names_are_not_columns`. |
+| `warmup_spec`: keeps a semantic error on its node and evaluates independent declarations | `saved_constructor_errors_keep_independent_causes_and_repair` проверяет точный исходный диапазон nullable inverse, сохранённый тип независимой Number метрики и её прежний CellId после исправления. |
+| `warmup_spec`: keeps distinct failed calls as independent diagnostics | Тот же сохранённый тест проверяет отдельные строки для отсутствующих name/description и обе ошибки структуры CASE. Ошибка recipe сохраняется как ошибка конструктора вместо аварийного выхода всей пересборки. |
+| `warmup_spec`: decodes a resolved winner with its own result alias among same-name declarations | Объединён с `selects full coverage then specificity through named receiver publications`, `d7_hover_completion_definition_and_execution_share_domain_selection` и `saved_type_aliases_choose_shortest_then_lexical_and_share_completion_context`. Победившая Name, точный тип и показываемый alias проверяются через общий reader. Lua-идентичность десериализованного типа и явный apply сняты. |
+| `namespaces_spec`: instantiates one required module independently for different projects | `one_required_model_has_independent_names_and_rows_in_two_stores` исполняет один требуемый модуль в двух сохранённых проектах, проверяет отсутствие чужого Marker и SQL значения 5/2/5. Сняты p: и сравнение живых объектов Lua. |
+
+Тип результата прямого чтения `Defined(Item.optional).optional` теперь
+учитывает доказательство наличия. Точное совпадение выбранной функции и
+применение к dimension сохраняют доказательство. Чтение метрики через
+самоссылку `Item.parent.optional` относится к другому факту и оставляет
+исходное nullable. Версия семантики 21 использует тот же digest; содержимое
+golden и строгий предел 1800 ms сохранены.
+
+## Живые нативные пути шага 5
+
+| Точка входа и живой вызов | Целевой путь |
+|---|---|
+| `lua/typeql/runtime/definitions.lua::begin_request` загружает `typeql.ast`, его модуль читает `arena:schema` при загрузке. Старые IR, expression и raw metric методы в `ast.lua` используют `arena:get/put`. `core/src/lib.rs` обрабатывает raw arena и `arena::capture/finish` при native graph-пакетах. | Для деклараций оставить типизированные формулы Cells и SDK ссылки. Завершённый IR и отображение читать через Rust reader. SQL уже использует собственный request-local план из Cells/bindings. После переноса вызывающих мест убрать transport schema/get/put и persisted интернирование native expression. |
+| `lua/typeql/metric.lua::restore/from_engine/adopt` использует `catalog:metric_get`, затем `ast.plan` и `ast.source_from_id`. `dimensions/core.lua::attach` записывает raw source через `catalog:source`; старые проектные и row adapters всё ещё присутствуют. Каталог в Rust владеет `Role::Plan` и `sources::Registry`. | Видимые метрики и навигация разрешаются через Name/Cell, физические реализации через явные bindings. Перенести оставшиеся raw inspection/row consumers на эти два действующих пути, затем стереть Catalog DTO и native plan ownership. |
+| `lua/typeql/ast.lua::describe_source/plan/source_from_id` разыменовывает `catalog:source_get/plan_get/source_node` и передаёт source updates при native Arena вызовах. `core/src/sources.rs::Registry` адресует `Role::Source/SourceKey`; Lua source aliases ещё употребляются восстановленными metric/plan фасадами. | Сохранённый логический `Source` остаётся частью типизированного CellResult и формул декодера. Из него и bindings строить план текущего запроса. Убрать старую адресацию source id, Lua snapshots и registry после миграции raw callers. |
+| `lua/typeql/runtime/declarations.lua::materialize/load_projection` используется при явных SDK `type_of`/interface чтениях, обращается к `reference_view`, raw `definition_get`, `definitions.get/get_reference`. `module_graph/executor.rs::single` дополняет raw `definition_get` временным `_record`. `Role::Definition` и нативные фасады остаются достижимы. `definitions.lua` также выполняет настоящие Lua module/callable дескрипторы, например `module_function`/storage `module_callable`. | Завершённая инспекция использует `read_model` и Name/Cell DTO ответа. Обычные Lua code descriptors и require-зависимости остаются execution metadata модулей. Убрать object restoration отдельно от исполнения кода. |
+| `app/src/cli.rs::schema` запрашивает `Bridge::load`, затем Lua `r.tables`, `materialization` и `fields`. `lua/typeql/lsp/session.lua::project` и `runtime/definitions.lua::load` теперь возвращают `{project,namespaces}`; сохранённый entrypoint не поставляет старый r.tables. | Запрашивать представления физических таблиц из `storage::bindings::Contract::Representation` через Rust после lazy rebuild. Использовать canonical author selection для fields и тот же путь определения физического имени, что в SQL. Проверка supplied contracts в schema-check уже отдельна. |
+| `app/src/web/mod.rs::serve` после ready запускает `App::lua(["--warmup"])`, через `web/code.rs::Contexts::explore` и `requests::evaluate_explorer` вводит старый флаг в worker. Сохранённые запросы preview работают без этой подготовки. | Удалить фоновый legacy запрос. Сохранённые SQL/inspection выполняют lazy rebuild по обычному пути ModelBuilder. Явная команда rebuild остаётся определённой в CLI. |
+
+Из кода этой порции удалён забытый
+забытый helper `runtime/declarations.project_data`, который использовал
+снятый тест старого reverse DTO, и мёртвый импорт в Lua-spec. Исторические
+`.lua.step5` тела без runtime callers сохранены как исходные примеры миграции.
+
+### Сохранённые воспроизведения области Bot
+
+Использовать объявления из `app/tests/support/saved_lua_contracts.rs`,
+`assert_seven_bot_columns`: User, Bot с parent=User, метрики id и name
+в обеих областях. Область показа импортирует core и bots.
+
+1. `local OnlyBots=User:filter(User:fact():is(Bot)); return OnlyBots`.
+   `typeql rebuild` успешен без барьеров. Сохранённый display возвращает
+   семь колонок, но id и name выбирает из core (User). Ожидаются
+   Bot.id и Bot.name с полной применимостью. Остальные пять, confirmed,
+   email, kind, registration_date, upper_name, выбираются на User.
+   Это точная отсрочка `direct_fact_filter_keeps_five_inherited_and_two_specific_bindings`.
+   Доказательство должно распознавать проверку именно идентичности исходного
+   факта в наследуемом номинальном множестве. Неизвестный предикат и переход
+   к другому факту по ссылке сохраняют широкий тип.
+2. В том же saved entrypoint `local OnlyBots=User & Bot; return OnlyBots`
+   приводит при чтении display к `cell operation set-source-virtual has no saved evaluator`.
+   Вариант `core.OnlyBots=User & Bot; return core.OnlyBots` даёт ту же причину
+   уже на rebuild. Целевая операция §4.2 — существующее типизированное
+   пересечение множеств. Старый native `set-source-virtual` не требуется
+   реализовывать вторым способом. `return Bot` проходит проверку всех семи
+   победителей. Неизменённый пример `examples/dimensions/main.lua` исполняет
+   прежние семь запросов, включая явные формулы показа динамического подмножества.
+
+Следующая порция завершает два сохранённых случая области. Последующая
+очистка переводит schema на canonical bindings и убирает --warmup, затем
+переносит ещё достижимые SDK inspection и raw row callers. После этого
+можно удалять старые фасады, хранение нативных ролей и обработчики транспорта.
+
+| `typeql-dev metrics` | Gate 213 | Этот перенос |
+|---|---:|---:|
+| Production Rust LOC | 58 642 | 58 661 |
+| Test Rust LOC | 24 734 | 24 964 |
+| Lua SDK LOC | 5 937 | 5 931 |
+| Статические ignore/skip | 36 | 20 |
+
+Совпадающие debug executables прошли `cargo check --tests`, 120 Lua-spec
+(одна прежняя отсрочка шага 6), 82 SQL-проверки в 13 группах и пять
+целевых проверок сохранённого Lua-контракта. Digest v21 сверен независимо.
+Один намеренный локальный запуск отложенной динамической проверки подтвердил
+указанную ошибку выбора. Локальный release/editor/perf gate не выполнялся.

@@ -189,7 +189,22 @@ impl Evaluator {
         // with identical input and keys also proves a non-null observation
         // for any aggregate whose input is non-null on every fact in that group.
         if let Value::Set { plan: domain, source, .. } = &receiver.value {
-            let mut defined = matches!(domain, super::super::values::SetPlan::Defined(metric) if metric == selected_id);
+            let mut defined = false;
+            if let super::super::values::SetPlan::Defined(metric) = domain {
+                defined = metric == selected_id;
+                if !defined && plan.properties.nullable {
+                    let (_, observed) = fetch(metric)?;
+                    if let Value::Metric(observed) = observed.value {
+                        if let Expr::Apply { function, receiver } = observed.expression {
+                            // A direct dimension read observes this metric on the
+                            // displayed facts. A self-relation observes other facts.
+                            if function == *selected_id {
+                                defined = matches!(fetch(&receiver)?.1.value, Value::Set { .. });
+                            }
+                        }
+                    }
+                }
+            }
             if !defined && plan.properties.nullable && matches!(&resolved, Source::Group { dimensions, .. } if !dimensions.is_empty()) {
                 if let (Some(source), Expr::Node(node)) = (source, &plan.expression) {
                     if let Expression::Aggregate { metric, .. } = node.as_ref() {

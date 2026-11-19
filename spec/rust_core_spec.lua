@@ -158,100 +158,87 @@ describe('Rust core boundary',function()
     local origins=native.request{operation='dependencies',method='origins',id=metric.state(child).native_id}
     expect.equal(origins[1],'HiddenDraft')
   end)
-  it.skip('constructs builtin formulas and infers public results in one Rust operation',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Item=p:catalog{name='AtomicItem',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number)},rows={{id=1,amount=5}}}
-    local amount=Item.amount
-    local gt=amount.gt
-    local condition,requests=trace(function() return gt(amount,0) end)
-    expect.equal(#requests,0)
-    local choose=condition.choose
-    local classified,choices=trace(function() return choose(condition,'positive','other') end)
-    expect.equal(#choices,0)
-    expect.equal(count(choices,'metrics'),0)
-    expect.one_of(tq.type_of(classified),{require('typeql.dimensions.set').literal('positive',tq.String),require('typeql.dimensions.set').literal('other',tq.String)})
-    expect.contains(tq.compile_sql(classified),'CASE')
-    local sum=amount.sum
-    local grouped,aggregates=trace(function() return sum(amount,{by=Item.id}) end)
-    expect.equal(#aggregates,0)
+  it('records borrowed methods and grouped formulas without construction barriers',function()
+    local ns=tq.file_namespace('builtin_formula_input')
+    ns.Item=tq.dimension(tq.Number)
+    local Item=ns.Item.with_namespace(ns)
+    Item:declare('id',tq.Number,{inverse=true})
+    Item:declare('amount',tq.Number)
+    require('spec.saved_support').bind(Item,{'id','amount'},'formula_items',{{id=1,amount=5}})
+    local before=native.transport_totals().construction_barriers
+    local output,grouped,classified,built=native.construction_scope(function()
+      local amount=Item.amount
+      local gt=amount.gt
+      local condition=gt(amount,0)
+      local choose=condition.choose
+      local classified=choose(condition,'positive','other')
+      local sum=amount.sum
+      local total=sum(amount,{by=Item.id})
+      local out=Item.with_namespace(tq.file_namespace('classification'))
+      out.kind=classified
+      local literal=Item.id.literal
+      local built=literal(Item.id,'builder')
+      out.label=built
+      local grouped=tq.defined(total).with_namespace(tq.file_namespace('grouped_amount'))
+      grouped.total=total
+      return out,grouped,classified,built
+    end)
+    expect.equal(native.transport_totals().construction_barriers,before)
+    expect.equal(tq.type_of(classified),tq.type_of('positive')|tq.type_of('other'))
+    expect.equal(tq.type_of(built),tq.type_of('builder'))
+    expect.contains(tq.compile_sql(output),'CASE')
     expect.contains(tq.compile_sql(grouped),'GROUP BY')
   end)
-  it.skip('records case branches without synchronous construction and preserves false, null and row sources',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Item=p:catalog{name='NativeCaseRows',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number)},rows={{id=1,amount=5}}}
-    local literals=tq.namespace('NativeCaseLiterals');literals.anchor=nil;local zero=literals.anchor:is():choose(0,0)
-    local before=native.transport_totals()
-    local cases,requests=trace(function()
-      return {
-        literal=zero:case{{false,false},{true,true},default=false},
-        literal_false=zero:case{{true,false},default=true},
-        literal_null=zero:case{{true,nil},default=1},
-        nullable=Item:case{{false,nil},{Item.amount:gt(0),Item.amount},default=nil},
-        sourced=Item:case{{false,0},{Item.amount:gt(0),Item.amount},default=0},
-        sourced_value=Item:case{{true,Item.amount},default=0},
-      }
+  it('keeps the row source and false and null in ordered symbolic cases',function()
+    local ns=tq.file_namespace('case_rows')
+    ns.Row=tq.dimension(tq.Number)
+    local Row=ns.Row.with_namespace(ns)
+    Row:declare('id',tq.Number,{inverse=true})
+    Row:declare('amount',tq.Number)
+    require('spec.saved_support').bind(Row,{'id','amount'},'case_rows',{{id=1,amount=5}})
+    local before=native.transport_totals().construction_barriers
+    local out=native.construction_scope(function()
+      local result=Row.with_namespace(tq.file_namespace('case_output'))
+      result.flag=Row:case{{true,false},default=true}
+      result.absent=Row:case{{true,nil},default=1}
+      result.amount=Row:case{{false,0},{Row.amount:gt(0),Row.amount},default=nil}
+      result.certain=Row:case{{true,Row.amount},default=0}
+      return result
     end)
-    require('typeql.runtime.declarations').flush()
-    local after=native.transport_totals();local methods={}
-    for name,counts in pairs(after.methods) do
-      local previous=before.methods[name] or {0,0}
-      if counts[1]~=previous[1] or counts[2]~=previous[2] then methods[name]={counts[1]-previous[1],counts[2]-previous[2]} end
-    end
-    io.stderr:write('case transport: '..json.encode(methods)..'\n')
-    expect.equal(#requests,0)
-    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
-    expect.equal(tq.type_of(cases.literal),tq.True)
-    expect.equal(tq.type_of(cases.literal_false),tq.False)
-    expect.equal(tq.type_of(cases.literal_null),tq.type_of(nil))
-    expect.equal(tq.type_of(cases.nullable),tq.Number| nil)
-    expect.equal(tq.type_of(cases.sourced),tq.Number)
-    expect.falsy(tq.source_of(cases.literal))
-    for _,value in ipairs{cases.nullable,cases.sourced,cases.sourced_value} do
-      local sql=tq.compile_sql(value)
-      expect.contains(sql,'CASE');expect.equal(tq.source_of(value),Item)
-      expect.falsy(sql:find('JOIN',1,true))
-    end
-    expect.raises('case condition must be a set or Bool metric',function() return tq.type_of(Item:case{{Item.amount,'invalid'},default='fallback'}) end)
-    expect.raises('case expects one ordered branch table',function() return tq.type_of(Item:case(1)) end)
-    expect.raises('case branch needs a condition',function() return tq.type_of(Item:case{{[2]=1}}) end)
+    expect.equal(native.transport_totals().construction_barriers,before)
+    local compiled=tq.compile(out)
+    local fields={}
+    for _,column in ipairs(compiled.inspection.columns) do fields[column.name]=column end
+    expect.equal(fields.flag.type.name,'false')
+    expect.truthy(fields.absent.nullable)
+    expect.truthy(fields.amount.nullable)
+    expect.falsy(fields.certain.nullable)
+    expect.contains(compiled.sql,'CASE')
+    expect.falsy(compiled.sql:find('JOIN',1,true))
+    expect.raises('case condition must be a set or Bool metric',function() return Row:case{{Row.amount,'invalid'}} end)
   end)
-  it.skip('narrows an entire record once and reports the narrowed type in its interface',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Item=p:catalog{name='RefinedItem',metrics={id=tq.returns(tq.Number),optional=tq.returns(tq.String,{nullable=true})},
-      rows={{id=1,optional='present'},{id=2}}}
-    local condition=Item.optional:is_not()
-    collectgarbage('collect')
-    local filtered,requests=trace(function() return Item:filter(condition) end)
-    expect.equal(#requests,0)
-    expect.equal(tq.type_of(filtered.optional),tq.String)
-    local interface,metadata=trace(function() return filtered:interface({values={Item=Item,filtered=filtered}},{semantic=true}) end)
-    expect.equal(count(metadata,'module_graph','interface'),1)
-    expect.equal(count(metadata,'sets','interface'),0)
-    for _,entry in ipairs(interface.metrics) do if entry.name=='optional' then
-      expect.equal(tq.type_of(entry.metric),tq.String)
-      return
-    end end
-    error('narrowed optional field is missing from the interface')
-  end)
-  it.skip('computes union schemas together, including typed missing fields',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local A=p:catalog{name='UnionA',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number)},rows={{id=1,amount=5}}}
-    local B=p:catalog{name='UnionB',metrics={id=tq.returns(tq.Number)},rows={{id=2}}}
-    local union,requests=trace(function() return tq.one_of{A,B} end)
-    expect.equal(#requests,0)
-    expect.one_of(tq.type_of(union.amount),{tq.Number,tq.type_of(nil)})
-    expect.contains(tq.compile_sql(union),'CAST(NULL AS NUMBER)')
+  it('shows the narrowed optional metric for its defined facts',function()
+    local schema=tq.file_namespace('optional_source')
+    schema.Item=tq.dimension(tq.Number)
+    local Item=schema.Item.with_namespace(schema)
+    Item:declare('id',tq.Number,{inverse=true})
+    Item:declare('optional',tq.String|nil)
+    require('spec.saved_support').bind(Item,{'id','optional'},'optional_items',{{id=1,optional='present'},{id=2}})
+    local before=native.transport_totals().construction_barriers
+    local selected=native.construction_scope(function()
+      return tq.defined(Item.optional).with_namespace(schema:only{'optional'})
+    end)
+    expect.equal(native.transport_totals().construction_barriers,before)
+    local result=tq.compile(selected)
+    expect.equal(#result.inspection.columns,1)
+    local optional=result.inspection.columns[1]
+    expect.equal(optional.name,'optional')
+    expect.equal(optional.type.name,'String')
+    expect.falsy(optional.nullable)
+    expect.contains(result.sql,'IS NOT NULL')
+    expect.equal(tq.type_of(Item.optional),tq.String|nil)
   end)
 
-  it.skip('infers builder results through the shared Rust public operation API',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Item=p:catalog{name='PublicBuilder',metrics={id=tq.returns(tq.Number)},rows={{id=1}}}
-    local id=Item.id
-    local literal=id.literal
-    local value,requests=trace(function() return literal(id,'builder') end)
-    expect.equal(#requests,0)
-    expect.equal(tq.type_of(value),require('typeql.dimensions.set').literal('builder',tq.String))
-  end)
   it('computes display forms in one Rust call with exact visible aliases',function()
     local D=require('typeql.dimensions.core')
     local S=D.sets

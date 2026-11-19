@@ -733,10 +733,4 @@ function M.materialize(value)
   materializing[value]=nil
   if not ok then error(failure,0) end
 end
-function M.project_data(value)
-  M.materialize(value)
-  local id=materialized[value] or require('typeql.runtime.definitions').known_id(value)
-  assert(type(id)=='number','project has no persisted facade')
-  return N.request{operation='storage',method='definition_get',id=id}
-end
 return M

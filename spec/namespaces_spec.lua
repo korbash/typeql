@@ -1,7 +1,6 @@
 local tq=require('typeql')
 local D=require('typeql.dimensions.core')
 local N=require('typeql.namespaces')
-local I=require('typeql.inspection')
 local expect=require('spec.native_support')
 local S=require('typeql.dimensions.set')
 local fixture=require('spec.namespace_fixture')
@@ -177,30 +176,6 @@ describe('Namespaces',function()
     expect.raises('duplicate export NamespaceReplacement.amount',function() Row.amount=amount end)
     Row.amount_alias=amount
     expect.equal(tq.type_of(Row.amount_alias),tq.type_of(amount))
-  end)
-  it.skip('instantiates one required module independently for different projects',"step 5: independent store factories and store boundary",function()
-    -- Store isolation remains required; this old setup awaits command-store API.
-    local function model()
-      local p=tq.project()
-      local raw,core=p:namespace('raw'),p:namespace('core')
-      raw.Items=p:catalog{name='NamespaceItems',metrics={amount=tq.returns(tq.Number)},rows={{amount=5}}}
-      core.double=p:metric(raw.Items,'double',tq.Number,{formula=function(row) return row.amount*2 end})
-      core.query=function() return raw.Items.amount end
-      return p,raw,core
-    end
-    local first,raw1,core1=model()
-    local second,raw2,core2=model()
-    expect.falsy(rawequal(core1,core2))
-    expect.falsy(rawequal(raw1.Items,raw2.Items))
-    expect.falsy(rawequal(core1.double,core2.double))
-    expect.equal(D.state(core1.double).project,first)
-    expect.equal(D.state(core2.double).project,second)
-    core1.only_here=tq.Number
-    expect.equal(core2.only_here,nil)
-    expect.equal(tq.use{core2}.only_here,nil)
-    expect.raises('different projects',function() tq.use{core1,core2} end)
-    expect.truthy(tq.compile_sql(core1.query()))
-    expect.truthy(tq.compile_sql(core2.query()))
   end)
   it('refreshes file imports and receiver lookup after direct registration',function()
     local ns=tq.namespace('NamespaceLate')

@@ -23,7 +23,11 @@ impl Graph {
                 }
             }
         }
-        let recipe = self.call_recipe(&syntax, callee.as_ref(), &arguments)?;
+        let recipe = match self.call_recipe(&syntax, callee.as_ref(), &arguments) {
+            Ok(recipe) => recipe,
+            Err(CoreError::Invalid(cause)) => return self.constructor_error(&syntax.site, "", cause),
+            Err(error) => return Err(error),
+        };
         let outcome = match callee {
             Some(callee) => self.call_native(&syntax, callee, &arguments, &recipe),
             None => Ok(false),

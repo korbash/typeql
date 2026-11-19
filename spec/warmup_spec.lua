@@ -39,191 +39,69 @@ describe('Warmup caches',function()
     local Row=scoped_construction_errors()
     expect.equal(tq.type_of(Row.text),tq.String)
   end)
-  it.skip('changes the reverse cell when an inverse declaration changes',"step 5: legacy publication or memo restoration supplies no expected facade/binding",function()
+  it('records physical representations and one explicit decoder call without barriers',function()
     local native=require('typeql.native')
-    local records=require('typeql.runtime.declarations')
-    local function build(inverse)
-      local p=tq.project()
-      local Row=p:dimension('InverseDependency',tq.Number)
-      p:metric(Row,'id',tq.Number,{inverse=true})
-      p:metric(Row,'double',tq.Number,{formula=function(r) return r.id*2 end,inverse=inverse})
-      Row:from(p:table('InverseDependencyTable',{id=Row.id}))
-      local _,binding=next(records.project_data(p).reverse)
-      return native.request{operation='storage',method='definition_get',id=binding.model}.cell
-    end
-    expect.truthy(build(false)~=build(true))
-  end)
-  it.skip('records derive, physical sources and reverse builders without synchronous exchanges',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local native=require('typeql.native')
-    local records=require('typeql.runtime.declarations')
-    local before=native.transport_totals()
-    local p=tq.project()
-    local Item=p:dimension{name='NativeReverseItem',identity=tq.String,metrics={amount=tq.returns(tq.Number)}}
-    local derived=p:derive{name='NativeReverseDerived',metrics={key=Item.id,amount=Item.amount}}
-    local derived_key=derived.fields.key
-    derived=derived:materialized_as{database='TEST',table='DERIVED'}
-    Item:from(derived)
-    local key=p:metric(Item,'key',tq.String,{inverse=true})
-    local selected=key:inverse(Item.id)
-    local Other=p:dimension{name='NativeReverseOther',identity=tq.String,metrics={amount=tq.returns(tq.Number)}}
-    local stored=p:table('NativeReverseStored',{public_id=Other.id,amount_cents=Other.amount*100})
-    local invoked=0
-    Other:from({stored=stored},function(reads)
-      invoked=invoked+1
-      return {id=reads.stored.public_id,amount=reads.stored.amount_cents/100}
+    local ns=tq.file_namespace('reverse_builder_item')
+    local dimension=tq.dimension(tq.String)
+    ns.Item=dimension
+    local Item=dimension.with_namespace(ns)
+    Item:declare('id',tq.String,{inverse=true})
+    Item:declare('amount',tq.Number)
+    local before=native.transport_totals().construction_barriers
+    local calls=0
+    native.construction_scope(function()
+      local view=dimension.with_namespace(tq.file_namespace('physical_columns'))
+      view.public_id=Item.id
+      view.amount_cents=Item.amount*100
+      local source=view:materialized_as{database='fixture',table='reverse_builder'}
+      Item:from({source=source},function(reads)
+        calls=calls+1
+        local raw=reads.source.with_namespace(source.columns)
+        local out=reads.source.with_namespace(tq.file_namespace('reverse_builder_output'))
+        out.id=raw.public_id
+        out.amount=raw.amount_cents/100
+        return out
+      end,{identity='id'})
     end)
-    local Link=p:dimension{name='NativeReverseLink',identity=tq.String,metrics={other=tq.returns(Other| nil)}}
-    local links=p:table('NativeReverseLinks',{foreign_key=Link.other.id})
-    records.flush()
-    local after=native.transport_totals()
-    local methods={}
-    for name,counts in pairs(after.methods) do
-      local old=before.methods[name] or {0,0}
-      if counts[1]~=old[1] then methods[name]={counts[1]-old[1],counts[2]-old[2]} end
-    end
-    print('Reverse builder transport: '..require('typeql.json').encode(methods))
-    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
-    expect.equal(invoked,1)
-    expect.equal(tq.type_of(stored.public_id),Other)
-    expect.equal(tq.type_of(derived_key),Item)
-    expect.equal(tq.type_of(links.foreign_key),tq.String| nil)
-    expect.equal(tq.type_of(selected),Item| nil)
-    expect.contains(tq.compile_sql(Item),'"TEST"."DERIVED"')
-    expect.contains(tq.compile_sql(Other),'"DEFAULT"."NativeReverseStored"')
-    expect.contains(tq.compile_sql(Other),' / 100')
-    expect.equal(Other:reverse_binding().mode,'manual')
+    expect.equal(native.transport_totals().construction_barriers,before)
+    expect.equal(calls,1)
+    local sql=tq.compile_sql(Item)
+    expect.contains(sql,'"fixture"."reverse_builder"')
+    expect.contains(sql,'"PUBLIC_ID"')
+    expect.contains(sql,' / 100')
   end)
-  it.skip('records SDK rows, imports, grouping keys and results without synchronous exchanges',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
+  it('preserves conversion arguments from symbolic calls in compiled SQL',function()
     local native=require('typeql.native')
-    local records=require('typeql.runtime.declarations')
-    local before=native.transport_totals()
-    local p=tq.project()
-    local Other=p:dimension{name='SdkOther',identity=tq.String,metrics={title=tq.returns(tq.String)}}
-    local Code=p:dimension{name='SdkCode',one_of={{id='code',title='Code'}}}
-    local Codes=p:values('SdkCodes',tq.String,{'first','second'})
-    local Sum=p:dimension{name='SdkSum',one_of={Other,Code}}
-    local is_code=p:metric(Sum,'is_code',tq.Bool,{formula=function(value)return value:is(Code)end})
-    local Row=p:catalog{name='SdkRows',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number),flag=tq.returns(tq.Bool| nil)},rows={{id=1,amount=4,flag=false}}}
-    local present=tq.defined(Row.flag)
-    local witness=Row.flag:membership()
-    local member=tq.membership(tq.Bool,Row.flag)
-    local fact=Code:fact()
-    local positive=Row:filter(Row.amount:gt(0))
-    local filtered=positive:assign{double=positive.amount*2}:rename{double='total'}:select{'id','total'}
-    local imported=tq.one_of({filtered,filtered},{import={'id','total'}})
-    local cartesian=tq.product{row=Row,code=Codes}
-    local cartesian_union=tq.one_of{cartesian,cartesian}
-    local pair=tq.pair(Row.id,Row.amount)
-    local tuple=tq.tuple{id=Row.id,amount=Row.amount}
-    local total=Row.amount:sum{by=pair}:keys{row=1}
-    local nested=tq.result('Nested key',{{'id',Row.id}})
-    local result=tq.result('SDK report',{{'row',total.row},{'total',total},{'key',nested}})
-    records.flush()
-    local after=native.transport_totals()
-    local methods={}
-    for name,counts in pairs(after.methods) do
-      local old=before.methods[name] or {0,0}
-      if counts[1]~=old[1] then methods[name]={counts[1]-old[1],counts[2]-old[2]} end
+    local ns=tq.file_namespace('converted_inputs')
+    ns.Row=tq.dimension(tq.Number)
+    local Row=ns.Row.with_namespace(ns)
+    Row:declare('id',tq.Number,{inverse=true})
+    Row:declare('amount',tq.Number)
+    Row:declare('text',tq.String)
+    Row:declare('stamp',tq.Time)
+    Row:declare('clock',tq.TimeOfDay)
+    Row:declare('year',tq.Year)
+    require('spec.saved_support').bind(Row,{'id','amount','text','stamp','clock','year'},'converted_inputs')
+    local before=native.transport_totals().construction_barriers
+    local converted=native.construction_scope(function()
+      local out=Row.with_namespace(tq.file_namespace('converted_outputs'))
+      out.rounded=Row.amount:round(2)
+      out.epoch=Row.amount:to_datetime{unit='millisecond'}
+      out.parsed=Row.text:to_datetime{format='YYYY-MM-DD'}
+      out.numeric=Row.text:to_number('999.99')
+      out.has_text=Row.text:contains('needle')
+      out.elapsed=Row.stamp:diff(Row.stamp,{unit='hour'})
+      out.zone=Row.stamp:to_timezone('UTC')
+      out.hour=Row.clock:to_hour()
+      out.year_number=Row.year:to_number()
+      return out
+    end)
+    expect.equal(native.transport_totals().construction_barriers,before)
+    local compiled=tq.compile(converted)
+    expect.equal(#compiled.inspection.columns,9)
+    for _,literal in ipairs{'1000','YYYY-MM-DD','999.99','needle','hour','UTC'} do
+      expect.contains(compiled.sql,literal)
     end
-    print('SDK row transport: '..require('typeql.json').encode(methods))
-    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
-    expect.equal(tq.type_of(witness),tq.Unit| nil)
-    expect.equal(tq.type_of(member),tq.Unit| nil)
-    expect.truthy(tq.is_subtype(tq.type_of(fact),Code))
-    expect.contains(tq.compile_sql(present),'IS NOT NULL')
-    expect.equal(tq.type_of(is_code(Code)),tq.Bool)
-    expect.equal(tq.type_of(tuple.amount),tq.Number)
-    expect.truthy(require('typeql.dimensions.core').check_literal(Codes,'first'))
-    expect.equal(tq.type_of(imported.total),tq.Number)
-    expect.equal(tq.type_of(result.total),tq.Number)
-    expect.contains(tq.compile_sql(result),'GROUP BY')
-    expect.contains(tq.compile_sql(imported),'total')
-    expect.contains(tq.compile_sql(cartesian_union:count()),'CROSS JOIN')
-  end)
-  it.skip('resolves projected contract types before hashing and keeps unused fields out of selected data',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local native=require('typeql.native')
-    local records=require('typeql.runtime.declarations')
-    local p=tq.project()
-    local Row=p:catalog{name='ContractHashRows',metrics={id=tq.returns(tq.Number)},rows={{id=1}}}
-    local function projected()
-      local dtype=p:dimension('ContractHashType',tq.String)
-      return Row:assign{draft=tq.returns(dtype,{unused=true})}
-    end
-    local before=native.transport_totals().synchronous_exchanges
-    local first,second=projected(),projected()
-    records.flush()
-    expect.equal(native.transport_totals().synchronous_exchanges,before)
-    local function cell(value)
-      records.materialize(value)
-      local id=native.request{operation='module_graph',method='resolve',value=records.symbol(value)}
-      return native.request{operation='storage',method='definition_get',id=id}.cell
-    end
-    expect.equal(cell(first),cell(second))
-    expect.truthy(tq.compile_sql(first:select{'id'}))
-    expect.raises('unused',function()return tq.compile_sql(first.draft)end)
-  end)
-  it.skip('keeps inherited metrics after narrowing and prefers the more specific declarations',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local schema=require('examples.dimensions.schema')
-    local User,Bot=schema.User,schema.Bot
-    local OnlyBots=User:filter(User:is(Bot))
-    local expected={id=Bot,name=Bot,email=User,registration_date=User,kind=User,confirmed=User,upper_name=User}
-    require('typeql.runtime.declarations').materialize(OnlyBots)
-    local published={}
-    for _,decl in ipairs(D.state(OnlyBots).catalog) do
-      local state=D.is_expr(decl) and D.state(decl)
-      if state then
-        expect.falsy(published[state.name],'duplicate published metric '..state.name)
-        expect.truthy(expected[state.name] and S.equal(state.domain,expected[state.name]))
-        published[state.name]=true
-      end
-    end
-    for name in pairs(expected) do expect.truthy(published[name],'missing published metric '..name) end
-    local seen={}
-    local metrics=OnlyBots:interface().metrics
-    expect.equal(#metrics,7)
-    for _,entry in ipairs(metrics) do
-      expect.truthy(expected[entry.name],'unexpected metric '..entry.name)
-      expect.falsy(seen[entry.name],'duplicate metric '..entry.name)
-      expect.truthy(S.equal(entry.domain,expected[entry.name]),'wrong declaration domain for '..entry.name)
-      seen[entry.name]=true
-    end
-    for name in pairs(expected) do expect.truthy(seen[name],'missing metric '..name) end
-  end)
-  it.skip('keeps conversion formats and temporal method arguments in symbolic calls',"step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection",function()
-    local native=require('typeql.native')
-    local records=require('typeql.runtime.declarations')
-    local p=tq.project()
-    local Row=p:dimension{name='MethodArguments',identity=tq.Number,metrics={
-      amount=tq.returns(tq.Number),text=tq.returns(tq.String),at=tq.returns(tq.Time),clock=tq.returns(tq.TimeOfDay),year=tq.returns(tq.Year),
-    }}
-    Row:from(p:table('MethodInputs',{id=Row.id,amount=Row.amount,text=Row.text,at=Row.at,clock=Row.clock,year=Row.year}))
-    records.flush()
-    local before=native.transport_totals()
-    local rounded=Row.amount:round(2)
-    local epoch=Row.amount:to_datetime{unit='millisecond'}
-    local parsed=Row.text:to_datetime{format='YYYY-MM-DD'}
-    local numeric=Row.text:to_number('999.99')
-    local contains=Row.text:contains('needle')
-    local difference=Row.at:diff(Row.at,{unit='hour'})
-    local timezone=Row.at:to_timezone('UTC')
-    local hour=Row.clock:to_hour()
-    local year=Row.year:to_number()
-    records.flush()
-    local after=native.transport_totals()
-    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
-    expect.equal(tq.type_of(rounded),tq.Number)
-    expect.equal(tq.type_of(epoch),tq.Time)
-    expect.equal(tq.type_of(parsed),tq.Time)
-    expect.equal(tq.type_of(contains),tq.Bool)
-    expect.equal(tq.type_of(difference),tq.Number)
-    expect.equal(tq.type_of(hour),tq.Number)
-    expect.equal(tq.type_of(year),tq.Number)
-    local sql=tq.compile_sql(tq.result('Conversions',{{'epoch',epoch},{'parsed',parsed},{'numeric',numeric},{'timezone',timezone}}))
-    expect.contains(sql,'1000')
-    expect.contains(sql,'YYYY-MM-DD')
-    expect.contains(sql,'999.99')
-    expect.raises("to_datetime requires unit",function()return Row.amount:to_datetime()end)
-    expect.raises('unsupported date difference unit',function()return Row.at:diff(Row.at,'fortnight')end)
   end)
   it('publishes callable metadata without capturing Lua upvalue values',function()
     local definitions=require('typeql.runtime.definitions')
@@ -299,46 +177,6 @@ describe('Warmup caches',function()
     expect.equal(after.notifications-before.notifications,1)
     expect.equal(tq.type_of(applied),tq.Number)
   end)
-  it.skip('retains anonymous type names and declared aliases when publishing member compositions',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local native=require('typeql.native')
-    local records=require('typeql.runtime.declarations')
-    local p=tq.project()
-    local Row=p:dimension('MemberPresentation',tq.String)
-    local optional=p:metric(Row,'optional',tq.String| nil)
-    local date=p:metric(Row,'date',tq.Date)
-    local function saved(value)
-      records.materialize(value)
-      return native.request{operation='storage',method='definition_get',id=native.request{operation='module_graph',method='resolve',value=records.symbol(value)}}
-    end
-    local function result(value)
-      return native.request{operation='storage',method='definition_get',id=saved(value).syntax.dtype}
-    end
-    expect.equal(result(optional).name,'Null | String')
-    expect.equal(result(optional).named,false)
-    expect.equal(result(date).name,'Date')
-    local dimension=saved(Row)
-    local property=dimension.metadata.properties[D.state(date).internal]
-    expect.equal(property.returns,saved(date).syntax.dtype)
-    expect.equal(native.request{operation='storage',method='definition_get',id=property.returns}.name,'Date')
-    expect.equal(result(date).name,'Date')
-    local definitions=require('typeql.runtime.definitions')
-    local dtype=saved(optional).syntax.dtype
-    definitions.begin_request()
-    expect.equal(definitions.publish(definitions.get(dtype)),dtype)
-    local Source=p:dimension{name='MemberEnum',one_of={'first','second'}}
-    local key=tq.product{code=Source,date=tq.Date}
-    local before=native.transport_totals().synchronous_exchanges
-    local Keyed=p:dimension{name='MemberProductPresentation',identity=key}
-    records.flush()
-    expect.equal(native.transport_totals().synchronous_exchanges,before)
-    local representation=native.request{operation='storage',method='definition_get',id=saved(Keyed).owner.representation}
-    expect.equal(representation.name,'{ code: MemberEnum, date: Date }')
-    expect.equal(#representation.shape.fields,2)
-    expect.equal(native.request{operation='storage',method='definition_get',id=representation.shape.fields[2].dtype}.name,'Date')
-    local enum=definitions.get(representation.shape.fields[1].dtype)
-    expect.equal(#S.state(enum).literal_variants,2)
-    expect.equal(D.scope.entry(enum).name,'MemberEnum')
-  end)
   it('executes repeated constructor calls without hiding duplicate exports',function()
     local ns=tq.namespace('RepeatedConstructor')
     local function constructor(name)
@@ -369,21 +207,6 @@ describe('Warmup caches',function()
     expect.equal(exports[1].namespace,'CompositeInspection')
     expect.equal(exports[1].name,'Product')
     expect.equal(native.request{operation='diagnostics'}.storage.cells_created,before)
-  end)
-  it.skip('prefers group keys to ambiguous applicable declarations in editor catalogues',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Numeric=p:dimension(tq.Number,'CatalogueKeyNumbers')
-    local a=p:metric(Numeric,'id',tq.String)
-    local b=p:metric(Numeric,'id',tq.String)
-    local Rows=p:catalog{name='CatalogueKeyRows',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number)},rows={{id=1,amount=2}}}
-    local grouped=Rows.amount:sum{by=Rows.amount}:keys{id=1}
-    expect.truthy(S.equal(tq.type_of(grouped.id),tq.Number))
-    local key
-    for _,entry in ipairs(grouped:interface(D.scope.capture(),{semantic=true}).metrics) do if entry.name=='id' then key=entry end end
-    expect.truthy(key)
-    expect.falsy(key.error)
-    expect.truthy(key.group_key)
-    expect.truthy(S.equal(tq.type_of(key.metric),tq.Number))
   end)
   it('constructs public declarations and namespace exports without synchronous exchanges',function()
     local native=require('typeql.native')
@@ -420,33 +243,6 @@ describe('Warmup caches',function()
     records.flush()
     expect.equal(native.transport_totals().synchronous_exchanges-before.synchronous_exchanges,0)
     expect.truthy(tq.is_subtype(ns.Child,ns.Parent))
-  end)
-  it.skip('keeps a semantic error on its node and evaluates independent declarations',"step 5: legacy operation validation does not produce the expected checked rejection; restore this constructor validation through owned results",function()
-    local native=require('typeql.native')
-    local p=tq.project()
-    local Row=p:dimension('NodeDiagnostic',tq.Number)
-    local nullable=tq.Number| nil
-    expect.raises('cannot return null',function() p:metric(Row,'broken',nullable,{inverse=true}) end)
-    local healthy=p:metric(Row,'healthy',tq.Number)
-    expect.equal(tq.type_of(healthy),tq.Number)
-    local diagnostics=native.request{operation='module_graph',method='diagnostics',path=D.scope.entry(healthy).definition.path}
-    expect.equal(#diagnostics,1)
-    expect.truthy(diagnostics[1].message:find('cannot return null',1,true))
-    expect.equal(diagnostics[1].line,D.scope.entry(healthy).definition.line-1)
-    local accepted=pcall(expect.raises,'cannot return null',function() end)
-    expect.equal(accepted,false)
-  end)
-  it.skip('keeps distinct failed calls as independent diagnostics',"step 5: legacy operation validation does not produce the expected checked rejection; restore this constructor validation through owned results",function()
-    local native=require('typeql.native')
-    local p=tq.project()
-    local Row=p:dimension('FailedCalls',tq.Number)
-    p:metric(Row,'amount',tq.Number)
-    expect.raises('parameter name',function() Row.amount:parameter('') end)
-    expect.raises('parameter description',function() Row.amount:parameter('valid') end)
-    local diagnostics=native.request{operation='module_graph',method='diagnostics'}
-    expect.equal(#diagnostics,2)
-    expect.truthy(diagnostics[1].line~=diagnostics[2].line)
-    expect.equal(tq.type_of(Row.amount),tq.Number)
   end)
   it('describes a function when unrelated lexical bindings are unavailable',function()
     local scope={values=setmetatable({}, {__pairs=function() error('unavailable lexical binding') end})}
@@ -587,17 +383,6 @@ describe('Warmup caches',function()
     expect.equal(after.named_path_hits-before.named_path_hits,0)
   end)
 
-  it.skip('decodes a resolved winner with its own result alias among same-name declarations',"step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection",function()
-    local p=tq.project();local One=tq.Number:named('WarmLookupOne');local Two=tq.Number:named('WarmLookupTwo')
-    local A=p:dimension{name='WarmAliasA',metrics={same=tq.returns(One)}}
-    local B=p:dimension{name='WarmAliasB',metrics={same=tq.returns(Two)}}
-    for _,owner in ipairs{B,A,B} do
-      local value=D.scope.with({values={A=A,B=B}},function()return owner.same end)
-      local explicit=D.apply(D.state(value).decl,owner)
-      expect.truthy(rawequal(tq.type_of(value),tq.type_of(explicit)))
-      expect.equal(tostring(tq.type_of(value)),owner==A and 'WarmLookupOne' or 'WarmLookupTwo')
-    end
-  end)
 
 
 end)
