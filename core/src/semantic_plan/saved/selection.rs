@@ -19,7 +19,7 @@ impl SelectionCondition {
 }
 /// Transient selector output shared by execution, native presentation and LSP.
 /// The response/descriptor rows are not persisted or used as an origin index.
-pub(crate) struct Selection {pub formula:CellFormula,pub names:Vec<(CellNameKey,CellId)>,pub response:RankResult,pub result_types:std::collections::BTreeMap<String,Type>,pub declarations:Vec<Declaration>,pub candidates:Vec<(CellNameKey,CellId)>}
+pub(crate) struct Selection {pub formula:CellFormula,pub names:Vec<(CellNameKey,CellId)>,pub response:RankResult,pub result_types:std::collections::BTreeMap<String,Type>,pub declarations:Vec<Declaration<Type>>,pub candidates:Vec<(CellNameKey,CellId)>}
 impl Selection {fn empty(formula:&CellFormula)->Self {Self{formula:formula.clone(),names:vec![],response:RankResult::empty(),declarations:vec![],candidates:vec![],result_types:Default::default()}}}
 #[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub(crate) struct NameBinding {pub name:String,pub cell:CellId,pub source:Option<CellNameKey>}
@@ -134,7 +134,7 @@ impl Evaluator {
                 Domain::metric(&formula,&value,fetch)?,
                 Domain::metric(&selected_formula,&selected_value,fetch)?,
             ) else {break};
-            if !alias_domain.equivalent(&mut self.sets,&selected_domain)? {break;}
+            if !alias_domain.equivalent(&selected_domain)? {break;}
             current=selected.clone();
         }
         Ok(current)
@@ -173,23 +173,21 @@ impl Evaluator {
             StaticType::Metric(dtype) => &dtype.result,
             _ => return Err("member has no receiver type".into()),
         };
-        let receiver_type = dtype.restore(&mut self.sets)?;
-        let nonnull = crate::set_ops::nonnull(&mut self.sets, &receiver_type, self.types.get("Null")?)?;
-        let nonnull = Type::capture(&self.sets, &nonnull)?;
+        let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        let nonnull = dtype.without_null(&null)?;
         let exact_receiver = match Domain::dimension(&receiver_formula, &value, &mut fetch)? {
             Some(domain) => domain.nonnull(nonnull),
             None => Domain::typed(nonnull),
         };
         // A named component is structural even when an imported metric has
         // that spelling. Positional sides retain ordinary metric precedence.
-        use crate::temporal::Builtins;
         let structural = if formula.operation == "member" {
             formula.literals["lookup"]["name"].as_str()
-                .map(|name| super::super::product::projection_path(&mut self.sets, &receiver_type, name, self.types.get("Null")?))
+                .map(|name| super::super::product::projection_path(dtype, name, &null))
                 .transpose()?.flatten()
         } else { None };
         let named_component = formula.literals["lookup"]["name"].as_str()
-            .map(|name| crate::semantics::named_path(&mut self.sets, &receiver_type, name, self.types.get("Null")?))
+            .map(|name| dtype.named_path(name, &null))
             .transpose()?.flatten().is_some();
         if structural.is_some() && named_component {
             let mut result = formula.clone();
@@ -228,10 +226,10 @@ impl Evaluator {
                 // declared result inputs. Selection must keep that candidate
                 // so consumers inherit its first cause through the unique binding.
                 let dtype=match &value.r#type {StaticType::Metric(dtype)=>dtype.clone(),StaticType::Error=>match Self::metric_shape(&cell,&mut fetch)? {Some(dtype)=>dtype,None=>{untyped_errors.push((key.clone(),cell.clone()));continue}},_=>continue};
-                let domain = dtype.domain.restore(&mut self.sets)?;
+                let domain = dtype.domain.clone();
                 // A failed inferred declaration has a domain but no result
                 // type. Preserve the original Error without inventing a result type.
-                let result = match &dtype.result {Type::Absent=>String::new(),dtype=>dtype.restore(&mut self.sets)?};
+                let result = dtype.result;
                 let id = cells.len() + 1;
                 let semantic_id=self.metric_identity(&cell,&mut fetch)?;
                 declarations.push(Declaration {
@@ -253,8 +251,7 @@ impl Evaluator {
         }
         let method=if formula.operation=="lookup-read" {formula.literals["lookup"]["method"].as_str().ok_or("lookup read has no method")?} else {"resolve"};
         let response = crate::dimensions::resolve_exact(
-            &mut self.sets,
-            RankRequest {mode: RankMode::from_method(method), receiver_type: &receiver_type, null: self.types.get("Null")?, name: wanted},
+            RankRequest {mode: RankMode::from_method(method), receiver_type: dtype, null: &null, name: wanted},
             &declarations, &exact_receiver, &exact_domains,
         )?;
         let mut result_types = std::collections::BTreeMap::new();
@@ -262,7 +259,7 @@ impl Evaluator {
         match &response.value {
             Ranking::Entries { entries, .. } => {
                 for (name, entry) in entries {
-                    if let Some(key) = &entry.result { result_types.insert(name.clone(), Type::capture(&self.sets, key)?); }
+                    if let Some(dtype) = &entry.result { result_types.insert(name.clone(), dtype.clone()); }
                     if method == "interface" {
                         for candidate in &entry.best { selections.push((name.as_str(), candidate)); }
                     }

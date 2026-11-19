@@ -166,7 +166,7 @@ impl Graph {
         let semantics = self.semantics()?;
         let schema = fields.iter().map(|(name, id, _, doc)| {
             let raw = crate::catalog::metric_data(*id)?;
-            let kind = crate::context::with_sets(|sets| crate::semantics::storage_kind(sets, &raw.dtype))?;
+            let kind = crate::sets::with_wire(|sets| crate::semantics::storage_kind(sets, &raw.dtype))?;
             Ok(crate::catalog::Column {
                 name: name.clone(), kind, nullable: raw.nullable, unique: raw.unique, unused: raw.unused,
                 type_key: Some(raw.returns.clone()), expression: raw.expression, formula: raw.formula,
@@ -288,13 +288,13 @@ impl Graph {
                         .unwrap_or(value.returns.clone());
                     let semantics = self.semantics()?;
                     let unit = text(&semantics["builtins"]["Unit"])?;
-                    let optional = crate::context::with_sets(|e| {
+                    let optional = crate::sets::with_wire(|e| {
                         e.combine("union", unit, text(&semantics["null"])?)
                     })?;
-                    if !crate::context::with_sets(|e| e.subtype(&dtype, &optional))? {
+                    if !crate::sets::with_wire(|e| e.subtype(&dtype, &optional))? {
                         return Err("filter condition requires boolean".into());
                     }
-                    raw = if crate::context::with_sets(|e| {
+                    raw = if crate::sets::with_wire(|e| {
                         e.disjoint(&dtype, text(&semantics["null"])?)
                     })? {
                         self.literal(&ScalarSyntax::boolean(true), receiver)?
@@ -428,20 +428,15 @@ impl Graph {
         let mut filtered = false;
         if info["filtered"] == true {
             filtered = true;
-            let target = format!("r{}", handle("cell-refinement-type", &cell)?);
-            let source = crate::context::with_sets(|e| e.node(&dtype))?;
-            let mut node = crate::sets::Node::syntax(target.clone(), "refinement");
-            // The receiver can be a public alias of an anonymous row type.
-            // Keep that name when introducing its filtered subset.
-            node.name = read(receiver.facade)?["name"]
-                .as_str()
-                .filter(|name| !name.is_empty())
-                .unwrap_or(&source.name)
-                .to_owned();
-            node.parent = dtype.clone();
-            node.base_union = true;
-            crate::context::with_sets(|e| e.insert(node))?;
-            dtype = target;
+
+            let parent = crate::sets::with_wire(|wire| wire.dtype(&dtype))?;
+            let declaration = crate::semantic_plan::identity::NominalDeclKey {
+                namespace: "@typeql/filtered-row".into(),
+                name: cell.0.clone(),
+            };
+            let target = crate::semantic_plan::Type::OpaqueSubset { declaration, parent: Box::new(parent) };
+            let label = read(receiver.facade)?["name"].as_str().unwrap_or("").to_owned();
+            dtype = crate::sets::TypeWire::present(&target, &label, "")?;
             self.named_types.insert(dtype.clone(), cell.clone());
         }
         let mut dtype_facade = type_facade(

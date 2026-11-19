@@ -73,10 +73,10 @@ fn selected_nullable_pair_projection_preserves_whole_parent_guard_original_error
     let domain = domain(&mut cells, &item);
     let integer = constant(&mut cells, &domain, &item, &types["Integer"], 7);
     let pair = product(&mut e, &mut cells, &[integer.clone(),integer.clone(),integer.clone()], None, true);
-    let key = item.restore(&mut e.sets).unwrap();
-    let null = e.types.0["Null"].clone();
-    let optional = e.sets.combine("union", &key, &null).unwrap();
-    let optional = Type::capture(&e.sets, &optional).unwrap();
+    let key = item.clone();
+    let null = e.owned_builtins["Null"].clone();
+    let optional = key.union(&null).unwrap();
+    let optional = optional.clone();
     let receiver = value(&mut cells,&domain,&item,&optional,json!(1),true);
     let f = CellFormula {operation:"member".into(),inputs:vec![CellInput::Cell(receiver),CellInput::Cell(pair)],literals:Json::Null};
     let applied = evaluate(&mut e,&f,&cells);

@@ -93,10 +93,6 @@ impl Graph {
     }
     fn project(&mut self, declaration: crate::lua_boundary::ProjectDeclaration) -> Result<()> {
         let token = declaration.reference;
-        crate::context::with_sets(|sets| {
-            for node in declaration.sets { sets.insert(node)?; }
-            Ok(())
-        })?;
         let name = declaration.name.unwrap_or_else(|| "typeql".into());
         let dialect = declaration.dialect.unwrap_or_else(|| "snowflake".into());
         let native = handle("store-project", &())?;
@@ -150,31 +146,52 @@ impl Graph {
         }
         Ok(json!({"response":decision.response,"candidates":candidates}))
     }
-    pub(super) fn file_entries(&self,request:&Value)->Result<Value> {
-        let scope=self.existing_scope(request)?.map(|(_,scope)|scope).unwrap_or_default();
-        let (names,_)=if request["types"]==true {self.object_scope_names(&scope)?}else{self.file_scope_names(&scope)?};let mut entries=Vec::new();
-        // A type alias spelling must name one Cell, even when two conflicting
-        // objects happen to have equivalent types. Scope diagnostics stay intact.
+
+    fn file_entry_rows(&self, path: &str, wanted: Option<&str>, types_only: bool) -> Result<Vec<(crate::storage::CellNameKey, String, CellName, crate::semantic_plan::values::StaticType)>> {
+        use crate::semantic_plan::values::StaticType;
+        let scope = self.existing_scope_at(path)?.map(|(_, scope)| scope).unwrap_or_default();
+        let (names, _) = if types_only { self.object_scope_names(&scope)? } else { self.file_scope_names(&scope)? };
         let mut visible = BTreeMap::<String, std::collections::BTreeSet<CellId>>::new();
-        if request["types"]==true {
-            for (key,name) in &names {
-                for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))? {
-                    visible.entry(name.clone()).or_default().insert(binding.cell);
+        let mut options = Vec::new();
+        for (key, name) in names {
+            if wanted.is_some_and(|wanted| wanted != name) {
+                continue;
+            }
+            for binding in crate::context::with(|c| c.store.cell_candidates(&key.namespace, &key.storage_name()))? {
+                if types_only {
+                    visible.entry(name.clone()).or_default().insert(binding.cell.clone());
                 }
+                options.push((key.clone(), name.clone(), binding));
             }
         }
-        for (key,name) in names {
-            if request["name"].as_str().is_some_and(|wanted|wanted!=name) {continue;}
-            if request["types"]==true && visible.get(&name).is_some_and(|cells|cells.len()!=1) {continue;}
-            for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))? {
-                let result=crate::context::with(|c|c.store.cell_result_required(&binding.cell))?;
-                let kind=match result.r#type {crate::semantic_plan::values::StaticType::Set(_)=>"dimension",crate::semantic_plan::values::StaticType::Metric(_)=>"metric",_=>continue};
-                if request["types"]==true && kind!="dimension" {continue;}
-                entries.push(json!({"reference":self.cell_view(&binding.cell,Some(&key))?,"name":name,"kind":kind,"definition":binding.metadata["definition"]}));
+        let mut entries = Vec::new();
+        for (key, name, binding) in options {
+            if types_only && visible.get(&name).is_some_and(|cells| cells.len() != 1) {
+                continue;
+            }
+            let result = crate::context::with(|c| c.store.cell_result_required(&binding.cell))?;
+            if matches!(result.r#type, StaticType::Set(_)) || !types_only && matches!(result.r#type, StaticType::Metric(_)) {
+                entries.push((key, name, binding, result.r#type));
             }
         }
-        Ok(json!(entries))
+        Ok(entries)
     }
+    pub(crate) fn visible_types(&self, path: &str) -> Result<Vec<(String, crate::semantic_plan::Type, Value)>> {
+        use crate::semantic_plan::values::StaticType;
+        Ok(self.file_entry_rows(path, None, true)?.into_iter().filter_map(|(_, name, binding, dtype)| match dtype {
+            StaticType::Set(dtype) => Some((name, dtype, binding.metadata["definition"].clone())),
+            _ => None,
+        }).collect())
+    }
+    pub(super) fn file_entries(&self, request: &Value) -> Result<Value> {
+        use crate::semantic_plan::values::StaticType;
+        let rows = self.file_entry_rows(request["scope"]["path"].as_str().unwrap_or(""), request["name"].as_str(), request["types"] == true)?;
+        Ok(json!(rows.into_iter().map(|(key, name, binding, dtype)| {
+            let kind = if matches!(dtype, StaticType::Set(_)) { "dimension" } else { "metric" };
+            Ok(json!({"reference":self.cell_view(&binding.cell,Some(&key))?,"name":name,"kind":kind,"definition":binding.metadata["definition"]}))
+        }).collect::<Result<Vec<_>>>()?))
+    }
+
     pub(super) fn namespace_catalog(&self)->Result<Value> {
         let mut spaces=Vec::new();
         for (name,_) in crate::context::with(|c|c.store.cell_members(crate::storage::PROJECT_NAMESPACES))? {

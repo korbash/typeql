@@ -188,7 +188,6 @@ pub(crate) fn project(
                     store.cell_result_required(id)?,
                 ))
             },
-            crate::semantics::binary_type,
         )?;
         if let OwnedValue::Error(cause) = &selected.value {
             return Err(cause.clone().into());

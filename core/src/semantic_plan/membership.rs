@@ -1,6 +1,6 @@
 //! Total logical membership over typed operands and logical populations.
 //! Both construction and saved substitution lower the same analyzed check.
-use super::{Expr, Operand, SourceKey};
+use super::{Expr, Operand, SourceKey, Type};
 use crate::{
     formula::{Expression, Metadata, Operator},
     membership::Check,
@@ -10,7 +10,7 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 /// A dynamic set carries its actual candidate identity and logical source. Its
 /// conservative type alone never identifies its population.
 pub(crate) struct Population<I, P, S> {
-    pub target: String,
+    pub target: Type,
     pub kind: String,
     pub candidate: Expr<I, P, S>,
     pub source: S,
@@ -110,29 +110,27 @@ pub(crate) fn build<I: Clone, P: Clone, S: Clone>(
     })
 }
 pub(crate) fn apply<I: Clone, P: Clone, S: Clone, K: SourceKey>(
-    sets: &mut crate::sets::Engine,
     value: Operand<I, S, K>,
-    target: &str,
+    target: &Type,
     population: Option<Population<I, P, S>>,
-    types: &impl Builtins,
+    types: &crate::temporal::Types,
 ) -> Result<super::BinaryValue<I, S, P, S>> {
-    apply_many(sets, value, vec![(target.into(), population)], false, types)
+    apply_many(value, vec![(target.clone(), population)], false, types)
 }
 /// Each target is analyzed independently, so two Defined metrics sharing a
 /// domain retain their own populations. Combining checks needs no set union.
 pub(crate) fn apply_many<I: Clone, P: Clone, S: Clone, K: SourceKey>(
-    sets: &mut crate::sets::Engine,
     value: Operand<I, S, K>,
-    targets: Vec<(String, Option<Population<I, P, S>>)>,
+    targets: Vec<(Type, Option<Population<I, P, S>>)>,
     negated: bool,
-    types: &impl Builtins,
+    types: &crate::temporal::Types,
 ) -> Result<super::BinaryValue<I, S, P, S>> {
     crate::metrics::require_scalar(value.shape, "is")?;
     let mut expressions = Vec::new();
     let mut formulas = Vec::new();
     for (target, population) in targets {
         let check = crate::membership::symbolic(
-            sets, &value.temporal_type, &target, types,
+            &value.temporal_type, &target, types,
             population.as_ref().is_some_and(|p| p.dynamic),
         )?;
         let populations = population.into_iter().collect::<Vec<_>>();
@@ -174,7 +172,7 @@ pub(crate) fn apply_many<I: Clone, P: Clone, S: Clone, K: SourceKey>(
     };
     Ok(super::BinaryValue {
         expression: finish(expressions), formula: finish(formulas),
-        source: value.source, returns: types.get("Bool")?.into(), nullable: false,
+        source: value.source, returns: types.require("Bool")?.clone(), nullable: false,
     })
 }
 /// Range parameters are declarations, not arbitrary calls or nullable functions.

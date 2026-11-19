@@ -75,8 +75,7 @@ pub(super) fn complete(formula: CellFormula) -> Result<CellId> {
     if crate::context::with(|c| c.store.cell_result(&id))?.is_some() { return Ok(id); }
     let mut evaluator=cell_evaluator()?;
     let result=evaluator.evaluate(&formula,|input| crate::context::with(|c|Ok((
-        c.store.cell_formula(input)?.ok_or("missing immutable input formula")?,c.store.cell_result_required(input)?))),
-        crate::semantics::binary_type)?;
+        c.store.cell_formula(input)?.ok_or("missing immutable input formula")?,c.store.cell_result_required(input)?))))?;
     crate::context::with(|c|c.store.cell_complete(&id,&result))?;
     Ok(id)
 }
@@ -156,84 +155,39 @@ fn type_cell_with(
     if let Some(cell) = named.get(key) {
         return Ok(cell.clone());
     }
-    let node = crate::context::with_sets(|e| e.node(key))?;
-    let mut data =
-        serde_json::to_value(node.as_ref()).map_err(|e| CoreError::Internal(e.to_string()))?;
-    data.as_object_mut().unwrap().remove("key");
-    data.as_object_mut().unwrap().remove("name");
-    data.as_object_mut().unwrap().remove("namespace");
-    if node.tag == "atom" {
-        data["base_identity"] = serde_json::to_value(crate::semantic_plan::identity::BaseIdentity::from_key(key)?).map_err(|e|CoreError::Internal(e.to_string()))?;
-    } else if node.tag == "refinement" && node.predicate.is_empty() && node.temporal.is_empty() && node.unit.is_empty() && node.step.is_none() {
-        data["declaration"] = serde_json::to_value(crate::semantic_plan::identity::subset_declaration(key)?).map_err(|e|CoreError::Internal(e.to_string()))?;
-    }
+    let dtype = crate::sets::with_wire(|wire| wire.dtype(key))?;
+    type_cell_for(&dtype, finish)
+}
+
+pub(super) fn type_cell_for(
+    dtype: &crate::semantic_plan::Type,
+    finish: &mut impl FnMut(CellFormula) -> Result<CellId>,
+) -> Result<CellId> {
+    use crate::{semantic_plan::Type, storage::CellInput};
+
     let mut inputs = Vec::new();
-    for name in ["parent", "left", "right", "primitive"] {
-        // Atom primitives are storage tags; literal primitives are type keys.
-        if node.tag == "atom" && name == "primitive" {
-            continue;
+    let literals = match dtype {
+        Type::Base(identity) => json!({"base_identity":identity}),
+        Type::OpaqueSubset { declaration, parent } => {
+            inputs.push(CellInput::Cell(type_cell_for(parent, finish)?));
+            json!({"declaration":declaration})
         }
-        let key = data[name].as_str().unwrap_or("").to_owned();
-        if !key.is_empty() && crate::context::with_sets(|e| e.node(&key)).is_ok() {
-            inputs.push(type_cell_with(&key, named, finish)?);
-            data[name] = json!(inputs.len() - 1);
-        }
-    }
-    if !node.parts.is_empty() {
-        data["parts"] = json!((0..node.parts.len())
-            .map(|i| i + inputs.len())
-            .collect::<Vec<_>>());
-        for key in &node.parts {
-            inputs.push(type_cell_with(key, named, finish)?);
-        }
-    }
-    for (index, field) in node.fields.iter().enumerate() {
-        inputs.push(type_cell_with(&field.dtype, named, finish)?);
-        data["fields"][index]["type"] = json!(inputs.len() - 1);
-    }
-    let formula = CellFormula {
-        operation: "set".into(),
-        inputs: (inputs)
-            .into_iter()
-            .map(crate::storage::CellInput::Cell)
-            .collect(),
-        literals: data,
-    };
-    finish(formula)
-}
-impl Graph {
-    pub(super) fn publish_type(&self, request: &Value) -> Result<Value> {
-        let key = text(&request["key"])?;
-        let mut named = self.named_types.clone();
-        let mut facades = BTreeMap::new();
-        // A type key identifies a formula, not a declaration's row/catalogue.
-        // Only an explicit origin may contribute declaration metadata.
-        if let Some(origin) = request["origin"].as_u64() {
-            let body = crate::context::with(|c| c.store.read_definition(origin))?;
-            if body["kind"] != "Dimension" || body["key"] != key {
-                return Err("type facade origin does not describe this type".into());
-            }
-            named.insert(key.into(), CellId(text(&body["cell"])?.into()));
-            facades.insert(key.into(), origin);
-        } else if !named.contains_key(key) {
-            for (_, _, binding) in crate::context::with(|c| c.store.cell_names())? {
-                if binding.metadata["type"] == key {
-                    named.insert(key.into(), binding.cell);
-                    break;
+        Type::Set(node) => {
+            let syntax = node.as_ref().clone().try_map_refs(|child, _| match child {
+                Type::Absent => Ok(None),
+                child => {
+                    inputs.push(CellInput::Cell(type_cell_for(&child, finish)?));
+                    Ok(Some(inputs.len() - 1))
                 }
-            }
+            })?;
+            json!(syntax)
         }
-        let mut names = request["names"].clone();
-        if !names.is_object() {
-            names = json!({});
-        }
-        if !names[key].is_object() {
-            names[key] = json!({});
-        }
-        names[key]["type_only"] = json!(true);
-        Ok(json!(type_facade(key, &facades, &named, None, &names)?))
-    }
+        Type::Cube(_) | Type::CubeLevel(_) => json!({"structural":dtype}),
+        _ => return Err("missing structural set type".into()),
+    };
+    finish(CellFormula { operation: "set".into(), inputs, literals })
 }
+
 pub(super) fn type_facade(
     key: &str,
     facades: &BTreeMap<String, u64>,
@@ -241,7 +195,7 @@ pub(super) fn type_facade(
     label: Option<&str>,
     names: &Value,
 ) -> Result<u64> {
-    let node = crate::context::with_sets(|e| e.node(key))?;
+    let node = crate::sets::with_wire(|e| e.node(key))?;
     let metadata = &names[key];
     if metadata["type_only"] != true
         && node.name.is_empty()
@@ -271,7 +225,7 @@ pub(super) fn type_facade(
                     labels.insert(key.clone(), body["name"].clone());
                 }
             }
-            let node = crate::context::with_sets(|engine| engine.node(&key))?;
+            let node = crate::sets::with_wire(|engine| engine.node(&key))?;
             pending.extend(
                 [&node.left, &node.right, &node.parent]
                     .into_iter()
@@ -292,9 +246,7 @@ pub(super) fn type_facade(
                 .filter(|(_, v)| v["named"] == true)
                 .map(|(key, value)| (key.clone(), value["name"].clone())),
         );
-        let boolean = crate::context::with(|c| c.store.cell_name("@sdk", "Bool"))?
-            .map(|b| b.metadata["key"].clone())
-            .unwrap_or(json!("0"));
+        let boolean = json!(crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Bool).wire_key()?);
         if let Some(boolean) = boolean.as_str().filter(|key| *key != "0") {
             labels.entry(boolean.into()).or_insert(json!("Bool"));
         }
@@ -302,7 +254,7 @@ pub(super) fn type_facade(
             .into_iter()
             .map(|(key, name)| json!({"type":key,"name":name,"rank":1}))
             .collect::<Vec<_>>();
-        crate::context::with_sets(|e| {
+        crate::sets::with_wire(|e| {
             Ok(crate::type_presentation::evaluate(
                 e,
                 &json!({"left":key,"aliases":aliases,"bool":boolean,"names":{}}),
@@ -323,20 +275,8 @@ pub(super) fn type_facade(
             return Ok(id);
         }
     }
-    let id = handle("cell-type-facade", &(type_cell(key, named)?, name))?;
-    let previous = crate::context::with(|c| {
-        c.store
-            .load::<_, Value>(crate::storage::Role::Definition, &id)
-    })?;
-    let keep_shape = previous.is_some() && metadata["components"].is_null();
     let mut body = if let Some(origin) = origin {
-        let mut body = crate::context::with(|c| c.store.read_definition(origin))?;
-        if keep_shape {
-            body["shape"] = previous.as_ref().unwrap()["shape"].clone();
-        }
-        body
-    } else if let Some(previous) = previous {
-        previous
+        crate::context::with(|c| c.store.read_definition(origin))?
     } else {
         let builtin = crate::context::with(|c| c.store.cell_name("@sdk", &node.name))?;
         let metadata = builtin
@@ -348,7 +288,7 @@ pub(super) fn type_facade(
         body["owner"] = Value::Null;
     }
     body["name"] = json!(name);
-    body["cell"] = json!(type_cell(key, named)?);
+    body["cell"] = json!(type_cell_id(key, named)?);
     body["named"] = metadata["named"]
         .as_bool()
         .map_or_else(|| json!(!node.name.is_empty()), |named| json!(named));
@@ -377,7 +317,7 @@ pub(super) fn type_facade(
         }
     };
     let components = &metadata["components"];
-    if !keep_shape && (body["owner"].is_null() || node.tag == "product" || !node.parts.is_empty()) {
+    if body["owner"].is_null() || node.tag == "product" || !node.parts.is_empty() {
         let mut shape = serde_json::Map::new();
         for (name, key) in [
             (
@@ -418,30 +358,9 @@ pub(super) fn type_facade(
             Value::Object(shape)
         };
     }
-    let mut keys = std::collections::BTreeSet::new();
-    let mut pending = vec![key.to_owned()];
-    while let Some(key) = pending.pop() {
-        if !keys.insert(key.clone()) {
-            continue;
-        }
-        let node = crate::context::with_sets(|e| e.node(&key))?;
-        pending.extend(
-            [&node.parent, &node.left, &node.right]
-                .into_iter()
-                .filter(|key| !key.is_empty())
-                .cloned(),
-        );
-        if node.tag == "literal" && !node.primitive.is_empty() {
-            pending.push(node.primitive.clone());
-        }
-        pending.extend(node.parts.iter().cloned());
-        pending.extend(node.fields.iter().map(|field| field.dtype.clone()));
-    }
-    body["presentation_keys"] = json!(keys);
-    if let Some(origin) = origin.filter(|origin| *origin != id) {
+    if let Some(origin) = origin {
         body["canonical"] = json!(origin);
     }
-    definition(id, body)?;
-    Ok(id)
+    Ok(crate::context::with(|c| c.definition_view(body)))
 }
 

@@ -3,23 +3,22 @@ use super::*;
 use crate::semantic_plan::values::SetPlan;
 impl Evaluator {
     pub(super) fn union(&mut self, formula:&CellFormula, fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<Completed> {
-        let mut dtype="0".to_owned();let mut sources=Vec::new();
+        let mut dtype=Type::empty();let mut sources=Vec::new();
         for input in &formula.inputs {
             let CellInput::Cell(id)=input else {continue};
             let (f,value)=fetch(id)?;value.validate_inputs(&f)?;
             if let Value::Error(cause)=value.value {return Completed::new(Value::Error(cause),StaticType::Error);}
-            let (key,source)=if let StaticType::Set(part)=&value.r#type {(part.restore(&mut self.sets)?,Source::Input(id.clone()))}
+            let (key,source)=if let StaticType::Set(part)=&value.r#type {(part.clone(),Source::Input(id.clone()))}
                 else if matches!(value.r#type,StaticType::Metric(_)) {
                     let input=Input{cell:id.clone(),formula:f,value};
                     let (key,population)=self.membership_target(&input,fetch)?;
                     let source=population.map(|population|population.source).unwrap_or_else(||Source::Filter{input:Box::new(Source::Input(id.clone())),predicate:Expr::Node(Box::new(Expression::Literal{meta:Default::default(),value:false.into()}))});
                     (key,source)
                 } else {return Err("one_of expects dimensions or metrics as Defined(f)".into())};
-            dtype=self.sets.combine("union",&dtype,&key)?;
+            dtype = dtype.union(&key)?;
             sources.push(source);
         }
         if sources.is_empty() {return Err("one_of expects dimensions".into());}
-        let dtype=Type::capture(&self.sets,&dtype)?;
         Completed::new(Value::Set{plan:SetPlan::Static(dtype.clone()),source:Some(Source::Union(sources))},StaticType::Set(dtype))
     }
 }

@@ -1,70 +1,29 @@
 //! Literal membership and symbolic membership formulas.
-use crate::sets::{Engine, Node};
+use crate::{semantic_plan::Type, sets::TypeWire, temporal::{Builtins, Types}};
 use serde_json::{json, Value};
 
-fn builtin<'a>(request: &'a impl crate::temporal::Builtins, name: &str) -> Result<&'a str, crate::CoreError> {request.get(name)}
 pub(crate) fn literal(
-    engine: &mut Engine,
+    wire: &TypeWire,
     value: &Value,
     primitive: &str,
 ) -> Result<String, crate::CoreError> {
-    if value["nonfinite"] == true {
-        return Err("literal values must be finite".into());
-    }
-    let kind = match value {
-        Value::String(_) => "string",
-        Value::Number(_) => "number",
-        Value::Bool(_) => "boolean",
-        Value::Null => "nil",
-        _ => return Err("unsupported fact literal".into()),
-    };
-    let mut node = Node::syntax(
-        format!(
-            "{primitive}:{kind}:{}",
-            if let Some(v) = value.as_str() {
-                v.to_owned()
-            } else {
-                canonical_literal(value)
-            }
-        ),
-        "literal",
-    );
-    node.value = value.clone();
-    node.primitive = primitive.into();
-    node.base_union = true;
-    engine.insert(node)
-}
-fn canonical_literal(value: &Value) -> String {
-    if value.as_i64().is_some() || value.as_u64().is_some() {
-        return value.to_string();
-    }
-    if let Some(v) = value.as_f64() {
-        if v == 0. {
-            return "0".into();
-        }
-        if v.fract() == 0. && v >= i64::MIN as f64 && v < i64::MAX as f64 {
-            return format!("{}", v as i64);
-        }
-    }
-    value.to_string()
+    wire.dtype(primitive)?.literal(value)?.wire_key()
 }
 pub(crate) fn contains(
-    engine: &mut Engine,
-    target: &str,
+    target: &Type,
     value: &Value,
-    request: &impl crate::temporal::Builtins,
+    types: &Types,
 ) -> Result<bool, crate::CoreError> {
     if value.is_null() {
-        return engine
-            .disjoint(target, builtin(request, "Null")?)
+        return target
+            .disjoint(types.require("Null")?)
             .map(|v| !v);
     }
     if let Some(fact) = value.get("$typeql_fact") {
-        let primitive = engine.carrier(fact["type"].as_str().ok_or("fact has no type")?)?;
-        let lit = literal(engine, &fact["value"], &primitive)?;
-        return engine.subtype(&lit, target);
+        let primitive = TypeWire::default().dtype(fact["type"].as_str().ok_or("fact has no type")?)?;
+        return primitive.carrier().literal(&fact["value"])?.subtype(target);
     }
-    let node = engine.node(target)?;
+    let node = target.node();
     match node.tag.as_str() {
         "product" => {
             if !node.fields.is_empty() {
@@ -78,7 +37,7 @@ pub(crate) fn contains(
                     return Ok(false);
                 }
                 for field in &node.fields {
-                    if !contains(engine, &field.dtype, &value[&field.name], request)? {
+                    if !contains(&field.dtype, &value[&field.name], types)? {
                         return Ok(false);
                     }
                 }
@@ -87,13 +46,13 @@ pub(crate) fn contains(
                 let Some(values) = value.as_array().filter(|v| v.len() == 2) else {
                     return Ok(false);
                 };
-                Ok(contains(engine, &node.left, &values[0], request)?
-                    && contains(engine, &node.right, &values[1], request)?)
+                Ok(contains(&node.left, &values[0], types)?
+                    && contains(&node.right, &values[1], types)?)
             }
         }
         "union" => {
             for part in &node.parts {
-                if contains(engine, part, value, request)? {
+                if contains(part, value, types)? {
                     return Ok(true);
                 }
             }
@@ -101,13 +60,13 @@ pub(crate) fn contains(
         }
         "intersection" => {
             for part in &node.parts {
-                if !contains(engine, part, value, request)? {
+                if !contains(part, value, types)? {
                     return Ok(false);
                 }
             }
             Ok(true)
         }
-        "not" => contains(engine, &node.parent, value, request).map(|v| !v),
+        "not" => contains(&node.parent, value, types).map(|v| !v),
         _ => {
             let name = match value {
                 Value::String(_) => "String",
@@ -115,21 +74,19 @@ pub(crate) fn contains(
                 Value::Bool(_) => "Bool",
                 _ => return Ok(false),
             };
-            let lit = literal(engine, value, builtin(request, name)?)?;
-            engine.subtype(&lit, target)
+            types.require(name)?.literal(value)?.subtype(target)
         }
     }
 }
 pub(crate) fn accepts(
-    engine: &mut Engine,
-    target: &str,
+    target: &Type,
     value: &Value,
-    request: &impl crate::temporal::Builtins,
+    types: &Types,
 ) -> Result<bool, crate::CoreError> {
-    let node = engine.node(target)?;
+    let node = target.node();
     if node.tag == "union" {
         for part in &node.parts {
-            if accepts(engine, part, value, request)? {
+            if accepts(part, value, types)? {
                 return Ok(true);
             }
         }
@@ -137,7 +94,7 @@ pub(crate) fn accepts(
     }
     if node.tag == "intersection" {
         for part in &node.parts {
-            if !accepts(engine, part, value, request)? {
+            if !accepts(part, value, types)? {
                 return Ok(false);
             }
         }
@@ -145,58 +102,59 @@ pub(crate) fn accepts(
     }
     if !node.singleton.is_null() {
         return Ok(value == &node.singleton
-            || value["$typeql_fact"]["type"].as_str() == Some(builtin(request, "Unit")?));
+            || value["$typeql_fact"]["type"].as_str().map(|key| TypeWire::default().dtype(key)).transpose()?.as_ref() == Some(types.require("Unit")?));
     }
-    if let Some(accepted)=crate::temporal::accepts_literal(engine,target,value,request)? {return Ok(accepted);}
-    contains(engine, target, value, request)
+    if let Some(accepted)=crate::temporal::accepts_literal(target,value,types)? {return Ok(accepted);}
+    contains(target, value, types)
 }
 /// A logical check is total; these decisions describe owned operations.
 #[derive(Clone, Debug)]
 pub(crate) enum Check {
     Constant(bool), Null { negated: bool }, Equal(Value), Not(Box<Check>),
     Union(Vec<Check>), Intersection(Vec<Check>), Integer, Modulo(f64),
-    UtcAlignment(Option<String>), Lookup(String),
+    UtcAlignment(Option<String>), Lookup(Type),
 }
-pub(crate) fn symbolic(engine:&mut Engine,dtype:&str,target:&str,types:&impl crate::temporal::Builtins,population:bool)->Result<Check,crate::CoreError> {
-    if population {return Ok(Check::Lookup(target.into()));}
-    let null=types.get("Null")?;
-    if engine.subtype(target,null)? && engine.subtype(null,target)? {return Ok(Check::Null{negated:false});}
-    if target=="1" {return Ok(Check::Constant(true));}
-    if target=="0" {return Ok(Check::Constant(false));}
-    let not=engine.negate(null)?;
-    let clean=engine.combine("intersection",dtype,&not)?;
-    let node=engine.node(target)?;
+pub(crate) fn symbolic(dtype:&Type,target:&Type,types:&Types,population:bool)->Result<Check,crate::CoreError> {
+    if population {return Ok(Check::Lookup(target.clone()));}
+    let null=types.require("Null")?;
+    if target.subtype(null)? && null.subtype(target)? {return Ok(Check::Null{negated:false});}
+    if target.tag()=="any" {return Ok(Check::Constant(true));}
+    if target.tag()=="empty" {return Ok(Check::Constant(false));}
+    let clean=dtype.without_null(null)?;
+    let node=target.node();
     if !population {
         // Full types first: a nullable target accepts a null candidate.
-        if engine.subtype(dtype,target)? {return Ok(Check::Constant(true));}
-        if engine.subtype(&clean,target)? {return Ok(Check::Null{negated:true});}
-        if engine.disjoint(dtype,target)? {return Ok(Check::Constant(false));}
+        if dtype.subtype(target)? {return Ok(Check::Constant(true));}
+        if clean.subtype(target)? {return Ok(Check::Null{negated:true});}
+        if dtype.disjoint(target)? {return Ok(Check::Constant(false));}
         if node.tag=="literal" {return Ok(Check::Equal(node.value.clone()));}
         if node.tag=="union" || node.tag=="intersection" {
-            let parts=node.parts.iter().map(|part|symbolic(engine,dtype,part,types,false)).collect::<Result<Vec<_>,_>>()?;
+            let parts=node.parts.iter().map(|part|symbolic(dtype,part,types,false)).collect::<Result<Vec<_>,_>>()?;
             return Ok(if node.tag=="union" {Check::Union(parts)}else{Check::Intersection(parts)});
         }
-        if node.tag=="not" {return Ok(Check::Not(Box::new(symbolic(engine,dtype,&node.parent,types,false)?)));}
+        if node.tag=="not" {return Ok(Check::Not(Box::new(symbolic(dtype,&node.parent,types,false)?)));}
     }
-    if !population && target==types.get("Integer")? && engine.subtype(&clean,types.get("Number")?)? {return Ok(Check::Integer);}
+    if !population && target==types.require("Integer")? && clean.subtype(types.require("Number")?)? {return Ok(Check::Integer);}
     if !population {
-        if let (Some(target_time),Some(input_time))=(crate::temporal::info(engine,target,types)?,crate::temporal::info(engine,dtype,types)?) {
+        if let (Some(target_time),Some(input_time))=(crate::temporal::info(target,types)?,crate::temporal::info(dtype,types)?) {
             if target_time.kind==input_time.kind {
                 if target_time.kind=="instant" && !target_time.unit.is_empty() {
-                    let round=crate::temporal::method(engine,dtype,&format!("to_{}",target_time.unit),types)?.ok_or("missing temporal membership rounding")?;
+                    let round=crate::temporal::method(dtype,&format!("to_{}",target_time.unit),types)?.ok_or("missing temporal membership rounding")?;
                     return Ok(Check::UtcAlignment(round.call));
                 } else if let Some(step)=target_time.step {return Ok(Check::Modulo(step));}
             }
         }
     }
-    Ok(Check::Lookup(target.into()))
+    Ok(Check::Lookup(target.clone()))
 }
-pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
-    let target = request["left"].as_str().unwrap_or("0");
+
+pub(crate) fn analyze(wire: &TypeWire, request: &Value) -> Result<Value, crate::CoreError> {
+    let target = wire.dtype(request["left"].as_str().unwrap_or("0"))?;
     let value = &request["value"];
+    let types = crate::temporal::decode_builtins(wire, request)?;
     match request["method"].as_str().unwrap_or("") {
-        "contains_literal" => Ok(json!(contains(engine, target, value, request)?)),
-        "accepts_literal" => Ok(json!(accepts(engine, target, value, request)?)),
+        "contains_literal" => Ok(json!(contains(&target, value, &types)?)),
+        "accepts_literal" => Ok(json!(accepts(&target, value, &types)?)),
         method => Err(format!("unknown membership operation {method}").into()),
     }
 }

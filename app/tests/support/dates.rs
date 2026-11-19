@@ -41,16 +41,17 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     // Receiver publications and immutable registration checks are ordinary cells.
     // A bound method uses its receiver's Cell directly. The public reference
     // retains its checked Name during reassignment.
-    for (table, expected) in [("cells.formulas", 88), ("cells.refcount", 88), ("cells.results", 88), ("objects", 162), ("objects.by_role_key", 171), ("objects.type_key", 83)] {
+    for (table, expected) in [("cells.formulas", 88), ("cells.refcount", 88), ("cells.results", 88)] {
         assert_eq!(first["attempt"]["write_tables"][table], expected, "{table}: {}", first["attempt"]);
     }
+    assert!(first["attempt"]["write_tables"].get("objects.type_key").is_none());
     // A value/type edit replaces value plus day/month/diff/zone/latest (six);
     // a unit/error edit replaces epoch plus epoch_day (two). Exact writes include
     // their Cell/Name ownership edges and current presentation metadata.
-    counters(&first,3,88,1067,0);
-    counters(&body,1,21,257,21);
-    counters(&unit,1,7,102,7);
-    counters(&failed,1,7,108,7);
-    counters(&repaired,1,7,108,7);
-    counters(&typed,1,24,314,23);
+    counters(&first,3,88,679,0);
+    counters(&body,1,21,258,21);
+    counters(&unit,1,7,103,7);
+    counters(&failed,1,7,109,7);
+    counters(&repaired,1,7,109,7);
+    counters(&typed,1,24,312,23);
 }

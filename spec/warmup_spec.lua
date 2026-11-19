@@ -6,32 +6,13 @@ local expect=require('spec.native_support')
 tq.use('WarmErrorScope')
 tq.use('WarmFailedFileScope')
 describe('Warmup caches',function()
-  it.skip('sends builtin metadata once per unowned formula packet',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local native=require('typeql.native')
-    local records=require('typeql.runtime.declarations')
-    records.flush()
-    local send=native.emit
-    local packets,count,last=0,0
-    native.emit=function(packet)
-      if packet.operation=='module_graph' and packet.method=='append' then
-        packets=packets+1
-        expect.truthy(packet.builtin_context and #packet.builtin_context.builtins>0)
-        for _,record in ipairs(packet.records) do
-          expect.truthy(record.builtin_context)
-          expect.equal(record.builtins,nil)
-          count=count+1
-        end
-      end
-      return send(packet)
-    end
-    local ok,failure=pcall(function()
-      for i=1,80 do last=tq.tuple(i,i+1) end
-      records.flush()
-    end)
-    native.emit=send
-    expect.truthy(ok,tostring(failure))
-    expect.equal(packets,2)
-    expect.equal(count,80)
+  it('keeps an ordered tuple typed through a batch of public declarations',function()
+    local ns=tq.namespace('TypedTupleBatch')
+    ns.Row=tq.dimension(tq.Number)
+    local Row=ns.Row.with_namespace(ns)
+    Row:declare('value',tq.Number)
+    local last
+    for i=1,80 do last=tq.tuple(Row.value,i) end
     expect.truthy(S.subtype(tq.type_of(last),tq.Number*tq.Number))
   end)
   local function scoped_construction_errors()
@@ -54,10 +35,9 @@ describe('Warmup caches',function()
   it('matches construction errors only inside the asserted callback',function()
     scoped_construction_errors()
   end)
-  it.skip('restores native metric type metadata after scoped construction errors','step 5: post-error tq.type_of(Row.text) materialization references an unavailable transient SDK definition; restore owned type DTO projection',function()
+  it('reads a metric type after scoped construction errors',function()
     local Row=scoped_construction_errors()
     expect.equal(tq.type_of(Row.text),tq.String)
-
   end)
   it.skip('changes the reverse cell when an inverse declaration changes',"step 5: legacy publication or memo restoration supplies no expected facade/binding",function()
     local native=require('typeql.native')
@@ -378,22 +358,23 @@ describe('Warmup caches',function()
   -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
   -- p:values or inferred-from-rows constructors are not a second public API.
 
-  it.skip('records set operators and product projections without synchronous exchanges',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
+  it('records set operators and product projections without synchronous exchanges',function()
     local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')
     records.flush()
     local before=native.transport_totals()
-    local project=tq.project()
-    local A=project:dimension('SetSyntaxA',tq.Number)
-    local B=project:dimension('SetSyntaxB',tq.Number)
-    local Population=project:dimension(A|B,'SetSyntaxPopulation')
-    project:metrics(Population,{optional=tq.returns(tq.String| nil),pair=tq.returns(tq.product{number=tq.Number,text=tq.String})})
+    local ns=tq.namespace('WarmSetSyntax')
+    ns.A=tq.dimension(tq.Number)
+    ns.B=tq.dimension(tq.Number)
+    local A,B=ns.A,ns.B
+    ns.Population=A|B
+    local Population=ns.Population.with_namespace(ns)
+    Population:declare('optional',tq.String| nil)
+    Population:declare('pair',tq.product{number=tq.Number,text=tq.String})
     local product=A*B
     local first=product.left
     records.flush()
     local after=native.transport_totals()
-    local methods={};for name,counts in pairs(after.methods) do local previous=before.methods[name] or {0,0};if counts[1]~=previous[1] then methods[name]={counts[1]-previous[1],counts[2]-previous[2]} end end
-    print('set syntax transport: '..require('typeql.json').encode(methods))
     expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
     expect.equal(after.notifications-before.notifications,1)
     expect.truthy(tq.is_subtype(tq.type_of(first),A))
@@ -735,31 +716,16 @@ describe('Warmup caches',function()
     end)
     native.request=original;if not ok then error(err) end
   end)
-  it('keeps preferred aliases in fresh packets and resends nodes after a failed send',function()
-    local A=S.base('WarmPacketA');local Alias=S.alias(A,'WarmPacketAlias')
-    local first,preferred=S.prepare('nonnull',Alias)
-    local second,again=S.prepare('nonnull',Alias)
-    expect.truthy(not rawequal(preferred,again));expect.truthy(not rawequal(first.known,second.known))
-    expect.truthy(rawequal(again[S.state(A).key],Alias))
-    expect.truthy(rawequal(preferred[S.state(A).key],Alias))
-    S.transport_result(first,false)
-    local retried=S.prepare('nonnull',Alias);expect.truthy(#retried.nodes>0)
-    local result=S.decode(require('typeql.native').request(retried),preferred)
-    expect.truthy(rawequal(S.from_key(result.type,result),Alias))
-    first=S.prepare('nonnull',Alias);expect.equal(#first.nodes,0)
-  end)
-  it('bounds packet combinations while retaining alias identity across eviction and GC',function()
-    local A=S.base('WarmBoundedA');local aliases={}
-    for i=1,300 do
-      aliases[i]=S.alias(A,'WarmBounded'..i)
-      local _,preferred=S.prepare('nonnull',aliases[i])
-      expect.truthy(rawequal(preferred[S.state(A).key],aliases[i]))
+  it('retains caller-local display aliases for the same static type',function()
+    local A=S.base('WarmAliasBase')
+    local First=S.alias(A,'WarmFirstAlias')
+    local Second=S.alias(A,'WarmSecondAlias')
+    for _,alias in ipairs{First,Second,First} do
+      local request,preferred=S.prepare('nonnull',alias)
+      expect.truthy(rawequal(preferred[S.state(A).key],alias))
+      local result=S.decode(require('typeql.native').request(request),preferred)
+      expect.truthy(rawequal(S.from_key(result.type,result),alias))
     end
-    collectgarbage('collect')
-    local stats=S.cache_stats();expect.truthy(stats.packet_count<=128)
-    expect.truthy(stats.packet_nodes<8192);expect.truthy(stats.packet_roots<8192)
-    local _,preferred=S.prepare('nonnull',aliases[1])
-    expect.truthy(rawequal(preferred[S.state(A).key],aliases[1]))
   end)
   it('reads positive and negative product field paths without a local result cache',function()
     local A,B=S.base('WarmPathA'),S.base('WarmPathB')

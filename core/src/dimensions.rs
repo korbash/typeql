@@ -1,7 +1,7 @@
 //! Coverage and domain specificity shared by all metric consumers.
 use crate::set_ops::{nonnull, product};
-use crate::sets::{Component, Engine, Node};
-use crate::semantic_plan::domains::{Domain, DomainView};
+use crate::sets::{Component, TypeWire, Node};
+use crate::semantic_plan::{domains::Domain, Type};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -14,7 +14,7 @@ pub(crate) struct Access {
     pub(crate) complete: bool,
 }
 pub(crate) fn accessible(
-    engine: &mut Engine,
+    engine: &mut TypeWire,
     t: &str,
     null: &str,
 ) -> Result<Vec<Access>, crate::CoreError> {
@@ -80,7 +80,7 @@ pub(crate) fn accessible(
     Ok(result)
 }
 pub(crate) fn relation(
-    engine: &mut Engine,
+    engine: &mut TypeWire,
     a: &str,
     b: &str,
 ) -> Result<Option<&'static str>, crate::CoreError> {
@@ -100,14 +100,14 @@ pub(crate) fn relation(
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-pub(crate) struct Declaration {
+pub(crate) struct Declaration<T = String> {
     pub(crate) id: usize,
-    pub(crate) domain: String,
+    pub(crate) domain: T,
     pub(crate) name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) namespace: Option<String>,
     #[serde(default)]
-    pub(crate) result: String,
+    pub(crate) result: T,
     #[serde(default)]
     pub(crate) identity: bool,
     #[serde(default)]
@@ -128,11 +128,11 @@ pub(crate) struct Candidate {
     pub(crate) aliases: Vec<usize>,
 }
 fn selected_candidates(
-    engine: &mut Engine, declarations: &[Declaration], receiver: &DomainView<'_>, wanted: Option<&str>,
-    domains: &HashMap<usize, DomainView<'_>>,
+    declarations: &[Declaration<Type>], receiver: &Domain, wanted: Option<&str>,
+    domains: &HashMap<usize, &Domain>,
 ) -> Result<(Vec<Candidate>, bool), crate::CoreError> {
     // Alias identity is structural; independent equal-domain declarations compete.
-    let mut unique: Vec<&Declaration> = Vec::new();
+    let mut unique: Vec<&Declaration<Type>> = Vec::new();
     let mut aliases: BTreeMap<usize,Vec<usize>> = BTreeMap::new();
     let mut ordered=declarations.iter().filter(|d|d.eligible && wanted.is_none_or(|name|d.name==name)).collect::<Vec<_>>();
     // Only identical aliases prefer the original object; independent declarations
@@ -146,19 +146,19 @@ fn selected_candidates(
     let mut applicable=Vec::new();
     for declaration in unique {
         let domain = &domains[&declaration.id];
-        if !domain.disjoint(engine, receiver)? {
-            applicable.push((declaration, domain.covers(engine, receiver)?));
+        if !domain.disjoint(receiver)? {
+            applicable.push((declaration, domain.covers(receiver)?));
         }
     }
     let full=applicable.iter().any(|(_,full)|*full);
     if full {applicable.retain(|(_,full)|*full);}
-    let candidate = |d: &Declaration| Candidate { id: d.id, path: Vec::new(),
+    let candidate = |d: &Declaration<Type>| Candidate { id: d.id, path: Vec::new(),
         result_local: d.result_local, aliases: aliases.get(&d.id).cloned().unwrap_or_default() };
     let mut best=Vec::new();
     for (declaration,_) in &applicable {
         let mut most_specific=true;
         for (other,_) in &applicable {
-            most_specific &= domains[&other.id].covers(engine, &domains[&declaration.id])?;
+            most_specific &= domains[&other.id].covers(domains[&declaration.id])?;
         }
         if most_specific {best.push(candidate(declaration));}
     }
@@ -185,28 +185,28 @@ impl RankMode {
 
 pub(crate) struct RankRequest<'a> {
     pub(crate) mode: RankMode,
-    pub(crate) receiver_type: &'a str,
-    pub(crate) null: &'a str,
+    pub(crate) receiver_type: &'a Type,
+    pub(crate) null: &'a Type,
     pub(crate) name: Option<&'a str>,
 }
 
 #[derive(Serialize)]
-pub(crate) struct RankedEntry {
+pub(crate) struct RankedEntry<T = Type> {
     candidates: Vec<Candidate>,
     pub(crate) best: Vec<Candidate>,
     pub(crate) full: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) result: Option<String>,
+    pub(crate) result: Option<T>,
 }
 
 #[derive(Serialize)]
 #[serde(untagged)]
-pub(crate) enum Ranking {
+pub(crate) enum Ranking<T = Type> {
     Lookup { candidates: Vec<Candidate>, full: bool },
-    Entries { names: Vec<String>, entries: BTreeMap<String, RankedEntry> },
+    Entries { names: Vec<String>, entries: BTreeMap<String, RankedEntry<T>> },
 }
 
-impl Ranking {
+impl Ranking<Type> {
     pub(crate) fn entries(&self) -> Option<&BTreeMap<String, RankedEntry>> {
         match self { Self::Entries { entries, .. } => Some(entries), _ => None }
     }
@@ -214,85 +214,89 @@ impl Ranking {
 
 #[derive(Serialize)]
 pub(crate) struct RankResult {
-    nodes: Vec<std::rc::Rc<Node>>,
     pub(crate) value: Ranking,
 }
 
 impl RankResult {
     pub(crate) fn empty() -> Self {
-        Self { nodes: Vec::new(), value: Ranking::Lookup { candidates: Vec::new(), full: false } }
+        Self { value: Ranking::Lookup { candidates: Vec::new(), full: false } }
     }
 }
 
 pub(crate) fn resolve_exact(
-    engine: &mut Engine,
     request: RankRequest<'_>,
-    declarations: &[Declaration],
+    declarations: &[Declaration<Type>],
     receiver: &Domain,
     domains: &[Domain],
 ) -> Result<RankResult, crate::CoreError> {
-    let receiver = receiver.in_engine(engine)?;
-    let domains = domains.iter().map(|domain| domain.in_engine(engine)).collect::<Result<Vec<_>, _>>()?;
-    let value = rank(engine, request, declarations, &receiver, domains, &BTreeMap::new())?;
-    // Only result types can add set nodes during ranking.
-    let mut nodes = Vec::new();
-    let mut seen = HashSet::new();
-    let keys = value.entries().into_iter().flat_map(|entries| entries.values()).filter_map(|entry| entry.result.as_deref());
-    for key in keys { export_node(engine, key, &mut seen, &mut nodes)?; }
-    Ok(RankResult { nodes, value })
+    let value = rank(request, declarations, receiver, domains, &BTreeMap::new())?;
+    Ok(RankResult { value })
 }
 
-fn resolve_wire(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
-    let mut declarations: Vec<Declaration> = serde_json::from_value(request["declarations"].clone())
+fn resolve_wire(engine: &mut TypeWire, request: &Value) -> Result<Value, crate::CoreError> {
+    let wire: Vec<Declaration> = serde_json::from_value(request["declarations"].clone())
         .map_err(|error| crate::CoreError::Invalid(format!("invalid declaration catalog: {error}")))?;
-    for declaration in &mut declarations {
-        if let Some(visibility) = declaration.visibility.take() {
-            declaration.eligible &= crate::metrics::visible(&visibility);
-        }
-    }
-    let request_type = request["left"].as_str().unwrap_or("0");
-    let null = request["null"].as_str().unwrap_or("");
-    let receiver = DomainView::from_set(nonnull(engine, request_type, null)?);
-    let domains = declarations.iter().map(|declaration| DomainView::from_set(declaration.domain.clone())).collect();
+    let declarations = wire.into_iter().map(|d| {
+        let eligible = d.eligible && d.visibility.as_ref().is_none_or(crate::metrics::visible);
+        Ok(Declaration {
+            id: d.id, domain: engine.dtype(&d.domain)?,
+            result: if d.result.is_empty() { Type::Absent } else { engine.dtype(&d.result)? },
+            name: d.name, namespace: d.namespace, identity: d.identity, result_local: d.result_local,
+            semantic_id: d.semantic_id, eligible, canonical: d.canonical, visibility: None,
+        })
+    }).collect::<Result<Vec<_>, crate::CoreError>>()?;
+    let receiver_type = engine.dtype(request["left"].as_str().unwrap_or("0"))?;
+    let null = engine.dtype(request["null"].as_str().unwrap_or(""))?;
+    let receiver = Domain::typed(receiver_type.without_null(&null)?);
+    let domains = declarations.iter().map(|d| Domain::typed(d.domain.clone())).collect::<Vec<_>>();
     let fields = request["receiver_fields"].as_object().into_iter().flatten()
-        .filter_map(|(name, field)| field["returns"].as_str().map(|dtype| (name.clone(), dtype.to_owned()))).collect();
-    let result = rank(engine, RankRequest {
+        .filter_map(|(name, field)| field["returns"].as_str().map(|key| Ok((name.clone(), engine.dtype(key)?))))
+        .collect::<Result<_, crate::CoreError>>()?;
+    let result = rank(RankRequest {
         mode: RankMode::from_method(request["method"].as_str().unwrap_or("resolve")),
-        receiver_type: request_type, null, name: request["name"].as_str(),
-    }, &declarations, &receiver, domains, &fields)?;
-    Ok(json!(result))
+        receiver_type: &receiver_type, null: &null, name: request["name"].as_str(),
+    }, &declarations, &receiver, &domains, &fields)?;
+    Ok(match result {
+        Ranking::Lookup { candidates, full } => json!(Ranking::<String>::Lookup { candidates, full }),
+        Ranking::Entries { names, entries } => {
+            let entries = entries.into_iter().map(|(name, entry)| {
+                Ok((name, RankedEntry { result: entry.result.map(|dtype| dtype.wire_key()).transpose()?,
+                    candidates: entry.candidates, best: entry.best, full: entry.full }))
+            }).collect::<Result<_, crate::CoreError>>()?;
+            json!(Ranking::Entries { names, entries })
+        }
+    })
 }
 
 fn rank(
-    engine: &mut Engine,
     request: RankRequest<'_>,
-    declarations: &[Declaration],
-    receiver: &DomainView<'_>,
-    domains: Vec<DomainView<'_>>,
-    fields: &BTreeMap<String, String>,
+    declarations: &[Declaration<Type>],
+    receiver: &Domain,
+    domains: &[Domain],
+    fields: &BTreeMap<String, Type>,
 ) -> Result<Ranking, crate::CoreError> {
     let domains = declarations.iter().map(|declaration| declaration.id).zip(domains).collect::<HashMap<_, _>>();
     if matches!(request.mode, RankMode::Resolve) {
-        let (candidates, full) = selected_candidates(engine, declarations, receiver, request.name, &domains)?;
+        let (candidates, full) = selected_candidates(declarations, receiver, request.name, &domains)?;
         return Ok(Ranking::Lookup { candidates, full });
     }
     let by_id: HashMap<_, _> = declarations.iter().map(|declaration| (declaration.id, declaration)).collect();
     let names = declarations.iter().map(|declaration| declaration.name.clone()).collect::<std::collections::BTreeSet<_>>();
     let mut entries = BTreeMap::new();
     for name in &names {
-        let (best, full) = selected_candidates(engine, declarations, receiver, Some(name), &domains)?;
+        let (best, full) = selected_candidates(declarations, receiver, Some(name), &domains)?;
         let mut entry = RankedEntry { candidates: best.clone(), best, full, result: None };
         if matches!(request.mode, RankMode::Interface) && entry.best.len() == 1 {
             let declaration = by_id[&entry.best[0].id];
-            if !declaration.result.is_empty() {
+            if declaration.result != Type::Absent {
                 let mut result = declaration.result.clone();
                 if !declaration.identity {
                     if let Some(inferred) = fields.get(name) {
-                        if engine.subtype(inferred, &result)? { result = inferred.clone(); }
+                        if inferred.subtype(&result)? { result = inferred.clone(); }
                     }
                 }
-                if !full || !engine.disjoint(request.receiver_type, request.null)? {
-                    result = engine.combine("union", &result, request.null)?;
+                if !full || !request.receiver_type.disjoint(request.null)? {
+                    result = result.union(request.null)?;
                 }
                 entry.result = Some(result);
             }
@@ -303,12 +307,12 @@ fn rank(
 }
 
 fn export_node(
-    engine: &Engine,
+    engine: &TypeWire,
     key: &str,
     seen: &mut HashSet<String>,
     result: &mut Vec<std::rc::Rc<Node>>,
 ) -> Result<(), crate::CoreError> {
-    if !engine.nodes.contains_key(key)? || !seen.insert(key.into()) {
+    if engine.node(key).is_err() || !seen.insert(key.into()) {
         return Ok(());
     }
     let n = engine.node(key)?;
@@ -324,12 +328,12 @@ fn export_node(
 }
 
 fn exported(
-    engine: &Engine,
+    engine: &TypeWire,
     value: &Value,
     known: &Value,
 ) -> Result<Vec<std::rc::Rc<Node>>, crate::CoreError> {
     fn visit(
-        engine: &Engine,
+        engine: &TypeWire,
         value: &Value,
         seen: &mut HashSet<String>,
         result: &mut Vec<std::rc::Rc<Node>>,
@@ -361,7 +365,7 @@ fn exported(
     visit(engine, value, &mut seen, &mut result)?;
     Ok(result)
 }
-fn without_null(engine: &mut Engine, t: &str, null: &str) -> Result<String, crate::CoreError> {
+fn without_null(engine: &mut TypeWire, t: &str, null: &str) -> Result<String, crate::CoreError> {
     let node = engine.node(t)?;
     if node.tag == "union" {
         let mut result = "0".to_owned();
@@ -376,7 +380,7 @@ fn without_null(engine: &mut Engine, t: &str, null: &str) -> Result<String, crat
         nonnull(engine, t, null)
     }
 }
-fn group_branches(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
+fn group_branches(engine: &mut TypeWire, request: &Value) -> Result<Value, crate::CoreError> {
     let sources = request["sources"]
         .as_array()
         .ok_or("missing grouping sources")?;
@@ -423,12 +427,12 @@ fn group_branches(engine: &mut Engine, request: &Value) -> Result<Value, crate::
     }
     Ok(json!([{"type":dtype,"keys":keys,"flags":{}}]))
 }
-pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
+pub(crate) fn evaluate(engine: &mut TypeWire, request: &Value) -> Result<Value, crate::CoreError> {
     let a = request["left"].as_str().unwrap_or("0");
     let b = request["right"].as_str().unwrap_or("0");
     let null = request["null"].as_str().unwrap_or("");
     let value = match request["method"].as_str().unwrap_or("") {
-        "restore" => {
+        "shape" => {
             engine.node(a)?;
             json!({"type":a})
         }
@@ -483,7 +487,7 @@ pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, cr
         }
         "candidates" | "resolve" | "catalog" | "interface" => resolve_wire(engine, request)?,
         "group_branches" => group_branches(engine, request)?,
-        "configure_storage" | "storage" | "scalar_result"
+        "storage" | "scalar_result"
         | "refine_metrics" | "merge_metric" | "finite_values" | "literal" | "fact_equal" | "operation_type" | "binary_type" | "named_path"
         | "component" | "defined_type" | "aligned_type"
         | "identity_reference" | "cast_type" | "public_union" | "named_product" => {

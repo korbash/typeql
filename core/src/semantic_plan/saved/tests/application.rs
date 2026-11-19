@@ -36,10 +36,10 @@ fn set(cells: &mut Cells, dtype: &Type) -> CellId {
     )
 }
 fn nullable(e: &mut Evaluator, dtype: &Type) -> Type {
-    let dtype = dtype.restore(&mut e.sets).unwrap();
-    let null = e.types.0["Null"].clone();
-    let dtype = e.sets.combine("union", &dtype, &null).unwrap();
-    Type::capture(&e.sets, &dtype).unwrap()
+    let dtype = dtype.clone();
+    let null = e.owned_builtins["Null"].clone();
+    let dtype = dtype.union(&null).unwrap();
+    dtype.clone()
 }
 fn field(
     cells: &mut Cells,
@@ -597,8 +597,8 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
 fn compound_function_domain_guards_its_whole_population_on_a_wider_receiver() {
     let (types,a)=setup();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
     let union=|e:&mut Evaluator,left:&Type,right:&Type| {
-        let left=left.restore(&mut e.sets).unwrap();let right=right.restore(&mut e.sets).unwrap();
-        let key=e.sets.combine("union",&left,&right).unwrap();Type::capture(&e.sets,&key).unwrap()
+        let left=left.clone();let right=right.clone();
+        let key=left.union(&right).unwrap();key.clone()
     };
     let domain=union(&mut e,&a,&nominal("Archive"));let wider=union(&mut e,&domain,&nominal("Other"));
     let domain_cell=set(&mut cells,&domain);let receiver=set(&mut cells,&wider);

@@ -1,8 +1,7 @@
 //! Interpret formulas over declared source alternatives and branch conditions.
 //! Unknown facts retain their declared types; only reachable values contribute.
 use crate::formula::{Expression as E, Operator as O};
-use crate::sets::Engine;
-use crate::temporal::Builtins;
+use crate::semantic_plan::Type;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 type Result<T> = std::result::Result<T, crate::CoreError>;
@@ -11,7 +10,7 @@ pub(crate) type Node = E<usize, usize, ()>;
 #[derive(Clone, Default)]
 pub(crate) struct Field {
     pub name: String,
-    pub dtype: Option<String>,
+    pub dtype: Option<Type>,
     pub nullable: bool,
     pub formula: Option<usize>,
 }
@@ -22,22 +21,22 @@ pub(crate) struct Plan {
     pub input: Option<usize>,
     pub schema: Vec<Field>,
 }
-pub(crate) type GuardBranches = [Vec<(usize, String, bool)>; 2];
+pub(crate) type GuardBranches = [Vec<(usize, Type, bool)>; 2];
 /// Typed read-only input boundary. No catalog, Arena, bindings or JSON replay.
 pub(crate) trait Provider {
     fn node(&self, id: usize) -> Result<Option<Node>>;
     fn alias(&self, _id: usize) -> Option<usize> {
         None
     }
-    fn dtype(&self, id: usize) -> Option<&str>;
+    fn dtype(&self, id: usize) -> Option<&Type>;
     fn guards(&self, id: usize) -> GuardBranches;
     fn plan(&self, id: usize) -> Result<Option<Plan>>;
 }
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct World {
     choices: BTreeMap<usize, usize>,
-    fields: BTreeMap<(usize, String), String>,
-    facts: BTreeMap<usize, String>,
+    fields: BTreeMap<(usize, String), Type>,
+    facts: BTreeMap<usize, Type>,
 }
 fn worlds(plan: usize, provider: &impl Provider, world: World, depth: usize) -> Result<Vec<World>> {
     if depth > 64 {
@@ -64,77 +63,86 @@ fn worlds(plan: usize, provider: &impl Provider, world: World, depth: usize) -> 
     Ok(vec![world])
 }
 struct Analysis<'a, P> {
-    e: &'a mut Engine,
-    null: &'a str,
-    builtins: &'a crate::temporal::Types,
+    null: &'a Type,
+    builtins: &'a BTreeMap<String, Type>,
     provider: &'a P,
-    cache: HashMap<(usize, World), String>,
+    cache: HashMap<(usize, World), Type>,
 }
 impl<P: Provider> Analysis<'_, P> {
-    fn clean(&mut self, t: &str) -> Result<String> {
-        crate::set_ops::nonnull(self.e, t, self.null)
+    fn builtin(&self, name: &str) -> Result<&Type> {
+        self.builtins
+            .get(name)
+            .ok_or_else(|| format!("missing builtin dimension {name}").into())
     }
-    fn union(&mut self, a: &str, b: &str) -> Result<String> {
-        self.e.combine("union", a, b)
+    fn clean(&mut self, t: &Type) -> Result<Type> {
+        t.without_null(self.null)
+    }
+    fn union(&mut self, a: &Type, b: &Type) -> Result<Type> {
+        a.union(b)
     }
     // A nominal as_type changes a value's meaning while preserving its
     // formula and nullability. Source alternatives narrow its presence, not
     // the identity of the explicitly selected target dimension.
-    fn narrow(&mut self, value: &str, declared: &str) -> Result<String> {
-        if self.e.subtype(value, declared)? {
-            return Ok(value.into());
+    fn narrow(&mut self, value: &Type, declared: &Type) -> Result<Type> {
+        if value.subtype(declared)? {
+            return Ok(value.clone());
         }
-        if self.e.subtype(declared, value)? {
-            return Ok(declared.into());
+        if declared.subtype(value)? {
+            return Ok(declared.clone());
         }
         let actual = self.clean(value)?;
         let target = self.clean(declared)?;
-        if !self.e.is_empty(&actual)?
-            && !self.e.is_empty(&target)?
-            && self.e.disjoint(&actual, &target)?
-        {
-            return if self.e.disjoint(value, self.null)? {
+        if !actual.is_empty()? && !target.is_empty()? && actual.disjoint(&target)? {
+            return if value.disjoint(self.null)? {
                 Ok(target)
             } else {
                 self.union(&target, self.null)
             };
         }
-        self.e.combine("intersection", value, declared)
+        value.intersection(declared)
     }
-    fn product(&mut self, left: &str, right: &str) -> Result<String> {
-        crate::set_ops::product(self.e, left, right)
+    fn product(&mut self, left: &Type, right: &Type) -> Result<Type> {
+        Ok(left.product(right))
     }
     // Comparisons operate on stored values. Different nominal dimensions can
     // use the same string IDs, so their set disjointness cannot prove that a
     // SQL comparison is false.
-    fn physical(&mut self, dtype: &str) -> Result<String> {
-        let n = self.e.node(dtype)?;
+    fn physical(&mut self, dtype: &Type) -> Result<Type> {
+        let n = dtype.node();
         match n.tag.as_str() {
             "literal" => self.literal(&n.value),
             "union" | "intersection" => {
-                let mut out = if n.tag == "union" { "0" } else { "1" }.to_owned();
+                let mut out = if n.tag == "union" {
+                    Type::empty()
+                } else {
+                    Type::any()
+                };
                 for part in &n.parts {
                     let t = self.physical(part)?;
-                    out = self.e.combine(&n.tag, &out, &t)?;
+                    out = if n.tag == "union" {
+                        out.union(&t)?
+                    } else {
+                        out.intersection(&t)?
+                    };
                 }
                 Ok(out)
             }
             "not" => {
-                let parent = self.e.node(&n.parent)?;
-                if parent.tag == "atom" && !self.builtins.0.values().any(|v| v == &n.parent) {
-                    return Ok("1".into());
+                let parent = n.parent.node();
+                if parent.tag == "atom" && !self.builtins.values().any(|v| v == &n.parent) {
+                    return Ok(Type::any());
                 }
                 let t = self.physical(&n.parent)?;
-                if t == "1" {
-                    Ok("1".into())
+                if t.tag() == "any" {
+                    Ok(Type::any())
                 } else {
-                    self.e.negate(&t)
+                    Ok(t.negate())
                 }
             }
             "refinement" => {
                 let parent = self.physical(&n.parent)?;
                 if parent == n.parent && (!n.predicate.is_empty() || !n.temporal.is_empty()) {
-                    Ok(dtype.into())
+                    Ok(dtype.clone())
                 } else {
                     Ok(parent)
                 }
@@ -143,40 +151,40 @@ impl<P: Provider> Analysis<'_, P> {
                 if !n.singleton.is_null() {
                     return self.literal(&n.singleton);
                 }
-                if self.builtins.0.values().any(|v| v == dtype) {
-                    return Ok(dtype.into());
+                if self.builtins.values().any(|v| v == dtype) {
+                    return Ok(dtype.clone());
                 }
-                let carrier = match crate::semantics::storage_kind(self.e, dtype)?.as_str() {
+                let carrier = match dtype.storage_kind()?.as_str() {
                     "string" => "String",
                     "number" => "Number",
                     "boolean" => "Bool",
                     "datetime" => "Time",
                     "date" => "Day",
                     "null" => "Null",
-                    _ => return Ok("1".into()),
+                    _ => return Ok(Type::any()),
                 };
-                Ok(self.builtins.get(carrier)?.into())
+                Ok(self.builtin(carrier)?.clone())
             }
-            "product" => Ok("1".into()),
-            _ => Ok(dtype.into()),
+            "product" => Ok(Type::any()),
+            _ => Ok(dtype.clone()),
         }
     }
-    fn literal(&mut self, value: &Value) -> Result<String> {
+    fn literal(&mut self, value: &Value) -> Result<Type> {
         let carrier = match value {
-            Value::Null => return Ok(self.null.into()),
+            Value::Null => return Ok(self.null.clone()),
             Value::Bool(_) => "Bool",
             Value::Number(_) => "Number",
             Value::String(_) => "String",
-            _ => return Ok("1".into()),
+            _ => return Ok(Type::any()),
         };
-        crate::membership::literal(self.e, value, self.builtins.get(carrier)?)
+        self.builtin(carrier)?.literal(value)
     }
-    fn field(&mut self, plan: usize, name: &str, w: &World, depth: usize) -> Result<String> {
+    fn field(&mut self, plan: usize, name: &str, w: &World, depth: usize) -> Result<Type> {
         if let Some(t) = w.fields.get(&(plan, name.into())) {
             return Ok(t.clone());
         }
         let Some(p) = self.provider.plan(plan)? else {
-            return Ok("1".into());
+            return Ok(Type::any());
         };
         if p.tag == "union" {
             let branches: Vec<_> = if let Some(i) = w.choices.get(&plan) {
@@ -184,7 +192,7 @@ impl<P: Provider> Analysis<'_, P> {
             } else {
                 p.branches
             };
-            let mut t = "0".to_owned();
+            let mut t = Type::empty();
             for branch in branches {
                 let v = self.field(branch, name, w, depth + 1)?;
                 t = self.union(&t, &v)?;
@@ -192,7 +200,7 @@ impl<P: Provider> Analysis<'_, P> {
             return Ok(t);
         }
         let Some(c) = p.schema.iter().find(|c| c.name == name) else {
-            return Ok(self.null.into());
+            return Ok(self.null.clone());
         };
         if let Some(id) = c.formula {
             let n = self.provider.node(id)?;
@@ -200,7 +208,7 @@ impl<P: Provider> Analysis<'_, P> {
                 return self.eval(id, w, depth + 1);
             }
         }
-        let mut t = c.dtype.clone().unwrap_or_else(|| "1".into());
+        let mut t = c.dtype.clone().unwrap_or_else(|| Type::any());
         if c.nullable {
             t = self.union(&t, self.null)?;
         }
@@ -211,8 +219,8 @@ impl<P: Provider> Analysis<'_, P> {
             let branches = self.provider.guards(id);
             for (value, target, preserve_null) in &branches[usize::from(truth)] {
                 let actual = self.eval(*value, w, depth + 1)?;
-                let mut narrowed = self.e.combine("intersection", &actual, target)?;
-                if *preserve_null && !self.e.disjoint(&actual, self.null)? {
+                let mut narrowed = actual.intersection(target)?;
+                if *preserve_null && !actual.disjoint(self.null)? {
                     narrowed = self.union(&narrowed, self.null)?;
                 }
                 w.facts.insert(*value, narrowed);
@@ -231,7 +239,7 @@ impl<P: Provider> Analysis<'_, P> {
                 let t = if truth == (meta.negated.unwrap_or(false)) {
                     self.clean(&t)?
                 } else {
-                    self.null.into()
+                    self.null.clone()
                 };
                 w.facts.insert(id, t);
             }
@@ -262,26 +270,25 @@ impl<P: Provider> Analysis<'_, P> {
                 if truth {
                     w.facts.insert(left, self.clean(&a)?);
                     w.facts.insert(right, self.clean(&b)?);
-                    if *operator == O::Equal && !self.e.disjoint(&a, &b)? {
-                        let t = self.e.combine("intersection", &a, &b)?;
+                    if *operator == O::Equal && !a.disjoint(&b)? {
+                        let t = a.intersection(&b)?;
                         w.facts.insert(left, t);
                     }
                 }
-                if *operator == O::Equal && !truth && self.e.node(&b)?.tag == "literal" {
-                    let not_b = self.e.negate(&b)?;
-                    w.facts
-                        .insert(left, self.e.combine("intersection", &a, &not_b)?);
+                if *operator == O::Equal && !truth && b.node().tag == "literal" {
+                    let not_b = b.negate();
+                    w.facts.insert(left, a.intersection(&not_b)?);
                 }
             }
             _ => {}
         }
         Ok(())
     }
-    fn truth(&mut self, t: &str, value: bool) -> Result<bool> {
+    fn truth(&mut self, t: &Type, value: bool) -> Result<bool> {
         let literal = self.literal(&json!(value))?;
-        Ok(!self.e.disjoint(t, &literal)?)
+        Ok(!t.disjoint(&literal)?)
     }
-    fn eval(&mut self, id: usize, w: &World, depth: usize) -> Result<String> {
+    fn eval(&mut self, id: usize, w: &World, depth: usize) -> Result<Type> {
         let key = (id, w.clone());
         if let Some(t) = self.cache.get(&key) {
             return Ok(t.clone());
@@ -290,11 +297,11 @@ impl<P: Provider> Analysis<'_, P> {
         self.cache.insert(key, t.clone());
         Ok(t)
     }
-    fn eval_uncached(&mut self, id: usize, w: &World, depth: usize) -> Result<String> {
+    fn eval_uncached(&mut self, id: usize, w: &World, depth: usize) -> Result<Type> {
         if let Some(t) = w.facts.get(&id) {
             return Ok(t.clone());
         }
-        let fallback = self.provider.dtype(id).unwrap_or("1").to_owned();
+        let fallback = self.provider.dtype(id).cloned().unwrap_or_else(Type::any);
         if depth > 100 {
             return Ok(fallback);
         }
@@ -308,16 +315,16 @@ impl<P: Provider> Analysis<'_, P> {
         match &n {
             E::Literal { value, .. } => {
                 let declared = self.clean(&fallback)?;
-                let node = self.e.node(&declared)?;
+                let node = declared.node();
                 if node.tag == "atom" {
                     if !node.singleton.is_null() && node.singleton == *value {
                         return Ok(declared);
                     }
-                    return crate::membership::literal(self.e, value, &declared);
+                    return declared.literal(value);
                 }
                 self.literal(value)
             }
-            E::Null { .. } => Ok(self.null.into()),
+            E::Null { .. } => Ok(self.null.clone()),
             E::Field { plan, name, .. } => {
                 let t = self.field(*plan, name.as_str(), w, depth + 1)?;
                 // A filtered view can narrow a field while retaining its formula.
@@ -325,10 +332,10 @@ impl<P: Provider> Analysis<'_, P> {
             }
             E::NullCheck { value, meta, .. } => {
                 let t = self.eval(*value, w, depth + 1)?;
-                let yes = !self.e.disjoint(&t, self.null)?;
+                let yes = !t.disjoint(self.null)?;
                 let nonnull = self.clean(&t)?;
-                let no = !self.e.is_empty(&nonnull)?;
-                let mut out = "0".to_owned();
+                let no = !nonnull.is_empty()?;
+                let mut out = Type::empty();
                 for (possible, value) in [
                     (yes, !meta.negated.unwrap_or(false)),
                     (no, meta.negated.unwrap_or(false)),
@@ -350,15 +357,14 @@ impl<P: Provider> Analysis<'_, P> {
                 let b = self.eval(*right, w, depth + 1)?;
                 let ac = self.clean(&a)?;
                 let bc = self.clean(&b)?;
-                let mut out = "0".to_owned();
-                if !self.e.is_empty(&ac)? && !self.e.is_empty(&bc)? {
+                let mut out = Type::empty();
+                if !ac.is_empty()? && !bc.is_empty()? {
                     let pa = self.physical(&ac)?;
                     let pb = self.physical(&bc)?;
-                    let disjoint = self.e.disjoint(&pa, &pb)?;
-                    let same = self.e.subtype(&pa, &pb)?
-                        && self.e.subtype(&pb, &pa)?
-                        && (self.e.node(&pa)?.tag == "literal"
-                            || self.e.node(&pb)?.tag == "literal");
+                    let disjoint = pa.disjoint(&pb)?;
+                    let same = pa.subtype(&pb)?
+                        && pb.subtype(&pa)?
+                        && (pa.node().tag == "literal" || pb.node().tag == "literal");
                     out = if (*operator == O::Equal && disjoint)
                         || (*operator == O::NotEqual && same)
                     {
@@ -368,10 +374,10 @@ impl<P: Provider> Analysis<'_, P> {
                     {
                         self.literal(&json!(true))?
                     } else {
-                        self.builtins.get("Bool")?.into()
+                        self.builtin("Bool")?.clone()
                     };
                 }
-                if !self.e.disjoint(&a, self.null)? || !self.e.disjoint(&b, self.null)? {
+                if !a.disjoint(self.null)? || !b.disjoint(self.null)? {
                     out = self.union(&out, self.null)?;
                 }
                 Ok(out)
@@ -384,12 +390,12 @@ impl<P: Provider> Analysis<'_, P> {
             } => {
                 let a = self.eval(*left, w, depth + 1)?;
                 let b = self.eval(*right, w, depth + 1)?;
-                let mut out = "0".to_owned();
+                let mut out = Type::empty();
                 for av in [Some(false), Some(true), None] {
                     for bv in [Some(false), Some(true), None] {
                         let at = self.literal(&json!(av))?;
                         let bt = self.literal(&json!(bv))?;
-                        if self.e.disjoint(&a, &at)? || self.e.disjoint(&b, &bt)? {
+                        if a.disjoint(&at)? || b.disjoint(&bt)? {
                             continue;
                         }
                         let v = if *operator == O::And {
@@ -417,14 +423,14 @@ impl<P: Provider> Analysis<'_, P> {
                 ..
             } => {
                 let input = self.eval(*operand, w, depth + 1)?;
-                let mut out = "0".to_owned();
+                let mut out = Type::empty();
                 for v in [false, true] {
                     if self.truth(&input, v)? {
                         let t = self.literal(&json!(!v))?;
                         out = self.union(&out, &t)?;
                     }
                 }
-                if !self.e.disjoint(&input, self.null)? {
+                if !input.disjoint(self.null)? {
                     out = self.union(&out, self.null)?;
                 }
                 Ok(out)
@@ -435,7 +441,7 @@ impl<P: Provider> Analysis<'_, P> {
                 ..
             } => {
                 let mut remaining = w.clone();
-                let mut out = "0".to_owned();
+                let mut out = Type::empty();
                 let mut default = true;
                 for branch in branches {
                     let condition = branch.when;
@@ -446,13 +452,13 @@ impl<P: Provider> Analysis<'_, P> {
                         let v = self.eval(branch.then_value, &yes, depth + 1)?;
                         out = self.union(&out, &v)?;
                     }
-                    if !self.truth(&t, false)? && self.e.disjoint(&t, self.null)? {
+                    if !self.truth(&t, false)? && t.disjoint(self.null)? {
                         default = false;
                         break;
                     }
                     // CASE ELSE includes UNKNOWN; false-only refinements are valid
                     // only when the condition itself cannot be NULL.
-                    if self.e.disjoint(&t, self.null)? {
+                    if t.disjoint(self.null)? {
                         self.assume(condition, false, &mut remaining, depth + 1)?;
                     }
                 }
@@ -463,7 +469,7 @@ impl<P: Provider> Analysis<'_, P> {
                 Ok(out)
             }
             E::Coalesce { arguments, .. } => {
-                let mut out = "0".to_owned();
+                let mut out = Type::empty();
                 let mut missing = true;
                 for arg in arguments {
                     if !missing {
@@ -472,7 +478,7 @@ impl<P: Provider> Analysis<'_, P> {
                     let t = self.eval(*arg, w, depth + 1)?;
                     let clean = self.clean(&t)?;
                     out = self.union(&out, &clean)?;
-                    missing = !self.e.disjoint(&t, self.null)?;
+                    missing = !t.disjoint(self.null)?;
                 }
                 if missing {
                     out = self.union(&out, self.null)?;
@@ -499,14 +505,11 @@ impl<P: Provider> Analysis<'_, P> {
                     } else {
                         "right"
                     };
-                    let t = crate::semantics::evaluate(
-                        self.e,
-                        &json!({"method":"component","left":t,"name":side,"internal":true,"null":self.null}),
-                    )?;
-                    return self.narrow(t.as_str().unwrap_or(&fallback), &fallback);
+                    let t = t.component(side, true, self.null)?;
+                    return self.narrow(t.as_ref().unwrap_or(&fallback), &fallback);
                 }
                 if name == "tuple" {
-                    let mut product = "1".to_owned();
+                    let mut product = Type::any();
                     if let Some(fields) = &meta.named_fields {
                         let mut inferred = Vec::new();
                         for field in fields {
@@ -516,9 +519,9 @@ impl<P: Provider> Analysis<'_, P> {
                             } else {
                                 self.product(&product, &dtype)?
                             };
-                            inferred.push(json!({"name":field.name, "type":dtype}));
+                            inferred.push((field.name.clone(), dtype));
                         }
-                        return Ok(crate::semantics::evaluate(self.e, &json!({"method":"named_product", "left":product, "fields":inferred, "null":self.null}))?["type"].as_str().unwrap_or(&fallback).into());
+                        return product.named_product(&inferred);
                     }
                     for (i, arg) in args.iter().enumerate() {
                         let dtype = self.eval(*arg, w, depth + 1)?;
@@ -533,7 +536,7 @@ impl<P: Provider> Analysis<'_, P> {
                 let mut nullable = false;
                 for arg in args {
                     let t = self.eval(*arg, w, depth + 1)?;
-                    nullable |= !self.e.disjoint(&t, self.null)?;
+                    nullable |= !t.disjoint(self.null)?;
                 }
                 let mut t = self.clean(&fallback)?;
                 if nullable {
@@ -545,7 +548,7 @@ impl<P: Provider> Analysis<'_, P> {
                 let a = self.eval(*left, w, depth + 1)?;
                 let b = self.eval(*right, w, depth + 1)?;
                 let mut t = self.clean(&fallback)?;
-                if !self.e.disjoint(&a, self.null)? || !self.e.disjoint(&b, self.null)? {
+                if !a.disjoint(self.null)? || !b.disjoint(self.null)? {
                     t = self.union(&t, self.null)?;
                 }
                 Ok(t)
@@ -556,25 +559,23 @@ impl<P: Provider> Analysis<'_, P> {
 }
 
 pub(crate) fn result(
-    e: &mut Engine,
     id: usize,
     provider: &impl Provider,
     source_plan: Option<usize>,
-    builtins: &crate::temporal::Types,
-) -> Result<String> {
-    let null = builtins.get("Null")?;
+    builtins: &BTreeMap<String, Type>,
+) -> Result<Type> {
+    let null = builtins.get("Null").ok_or("missing Null type")?;
     let scenarios = source_plan
         .map(|p| worlds(p, provider, World::default(), 0))
         .transpose()?
         .unwrap_or_else(|| vec![World::default()]);
     let mut analysis = Analysis {
-        e,
         null,
         builtins,
         provider,
         cache: HashMap::new(),
     };
-    let mut out = "0".to_owned();
+    let mut out = Type::empty();
     for world in scenarios {
         let t = analysis.eval(id, &world, 0)?;
         out = analysis.union(&out, &t)?;
@@ -589,7 +590,7 @@ mod tests {
     #[derive(Default)]
     struct Inputs {
         nodes: HashMap<usize, Node>,
-        types: HashMap<usize, String>,
+        types: HashMap<usize, Type>,
         plans: HashMap<usize, Plan>,
         guards: HashMap<usize, GuardBranches>,
     }
@@ -597,8 +598,8 @@ mod tests {
         fn node(&self, id: usize) -> Result<Option<Node>> {
             Ok(self.nodes.get(&id).cloned())
         }
-        fn dtype(&self, id: usize) -> Option<&str> {
-            self.types.get(&id).map(String::as_str)
+        fn dtype(&self, id: usize) -> Option<&Type> {
+            self.types.get(&id)
         }
         fn guards(&self, id: usize) -> GuardBranches {
             self.guards.get(&id).cloned().unwrap_or_default()
@@ -607,30 +608,12 @@ mod tests {
             Ok(self.plans.get(&id).cloned())
         }
     }
-    fn setup() -> (Engine, crate::temporal::Types) {
-        let mut e = Engine::default();
-        for node in json!([
-            {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-            {"key":"number","tag":"atom","name":"Number","primitive":"number"},
-            {"key":"string","tag":"atom","name":"String","primitive":"string"},
-            {"key":"bool","tag":"atom","name":"Bool","primitive":"boolean"},
-            {"key":"null","tag":"atom","name":"Null","primitive":"null"}
-        ])
-        .as_array()
-        .unwrap()
-        {
-            e.insert(serde_json::from_value(node.clone()).unwrap())
-                .unwrap();
-        }
-        (
-            e,
-            crate::temporal::Types(BTreeMap::from([
-                ("Number".into(), "number".into()),
-                ("String".into(), "string".into()),
-                ("Bool".into(), "bool".into()),
-                ("Null".into(), "null".into()),
-            ])),
-        )
+    fn setup() -> BTreeMap<String, Type> {
+        use crate::semantic_plan::identity::BuiltinKind::*;
+        [Number, String, Bool, Null]
+            .into_iter()
+            .map(|kind| (kind.name().into(), Type::builtin(kind)))
+            .collect()
     }
     fn literal(value: Value) -> Node {
         E::Literal {
@@ -644,15 +627,15 @@ mod tests {
             arguments,
         }
     }
-    fn equivalent(e: &mut Engine, a: &str, b: &str) {
+    fn equivalent(a: &Type, b: &Type) {
         assert!(
-            e.subtype(a, b).unwrap() && e.subtype(b, a).unwrap(),
-            "{a} != {b}"
+            a.subtype(b).unwrap() && b.subtype(a).unwrap(),
+            "{a:?} != {b:?}"
         );
     }
     #[test]
     fn ordered_fallback_keeps_false_zero_empty_string_and_only_reachable_types() {
-        let (mut e, types) = setup();
+        let types = setup();
         for value in [json!(false), json!(0), json!("")] {
             for shift in [0, 500] {
                 let i = |n: usize| n + shift;
@@ -665,7 +648,7 @@ mod tests {
                     ]),
                     ..Default::default()
                 };
-                let actual = result(&mut e, i(3), &inputs, None, &types).unwrap();
+                let actual = result(i(3), &inputs, None, &types).unwrap();
                 let carrier = types
                     .get(if value.is_boolean() {
                         "Bool"
@@ -675,21 +658,21 @@ mod tests {
                         "String"
                     })
                     .unwrap();
-                let expected = crate::membership::literal(&mut e, &value, carrier).unwrap();
-                equivalent(&mut e, &actual, &expected);
+                let expected = carrier.literal(&value).unwrap();
+                equivalent(&actual, &expected);
             }
         }
         let inputs = Inputs {
             nodes: HashMap::from([(0, literal(Value::Null)), (1, coalesce(vec![0, 0]))]),
             ..Default::default()
         };
-        let actual = result(&mut e, 1, &inputs, None, &types).unwrap();
-        equivalent(&mut e, &actual, "null");
+        let actual = result(1, &inputs, None, &types).unwrap();
+        equivalent(&actual, &types["Null"]);
     }
     #[test]
     fn existing_case_guard_assumptions_and_unknown_default_feed_coalesce() {
-        let (mut e, types) = setup();
-        let optional = e.combine("union", "number", "null").unwrap();
+        let types = setup();
+        let optional = types["Number"].union(&types["Null"]).unwrap();
         let mut inputs = Inputs::default();
         inputs.types.insert(0, optional.clone());
         inputs.nodes.insert(
@@ -715,12 +698,12 @@ mod tests {
             },
         );
         inputs.nodes.insert(4, coalesce(vec![3, 0]));
-        let actual = result(&mut e, 4, &inputs, None, &types).unwrap();
-        equivalent(&mut e, &actual, "number");
+        let actual = result(4, &inputs, None, &types).unwrap();
+        equivalent(&actual, &types["Number"]);
         // A nullable condition leaves the ELSE reachable, including its Null.
         inputs
             .types
-            .insert(1, e.combine("union", "bool", "null").unwrap());
+            .insert(1, types["Bool"].union(&types["Null"]).unwrap());
         inputs.nodes.remove(&1);
         inputs.nodes.insert(
             3,
@@ -733,7 +716,7 @@ mod tests {
                 default: 0,
             },
         );
-        let actual = result(&mut e, 4, &inputs, None, &types).unwrap();
-        equivalent(&mut e, &actual, &optional);
+        let actual = result(4, &inputs, None, &types).unwrap();
+        equivalent(&actual, &optional);
     }
 }

@@ -15,6 +15,7 @@ pub(crate) mod presentation;
 mod types;
 pub(crate) mod values;
 use serde::{Deserialize, Serialize};
+use crate::temporal::Builtins;
 pub(crate) use types::{CubeAxis, CubeSchema, Type};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Lookup {
@@ -177,9 +178,9 @@ impl SourceKey for String {
 pub(crate) struct Operand<I, Source, Key = String> {
     pub expression: I,
     pub formula: I,
-    pub dtype: String,
-    pub temporal_type: String,
-    pub inference_type: String,
+    pub dtype: Type,
+    pub temporal_type: Type,
+    pub inference_type: Type,
     pub shape: crate::model::MetricShape,
     pub nullable: bool,
     pub source: Source,
@@ -192,21 +193,15 @@ pub(crate) struct BinaryValue<I, Source, P, S> {
     pub expression: Expr<I, P, S>,
     pub formula: Expr<I, P, S>,
     pub source: Source,
-    pub returns: String,
+    pub returns: Type,
     pub nullable: bool,
 }
-/// Complete binary semantics over typed operands. The inference callback is the
-/// existing type cache boundary, not another semantic implementation or graph.
+/// Complete binary semantics over typed operands.
 pub(crate) fn binary<I, Source: Clone, P, S, Key: SourceKey>(
-    engine: &mut crate::sets::Engine,
     operator: Operator,
     mut left: Operand<I, Source, Key>,
     mut right: Operand<I, Source, Key>,
-    types: &impl crate::temporal::Builtins,
-    mut infer: impl FnMut(
-        &mut crate::sets::Engine,
-        crate::semantics::BinaryType<'_>,
-    ) -> Result<Option<String>, crate::CoreError>,
+    types: &crate::temporal::Types,
 ) -> Result<BinaryValue<I, Source, P, S>, crate::CoreError> {
     use crate::temporal::BinaryAction;
     let name = if operator == Operator::Concat {
@@ -215,7 +210,6 @@ pub(crate) fn binary<I, Source: Clone, P, S, Key: SourceKey>(
         operator.as_str()
     };
     let temporal = crate::temporal::binary(
-        engine,
         name,
         &left.temporal_type,
         &right.temporal_type,
@@ -256,7 +250,7 @@ pub(crate) fn binary<I, Source: Clone, P, S, Key: SourceKey>(
         };
         for operand in [&left, &right] {
             crate::metrics::require_scalar(operand.shape, name)?;
-            let kind = crate::semantics::storage_kind(engine, &operand.dtype)?;
+            let kind = operand.dtype.storage_kind()?;
             crate::metrics::require_kind(&kind, &[accepted], "", name)?;
         }
     }
@@ -264,30 +258,29 @@ pub(crate) fn binary<I, Source: Clone, P, S, Key: SourceKey>(
     let returns = if let Some(plan) = &temporal {
         plan.returns.clone()
     } else {
-        let fallback = types.get(if operator == Operator::Concat {
+        let fallback = types.require(if operator == Operator::Concat {
             "String"
         } else {
             "Number"
         })?;
-        infer(
-            engine,
+        crate::semantics::binary_type(
             crate::semantics::BinaryType {
                 operator: Some(operator),
                 left: &left.inference_type,
                 right: &right.inference_type,
-                integer: types.get("Integer")?,
-                null: types.get("Null")?,
+                integer: types.require("Integer")?,
+                null: types.require("Null")?,
                 left_literal_integral: left.literal_integral,
                 right_literal_integral: right.literal_integral,
                 nullable,
             },
         )?
-        .unwrap_or_else(|| fallback.into())
+        .unwrap_or_else(|| fallback.clone())
     };
     let date_input =
-        |engine: &mut crate::sets::Engine, dtype: &str| -> Result<bool, crate::CoreError> {
+        |dtype: &Type| -> Result<bool, crate::CoreError> {
             Ok(matches!(
-                crate::semantics::storage_kind(engine, dtype)?.as_str(),
+                dtype.storage_kind()?.as_str(),
                 "date" | "month" | "year"
             ))
         };
@@ -295,8 +288,8 @@ pub(crate) fn binary<I, Source: Clone, P, S, Key: SourceKey>(
         Some(BinaryAction::Elapsed) => Binary {
             operator,
             temporal: TemporalBinary::Elapsed {
-                left_date: date_input(engine, &left.dtype)?,
-                right_date: date_input(engine, &right.dtype)?,
+                left_date: date_input(&left.dtype)?,
+                right_date: date_input(&right.dtype)?,
             },
             date_result: false,
         },
@@ -309,7 +302,7 @@ pub(crate) fn binary<I, Source: Clone, P, S, Key: SourceKey>(
             temporal: TemporalBinary::Add {
                 calendar_months,
                 negate,
-                left_date: date_input(engine, &left.dtype)?,
+                left_date: date_input(&left.dtype)?,
             },
             date_result,
         },
@@ -332,40 +325,24 @@ pub(crate) fn binary<I, Source: Clone, P, S, Key: SourceKey>(
 mod binary_tests {
     use super::*;
     use crate::storage::CellId;
-    use std::collections::BTreeMap;
     #[test]
     fn saved_cell_operands_use_binary_semantics_without_catalog_or_arena() {
         // No CoreContext is entered: any hidden catalog/Arena read would fail.
-        let mut engine = crate::sets::Engine::default();
-        for node in serde_json::json!([
-            {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-            {"key":"number","tag":"atom","name":"Number","primitive":"number"},
-            {"key":"integer","tag":"refinement","parent":"number","predicate":"integer"},
-            {"key":"string","tag":"atom","name":"String","primitive":"string"},
-            {"key":"null","tag":"atom","name":"Null","primitive":"null"}
-        ])
-        .as_array()
-        .unwrap()
-        {
-            engine
-                .insert(serde_json::from_value(node.clone()).unwrap())
-                .unwrap();
-        }
-        let types = crate::temporal::Types(BTreeMap::from([
-            ("Number".into(), "number".into()),
-            ("Integer".into(), "integer".into()),
-            ("String".into(), "string".into()),
-            ("Null".into(), "null".into()),
-            ("Time".into(), "0".into()),
-            ("Duration".into(), "0".into()),
-            ("CalendarDuration".into(), "0".into()),
-        ]));
+        use crate::semantic_plan::identity::BuiltinKind::*;
+        let number = Type::builtin(Number);
+        let mut integer = Type::syntax("refinement");
+        integer.parent = number.clone();
+        integer.predicate = "integer".into();
+        let integer = Type::from(integer);
+        let mut types: crate::temporal::Types = [Number, String, Null, Time, Duration, CalendarDuration]
+            .into_iter().map(|kind| (kind.name().into(), Type::builtin(kind))).collect();
+        types.insert("Integer".into(), integer.clone());
         let operand = |id: &str| Operand {
             expression: CellId(id.into()),
             formula: CellId(id.into()),
-            dtype: "integer".into(),
-            temporal_type: "integer".into(),
-            inference_type: "integer".into(),
+            dtype: integer.clone(),
+            temporal_type: integer.clone(),
+            inference_type: integer.clone(),
             shape: crate::model::MetricShape::Scalar,
             nullable: false,
             source: CellId(id.into()),
@@ -375,15 +352,13 @@ mod binary_tests {
             literal_integral: None,
         };
         let result: BinaryValue<_, _, (), ()> = binary(
-            &mut engine,
             Operator::Add,
             operand("a"),
             operand("b"),
             &types,
-            crate::semantics::binary_type,
         )
         .unwrap();
-        assert_eq!(result.returns, "integer");
+        assert_eq!(result.returns, integer);
         assert!(!result.nullable);
         assert_eq!(result.source, CellId("a".into()));
         let Expr::Node(node) = result.expression else {
@@ -425,7 +400,7 @@ impl LiteralKind {
 }
 pub(crate) struct LiteralValue<I, P, S> {
     pub plan: Expr<I, P, S>,
-    pub dtype: String,
+    pub dtype: Type,
     pub nullable: bool,
 }
 /// Literal checks and construction are shared by native calls and saved inputs.
@@ -433,31 +408,30 @@ pub(crate) struct LiteralValue<I, P, S> {
 /// number cannot become an instant or duration merely by sharing its receiver.
 /// Other anchoring (including nominal comparisons) stays with its caller.
 pub(crate) fn binary_literal<I,P,S>(
-    engine:&mut crate::sets::Engine,kind:LiteralKind,value:&serde_json::Value,
-    expected:&str,types:&impl crate::temporal::Builtins,
+    kind:LiteralKind,value:&serde_json::Value,
+    expected:&Type,types:&crate::temporal::Types,
 )->Result<LiteralValue<I,P,S>,crate::CoreError> {
-    let expected=if crate::temporal::is_temporal(engine,expected,types)? {None}else{Some(expected)};
-    literal(engine,kind,value,expected,types,false)
+    let expected=if crate::temporal::is_temporal(expected,types)? {None}else{Some(expected)};
+    literal(kind,value,expected,types,false)
 }
 pub(crate) fn literal<I, P, S>(
-    engine: &mut crate::sets::Engine,
     kind: LiteralKind,
     value: &serde_json::Value,
-    expected: Option<&str>,
-    types: &impl crate::temporal::Builtins,
+    expected: Option<&Type>,
+    types: &crate::temporal::Types,
     display_names: bool,
 ) -> Result<LiteralValue<I, P, S>, crate::CoreError> {
-    let carrier = types.get(kind.builtin())?;
+    let carrier = types.require(kind.builtin())?;
     let dtype = expected.unwrap_or(carrier);
     let is_null = matches!(kind, LiteralKind::Null);
-    let actual_kind = crate::semantics::storage_kind(engine, carrier)?;
-    let expected_kind = crate::semantics::storage_kind(engine, dtype)?;
+    let actual_kind = carrier.storage_kind()?;
+    let expected_kind = dtype.storage_kind()?;
     crate::metrics::require_literal(
         is_null,
         &actual_kind,
         Some(&expected_kind),
-        if display_names { carrier } else { "" },
-        if display_names { dtype } else { "" },
+        if display_names { &actual_kind } else { "" },
+        if display_names { &expected_kind } else { "" },
     )?;
     let plan = if is_null {
         Expr::Node(Box::new(Expression::Null {
@@ -479,7 +453,7 @@ pub(crate) fn literal<I, P, S>(
     };
     Ok(LiteralValue {
         plan,
-        dtype: dtype.into(),
+        dtype: dtype.clone(),
         nullable: is_null,
     })
 }

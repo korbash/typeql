@@ -35,7 +35,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             // Metric intentionally has no production Clone implementation.
             "metric_deep_copies":0,"metric_copied_fields":0,"metrics":catalog.metrics.len()?,"storage":c.store.stats(),
             "source_registrations":catalog.sources.registrations,"source_expansions":catalog.sources.expansions.get(),
-            "sources":catalog.sources.len()?,"types":c.sets.borrow().stats()?,"arena":crate::arena::stats()?,
+            "sources":catalog.sources.len()?,"arena":crate::arena::stats()?,
             "transport_read_cpu_ns":c.stats.read_ns.get(),"dispatch_cpu_ns":c.stats.dispatch_ns.get(),"transport_write_cpu_ns":c.stats.write_ns.get(),
             "arena_capture_calls":c.stats.arena_captures.get(),"metric_transform_calls":c.stats.transform_calls.get(),"metric_transform_node_visits":c.stats.transform_visits.get(),
             "metric_transform_capture_calls":c.stats.transform_captures.get(),"registered_field_key_calls":c.stats.field_key_calls.get()}),

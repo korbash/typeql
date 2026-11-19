@@ -27,9 +27,10 @@ fn owned_metric_view(store:&Store, engine:&crate::Engine, types:&TypePresentatio
     };
     let result=types.owned(engine,store,result_type)?;
     let domain=domain_type.map(|domain|types.owned(engine,store,domain)).transpose()?;
-    let storage=engine.with(||crate::set_requests::evaluate(&json!({"method":"storage","left":result["key"]})))?["value"].clone();
-    if kind=="dimension" && storage["kind"]=="record" {shape=crate::model::MetricShape::Row;}
-    let interface=crate::operations::evaluate(&json!({"method":"interface","shape":shape,"kind":storage["kind"],"groups":storage["capabilities"],"dimension_kind":kind}))?;
+    let storage = editor_storage_kind(store, result_type)?;
+    if kind == "dimension" && storage == "record" { shape = crate::model::MetricShape::Row; }
+    let groups = crate::semantics::storage_capabilities(result_type, &storage);
+    let interface = crate::operations::evaluate(&json!({"method":"interface","shape":shape,"kind":storage,"groups":groups,"dimension_kind":kind}))?;
     let mut metrics = Vec::new();
     for name in selection["response"]["value"]["names"]
         .as_array()
@@ -88,7 +89,7 @@ impl Reader<'_> {
         let completed=self.evaluator.evaluate(&formula,|cell| {
             if let Some(value)=views.get(cell) {return Ok(value.clone())}
             Ok((store.cell_formula(cell)?.ok_or("missing saved AST input")?,store.cell_result_required(cell)?))
-        },crate::semantics::binary_type)?;
+        })?;
         let cell=formula.id()?;self.views.insert(cell.clone(),(formula,completed));Ok(cell)
     }
     fn scope(&mut self,qualification:&Value)->Result<Vec<crate::storage::CellInput>,CoreError> {
@@ -223,16 +224,7 @@ mod tests {
             reader.clone(),
         )));
         engine.with(|| {
-            let boolean = crate::context::with_sets(|sets| {
-                sets.with_scratch(|sets| {
-                    Type::Base(BaseIdentity::Builtin(BuiltinKind::Bool)).restore(sets)
-                })
-            })
-            .unwrap();
-            let types = TypePresentation {
-                aliases: vec![],
-                boolean,
-            };
+            let types = TypePresentation::default();
             let before = reader.stats();
             for name in ["first", "second"] {
                 let key = crate::storage::CellNameKey {domain:None,
@@ -353,7 +345,7 @@ mod tests {
             retargeted.clone(),
         )));
         engine.with(|| {
-            let boolean=crate::context::with_sets(|sets|sets.with_scratch(|sets|Type::Base(BaseIdentity::Builtin(BuiltinKind::Bool)).restore(sets))).unwrap();let types=TypePresentation{aliases:vec![],boolean};
+            let types = TypePresentation::default();
             let described=types.owned(&engine,&retargeted,&domain_type).unwrap();assert!(described["definition"].is_null(),"a retargeted Name must not link the old type to an unrelated declaration: {described}");
         });
     }

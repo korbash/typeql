@@ -21,7 +21,7 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
         if request[field]["kind"].is_null() {
             if let Some(dtype) = request[field]["dtype"].as_str() {
                 let kind =
-                    crate::context::with_sets(|sets| crate::semantics::storage_kind(sets, dtype))?;
+                    crate::sets::with_wire(|sets| crate::semantics::storage_kind(sets, dtype))?;
                 let mut request = request.clone();
                 request[field]["kind"] = json!(kind);
                 return evaluate(&request);

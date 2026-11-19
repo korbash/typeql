@@ -10,14 +10,14 @@ impl Evaluator {
         &mut self,
         receiver: &Input,
         value: &Input,
-        narrowed: Option<&str>,
+        narrowed: Option<&Type>,
         population: Option<&super::super::values::ResolvedSourceKey>,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<(ExpressionPlan, String)> {
+    ) -> Result<(ExpressionPlan, Type)> {
         match (&value.value.value, &value.value.r#type) {
             (Value::Literal { .. }, StaticType::Literal(dtype)) => Ok((
                 Expr::Input(value.cell.clone()),
-                dtype.restore(&mut self.sets)?,
+                dtype.clone(),
             )),
             (Value::Metric(plan), StaticType::Metric(dtype)) => {
                 crate::metrics::require_scalar(plan.shape, "case branch")?;
@@ -49,7 +49,7 @@ impl Evaluator {
                 if same_domain || matches!(resolved, Source::Unit) {
                     return Ok((
                         Expr::Input(value.cell.clone()),
-                        dtype.result.restore(&mut self.sets)?,
+                        dtype.result.clone(),
                     ));
                 }
                 let applied = self.application_narrowed(
@@ -69,8 +69,8 @@ impl Evaluator {
                 // value defined on that same population is inside its domain
                 // here, even when both populations share a wider static type.
                 let result=if population.is_some_and(|population|resolved.comparison_key().ok().as_ref()==Some(population)) {
-                    match &value.value.r#type {StaticType::Metric(dtype)=>dtype.result.restore(&mut self.sets)?,_=>unreachable!()}
-                }else{dtype.result.restore(&mut self.sets)?};
+                    match &value.value.r#type {StaticType::Metric(dtype)=>dtype.result.clone(),_=>unreachable!()}
+                }else{dtype.result.clone()};
                 Ok((plan.expression,result))
             }
             _ => Err("case branch expects a scalar value or metric".into()),
@@ -100,55 +100,47 @@ impl Evaluator {
         let resolved_receiver=super::super::values::resolve_source(&operand.source,formula,|id|{let (formula,value)=fetch(id)?;Ok((formula,value.value))})?;
         let populations=match resolved_receiver {Source::Union(parts)=>parts,source=>vec![source]};
         let mut uncovered=populations.iter().map(Source::comparison_key).collect::<Result<std::collections::BTreeSet<_>>>()?;
-        let mut returns = "0".to_owned();
+        let mut returns = Type::empty();
         let mut remaining = operand.temporal_type.clone();
         let mut branches = Vec::new();
         for pair in inputs[1..inputs.len() - 1].chunks_exact(2) {
             let condition = &pair[0];
             let mut branch_population=None;
-            let mut possible = !self.sets.is_empty(&remaining)?;
+            let mut possible = !remaining.is_empty()?;
             let (when, narrowed) = match (&condition.value.value, &condition.value.r#type) {
                 (Value::Metric(_), StaticType::Metric(dtype)) => {
-                    let declared = dtype.result.restore(&mut self.sets)?;
-                    let kind = crate::semantics::storage_kind(&mut self.sets, &declared)?;
+                    let declared = dtype.result.clone();
+                    let kind = declared.storage_kind()?;
                     if !matches!(kind.as_str(), "boolean" | "null") {
                         return Err("case condition must be a set or Bool metric".into());
                     }
                     let (when, key) = self.case_value(receiver, condition, None, None, fetch)?;
-                    let true_type = crate::membership::literal(
-                        &mut self.sets,
-                        &serde_json::json!(true),
-                        self.types.get("Bool")?,
-                    )?;
-                    possible &= !self.sets.disjoint(&key, &true_type)?;
-                    if self.sets.subtype(&key, &true_type)? {
-                        remaining = "0".into();
+                    let true_type = self.owned_builtins.require("Bool")?.literal(&true.into())?;
+                    possible &= !key.disjoint(&true_type)?;
+                    if key.subtype(&true_type)? {
+                        remaining = Type::empty();
                     }
                     (when, None)
                 }
                 (Value::Literal { .. }, StaticType::Literal(dtype)) => {
-                    let key = dtype.restore(&mut self.sets)?;
-                    if crate::semantics::storage_kind(&mut self.sets, &key)? == "boolean" {
-                        let true_type = crate::membership::literal(
-                            &mut self.sets,
-                            &serde_json::json!(true),
-                            self.types.get("Bool")?,
-                        )?;
-                        possible &= !self.sets.disjoint(&key, &true_type)?;
-                        if self.sets.subtype(&key, &true_type)? {
-                            remaining = "0".into();
+                    let key = dtype.clone();
+                    if key.storage_kind()? == "boolean" {
+                        let true_type = self.owned_builtins.require("Bool")?.literal(&true.into())?;
+                        possible &= !key.disjoint(&true_type)?;
+                        if key.subtype(&true_type)? {
+                            remaining = Type::empty();
                         }
                         (Expr::Input(condition.cell.clone()), None)
                     } else {
-                        let narrowed = self.sets.combine("intersection", &remaining, &key)?;
-                        possible &= !self.sets.is_empty(&narrowed)?;
-                        let complement = self.sets.negate(&key)?;
-                        remaining = self.sets.combine("intersection", &remaining, &complement)?;
+                        let narrowed = remaining.intersection(&key)?;
+                        possible &= !narrowed.is_empty()?;
+                        let complement = key.negate();
+                        remaining = remaining.intersection(&complement)?;
                         let check = crate::membership::symbolic(
-                            &mut self.sets,
+
                             &operand.temporal_type,
                             &key,
-                            &self.types,
+                            &self.owned_builtins,
                             false,
                         )?;
                         (
@@ -167,17 +159,17 @@ impl Evaluator {
                         let source=super::super::values::resolve_source(&population.source,formula,|id|{let (formula,value)=fetch(id)?;Ok((formula,value.value))})?;
                         let key=source.comparison_key()?;uncovered.remove(&key);branch_population=Some(key);
                     }
-                    let narrowed = self.sets.combine("intersection", &remaining, &target)?;
-                    possible &= !self.sets.is_empty(&narrowed)?;
+                    let narrowed = remaining.intersection(&target)?;
+                    possible &= !narrowed.is_empty()?;
                     if !population.as_ref().is_some_and(|p| p.dynamic) {
-                        let complement = self.sets.negate(&target)?;
-                        remaining = self.sets.combine("intersection", &remaining, &complement)?;
+                        let complement = target.negate();
+                        remaining = remaining.intersection(&complement)?;
                     }
                     let check = crate::membership::symbolic(
-                        &mut self.sets,
+
                         &operand.temporal_type,
                         &target,
-                        &self.types,
+                        &self.owned_builtins,
                         population.as_ref().is_some_and(|p| p.dynamic),
                     )?;
                     let populations = population
@@ -203,16 +195,16 @@ impl Evaluator {
                 _ => return Err("case condition must be a set or Bool metric".into()),
             };
             let (then_value, result) =
-                self.case_value(receiver, &pair[1], narrowed.as_deref(), branch_population.as_ref(), fetch)?;
+                self.case_value(receiver, &pair[1], narrowed.as_ref(), branch_population.as_ref(), fetch)?;
             if possible {
-                returns = self.sets.combine("union", &returns, &result)?;
+                returns = returns.union(&result)?;
             }
             branches.push(Branch { when, then_value });
         }
-        if !self.sets.is_empty(&remaining)? && !uncovered.is_empty() {
-            returns = self.sets.combine("union", &returns, &default_type)?;
+        if !remaining.is_empty()? && !uncovered.is_empty() {
+            returns = returns.union(&default_type)?;
         }
-        let nullable = !self.sets.disjoint(&returns, self.types.get("Null")?)?;
+        let nullable = !returns.disjoint(self.owned_builtins.require("Null")?)?;
         let expression = Expr::Node(Box::new(Expression::Case {
             meta: Metadata::default(),
             branches,
@@ -253,7 +245,7 @@ impl Evaluator {
             }),
             StaticType::Metric(MetricType {
                 domain,
-                result: Type::capture(&self.sets, &returns)?,
+                result: returns,
             }),
         )
     }

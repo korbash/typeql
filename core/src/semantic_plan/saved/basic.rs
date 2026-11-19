@@ -10,11 +10,11 @@ impl Evaluator {
     ) -> Result<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey, CellId>>
     {
         let (plan, dtype) = metric(input)?;
-        let returns = dtype.result.restore(&mut self.sets)?;
-        let scalar = crate::semantics::scalar_type(
-            &mut self.sets,
+        let returns = dtype.result.clone();
+        let scalar = crate::semantics::scalar(
+
             &returns,
-            self.types.get("Null")?,
+            self.owned_builtins.require("Null")?,
             false,
         )?;
         let resolved = super::super::values::resolve_source(&plan.source, &input.formula, |id| {
@@ -51,14 +51,14 @@ impl Evaluator {
     pub(super) fn basic_literal(
         &mut self,
         literal: &serde_json::Value,
-        expected: Option<&str>,
+        expected: Option<&Type>,
         inputs: &[Input],
     ) -> Result<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey, CellId>>
     {
         let kind = LiteralKind::parse(literal["kind"].as_str().unwrap_or(""))?;
         let explicit = literal
             .get("dtype")
-            .map(|dtype| {
+            .map(|dtype| -> Result<Type> {
                 let index = dtype["input"]
                     .as_u64()
                     .ok_or("typed literal has no type input")? as usize;
@@ -68,34 +68,33 @@ impl Evaluator {
                 let StaticType::Set(dtype) = &input.value.r#type else {
                     return Err("literal type input is not a set".into());
                 };
-                dtype.restore(&mut self.sets)
+                Ok(dtype.clone())
             })
             .transpose()?;
         let plan = super::super::literal(
-            &mut self.sets,
+
             kind,
             &literal["value"],
-            explicit.as_deref().or(expected),
-            &self.types,
+            explicit.as_ref().or(expected),
+            &self.owned_builtins,
             false,
         )?;
         if let Some(explicit) = &explicit {
             if !matches!(kind, LiteralKind::Null)
                 && !crate::membership::accepts(
-                    &mut self.sets,
                     explicit,
                     &literal["value"],
-                    &self.types,
+                    &self.owned_builtins,
                 )?
             {
                 return Err("literal does not belong to the declared dimension".into());
             }
         }
-        let carrier = self.types.get(kind.builtin())?;
+        let carrier = self.owned_builtins.require(kind.builtin())?;
         let inference_type = if matches!(kind, LiteralKind::Null) {
-            carrier.into()
+            carrier.clone()
         } else {
-            crate::membership::literal(&mut self.sets, &literal["value"], carrier)?
+            carrier.literal(&literal["value"])?
         };
         let arg = Argument::Literal(plan.plan);
         Ok(kernel::Input {
@@ -150,15 +149,15 @@ impl Evaluator {
                 let index=arguments[0]["input"].as_u64().ok_or("filter requires a symbolic predicate")? as usize;
                 let predicate=inputs.get(index).ok_or("filter lost its predicate")?;
                 let (_,dtype)=metric(predicate)?;
-                let key=dtype.result.restore(&mut self.sets)?;
-                let boolean=self.types.get("Bool")?;let null=self.types.get("Null")?;
-                let accepted=self.sets.combine("union",boolean,null)?;
-                if !self.sets.subtype(&key,&accepted)? {return Err("filter predicate must be boolean".into());}
+                let key = &dtype.result;
+                let boolean=self.owned_builtins.require("Bool")?;let null=self.owned_builtins.require("Null")?;
+                let accepted = boolean.union(null)?;
+                if !key.subtype(&accepted)? {return Err("filter predicate must be boolean".into());}
                 return Completed::new(Value::Set{plan:super::super::values::SetPlan::Static(domain.clone()),source:Some(Source::Filter{input:Box::new(Source::Input(first.cell.clone())),predicate:Expr::Input(predicate.cell.clone())})},StaticType::Set(domain.clone()));
             }
         }
         let mut receiver = self.basic_input(first, fetch)?;
-        let kind = crate::semantics::storage_kind(&mut self.sets, &receiver.value.dtype)?;
+        let kind = receiver.value.dtype.storage_kind()?;
         let mut arguments = formula.literals["arguments"]
             .as_array()
             .cloned()
@@ -212,8 +211,8 @@ impl Evaluator {
         let mut operands: Vec<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey, CellId>> = Vec::new();
         for (position, argument) in arguments.iter().enumerate() {
             let expected = kernel::argument_type(
-                &mut self.sets, &operation, &receiver.value.dtype, position,
-                operands.first().map(|p| p.value.dtype.as_str()), &self.types,
+                &operation, &receiver.value.dtype, position,
+                operands.first().map(|p| &p.value.dtype), &self.owned_builtins,
             )?;
             operands.push(if let Some(index) = argument["input"].as_u64() {
                 self.basic_input(
@@ -223,39 +222,37 @@ impl Evaluator {
                     fetch,
                 )?
             } else {
-                self.basic_literal(argument, expected.as_deref(), &inputs)?
+                self.basic_literal(argument, expected.as_ref(), &inputs)?
             });
         }
         let mut output: kernel::Output<_, _, Source, Source, _> = kernel::apply(
-            &mut self.sets,
+
             &operation,
             receiver,
             operands,
-            &self.types,
+            &self.owned_builtins,
             method.map(|name| kernel::Public {
                 name,
                 precision: arguments.first().and_then(|v| v["value"].as_f64()),
             }),
         )?;
         if matches!(operation, kernel::Operation::Coalesce | kernel::Operation::Choose) {
-            let initial = crate::semantics::scalar_type(
-                &mut self.sets,
+            let initial = crate::semantics::scalar(
+
                 &output.value.returns,
-                self.types.get("Null")?,
+                self.owned_builtins.require("Null")?,
                 output.value.nullable,
             )?
             .returns;
             let plan = expression(output.value.formula.clone())?;
             output.value.returns = self.infer_formula(&plan, &initial, fetch)?;
-            output.value.nullable = !self
-                .sets
-                .disjoint(&output.value.returns, self.types.get("Null")?)?;
+            output.value.nullable = !output.value.returns.disjoint(self.owned_builtins.require("Null")?)?;
         }
         let result = output.value.returns;
-        let scalar = crate::semantics::scalar_type(
-            &mut self.sets,
+        let scalar = crate::semantics::scalar(
+
             &result,
-            self.types.get("Null")?,
+            self.owned_builtins.require("Null")?,
             output.value.nullable,
         )?;
         let domain = match &output.value.source {
@@ -310,7 +307,7 @@ impl Evaluator {
             }),
             StaticType::Metric(MetricType {
                 domain,
-                result: Type::capture(&self.sets, &scalar.returns)?,
+                result: scalar.returns,
             }),
         )
     }

@@ -4,13 +4,11 @@ local M = {}
 local states = setmetatable({}, { __mode = 'k' })
 local cache = setmetatable({}, {__mode="v"})
 local sdk_cache
-local transmitted=require('typeql.native').transmissions()
 function M.begin_request()
   sdk_cache=sdk_cache or cache
   local fresh=setmetatable({}, {__mode='v'})
   for key,value in pairs(sdk_cache) do fresh[key]=value end
   cache=fresh
-  transmitted=require('typeql.native').transmissions()
 end
 -- Native responses contain type keys. Keep their decoded nodes alive until
 -- the caller has converted those keys to dimensions, without retaining graphs.
@@ -142,12 +140,11 @@ function M.named_product(entries,binary)
   return expression('named_product',binary,nil,entries)
 end
 local named_path_stats={hits=0,misses=0}
-local packet_count,packet_nodes,packet_roots=0,0,0
 function M.named_path(dtype,name)
   named_path_stats.misses=named_path_stats.misses+1
   return M.request('named_path',dtype,nil,{name=name})
 end
-function M.cache_stats() return {named_path_hits=named_path_stats.hits,named_path_misses=named_path_stats.misses,packet_count=packet_count,packet_nodes=packet_nodes,packet_roots=packet_roots} end
+function M.cache_stats() return {named_path_hits=named_path_stats.hits,named_path_misses=named_path_stats.misses} end
 function M.components(x)
   local s=state(x)
   if s.tag~='product' then return {} end
@@ -157,11 +154,11 @@ function M.literal(value,primitive)
   local result=M.request('literal',primitive,nil,{value=require('typeql.native').scalar(value)})
   return assert(M.from_key(result.type,result))
 end
--- The adapter retains syntax nodes; Rust owns all set decisions.
+-- Decode the requested shape for Lua presentation.
 function M.from_key(key,response)
   local value=response and response_types[response] and response_types[response][key] or cache[key]
   if value or key==nil or key=='' then return value end
-  local result=require('typeql.native').request{operation='sets',method='restore',left=key}
+  local result=require('typeql.native').request{operation='sets',method='shape',left=key}
   M.decode(result,{})
   return assert(M.from_key(key,result),'missing saved dimension '..key)
 end
@@ -190,7 +187,7 @@ local function import(nodes,preferred,root)
     local s={tag=n.tag,key=n.key,namespace=n.namespace,base_union=n.base_union}
     local value
     if key==root then s.key=nil;value=node(s);s.key=key;cache[key]=value else value=node(s) end
-    resolved[key]=value;transmitted[key]=true
+    resolved[key]=value
     if n.name~='' then s.name=n.name end
     if n.schema~='' then s.schema=n.schema end
     for _,name in ipairs{'parent','left','right'} do s[name]=get(n[name]) end
@@ -206,67 +203,38 @@ local function import(nodes,preferred,root)
   for _,n in ipairs(nodes or {}) do get(n.key) end
   return resolved
 end
-function M.end_command()
-  transmitted=require('typeql.native').transmissions()
-  packet_count,packet_nodes,packet_roots=0,0,0
-end
 function M.prepare(method,a,b,options)
   local json=require('typeql.json')
   local roots={a or M.empty,b or M.empty,M.Null}
   for _,t in ipairs(options and options.types or {}) do roots[#roots+1]=t end
-  local packet
-  do
-    local preferred,descriptions,seen,pending={},json.array(),{},{}
-    local function remember(x)
-      if not x then return end
-      local s=state(x)
-      if rawget(s,'formula') then
-        if seen[x] then return end;seen[x]=true;pending[#pending+1]=x
-        local f=rawget(s,'formula');remember(f.left);remember(f.right)
-        for _,field in ipairs(f.fields or {}) do remember(field.value) end
-        return
-      end
-      if rawget(s,'name_reference') or rawget(s,'cell_reference') then
-        return
-      end
-      local R=package.loaded['typeql.runtime.declarations']
-      if R and R.symbol(x) and not rawget(s,'key') then
-        if not seen[x] then seen[x]=true;pending[#pending+1]=x end
-        return
-      end
-      if seen[s.key] then return end
-      seen[s.key]=true;preferred[s.key]=x
-      -- Known nodes need their Lua owner map, but no new syntax descriptor.
-      local n
-      if method=='declaration' or not transmitted[s.key] then
-        local canonical=s;while rawget(canonical,'alias_of') do canonical=state(rawget(canonical,'alias_of')) end
-        n={key=s.key,tag=s.tag,name=rawget(canonical,'name') or rawget(s,'name'),namespace=canonical.namespace or (canonical.definition and canonical.definition.path),schema=s.schema,singleton=s.singleton,
-          temporal=s.temporal,unit=s.unit,step=s.step,predicate=s.predicate,base_union=s.base_union}
-        descriptions[#descriptions+1]=n
-      end
-      for _,name in ipairs{'parent','left','right','primitive'} do
-        if type(s[name])=='table' then remember(s[name]);if n then n[name]=state(s[name]).key end
-        elseif s[name] and n then n[name]=s[name] end
-      end
-      if s.tag=='not' then remember(s.value);if n then n.parent=state(s.value).key end
-      elseif s.tag=='literal' and n then n.value=s.value end
-      if s.parts then
-        if n then n.parts=json.array() end
-        for i,p in ipairs(s.parts) do remember(p);if n then n.parts[i]=state(p).key end end
-      end
-      if s.fields then
-        if n then n.fields=json.array() end
-        for i,f in ipairs(s.fields) do remember(f.type);if n then n.fields[i]={name=f.name,type=state(f.type).key,path=json.array(f.path)} end end
-      end
+
+  local preferred,seen,pending={},{},{}
+  local function remember(value)
+    if not value or seen[value] then return end
+    seen[value]=true
+    local shape=state(value)
+    local formula=rawget(shape,'formula')
+    if formula then
+      pending[#pending+1]=value
+      remember(formula.left);remember(formula.right)
+      for _,field in ipairs(formula.fields or {}) do remember(field.value) end
+      return
     end
-    remember(M.empty);remember(M.any);remember(M.Null)
-    remember(a);remember(b)
-    for _,t in ipairs(options and options.types or {}) do remember(t) end
-    local known=json.array();for key in pairs(preferred) do known[#known+1]=key end
-    packet={preferred=preferred,known=known,descriptions=descriptions,pending=pending}
+    if rawget(shape,'name_reference') or rawget(shape,'cell_reference') then return end
+    local key=rawget(shape,'key')
+    if not key then pending[#pending+1]=value;return end
+    preferred[key]=preferred[key] or value
+    for _,name in ipairs{'parent','left','right','primitive'} do
+      if type(shape[name])=='table' then remember(shape[name]) end
+    end
+    if shape.tag=='not' then remember(shape.value) end
+    for _,part in ipairs(shape.parts or {}) do remember(part) end
+    for _,field in ipairs(shape.fields or {}) do remember(field.type) end
   end
-  local nodes=json.array()
-  for _,n in ipairs(packet.descriptions) do if method=='declaration' or not transmitted[n.key] then nodes[#nodes+1]=n end end
+  remember(M.empty);remember(M.any);remember(M.Null)
+  remember(a);remember(b)
+  for _,dtype in ipairs(options and options.types or {}) do remember(dtype) end
+  local known=json.array();for key in pairs(preferred) do known[#known+1]=key end
   local function reference(value)
     if not value then return nil end
     local shape=state(value);local formula=rawget(shape,'formula')
@@ -281,10 +249,9 @@ function M.prepare(method,a,b,options)
     return R and R.symbol(value) and not rawget(shape,'key') and R.symbol(value)..':type' or shape.key
   end
   local left,right=reference(a),reference(b)
-  if type(left)=='table' then left.nodes=nodes end;if type(right)=='table' then right.nodes=nodes end
-  local request={known=packet.known,operation='sets',method=method,nodes=nodes,left=left,right=right,null=state(M.Null).key}
+  local request={known=known,operation='sets',method=method,left=left,right=right,null=state(M.Null).key}
   for name,value in pairs(options or {}) do if name~='types' then request[name]=value end end
-  return request,packet.preferred,packet.pending
+  return request,preferred,pending
 end
 function M.syntax(value)
   local shape=state(value)
@@ -300,18 +267,9 @@ function M.decode(result,preferred)
   end
   return result
 end
-function M.transport_result(request,success)
-  local function packet(value)
-    if type(value)~='table' then return end
-    for _,node in ipairs(value.nodes or {}) do if node.key then transmitted[node.key]=success or nil end end
-  end
-  packet(request);packet(request.scalar);packet(request.semantics)
-  if request.builder then packet(request.builder.semantics) end
-end
 function M.request(method,a,b,options)
   local request,preferred=M.prepare(method,a,b,options)
-  local ok,result=pcall(require('typeql.native').request,request)
-  if not ok then for _,n in ipairs(request.nodes) do transmitted[n.key]=nil end;error(result,2) end
+  local result=require("typeql.native").request(request)
   return M.decode(result,preferred)
 end
 

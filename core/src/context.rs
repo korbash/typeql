@@ -7,7 +7,6 @@ pub(crate) struct CoreContext {
     pub views: RefCell<std::collections::BTreeMap<u64, serde_json::Value>>,
     pub stats: crate::diagnostics::Stats,
     pub arena: RefCell<crate::arena::Arena>,
-    pub sets: RefCell<crate::sets::Engine>,
     pub catalog: RefCell<crate::catalog::Catalog>,
     pub explorer: RefCell<crate::explorer::State>,
     pub module_graph: RefCell<crate::module_graph::Graph>,
@@ -25,7 +24,6 @@ impl CoreContext {
     pub(crate) fn new(store: Rc<crate::storage::Store>) -> Self {
         Self {
             arena: RefCell::new(crate::arena::Arena::new(Rc::clone(&store))),
-            sets: RefCell::new(crate::sets::Engine::new(Rc::clone(&store))),
             catalog: RefCell::new(crate::catalog::Catalog::new(Rc::clone(&store))),
             views: Default::default(),
             stats: crate::diagnostics::Stats::default(),
@@ -61,8 +59,6 @@ impl CoreContext {
             started = std::time::Instant::now();
         };
         let result = (|| {
-            self.sets.borrow_mut().flush()?;
-            phase("sets");
             self.arena.borrow_mut().flush()?;
             phase("arena");
             self.catalog.borrow_mut().flush()?;
@@ -74,7 +70,6 @@ impl CoreContext {
     pub(crate) fn clear_decoded(&self) {
         self.views.borrow_mut().clear();
         self.arena.borrow_mut().clear_decoded();
-        self.sets.borrow_mut().clear_decoded();
         self.catalog.borrow_mut().clear_decoded();
         *self.explorer.borrow_mut() = crate::explorer::State::default();
     }
@@ -169,11 +164,6 @@ pub(crate) fn enter<T>(context: Rc<CoreContext>, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-pub(crate) fn with_sets<T>(
-    f: impl FnOnce(&mut crate::sets::Engine) -> Result<T, crate::CoreError>,
-) -> Result<T, crate::CoreError> {
-    crate::context::with(|context| f(&mut context.sets.borrow_mut()))
-}
 #[cfg(test)]
 mod tests {
     use super::*;

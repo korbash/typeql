@@ -1,10 +1,11 @@
 //! Formula result typing and projection rules for the dimension front end.
-use crate::sets::{Component, Engine, Node};
+use crate::sets::{Component, TypeWire};
 use serde_json::{json, Value};
-fn eq(e: &mut Engine, a: &str, b: &str) -> Result<bool, crate::CoreError> {
+use crate::semantic_plan::Type;
+fn eq(e: &mut TypeWire, a: &str, b: &str) -> Result<bool, crate::CoreError> {
     Ok(e.subtype(a, b)? && e.subtype(b, a)?)
 }
-fn clean(e: &mut Engine, t: &str, null: &str) -> Result<String, crate::CoreError> {
+fn clean(e: &mut TypeWire, t: &str, null: &str) -> Result<String, crate::CoreError> {
     crate::set_ops::nonnull(e, t, null)
 }
 pub(crate) struct FiniteValues {
@@ -13,7 +14,7 @@ pub(crate) struct FiniteValues {
 }
 
 pub(crate) fn finite_values(
-    engine: &mut Engine,
+    engine: &mut TypeWire,
     dtype: &str,
     intersection: Option<(Option<&str>, Option<&str>)>,
     fallback: &str,
@@ -46,10 +47,10 @@ pub(crate) fn finite_values(
 
 pub(crate) struct BinaryType<'a> {
     pub operator: Option<crate::formula::Operator>,
-    pub left: &'a str,
-    pub right: &'a str,
-    pub integer: &'a str,
-    pub null: &'a str,
+    pub left: &'a Type,
+    pub right: &'a Type,
+    pub integer: &'a Type,
+    pub null: &'a Type,
     /// None means a typed operand; Some records a literal's integrality.
     pub left_literal_integral: Option<bool>,
     pub right_literal_integral: Option<bool>,
@@ -57,66 +58,61 @@ pub(crate) struct BinaryType<'a> {
 }
 /// Native requests and saved formula evaluation use this one set-semantic body.
 pub(crate) fn binary_type(
-    e: &mut Engine,
     request: BinaryType<'_>,
-) -> Result<Option<String>, crate::CoreError> {
+) -> Result<Option<Type>, crate::CoreError> {
     use crate::formula::Operator;
-    let a = clean(e, request.left, request.null)?;
-    let b = clean(e, request.right, request.null)?;
+    let a = request.left.without_null(request.null)?;
+    let b = request.right.without_null(request.null)?;
     let integral =
-        |e: &mut Engine, t: &str, literal: Option<bool>| -> Result<bool, crate::CoreError> {
+        |t: &Type, literal: Option<bool>| -> Result<bool, crate::CoreError> {
             match literal {
                 Some(value) => Ok(value),
-                None => e.subtype(t, request.integer),
+                None => t.subtype(request.integer),
             }
         };
     if matches!(
         request.operator,
         Some(Operator::Add | Operator::Subtract | Operator::Multiply)
-    ) && integral(e, &a, request.left_literal_integral)?
-        && integral(e, &b, request.right_literal_integral)?
+    ) && integral(&a, request.left_literal_integral)?
+        && integral(&b, request.right_literal_integral)?
     {
         Ok(Some(if request.nullable {
-            e.combine("union", request.integer, request.null)?
+            request.integer.union(request.null)?
         } else {
-            request.integer.into()
+            request.integer.clone()
         }))
     } else {
         Ok(None)
     }
 }
 #[derive(serde::Serialize)]
-pub(crate) struct ScalarType {
+pub(crate) struct ScalarType<T> {
     #[serde(rename = "type")]
-    pub dtype: String,
-    pub returns: String,
+    pub dtype: T,
+    pub returns: T,
     pub nullable: bool,
 }
-pub(crate) fn scalar_type(
-    e: &mut Engine,
-    t: &str,
-    null: &str,
-    add_null: bool,
-) -> Result<ScalarType, crate::CoreError> {
-    let nullable = !e.disjoint(t, null)? || add_null;
-    let value = clean(e, t, null)?;
-    let dtype = if e.is_empty(&value)? {
-        null.into()
-    } else {
-        value
-    };
-    let returns = if add_null {
-        e.combine("union", t, null)?
-    } else {
-        t.into()
-    };
+
+pub(crate) fn scalar(dtype: &Type, null: &Type, add_null: bool) -> Result<ScalarType<Type>, crate::CoreError> {
+    let nullable = !dtype.disjoint(null)? || add_null;
+    let value = dtype.without_null(null)?;
+    let returns = if add_null { dtype.union(null)? } else { dtype.clone() };
     Ok(ScalarType {
-        dtype,
+        dtype: if value.is_empty()? { null.clone() } else { value },
         returns,
         nullable,
     })
 }
-fn finite(e: &mut Engine, t: &str, null: &str) -> Result<bool, crate::CoreError> {
+
+pub(crate) fn scalar_type(wire: &TypeWire, dtype: &str, null: &str, add_null: bool) -> Result<ScalarType<String>, crate::CoreError> {
+    let result = scalar(&wire.dtype(dtype)?, &wire.dtype(null)?, add_null)?;
+    Ok(ScalarType {
+        dtype: result.dtype.wire_key()?,
+        returns: result.returns.wire_key()?,
+        nullable: result.nullable,
+    })
+}
+fn finite(e: &mut TypeWire, t: &str, null: &str) -> Result<bool, crate::CoreError> {
     let n = e.node(t)?;
     if n.tag == "literal" || eq(e, t, null)? {
         return Ok(true);
@@ -132,67 +128,27 @@ fn finite(e: &mut Engine, t: &str, null: &str) -> Result<bool, crate::CoreError>
     Ok(true)
 }
 pub(crate) fn named_path(
-    e: &mut Engine,
+    e: &mut TypeWire,
     t: &str,
     name: &str,
     null: &str,
 ) -> Result<Option<Vec<String>>, crate::CoreError> {
-    let n = e.node(t)?;
-    if n.tag == "product" && !n.fields.is_empty() {
-        return Ok(n
-            .fields
-            .clone()
-            .into_iter()
-            .find(|v| v.name == name)
-            .map(|v| v.path));
-    }
-    if n.tag != "union" {
-        return Ok(None);
-    }
-    let mut path = None;
-    for part in &n.parts {
-        if e.subtype(part, null)? {
-            continue;
-        }
-        let value = named_path(e, part, name, null)?;
-        if value.is_none() || path.is_some() && path != value {
-            return Ok(None);
-        }
-        path = value;
-    }
-    Ok(path)
+    e.dtype(t)?.named_path(name, &e.dtype(null)?)
 }
 pub(crate) fn component(
-    e: &mut Engine,
+    e: &mut TypeWire,
     t: &str,
     side: &str,
     internal: bool,
     null: &str,
 ) -> Result<Option<String>, crate::CoreError> {
-    let n = e.node(t)?;
-    if n.tag == "product" && (internal || n.fields.is_empty()) {
-        return Ok(Some(if side == "left" {
-            n.left.clone()
-        } else {
-            n.right.clone()
-        }));
-    }
-    if e.subtype(t, null)? {
-        return Ok(Some(null.into()));
-    }
-    if n.tag != "union" {
-        return Ok(None);
-    }
-    let mut result = String::from("0");
-    for part in &n.parts {
-        let Some(value) = component(e, part, side, internal, null)? else {
-            return Ok(None);
-        };
-        result = e.combine("union", &result, &value)?;
-    }
-    Ok(Some(result))
+    e.dtype(t)?
+        .component(side, internal, &e.dtype(null)?)?
+        .as_ref()
+        .map(Type::wire_key)
+        .transpose()
 }
-pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreError> {
+pub(crate) fn evaluate(e: &mut TypeWire, r: &Value) -> Result<Value, crate::CoreError> {
     let t = r["left"].as_str().unwrap_or("0");
     let null = r["null"].as_str().unwrap_or("");
     let method = r["method"].as_str().unwrap_or("");
@@ -327,24 +283,9 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
             }
             Ok(Value::Object(updates))
         }
-        "configure_storage" => {
-            let kind = if let Some(kind) = r["kind"].as_str() {
-                kind.to_owned()
-            } else {
-                storage_kind(
-                    e,
-                    r["right"]
-                        .as_str()
-                        .ok_or("missing storage representation")?,
-                )?
-            };
-            std::rc::Rc::make_mut(e.nodes.get_mut(t)?.ok_or("unknown storage dimension")?)
-                .storage = kind;
-            Ok(json!(true))
-        }
         "storage" => {
             let kind = storage_kind(e, t)?;
-            Ok(json!({"kind":kind,"capabilities":storage_capabilities(e,t,&kind)?}))
+            Ok(json!({"kind":kind,"capabilities":storage_capabilities(&e.dtype(t)?,&kind)}))
         }
         "scalar_result" => Ok(json!(scalar_type(e, t, null, r["add_null"] == true)?)),
         "fact_equal" => Ok(json!(
@@ -485,18 +426,17 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
                 }
             };
             Ok(json!(binary_type(
-                e,
                 BinaryType {
                     operator,
-                    left: t,
-                    right: r["right"].as_str().unwrap_or("0"),
-                    integer: r["integer"].as_str().unwrap_or(""),
-                    null,
+                    left: &e.dtype(t)?,
+                    right: &e.dtype(r["right"].as_str().unwrap_or("0"))?,
+                    integer: &e.dtype(r["integer"].as_str().unwrap_or(""))?,
+                    null: &e.dtype(null)?,
                     left_literal_integral: literal(&r["left_literal"]),
                     right_literal_integral: literal(&r["right_literal"]),
                     nullable: r["nullable"] == true,
                 }
-            )?))
+            )?.as_ref().map(Type::wire_key).transpose()?))
         }
         _ => Err(format!("unknown dimension semantic operation {method}").into()),
     }
@@ -510,7 +450,7 @@ fn identifier(value: &str) -> bool {
 }
 
 fn collect_literals(
-    e: &mut Engine,
+    e: &mut TypeWire,
     t: &str,
     values: &mut std::collections::BTreeMap<String, Value>,
     kind: &mut Option<String>,
@@ -542,42 +482,10 @@ fn collect_literals(
 }
 
 // SQL storage is metadata of the same dimension, never another nominal type.
-pub(crate) fn storage_kind(e: &mut Engine, t: &str) -> Result<String, crate::CoreError> {
-    let n = e.node(t)?;
-    if !n.storage.is_empty() {
-        return Ok(n.storage.clone());
-    }
-    Ok(match n.tag.as_str() {
-        "empty" | "any" | "product" | "cube" | "not" => "any".into(),
-        "literal" => storage_kind(e, &n.primitive)?,
-        "refinement" => storage_kind(e, &n.parent)?,
-        "union" | "intersection" => {
-            let mut kinds = std::collections::BTreeSet::new();
-            for part in &n.parts {
-                let kind = storage_kind(e, part)?;
-                if kind != "null" && kind != "any" {
-                    kinds.insert(kind);
-                }
-            }
-            if kinds.len() == 1 {
-                kinds.into_iter().next().unwrap()
-            } else {
-                "any".into()
-            }
-        }
-        _ => match n.primitive.as_str() {
-            "" | "unit" => "string",
-            "duration" | "calendar_duration" => "number",
-            v => v,
-        }
-        .into(),
-    })
+pub(crate) fn storage_kind(e: &mut TypeWire, t: &str) -> Result<String, crate::CoreError> {
+    e.storage_kind(t)
 }
-fn storage_capabilities(
-    e: &mut Engine,
-    t: &str,
-    kind: &str,
-) -> Result<Vec<String>, crate::CoreError> {
+pub(crate) fn storage_capabilities(dtype: &Type, kind: &str) -> Vec<String> {
     let mut result = vec![
         "symbol",
         "comparable",
@@ -597,18 +505,15 @@ fn storage_capabilities(
         "pair" => result.push("pair"),
         _ => {}
     }
-    let n = e.node(t)?;
     let mut names = Vec::new();
-    let mut at = Some(n);
-    while let Some(node) = at {
+    let mut at = dtype.clone();
+    loop {
+        let node = at.node();
         if node.temporal == "instant" {
             names.push(node.unit.clone());
         }
-        at = if node.tag == "refinement" {
-            Some(e.node(&node.parent)?)
-        } else {
-            None
-        };
+        if node.tag != "refinement" { break; }
+        at = node.parent.clone();
     }
     let mut owned: Vec<String> = result.into_iter().map(|s| format!("typeql.{s}")).collect();
     for name in names {
@@ -617,67 +522,32 @@ fn storage_capabilities(
             owned.push(key);
         }
     }
-    Ok(owned)
+    owned
 }
 
 #[cfg(test)]
 mod storage_tests {
     use super::*;
-    fn engine() -> Engine {
-        let mut e = Engine::default();
-        for (key, tag, primitive) in [
-            ("0", "empty", ""),
-            ("1", "any", ""),
-            ("null", "atom", "null"),
-            ("number", "atom", "number"),
-            ("domain", "atom", ""),
-        ] {
-            let mut node = Node::syntax(key.into(), tag);
-            node.primitive = primitive.into();
-            e.insert(node).unwrap();
-        }
-        e
-    }
+    use crate::semantic_plan::identity::{BaseIdentity, BuiltinKind, NominalDeclKey};
+
     #[test]
     fn storage_representation_does_not_create_semantic_inheritance() {
-        let mut e = engine();
-        evaluate(
-            &mut e,
-            &json!({"method":"configure_storage","left":"domain","right":"number"}),
-        )
-        .unwrap();
-        assert!(!e.subtype("domain", "number").unwrap());
-        assert_eq!(
-            evaluate(
-                &mut e,
-                &json!({"method":"cast_type","left":"domain","right":"number","null":"null"})
-            )
-            .unwrap(),
-            json!("number")
-        );
-    }
-    #[test]
-    fn nullable_storage_keeps_the_declared_scalar_kind() {
-        let mut e = engine();
-        evaluate(
-            &mut e,
-            &json!({"method":"configure_storage","left":"domain","kind":"number"}),
-        )
-        .unwrap();
-        let t = e.combine("union", "domain", "null").unwrap();
-        assert_eq!(
-            evaluate(&mut e, &json!({"method":"storage","left":t})).unwrap()["kind"],
-            json!("number")
-        );
-        let result = evaluate(
-            &mut e,
-            &json!({"method":"scalar_result","left":t,"null":"null"}),
-        )
-        .unwrap();
-        assert_eq!(result["type"], json!("domain"));
-        assert_eq!(result["nullable"], json!(true));
+        let dtype = Type::Base(BaseIdentity::Declared(NominalDeclKey { namespace: "demo".into(), name: "item".into() }));
+        let key = crate::sets::TypeWire::present(&dtype, "", "number").unwrap();
+        let wire = TypeWire::default();
+        let number = Type::builtin(BuiltinKind::Number);
+        assert_eq!(storage_kind(&mut TypeWire::default(), &key).unwrap(), "number");
+        assert!(wire.dtype(&key).unwrap().disjoint(&number).unwrap());
     }
 
+    #[test]
+    fn nullable_storage_keeps_the_declared_scalar_kind() {
+        let number = Type::builtin(BuiltinKind::Number);
+        let null = Type::builtin(BuiltinKind::Null);
+        let result = scalar(&number.union(&null).unwrap(), &null, false).unwrap();
+        assert_eq!(result.dtype.storage_kind().unwrap(), "number");
+        assert!(result.nullable);
+    }
 }
 
 /// Public integer result rule shared by declaration and owned operation adapters.
@@ -686,10 +556,12 @@ pub(crate) fn integer_operation(name:&str, precision:Option<f64>)->bool {
 }
 
 /// The named product rule used by set requests and owned value construction.
-pub(crate) fn named_product(e:&mut Engine,t:&str,fields:&[(String,String)])->Result<String,crate::CoreError> {
-    if t == "0" {
-        return Ok(t.into());
-    }
+pub(crate) fn named_product(e:&mut TypeWire,t:&str,fields:&[(String,String)])->Result<String,crate::CoreError> {
+    let fields = fields.iter().map(|(name, key)| Ok((name.clone(), e.dtype(key)?)))
+        .collect::<Result<Vec<_>, crate::CoreError>>()?;
+    e.dtype(t)?.named_product(&fields)?.wire_key()
+}
+pub(crate) fn product_fields<T: Clone>(fields: &[(String, T)]) -> Result<Vec<Component<T>>, crate::CoreError> {
     if fields.len() < 2 {
         return Err("named product expects at least two fields".into());
     }
@@ -714,16 +586,5 @@ pub(crate) fn named_product(e:&mut Engine,t:&str,fields:&[(String,String)])->Res
             path,
         });
     }
-    let binary = e.node(t)?;
-    let mut n = Node::syntax(
-        format!("record({};{})", names.join(","), binary.key),
-        "product",
-    );
-    n.left = binary.left.clone();
-    n.right = binary.right.clone();
-    n.base_union = binary.base_union;
-    n.fields = components;
-    n.schema = names.join(",");
-    e.insert(n)
-
+    Ok(components)
 }

@@ -1,21 +1,20 @@
 //! Product construction over typed leaves and logical source keys.
-use super::{BinaryValue, Expr, Operand, SourceKey};
+use super::{BinaryValue, Expr, Operand, SourceKey, Type};
 use crate::formula::{Expression, Metadata, NamedField};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
 /// Structural members are selected from the exact owned result type, before
 /// presentation. Named products expose names; positional products expose sides.
 pub(crate) fn projection_path(
-    sets: &mut crate::sets::Engine,
-    dtype: &str,
+    dtype: &Type,
     name: &str,
-    null: &str,
+    null: &Type,
 ) -> Result<Option<Vec<String>>> {
-    if let Some(path) = crate::semantics::named_path(sets, dtype, name, null)? {
+    if let Some(path) = dtype.named_path(name, null)? {
         return Ok(Some(path));
     }
     if matches!(name, "left" | "right")
-        && crate::semantics::component(sets, dtype, name, false, null)?.is_some()
+        && dtype.component(name, false, null)?.is_some()
     {
         return Ok(Some(vec![name.into()]));
     }
@@ -25,20 +24,19 @@ pub(crate) fn projection_path(
 /// Typed projection over one parent expression. The caller supplies a direct
 /// Cell reference (or its ordered PairElement view), never independent fields.
 pub(crate) fn project<I: Clone, S: Clone, P: Clone>(
-    sets: &mut crate::sets::Engine,
     mut expression: Expr<I, S, P>,
-    dtype: &str,
+    dtype: &Type,
     path: &[String],
-    null: &str,
-) -> Result<(Expr<I, S, P>, String)> {
+    null: &Type,
+) -> Result<(Expr<I, S, P>, Type)> {
     let mut dtype = dtype.to_owned();
     for side in path {
         if !matches!(side.as_str(), "left" | "right") {
             return Err("invalid product projection".into());
         }
-        dtype = crate::semantics::component(sets, &dtype, side, true, null)?
+        dtype = dtype.component(side, true, null)?
             .ok_or("not a product component")?;
-        let kind = crate::semantics::storage_kind(sets, &dtype)?;
+        let kind = dtype.storage_kind()?;
         expression = Expr::Node(Box::new(Expression::Call {
             meta: Metadata::default(),
             name: format!("tuple_{side}_{kind}"),
@@ -49,7 +47,6 @@ pub(crate) fn project<I: Clone, S: Clone, P: Clone>(
 }
 
 pub(crate) fn apply<I: Clone, S: Clone, P: Clone, F: Clone, K: SourceKey>(
-    sets: &mut crate::sets::Engine,
     pair: bool,
     names: Option<&[String]>,
     values: Vec<Operand<I, S, K>>,
@@ -74,7 +71,7 @@ pub(crate) fn apply<I: Clone, S: Clone, P: Clone, F: Clone, K: SourceKey>(
     }
     let mut returns = values[0].inference_type.clone();
     for value in values.iter().skip(1) {
-        returns = crate::set_ops::product(sets, &returns, &value.inference_type)?;
+        returns = returns.product(&value.inference_type);
     }
     if let Some(names) = names {
         let fields = names
@@ -82,7 +79,7 @@ pub(crate) fn apply<I: Clone, S: Clone, P: Clone, F: Clone, K: SourceKey>(
             .zip(&values)
             .map(|(name, value)| (name.clone(), value.inference_type.clone()))
             .collect::<Vec<_>>();
-        returns = crate::semantics::named_product(sets, &returns, &fields)?;
+        returns = returns.named_product(&fields)?;
     }
     let plan = |formula: bool| {
         let leaves = values
@@ -140,18 +137,17 @@ pub(crate) fn apply<I: Clone, S: Clone, P: Clone, F: Clone, K: SourceKey>(
 
 /// Ordered component types of the existing left-associated pair product.
 pub(crate) fn component_types(
-    sets: &crate::sets::Engine,
-    dtype: &str,
+    dtype: &Type,
     count: usize,
-) -> Result<Vec<String>> {
+) -> Result<Vec<Type>> {
     if count == 1 {
-        return Ok(vec![dtype.into()]);
+        return Ok(vec![dtype.clone()]);
     }
-    let node = sets.node(dtype)?;
+    let node = dtype.node();
     if node.tag != "product" {
         return Err("aggregation pair has no product type".into());
     }
-    let mut fields = component_types(sets, &node.left, count - 1)?;
+    let mut fields = component_types(&node.left, count - 1)?;
     fields.push(node.right.clone());
     Ok(fields)
 }

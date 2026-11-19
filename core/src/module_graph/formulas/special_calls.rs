@@ -14,8 +14,8 @@ impl Graph {
         } else {
             self.expression_for(subtype.reference().ok_or("semantic_subtype expects a TypeQL type or base model")?.clone())?.dtype
         };
-        let subtype = crate::context::with_sets(|sets| sets.combine("intersection", &target.dtype, &subtype))?;
-        if crate::context::with_sets(|sets| sets.is_empty(&subtype))? {
+        let subtype = crate::sets::with_wire(|sets| sets.combine("intersection", &target.dtype, &subtype))?;
+        if crate::sets::with_wire(|sets| sets.is_empty(&subtype))? {
             return Err("not a semantic subtype of target".into());
         }
         let original = crate::catalog::metric_data(callee.raw)?;

@@ -1,6 +1,6 @@
 //! Typed row codecs. JSON values occur only as actual literals/transport data.
 use super::*;
-use crate::{catalog, formula, sets, sources};
+use crate::{catalog, formula, sets::WireValue, sources};
 pub(crate) trait Codec: Serialize + DeserializeOwned + Sized {
     type Body: Serialize + DeserializeOwned;
     fn stored(&self, store: &Store, role: Role, key: &[u8]) -> Result<Self::Body>;
@@ -9,41 +9,7 @@ pub(crate) trait Codec: Serialize + DeserializeOwned + Sized {
 
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(untagged)]
-pub(crate) enum TypeRef {
-    Id(u64),
-    Primitive(String),
-}
-impl Default for TypeRef {
-    fn default() -> Self {
-        Self::Primitive(String::new())
-    }
-}
 impl Store {
-    fn type_ref(&self, key: &str) -> Result<TypeRef> {
-        Ok(match self.lookup(Role::Set, key)? {
-            Some(id) => TypeRef::Id(id),
-            None => TypeRef::Primitive(key.to_owned()),
-        })
-    }
-    fn type_name(&self, reference: TypeRef) -> Result<String> {
-        match reference {
-            TypeRef::Primitive(key) => Ok(key),
-            TypeRef::Id(id) => read!(self, tx, {
-                let keys = tx
-                    .open_table(TYPE_KEYS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let key = keys
-                    .get(id)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .ok_or_else(|| {
-                        crate::CoreError::Storage(format!("missing dimension key {id}"))
-                    })?;
-                Ok(key.value().to_owned())
-            }),
-        }
-    }
     fn snapshot_source(&self, source: &catalog::Source) -> Result<u64> {
         if let Some(id) = source
             .extra
@@ -89,55 +55,6 @@ impl<T: Codec> Codec for Rc<T> {
 
 }
 
-impl<T> sets::Node<T> {
-    pub(super) fn map_types<U>(self, mut f: impl FnMut(T) -> Result<U>) -> Result<sets::Node<U>> {
-        Ok(sets::Node {
-            key: self.key,
-            tag: self.tag,
-            name: self.name,
-            namespace: self.namespace,
-            parts: self.parts.into_iter().map(&mut f).collect::<Result<_>>()?,
-            parent: f(self.parent)?,
-            left: f(self.left)?,
-            right: f(self.right)?,
-            primitive: f(self.primitive)?,
-            schema: self.schema,
-            storage: self.storage,
-            value: self.value,
-            singleton: self.singleton,
-            temporal: self.temporal,
-            unit: self.unit,
-            step: self.step,
-            predicate: self.predicate,
-            base_union: self.base_union,
-            fields: self
-                .fields
-                .into_iter()
-                .map(|c| {
-                    Ok(sets::Component {
-                        name: c.name,
-                        dtype: f(c.dtype)?,
-                        path: c.path,
-                    })
-                })
-                .collect::<Result<_>>()?,
-        })
-    }
-}
-impl Codec for sets::Node {
-    type Body = sets::Node<TypeRef>;
-    fn stored(&self, s: &Store, _: Role, _: &[u8]) -> Result<Self::Body> {
-        let mut body = self.clone().map_types(|k| s.type_ref(&k))?;
-        body.key.clear();
-        Ok(body)
-    }
-    fn restored(b: Self::Body, s: &Store, _: Role, _: u64, k: &[u8]) -> Result<Self> {
-        let mut node = b.map_types(|r| s.type_name(r))?;
-        node.key = decode(k)?;
-        Ok(node)
-    }
-
-}
 impl<T> catalog::Metric<T> {
     fn map_types<U>(self, mut f: impl FnMut(T) -> Result<U>) -> Result<catalog::Metric<U>> {
         let mut refinements = |items: Vec<catalog::Refinement<T>>| {
@@ -145,7 +62,7 @@ impl<T> catalog::Metric<T> {
                 .into_iter()
                 .map(|v| {
                     Ok(catalog::Refinement {
-                        target: f(v.target)?,
+                        target: v.target,
                         subtype: f(v.subtype)?,
                         preserve_null: v.preserve_null,
                     })
@@ -203,14 +120,14 @@ impl<T> catalog::Metric<T> {
     }
 }
 impl Codec for catalog::Metric {
-    type Body = catalog::Metric<TypeRef>;
+    type Body = catalog::Metric<WireValue>;
     fn stored(&self, s: &Store, _: Role, _: &[u8]) -> Result<Self::Body> {
         let mut metric = self.clone();
         s.position_metric(&mut metric, true)?;
-        metric.map_types(|k| s.type_ref(&k))
+        metric.map_types(|key| WireValue::decode(&key))
     }
     fn restored(b: Self::Body, s: &Store, _: Role, _: u64, _: &[u8]) -> Result<Self> {
-        let mut metric = b.map_types(|r| s.type_name(r))?;
+        let mut metric = b.map_types(WireValue::encode)?;
         s.position_metric(&mut metric, false)?;
         Ok(metric)
     }
@@ -246,7 +163,7 @@ impl<T, S> catalog::Plan<T, S> {
                 })
                 .collect::<Result<_>>()?,
             identity: self.identity,
-            fact_domain: self.fact_domain,
+            fact_domain: self.fact_domain.map(t).transpose()?,
             table: self.table,
             input: self.input,
             left: self.left,
@@ -260,13 +177,13 @@ impl<T, S> catalog::Plan<T, S> {
     }
 }
 impl Codec for catalog::Plan {
-    type Body = catalog::Plan<TypeRef, u64>;
+    type Body = catalog::Plan<WireValue, u64>;
     fn stored(&self, s: &Store, _: Role, _: &[u8]) -> Result<Self::Body> {
         self.clone()
-            .map_types(|k| s.type_ref(&k), |v| s.snapshot_source(&v))
+            .map_types(|key| WireValue::decode(&key), |v| s.snapshot_source(&v))
     }
     fn restored(b: Self::Body, s: &Store, _: Role, _: u64, _: &[u8]) -> Result<Self> {
-        b.map_types(|r| s.type_name(r), |id| s.source(id, &mut HashSet::new()))
+        b.map_types(WireValue::encode, |id| s.source(id, &mut HashSet::new()))
     }
 
 }
@@ -326,70 +243,20 @@ impl Codec for formula::Expression {
 
 }
 
-#[derive(Serialize, Deserialize)]
-pub(crate) struct Fact {
-    operation: Role,
-    left_id: u64,
-    right_id: Option<u64>,
-    result: bool,
-}
-impl Codec for bool {
-    type Body = Fact;
-    fn stored(&self, _: &Store, role: Role, key: &[u8]) -> Result<Fact> {
-        let (left_id, right_id) = if role == Role::EmptyFact {
-            (decode(key)?, None)
-        } else {
-            let (a, b) = decode::<(u64, u64)>(key)?;
-            (a, Some(b))
-        };
-        Ok(Fact {
-            operation: role,
-            left_id,
-            right_id,
-            result: *self,
-        })
-    }
-    fn restored(b: Fact, _: &Store, r: Role, _: u64, k: &[u8]) -> Result<bool> {
-        let expected = b.result.stored_dummy(r, k)?;
-        if b.operation != r || b.left_id != expected.0 || b.right_id != expected.1 {
-            return Err("fact key mismatch".into());
-        }
-        Ok(b.result)
-    }
-
-}
-trait FactKey {
-    fn stored_dummy(&self, role: Role, key: &[u8]) -> Result<(u64, Option<u64>)>;
-}
-impl FactKey for bool {
-    fn stored_dummy(&self, r: Role, k: &[u8]) -> Result<(u64, Option<u64>)> {
-        if r == Role::EmptyFact {
-            Ok((decode(k)?, None))
-        } else {
-            let (a, b) = decode(k)?;
-            Ok((a, Some(b)))
-        }
-    }
-}
-
 // Declaration data is already a transport value. Its shape is normalized at
 // the declaration boundary; no typed record is converted through JSON here.
 impl Codec for serde_json::Value {
     type Body = Self;
-    fn stored(&self, s: &Store, r: Role, k: &[u8]) -> Result<Self> {
+    fn stored(&self, s: &Store, r: Role, _: &[u8]) -> Result<Self> {
         let mut body = self.clone();
         if r==Role::Declaration {s.position_definition(&mut body,true)?;}
-        let key = decode(k)?;
-        Store::dehydrate(r, &key, &mut body, |key| s.lookup(Role::Set, key))?;
         if has_runtime(r, &body) {
             return Err("transient Lua handle in object".into());
         }
         Ok(body)
     }
-    fn restored(mut b: Self, s: &Store, r: Role, id: u64, k: &[u8]) -> Result<Self> {
+    fn restored(mut b: Self, s: &Store, r: Role, id: u64, _: &[u8]) -> Result<Self> {
         if r==Role::Declaration {s.position_owner_line(id,&mut b["definition"])?;s.position_definition(&mut b,false)?;}
-        let key: serde_json::Value = decode(k)?;
-        s.hydrate(r, &key, &mut b)?;
         Ok(b)
     }
 

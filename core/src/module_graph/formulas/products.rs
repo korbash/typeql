@@ -15,7 +15,7 @@ impl Graph {
         } else {
             let key = text(&semantics["builtins"][carrier])?;
             let key = if carrier == "Null" { key.into() } else {
-                crate::context::with_sets(|sets| crate::membership::literal(sets, &value, key))?
+                crate::sets::with_wire(|sets| crate::membership::literal(sets, &value, key))?
             };
             self.type_cell(&key)?
         };
@@ -51,7 +51,7 @@ impl Graph {
         inputs.sort_by(|a,b|match (a,b) {(crate::storage::CellInput::Cell(a),crate::storage::CellInput::Cell(b))=>a.cmp(b),_=>std::cmp::Ordering::Equal});inputs.dedup();
         let cell=complete_at(CellFormula{operation:"one-of".into(),inputs,literals:Value::Null}, &json!(site.location), &Value::Null, None, name)?;
         if let crate::semantic_plan::values::StaticType::Set(dtype)=crate::context::with(|c|c.store.cell_result_required(&cell))?.r#type {
-            let key=crate::context::with_sets(|sets|dtype.restore(sets))?;
+            let key=dtype.wire_key()?;
             self.values.insert(format!("{}:type",site.reference.as_str()),AddressValue::Type(key));
         }
         let facade=self.cell_view(&cell,None)?;

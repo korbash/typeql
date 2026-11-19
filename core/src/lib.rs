@@ -43,7 +43,6 @@ mod explorer;
 mod formula;
 mod ir;
 mod lookup;
-mod lowering;
 mod metric_create;
 mod metric_operation;
 mod module_graph;
@@ -63,7 +62,7 @@ impl Engine {
         if let Some(source) = request.declaration.source() {
             *source = self.0.store.module_namespace(source);
         }
-        self.with(|| context::with_sets(|sets| semantic_plan::identity::construct(sets, request.declaration)))
+        self.with(|| sets::with_wire(|sets| semantic_plan::identity::construct(sets, request.declaration)))
     }
     pub fn module_get(&self, name: &str, path: &str) -> Result<lua_boundary::ModuleInfo, CoreError> {
         self.0.store.module_get(name, path)
@@ -386,11 +385,6 @@ fn execute_operation(mut request: Value) -> Result<Value, crate::CoreError> {
     } else {
         dispatch_data(&request)?
     };
-    context::with(|c| {
-        let mut sets = c.sets.borrow_mut();
-        sets.promote_value(&request)?;
-        sets.promote_value(&result)
-    })?;
     Ok(result)
 }
 fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {

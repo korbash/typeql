@@ -1,7 +1,7 @@
 use super::dates::{scalar, temporal_types};
 use super::*;
 fn literal(e: &mut Evaluator, cells: &mut Cells, value: Json) -> CellId {
-    let carrier = e.types.0[if value.is_null() {
+    let carrier = e.owned_builtins[if value.is_null() {
         "Null"
     } else if value.is_boolean() {
         "Bool"
@@ -11,12 +11,11 @@ fn literal(e: &mut Evaluator, cells: &mut Cells, value: Json) -> CellId {
         "String"
     }]
     .clone();
-    let key = if value.is_null() {
+    let dtype = if value.is_null() {
         carrier
     } else {
-        crate::membership::literal(&mut e.sets, &value, &carrier).unwrap()
+        carrier.literal(&value).unwrap()
     };
-    let dtype = Type::capture(&e.sets, &key).unwrap();
     let set = insert(
         cells,
         CellFormula {
@@ -135,10 +134,10 @@ fn ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filteri
     let sell = literal(&mut e, &mut cells, json!("sell"));
     let a = result_type_for_literal(&cells, &buy);
     let b = result_type_for_literal(&cells, &sell);
-    let a = a.restore(&mut e.sets).unwrap();
-    let b = b.restore(&mut e.sets).unwrap();
-    let key = e.sets.combine("union", &a, &b).unwrap();
-    let enumeration = Type::capture(&e.sets, &key).unwrap();
+    let a = a.clone();
+    let b = b.clone();
+    let key = a.union(&b).unwrap();
+    let enumeration = key.clone();
     let side = scalar(&mut cells, &rows, &item, &enumeration, json!("buy"), false);
     let f = case(
         &side,
@@ -146,16 +145,16 @@ fn ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filteri
         &null,
     );
     let result = evaluate(&mut e, &f, &cells);
-    let actual = result_type(&result).restore(&mut e.sets).unwrap();
-    let expected = e.types.0["Bool"].clone();
+    let actual = result_type(&result).clone();
+    let expected = e.owned_builtins["Bool"].clone();
     assert!(
-        e.sets.subtype(&actual, &expected).unwrap() && e.sets.subtype(&expected, &actual).unwrap(),
+        actual.subtype(&expected).unwrap() && expected.subtype(&actual).unwrap(),
         "static exhaustive sets exclude only the unreachable default: {result:?}"
     );
     let incomplete = case(&side, &[(buy, yes)], &null);
     let result = evaluate(&mut e, &incomplete, &cells);
-    let key = result_type(&result).restore(&mut e.sets).unwrap();
-    assert!(!e.sets.disjoint(&key, &e.types.0["Null"]).unwrap());
+    let key = result_type(&result).clone();
+    assert!(!key.disjoint(&e.owned_builtins["Null"]).unwrap());
 }
 fn result_type_for_literal(cells: &Cells, id: &CellId) -> Type {
     let StaticType::Literal(dtype) = &cells[id].1.r#type else {

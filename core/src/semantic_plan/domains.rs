@@ -6,7 +6,6 @@ use super::{
 };
 use crate::{
     formula::Expression,
-    sets::Engine,
     storage::{CellFormula, CellId, CellInput},
 };
 use sha2::{Digest, Sha256};
@@ -17,50 +16,6 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 pub(crate) struct Domain {
     upper: Type,
     source: Source,
-}
-
-/// Comparison in one set engine. Engine-native set requests already carry
-/// nominal identity in their loaded nodes and need no persistent Type.
-pub(crate) struct DomainView<'a> {
-    upper: String,
-    source: Option<&'a Source>,
-}
-
-impl DomainView<'_> {
-    pub(crate) fn from_set(upper: String) -> Self {
-        Self {
-            upper,
-            source: None,
-        }
-    }
-
-    pub(crate) fn covers(&self, sets: &mut Engine, receiver: &Self) -> Result<bool> {
-        if sets.is_empty(&receiver.upper)? {
-            return Ok(true);
-        }
-        // A product and a group can carry structural fact identity in their
-        // type schema in addition to the population recipe.
-        if sets.disjoint(&self.upper, &receiver.upper)? {
-            return Ok(false);
-        }
-        match (self.source, receiver.source) {
-            (Some(domain), Some(receiver_source)) => {
-                covers(sets, domain, receiver_source, &receiver.upper)
-            }
-            (None | Some(Source::Nominal { .. }), _) => sets.subtype(&receiver.upper, &self.upper),
-            _ => Ok(false),
-        }
-    }
-
-    pub(crate) fn disjoint(&self, sets: &mut Engine, other: &Self) -> Result<bool> {
-        if sets.disjoint(&self.upper, &other.upper)? {
-            return Ok(true);
-        }
-        match (self.source, other.source) {
-            (Some(a), Some(b)) => disjoint(sets, a, b),
-            _ => Ok(false),
-        }
-    }
 }
 
 pub(crate) enum Compatibility {
@@ -168,67 +123,64 @@ impl Domain {
         ))
     }
 
-    pub(crate) fn covers(&self, sets: &mut Engine, receiver: &Self) -> Result<bool> {
-        let receiver = receiver.in_engine(sets)?;
-        self.in_engine(sets)?.covers(sets, &receiver)
+    pub(crate) fn covers(&self, receiver: &Self) -> Result<bool> {
+        if receiver.upper.is_empty()? {
+            return Ok(true);
+        }
+        if self.upper.disjoint(&receiver.upper)? {
+            return Ok(false);
+        }
+        covers(&self.source, &receiver.source, &receiver.upper)
     }
 
-    pub(crate) fn equivalent(&self, sets: &mut Engine, other: &Self) -> Result<bool> {
-        Ok(self.covers(sets, other)? && other.covers(sets, self)?)
+    pub(crate) fn equivalent(&self, other: &Self) -> Result<bool> {
+        Ok(self.covers(other)? && other.covers(self)?)
     }
 
-    pub(crate) fn disjoint(&self, sets: &mut Engine, other: &Self) -> Result<bool> {
-        let other = other.in_engine(sets)?;
-        self.in_engine(sets)?.disjoint(sets, &other)
+    pub(crate) fn disjoint(&self, other: &Self) -> Result<bool> {
+        Ok(self.upper.disjoint(&other.upper)? || disjoint(&self.source, &other.source)?)
     }
 
-    pub(crate) fn in_engine(&self, sets: &mut Engine) -> Result<DomainView<'_>> {
-        Ok(DomainView {
-            upper: self.upper.restore(sets)?,
-            source: Some(&self.source),
-        })
-    }
-
-    pub(crate) fn compatibility(&self, sets: &mut Engine, other: &Self) -> Result<Compatibility> {
-        let ab = self.covers(sets, other)?;
-        let ba = other.covers(sets, self)?;
+    pub(crate) fn compatibility(&self, other: &Self) -> Result<Compatibility> {
+        let ab = self.covers(other)?;
+        let ba = other.covers(self)?;
         if ab && ba {
             return Ok(Compatibility::Equal);
         }
-        if self.disjoint(sets, other)? {
+        if self.disjoint(other)? {
             return Ok(Compatibility::Compatible);
         }
-        // Exact static types use the set algebra directly. For a dynamic
-        // population the absence of a coverage proof cannot prove strictness.
+        // Exact static types use semantic subtyping in both directions.
+        // This includes declared refinements with a known parent. Their
+        // members still require a separate lower bound to prove overlap.
+        // Dynamic populations need a witness to prove strictness.
         let static_pair = matches!(self.source, Source::Nominal { .. })
             && matches!(other.source, Source::Nominal { .. });
-        let a_only = static_pair && !ba || self.has_facts_outside(sets, other)?;
-        let b_only = static_pair && !ab || other.has_facts_outside(sets, self)?;
+        let a_only = static_pair && !ba || self.has_facts_outside(other)?;
+        let b_only = static_pair && !ab || other.has_facts_outside(self)?;
         if ab && a_only || ba && b_only {
             return Ok(Compatibility::Compatible);
         }
         if a_only && b_only {
-            let a = lower(sets, &self.source)?;
-            let b = lower(sets, &other.source)?;
-            if !sets.disjoint(&a, &b)? {
+            let a = lower(&self.source)?;
+            let b = lower(&other.source)?;
+            if !a.disjoint(&b)? {
                 return Ok(Compatibility::Overlap);
             }
         }
         Ok(Compatibility::Unknown)
     }
 
-    fn has_facts_outside(&self, sets: &mut Engine, other: &Self) -> Result<bool> {
-        let lower = lower(sets, &self.source)?;
-        let upper = other.upper.restore(sets)?;
-        Ok(!sets.subtype(&lower, &upper)?)
+    fn has_facts_outside(&self, other: &Self) -> Result<bool> {
+        let lower = lower(&self.source)?;
+        Ok(!lower.subtype(&other.upper)? && !contains_opaque_subset(&other.upper))
     }
 }
 
-fn covers(sets: &mut Engine, domain: &Source, receiver: &Source, upper: &str) -> Result<bool> {
+fn covers(domain: &Source, receiver: &Source, upper: &Type) -> Result<bool> {
     match (domain, receiver) {
         (Source::Nominal { domain }, _) => {
-            let a = domain.restore(sets)?;
-            if sets.subtype(upper, &a)? {
+            if upper.subtype(domain)? {
                 return Ok(true);
             }
         }
@@ -236,19 +188,15 @@ fn covers(sets: &mut Engine, domain: &Source, receiver: &Source, upper: &str) ->
         _ => {}
     }
     if let Source::Nominal { domain } = receiver {
-        if domain.restore(sets)? == "0" {
+        if domain.is_empty()? {
             return Ok(true);
         }
     }
     match (domain, receiver) {
-        (Source::Nominal { domain: a }, Source::Nominal { domain: b }) => {
-            let a = a.restore(sets)?;
-            let b = b.restore(sets)?;
-            sets.subtype(&b, &a)
-        }
+        (Source::Nominal { domain: a }, Source::Nominal { domain: b }) => b.subtype(a),
         (_, Source::Union(parts)) => {
             for part in parts {
-                if !covers(sets, domain, part, upper)? {
+                if !covers(domain, part, upper)? {
                     return Ok(false);
                 }
             }
@@ -256,7 +204,7 @@ fn covers(sets: &mut Engine, domain: &Source, receiver: &Source, upper: &str) ->
         }
         (Source::Union(parts), _) => {
             for part in parts {
-                if covers(sets, part, receiver, upper)? {
+                if covers(part, receiver, upper)? {
                     return Ok(true);
                 }
             }
@@ -272,25 +220,21 @@ fn covers(sets: &mut Engine, domain: &Source, receiver: &Source, upper: &str) ->
                 predicate: bp,
             },
         ) if crate::storage::canonical_key(ap)? == crate::storage::canonical_key(bp)? => {
-            covers(sets, a, b, upper)
+            covers(a, b, upper)
         }
         (_, Source::Filter { input, predicate }) => {
-            Ok(constant(predicate) == Some(false) || covers(sets, domain, input, upper)?)
+            Ok(constant(predicate) == Some(false) || covers(domain, input, upper)?)
         }
         _ => Ok(false),
     }
 }
 
-fn disjoint(sets: &mut Engine, a: &Source, b: &Source) -> Result<bool> {
+fn disjoint(a: &Source, b: &Source) -> Result<bool> {
     match (a, b) {
-        (Source::Nominal { domain: a }, Source::Nominal { domain: b }) => {
-            let a = a.restore(sets)?;
-            let b = b.restore(sets)?;
-            sets.disjoint(&a, &b)
-        }
+        (Source::Nominal { domain: a }, Source::Nominal { domain: b }) => a.disjoint(b),
         (Source::Union(parts), other) | (other, Source::Union(parts)) => {
             for part in parts {
-                if !disjoint(sets, part, other)? {
+                if !disjoint(part, other)? {
                     return Ok(false);
                 }
             }
@@ -306,45 +250,43 @@ fn disjoint(sets: &mut Engine, a: &Source, b: &Source) -> Result<bool> {
             if constant(predicate) == Some(false) {
                 return Ok(true);
             }
-            disjoint(sets, input, other)
+            disjoint(input, other)
         }
         _ => Ok(false),
     }
 }
 
-fn lower(sets: &mut Engine, source: &Source) -> Result<String> {
+fn lower(source: &Source) -> Result<Type> {
     match source {
-        Source::Nominal { domain } => known_members(sets, domain),
+        Source::Nominal { domain } => known_members(domain),
         Source::Union(parts) => {
-            let mut lower_bound = "0".to_owned();
+            let mut lower_bound = Type::empty();
             for part in parts {
-                let part = lower(sets, part)?;
-                lower_bound = sets.combine("union", &lower_bound, &part)?;
+                let part = lower(part)?;
+                lower_bound = lower_bound.union(&part)?;
             }
             Ok(lower_bound)
         }
-        Source::Filter { input, predicate } if constant(predicate) == Some(true) => {
-            lower(sets, input)
-        }
-        _ => Ok("0".into()),
+        Source::Filter { input, predicate } if constant(predicate) == Some(true) => lower(input),
+        _ => Ok(Type::empty()),
     }
 }
 
-fn known_members(sets: &mut Engine, domain: &Type) -> Result<String> {
+fn known_members(domain: &Type) -> Result<Type> {
     if let Type::Set(node) = domain {
         if node.tag == "union" {
-            let mut members = "0".to_owned();
+            let mut members = Type::empty();
             for part in &node.parts {
-                let part = known_members(sets, part)?;
-                members = sets.combine("union", &members, &part)?;
+                let part = known_members(part)?;
+                members = members.union(&part)?;
             }
             return Ok(members);
         }
     }
     if contains_opaque_subset(domain) {
-        Ok("0".into())
+        Ok(Type::empty())
     } else {
-        domain.restore(sets)
+        Ok(domain.clone())
     }
 }
 
@@ -535,9 +477,16 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
                     .map(|dim| self.expression(dim))
                     .collect::<Result<_>>()?,
             },
-            Source::Cube { input, axes, schema } => Source::Cube {
+            Source::Cube {
+                input,
+                axes,
+                schema,
+            } => Source::Cube {
                 input: Box::new(self.source(*input)?),
-                axes: axes.into_iter().map(|axis| self.expression(axis)).collect::<Result<_>>()?,
+                axes: axes
+                    .into_iter()
+                    .map(|axis| self.expression(axis))
+                    .collect::<Result<_>>()?,
                 schema,
             },
             source => source,
@@ -580,7 +529,11 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
                 function: self.cell(function)?,
                 receiver: self.cell(receiver)?,
             },
-            Expr::Lookup { function, receiver, lookup } => Expr::Lookup {
+            Expr::Lookup {
+                function,
+                receiver,
+                lookup,
+            } => Expr::Lookup {
                 function: self.cell(function)?,
                 receiver: self.cell(receiver)?,
                 lookup,

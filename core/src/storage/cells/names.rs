@@ -62,7 +62,6 @@ impl Store {
     pub(crate) fn cell_equal_metric_candidate(&self,key:&crate::semantic_plan::identity::MetricDeclKey,domain:&CellId)->Result<Option<Name>> {
         use crate::semantic_plan::domains::Domain;
         let Some(domain)=self.cell_dimension_domain(domain)? else {return Ok(None)};
-        let mut sets=crate::sets::Engine::default();
         let mut fetch=|id:&CellId|Ok((self.cell_formula(id)?.ok_or("missing declaration domain formula")?,self.cell_result_required(id)?));
         for (name,candidate) in self.cell_metric_family(&key.namespace,&key.name)? {
             let existing=NameKey::stored(&key.namespace,&name);
@@ -72,7 +71,7 @@ impl Store {
             if existing==key.name_key() {return Ok(Some(candidate));}
             let (formula,value)=fetch(&candidate.cell)?;
             if let Some(previous)=Domain::metric(&formula,&value,&mut fetch)? {
-                if domain.equivalent(&mut sets,&previous)? {return Ok(Some(candidate));}
+                if domain.equivalent(&previous)? {return Ok(Some(candidate));}
             }
         }
         Ok(None)

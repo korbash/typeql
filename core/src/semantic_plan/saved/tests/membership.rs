@@ -1,6 +1,6 @@
 use super::dates::{scalar, temporal_types};
 use super::*;
-use crate::{membership::Check, semantic_plan::membership as kernel, temporal::Builtins};
+use crate::{membership::Check, semantic_plan::membership as kernel};
 fn set(cells: &mut Cells, dtype: &Type) -> CellId {
     insert(
         cells,
@@ -37,10 +37,10 @@ fn plan(result: &Completed) -> &MetricPlan {
     plan
 }
 fn nullable(e: &mut Evaluator, t: &Type) -> Type {
-    let t = t.restore(&mut e.sets).unwrap();
-    let null = e.types.get("Null").unwrap().to_owned();
-    let t = e.sets.combine("union", &t, &null).unwrap();
-    Type::capture(&e.sets, &t).unwrap()
+    let t = t.clone();
+    let null = e.owned_builtins.get("Null").unwrap().to_owned();
+    let t = t.union(&null).unwrap();
+    t.clone()
 }
 #[test]
 fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_facts() {
@@ -53,33 +53,31 @@ fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_fac
         ("Number", json!(0), true),
         ("String", json!(""), true),
     ] {
-        let target = e.types.get(target).unwrap().to_owned();
+        let target = e.owned_builtins.get(target).unwrap().to_owned();
         assert_eq!(
-            crate::membership::contains(&mut e.sets, &target, &value, &e.types).unwrap(),
+            crate::membership::contains(&target, &value, &e.owned_builtins).unwrap(),
             want
         );
     }
     for value in [json!(null), json!(false), json!(0), json!("")] {
-        assert!(crate::membership::contains(&mut e.sets, "1", &value, &e.types).unwrap());
-        assert!(!crate::membership::contains(&mut e.sets, "0", &value, &e.types).unwrap());
+        assert!(crate::membership::contains(&Type::any(), &value, &e.owned_builtins).unwrap());
+        assert!(!crate::membership::contains(&Type::empty(), &value, &e.owned_builtins).unwrap());
     }
     let nullable = nullable(&mut e, &types["Number"])
-        .restore(&mut e.sets)
-        .unwrap();
-    assert!(crate::membership::contains(&mut e.sets, &nullable, &json!(null), &e.types).unwrap());
-    let item = item.restore(&mut e.sets).unwrap();
+        .clone();
+    assert!(crate::membership::contains(&nullable, &json!(null), &e.owned_builtins).unwrap());
+    let item = item.clone();
     let other = Type::Base(crate::semantic_plan::identity::BaseIdentity::Declared(
         crate::semantic_plan::identity::NominalDeclKey {
             namespace: "demo".into(),
             name: "Other".into(),
         },
     ))
-    .restore(&mut e.sets)
-    .unwrap();
-    assert!(e.sets.disjoint(&item, &other).unwrap());
-    let fact = json!({"$typeql_fact":{"type":item,"value":0}});
-    assert!(crate::membership::contains(&mut e.sets, &item, &fact, &e.types).unwrap());
-    assert!(!crate::membership::contains(&mut e.sets, &other, &fact, &e.types).unwrap());
+    .clone();
+    assert!(item.disjoint(&other).unwrap());
+    let fact = json!({"$typeql_fact":{"type":item.wire_key().unwrap(),"value":0}});
+    assert!(crate::membership::contains(&item, &fact, &e.owned_builtins).unwrap());
+    assert!(!crate::membership::contains(&other, &fact, &e.owned_builtins).unwrap());
 }
 #[test]
 fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_distinct_cells() {
@@ -98,8 +96,8 @@ fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_
         json!(null),
         true,
     );
-    let any = Type::capture(&e.sets, "1").unwrap();
-    let empty = Type::capture(&e.sets, "0").unwrap();
+    let any = Type::any();
+    let empty = Type::empty();
     for (target, want) in [
         (&types["Null"], "null"),
         (&types["Number"], "nonnull"),
@@ -134,9 +132,9 @@ fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_
             .basic_input(&input, &mut |id| Ok(cells[id].clone()))
             .unwrap()
             .value;
-        let target_key = target.restore(&mut e.sets).unwrap();
+        let target_key = target.clone();
         let direct =
-            kernel::apply::<_, Source, _, _>(&mut e.sets, receiver, &target_key, None, &e.types)
+            kernel::apply::<_, Source, _, _>(receiver, &target_key, None, &e.owned_builtins)
                 .unwrap();
         assert_eq!(
             crate::storage::canonical_key(&expression(direct.expression).unwrap()).unwrap(),
@@ -155,27 +153,27 @@ fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_
     }
     assert!(
         matches!(
-            crate::membership::symbolic(&mut e.sets, "1", "1", &e.types, true).unwrap(),
+            crate::membership::symbolic(&Type::any(), &Type::any(), &e.owned_builtins, true).unwrap(),
             Check::Lookup(_)
         ),
         "Defined(f) with domain Any still needs its actual population"
     );
-    let null = e.types.get("Null").unwrap().to_owned();
-    let num = e.types.get("Number").unwrap().to_owned();
+    let null = e.owned_builtins.get("Null").unwrap().to_owned();
+    let num = e.owned_builtins.get("Number").unwrap().to_owned();
     assert!(matches!(
-        crate::membership::symbolic(&mut e.sets, &null, &num, &e.types, false).unwrap(),
+        crate::membership::symbolic(&null, &num, &e.owned_builtins, false).unwrap(),
         Check::Null { negated: true }
     ));
-    let integer = e.types.get("Integer").unwrap().to_owned();
-    let number = nullable_number.restore(&mut e.sets).unwrap();
+    let integer = e.owned_builtins.get("Integer").unwrap().to_owned();
+    let number = nullable_number.clone();
     assert!(matches!(
-        crate::membership::symbolic(&mut e.sets, &number, &integer, &e.types, false).unwrap(),
+        crate::membership::symbolic(&number, &integer, &e.owned_builtins, false).unwrap(),
         Check::Integer
     ));
-    let time = e.types.get("Time").unwrap().to_owned();
-    let day = e.types.get("Day").unwrap().to_owned();
+    let time = e.owned_builtins.get("Time").unwrap().to_owned();
+    let day = e.owned_builtins.get("Day").unwrap().to_owned();
     assert!(
-        matches!(crate::membership::symbolic(&mut e.sets,&time,&day,&e.types,false).unwrap(),Check::UtcAlignment(Some(call)) if call=="utc_period_day")
+        matches!(crate::membership::symbolic(&time,&day,&e.owned_builtins,false).unwrap(),Check::UtcAlignment(Some(call)) if call=="utc_period_day")
     );
 }
 #[test]
@@ -256,9 +254,9 @@ fn fixed_finite_set_check_and_its_not_complement_lower_to_total_sql_with_an_expl
     let mut e = Evaluator::new(&types).unwrap();
     let mut cells = Cells::new();
     let dtype = nullable(&mut e, &types["Number"]);
-    let number = e.types.get("Number").unwrap().to_owned();
-    let exact = crate::membership::literal(&mut e.sets, &json!(0), &number).unwrap();
-    let exact = Type::capture(&e.sets, &exact).unwrap();
+    let number = e.owned_builtins.get("Number").unwrap().to_owned();
+    let exact = &number.literal(&json!(0)).unwrap();
+    let exact = exact.clone();
     let target = set(&mut cells, &exact);
     let domain = domain(&mut cells, &item);
     let candidate = scalar(&mut cells, &domain, &item, &dtype, Json::Null, true);

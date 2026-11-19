@@ -1,6 +1,5 @@
 use super::*;
 use crate::semantic_plan::{basic as kernel, dates};
-use crate::temporal::Builtins;
 pub(super) fn temporal_types() -> (BTreeMap<String, Type>, Type) {
     use crate::semantic_plan::identity::{BaseIdentity as B, BuiltinKind as K};
     let (mut types, item) = setup();
@@ -13,15 +12,14 @@ pub(super) fn temporal_types() -> (BTreeMap<String, Type>, Type) {
     ] {
         types.insert(name.into(), Type::Base(B::Builtin(kind)));
     }
-    let mut sets = crate::sets::Engine::default();
     let mut refine = |name: &str, parent: &str, temporal: &str, unit: &str, step: Option<f64>| {
-        let mut node = Node::syntax(name.into(), "refinement");
-        node.parent = types[parent].restore(&mut sets).unwrap();
+        let mut node = Type::syntax("refinement");
+        node.parent = types[parent].clone();
         node.temporal = temporal.into();
         node.unit = unit.into();
         node.step = step;
-        let key = sets.insert(node).unwrap();
-        types.insert(name.into(), Type::capture(&sets, &key).unwrap());
+        node.base_union = true;
+        types.insert(name.into(), node.into());
     };
     for (name, parent, unit, step) in [
         ("Second", "Time", "second", Some(1.)),
@@ -108,17 +106,15 @@ fn result_is(e: &mut Evaluator, c: &Completed, t: &Type, nullable: bool) {
     let StaticType::Metric(dtype) = &c.r#type else {
         panic!("{c:?}")
     };
-    let actual = dtype.result.restore(&mut e.sets).unwrap();
-    let mut expected = t.restore(&mut e.sets).unwrap();
+    let actual = dtype.result.clone();
+    let mut expected = t.clone();
     if nullable {
-        expected = e
-            .sets
-            .combine("union", &expected, e.types.get("Null").unwrap())
+        expected = expected.union(e.owned_builtins.get("Null").unwrap())
             .unwrap();
     }
     assert!(
-        e.sets.subtype(&actual, &expected).unwrap() && e.sets.subtype(&expected, &actual).unwrap(),
-        "{actual} != {expected}"
+        actual.subtype(&expected).unwrap() && expected.subtype(&actual).unwrap(),
+        "{actual:?} != {expected:?}"
     );
     let Value::Metric(p) = &c.value else {
         panic!("metric")
@@ -134,12 +130,10 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
     for nullable in [false, true] {
         let mut dtype = types["Time"].clone();
         if nullable {
-            let t = dtype.restore(&mut e.sets).unwrap();
-            let t = e
-                .sets
-                .combine("union", &t, e.types.get("Null").unwrap())
+            let t = dtype.clone();
+            let t = t.union(e.owned_builtins.get("Null").unwrap())
                 .unwrap();
-            dtype = Type::capture(&e.sets, &t).unwrap();
+            dtype = t.clone();
         }
         let time = scalar(
             &mut cells,
@@ -177,7 +171,7 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
             let operation =
                 kernel::Operation::Date(dates::decode(method, "datetime", &mut vec![]).unwrap());
             let direct: kernel::Output<_, _, Source, Source, _> =
-                kernel::apply(&mut e.sets, &operation, receiver, vec![], &e.types, None).unwrap();
+                kernel::apply(&operation, receiver, vec![], &e.owned_builtins, None).unwrap();
             let Value::Metric(plan) = &result.value else {
                 panic!("metric")
             };
@@ -394,7 +388,7 @@ fn saved_temporal_errors_retain_causes_and_repair_and_equal_types_keep_distinct_
         let Value::Error(actual) = &error.value else {
             panic!("{input} {method}: {error:?}")
         };
-        assert!(actual.contains(cause), "{actual}");
+        assert!(actual.contains(cause), "{actual:?}");
         let id = insert(&mut cells, f, error.clone());
         let downstream = call(&id, "to_date", json!([]), &[]);
         assert_eq!(

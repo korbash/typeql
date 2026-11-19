@@ -53,15 +53,13 @@ function M.request(request)
   local declarations=package.loaded['typeql.runtime.declarations']
   if declarations then declarations.flush() end
   local response,message,code=native.request(request)
-  local sets=package.loaded['typeql.dimensions.set']
-  if sets and sets.transport_result then sets.transport_result(request,response~=nil) end
   if response==nil then
     local value=failure(message,code)
     error(value, 2)
   end
   return response
 end
--- Native set-node keys remain owned by the set engine pending its removal.
+-- Rust validates and encodes declarations at the SDK boundary.
 function M.type_node(kind,parts)
   return M.request{operation="storage",method="type_node",kind=kind,parts=parts}
 end

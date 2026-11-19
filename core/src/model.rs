@@ -78,7 +78,7 @@ pub struct Plan<T = String, S = Source> {
     /// A newly declared dimension has its own fact identity, even when its
     /// fields are projected from another dimension. Views leave this unset.
     #[serde(default)]
-    pub fact_domain: Option<String>,
+    pub fact_domain: Option<T>,
     pub table: Option<String>,
     pub input: Option<Id>,
     pub left: Option<Id>,
@@ -104,7 +104,7 @@ pub(crate) enum MetricShape {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Refinement<T = String> {
-    pub target: T,
+    pub target: String,
     pub subtype: T,
     #[serde(default)]
     pub preserve_null: bool,

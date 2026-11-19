@@ -53,12 +53,7 @@ where
         else {
             return Err("physical column must be a metric".into());
         };
-        let kind = crate::context::with_sets(|sets| {
-            sets.with_scratch(|sets| {
-                let key = dtype.result.restore(sets)?;
-                crate::semantics::storage_kind(sets, &key)
-            })
-        })?;
+        let kind = dtype.result.storage_kind()?;
         Ok(model::Column {
             name: name.clone(),
             kind,

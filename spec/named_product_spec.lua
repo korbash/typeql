@@ -47,9 +47,7 @@ describe('Named Cartesian products',function()
     expect.truthy(S.equal(tq.type_of(ns.Other.optional.paired.right),tq.Number| nil))
     expect.raises('no metric',function() return ns.Item.payload.left end)
   end)
-  it('keeps each same-type field alias and origin in the saved native shape',function()
-    -- Materializing an owned metric returns an anonymous type facade. It must
-    -- not replace the canonical builtin used by later saved product shapes.
+  it('reads equal product field types and retains their builtin declaration',function()
     local ns=tq.namespace('CanonicalShapeTypes')
     ns.Point=tq.dimension(tq.Number)
     ns.Point.with_namespace(ns):declare('at',tq.Time)
@@ -57,36 +55,11 @@ describe('Named Cartesian products',function()
     expect.truthy(rawequal(tq.type_of(ns.Point.with_namespace(ns).at:to_hour()),tq.Hour))
     expect.truthy(rawequal(S.canonical(tq.Hour),tq.Hour))
     expect.equal(S.state(tq.Hour).definition,hour_definition)
-    local N=require('typeql.native')
-    local definitions=require('typeql.runtime.definitions')
-    local declarations=require('typeql.runtime.declarations')
-    local left=S.alias(tq.String,'LeftCode',{path='left-code.lua',line=3})
-    local right=S.alias(tq.String,'RightCode',{path='right-code.lua',line=9})
-    local product=tq.product{left=left,right=right}
-    local id=declarations.type_facade(product)
-    local saved=N.request{operation='storage',method='definition_get',id=id}
-    local first=N.request{operation='storage',method='definition_get',id=saved.shape.fields[1].dtype}
-    local second=N.request{operation='storage',method='definition_get',id=saved.shape.fields[2].dtype}
-    expect.equal(first.name,'LeftCode');expect.equal(second.name,'RightCode')
-    expect.equal(first.definition.path,'left-code.lua');expect.equal(second.definition.path,'right-code.lua')
-    expect.equal(first.cell,second.cell)
-    expect.truthy(saved.shape.fields[1].dtype~=saved.shape.fields[2].dtype)
-    local again=N.request{operation='module_graph',method='type_facade',key=saved.key,names={[saved.key]={name=saved.name,named=false}}}
-    expect.equal(again,id)
-    local rebuilt=N.request{operation='storage',method='definition_get',id=again}
-    for i=1,2 do expect.equal(rebuilt.shape.fields[i].dtype,saved.shape.fields[i].dtype) end
-    local nested=declarations.type_facade(tq.product{codes=product,stamp=tq.Hour})
-    definitions.begin_request()
-    local restored=S.state(definitions.get(nested)).fields
-    local codes=S.state(restored[1].type).fields
-    expect.equal(S.name(codes[1].type),'LeftCode')
-    expect.equal(S.name(codes[2].type),'RightCode')
-    expect.equal(S.state(codes[1].type).definition.path,'left-code.lua')
-    expect.equal(S.state(codes[2].type).definition.path,'right-code.lua')
-    expect.falsy(rawequal(codes[1].type,codes[2].type))
-    expect.falsy(rawequal(codes[1].type,tq.String))
+    local product=tq.product{left=tq.String,right=tq.String,stamp=tq.Hour}
+    expect.truthy(S.equal(tq.type_of(product.left),tq.String))
+    expect.truthy(S.equal(tq.type_of(product.right),tq.String))
+    expect.truthy(S.equal(tq.type_of(product.stamp),tq.Hour))
     expect.truthy(rawequal(S.canonical(tq.String),tq.String))
-    expect.truthy(rawequal(restored[2].type,tq.Hour))
   end)
   it('names record shapes without changing their structural identity',function()
     local shape=tq.product{code=tq.String,time=tq.Time}

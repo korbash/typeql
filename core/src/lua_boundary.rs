@@ -29,8 +29,6 @@ pub struct SetSyntax {
     pub(crate) null: Option<String>,
     #[serde(default)]
     pub(crate) fields: Vec<SetField>,
-    #[serde(default)]
-    pub(crate) nodes: Vec<crate::sets::Node>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -161,8 +159,6 @@ pub(crate) enum NameFact {
 #[derive(Debug, Deserialize)]
 pub(crate) struct SdkSeed {
     #[serde(default)]
-    pub(crate) sets: Vec<crate::sets::Node>,
-    #[serde(default)]
     pub(crate) builtins: Vec<BuiltinDeclaration>,
 }
 
@@ -221,13 +217,11 @@ pub(crate) struct ArgumentReference {
     pub(crate) dimension: Option<DimensionInput>,
     pub(crate) member_of: Option<DimensionInput>,
     pub(crate) member: Option<DimensionInput>,
-    pub(crate) sets: Option<DeclarationSetNodes>,
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ArgumentDimension {
     pub(crate) dimension: DimensionInput,
-    pub(crate) sets: Option<DeclarationSetNodes>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -240,7 +234,6 @@ pub(crate) enum CompoundArgument {
         #[serde(default)]
         unique: bool,
         doc: Option<String>,
-        sets: Option<DeclarationSetNodes>,
     },
     Table { entries: std::collections::BTreeMap<String, LuaArgument> },
     Fields { entries: Vec<FieldArgument> },
@@ -361,7 +354,6 @@ pub(crate) struct ProductComponent {
 pub(crate) struct MembershipTarget {
     pub(crate) dimension: DimensionInput,
     pub(crate) reference: Option<DimensionInput>,
-    pub(crate) sets: Option<DeclarationSetNodes>,
 }
 
 impl SdkOperator {
@@ -521,8 +513,6 @@ pub(crate) struct SetSourceOperand {
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct SetSourceMetadata {
     #[serde(default)]
-    pub(crate) nodes: Vec<crate::sets::Node>,
-    #[serde(default)]
     pub(crate) names: std::collections::BTreeMap<String, SetSourceLabel>,
     #[serde(default)]
     pub(crate) expression_names: Vec<SetSourceAnnotation>,
@@ -566,8 +556,6 @@ pub(crate) struct ProjectDeclaration {
     pub(crate) name: Option<String>,
     pub(crate) dialect: Option<String>,
     #[serde(default)]
-    pub(crate) sets: Vec<crate::sets::Node>,
-    #[serde(default)]
     pub(crate) builtins: Vec<BuiltinDeclaration>,
 }
 
@@ -585,7 +573,6 @@ pub(crate) struct DimensionDeclaration {
     pub(crate) null: String,
     pub(crate) location: DeclarationLocation,
     pub(crate) identity_name: Option<String>,
-    pub(crate) sets: Option<DeclarationSetNodes>,
     #[serde(default = "true_flag")]
     pub(crate) simple: bool,
     #[serde(default = "true_flag")]
@@ -625,7 +612,6 @@ pub(crate) struct FieldPublication {
     pub(crate) declaration: MetricPublication,
     pub(crate) returns: DimensionInput,
     pub(crate) returns_project: Option<String>,
-    pub(crate) sets: Option<DeclarationSetNodes>,
     #[serde(default)]
     pub(crate) nullable: bool,
     #[serde(default)]
@@ -636,12 +622,6 @@ pub(crate) struct FieldPublication {
     pub(crate) unique: bool,
     #[serde(default)]
     pub(crate) unused: bool,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct DeclarationSetNodes {
-    #[serde(default)]
-    pub(crate) nodes: Vec<crate::sets::Node>,
 }
 
 #[derive(Debug, Deserialize)]

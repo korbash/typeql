@@ -21,29 +21,31 @@ pub(super) fn operation(
                 .as_str()
                 .ok_or("missing scalar call")?
                 .into(),
-            returns: options["returns"].as_str().map(str::to_owned),
+            returns: options["returns"].as_str().map(|key| crate::sets::with_wire(|wire| wire.dtype(key))).transpose()?,
         },
         _ => return Ok(None),
     }))
 }
 fn input(m: &Operand) -> Result<kernel::Input<usize, Value, String, String>> {
     let node = m.expression.ok_or("missing expression")?;
-    let guards = |refs: &[crate::catalog::Refinement]| {
+    let guards = |refs: &[crate::catalog::Refinement]| -> Result<Vec<_>> {
         refs.iter()
-            .map(|r| kernel::Guard {
+            .map(|r| Ok(kernel::Guard {
                 target: r.target.clone(),
-                subtype: r.subtype.clone(),
+                subtype: crate::sets::with_wire(|wire| wire.dtype(&r.subtype))?,
                 preserve_null: r.preserve_null,
-            })
+            }))
             .collect()
     };
+    let dtype = crate::sets::with_wire(|wire| wire.dtype(&m.dtype))?;
+    let returns = crate::sets::with_wire(|wire| wire.dtype(&m.returns))?;
     Ok(kernel::Input {
         value: TypedOperand {
             expression: node,
             formula: m.formula.ok_or("missing formula")?,
-            dtype: m.dtype.clone(),
-            temporal_type: m.returns.clone(),
-            inference_type: m.returns.clone(),
+            dtype,
+            temporal_type: returns.clone(),
+            inference_type: returns,
             shape: m.shape,
             nullable: m.nullable,
             source: m.source.clone(),
@@ -56,8 +58,8 @@ fn input(m: &Operand) -> Result<kernel::Input<usize, Value, String, String>> {
             literal_integral: None,
         },
         guards: kernel::Guards {
-            yes: guards(&m.true_refinements),
-            no: guards(&m.false_refinements),
+            yes: guards(&m.true_refinements)?,
+            no: guards(&m.false_refinements)?,
         },
         target: m
             .id
@@ -82,48 +84,43 @@ pub(super) fn apply(
     s: &Value,
     public: Option<PublicOperation>,
 ) -> Result<Value> {
+    let types = crate::sets::with_wire(|wire| crate::temporal::decode_builtins(wire, s))?;
+    let receiver_input = input(receiver)?;
     let mut parents = vec![receiver.clone()];
     for (position, arg) in args.iter().enumerate() {
-        let expected = crate::context::with_sets(|sets| {
-            kernel::argument_type(sets, &operation, &receiver.dtype, position, parents.get(1).map(|p| p.dtype.as_str()), s)
-        })?.map(Value::String);
+        let previous = parents.get(1).map(|p| crate::sets::with_wire(|wire| wire.dtype(&p.dtype))).transpose()?;
+        let expected = kernel::argument_type(&operation, &receiver_input.value.dtype, position, previous.as_ref(), &types)?
+            .as_ref().map(crate::semantic_plan::Type::wire_key).transpose()?.map(Value::String);
         parents.push(argument(arg, expected.as_ref(), receiver, s, false)?);
     }
-    let receiver_input = input(receiver)?;
     let arguments = parents[1..].iter().map(input).collect::<Result<Vec<_>>>()?;
-    let output: kernel::Output<_, _, usize, crate::formula::FormulaSource, _> =
-        crate::context::with_sets(|sets| {
-            kernel::apply(
-                sets,
-                &operation,
-                receiver_input,
-                arguments,
-                s,
-                public.as_ref().map(|p| kernel::Public {
-                    name: &p.name,
-                    precision: p.precision.as_ref().and_then(Value::as_f64),
-                }),
-            )
-        })?;
-    let refs = |guards: Vec<kernel::Guard<String>>| {
+    let output: kernel::Output<_, _, usize, crate::formula::FormulaSource, _> = kernel::apply(
+        &operation, receiver_input, arguments, &types,
+        public.as_ref().map(|p| kernel::Public {
+            name: &p.name,
+            precision: p.precision.as_ref().and_then(Value::as_f64),
+        }),
+    )?;
+    let refs = |guards: Vec<kernel::Guard<String>>| -> Result<Vec<_>> {
         guards
             .into_iter()
-            .map(|g| crate::catalog::Refinement {
+            .map(|g| Ok(crate::catalog::Refinement {
                 target: g.target,
-                subtype: g.subtype,
+                subtype: g.subtype.wire_key()?,
                 preserve_null: g.preserve_null,
-            })
-            .collect::<Vec<_>>()
+            }))
+            .collect()
     };
-    let yes = refs(output.guards.yes);
-    let no = refs(output.guards.no);
+    let yes = refs(output.guards.yes)?;
+    let no = refs(output.guards.no)?;
+    let result_type = output.value.returns.wire_key()?;
     let expression = output.value.expression.intern()?;
     let formula = output.value.formula.intern()?;
     let public_type = if public.is_some() {
-        Some(crate::context::with_sets(|sets| {
+        Some(crate::sets::with_wire(|sets| {
             crate::semantics::scalar_type(
                 sets,
-                &output.value.returns,
+                &result_type,
                 s["null"].as_str().ok_or("missing Null")?,
                 output.value.nullable,
             )
@@ -133,7 +130,7 @@ pub(super) fn apply(
     };
     let parent_ids = parents.iter().filter_map(|p| p.id).collect::<Vec<_>>();
     let mut result = crate::metric_create::create(
-        &json!({"scalar":{"method":"scalar_result","left":output.value.returns,"null":s["null"]},"expression":expression,"formula":formula}),
+        &json!({"scalar":{"method":"scalar_result","left":result_type,"null":s["null"]},"expression":expression,"formula":formula}),
         crate::metric_create::Draft {
             source: output.value.source.clone(),
             source_id: Some(receiver.source_id),

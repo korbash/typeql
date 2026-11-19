@@ -38,43 +38,43 @@ impl Evaluator {
                 use crate::lua_boundary::SetOperator;
                 let operator: SetOperator = serde_json::from_value(formula.literals["operator"].clone())
                     .map_err(|error| crate::CoreError::Internal(error.to_string()))?;
-                let mut key = |index| set_type(&input(index)?.1)?.restore(&mut self.sets);
-                let left = key(0)?;
+                let dtype = |index| set_type(&input(index)?.1);
+                let left = dtype(0)?;
                 let (key, source) = match operator {
-                    SetOperator::Negate => (self.sets.negate(&left)?, None),
+                    SetOperator::Negate => (left.negate(), None),
                     SetOperator::NamedProduct => {
                         let names = formula.literals["fields"].as_array().ok_or("missing named product fields")?;
                         let fields = names.iter().enumerate().map(|(index, name)| {
-                            Ok((name.as_str().ok_or("missing product field name")?.to_owned(), key(index + 1)?))
+                            Ok((name.as_str().ok_or("missing product field name")?.to_owned(), dtype(index + 1)?))
                         }).collect::<Result<Vec<_>>>()?;
                         let source = matches!(input(0)?.1.value, Value::Set { source: Some(_), .. })
                             .then(|| Source::Input(inputs[0].0.clone()));
-                        (crate::semantics::named_product(&mut self.sets, &left, &fields)?, source)
+                        (left.named_product(&fields)?, source)
                     }
                     SetOperator::Union | SetOperator::PublicUnion => {
-                        let right = key(1)?;
+                        let right = dtype(1)?;
                         let union = if matches!(operator, SetOperator::PublicUnion) {
-                            crate::set_ops::public_union(&mut self.sets, &left, &right, self.types.get("Null")?)?
+                            left.public_union(&right, self.owned_builtins.require("Null")?)?
                         } else {
-                            self.sets.combine("union", &left, &right)?
+                            left.union(&right)?
                         };
                         let source = Source::Union(inputs.iter().map(|(cell, _)| Source::Input(cell.clone())).collect());
                         (union, Some(source))
                     }
                     SetOperator::Intersection => {
-                        let right = key(1)?;
-                        (self.sets.combine("intersection", &left, &right)?, None)
+                        let right = dtype(1)?;
+                        (left.intersection(&right)?, None)
                     }
                     SetOperator::Product => {
-                        let right = key(1)?;
+                        let right = dtype(1)?;
                         let source = Source::Product {
                             left: Box::new(Source::Input(inputs[0].0.clone())),
                             right: Box::new(Source::Input(inputs[1].0.clone())),
                         };
-                        (crate::set_ops::product(&mut self.sets, &left, &right)?, Some(source))
+                        (left.product(&right), Some(source))
                     }
                 };
-                static_set(Type::capture(&self.sets, &key)?, source)
+                static_set(key, source)
             }
             "set" => {
                 let dtype = if let Some(identity) = formula.literals.get("base_identity") {
@@ -84,18 +84,21 @@ impl Evaluator {
                         declaration:serde_json::from_value(declaration.clone()).map_err(|e|crate::CoreError::Internal(e.to_string()))?,
                         parent:Box::new(set_type(&input(0)?.1)?),
                     }
+                } else if let Some(value) = formula.literals.get("structural") {
+                    serde_json::from_value(value.clone()).map_err(|e| crate::CoreError::Internal(e.to_string()))?
                 } else {
-                    let node:crate::sets::Node<serde_json::Value> = serde_json::from_value(formula.literals.clone()).map_err(|e|crate::CoreError::Internal(e.to_string()))?;
+                    let node:crate::sets::Node<Option<usize>> = serde_json::from_value(formula.literals.clone()).map_err(|e|crate::CoreError::Internal(e.to_string()))?;
                     if node.tag == "atom" { return Err("set atom has no proven identity".into()); }
-                    let node = node.try_map_refs(|value,_| {
-                        if let Some(index)=value.as_u64() {set_type(&input(index as usize)?.1)}
-                        else if value.as_str().is_none_or(str::is_empty) {Ok(Type::Absent)}
-                        else {Err("set formula contains a native type key".into())}
+                    let node = node.try_map_refs(|index, _| match index {
+                        Some(index) => set_type(&input(index)?.1),
+                        None => Ok(Type::Absent),
                     })?;
-                    // Reuse the set algebra's structural normalization, then
-                    // capture only its owned normal form; scratch keys die here.
-                    let key=Type::Set(Box::new(node)).restore(&mut self.sets)?;
-                    Type::capture(&self.sets,&key)?
+                    match node.tag.as_str() {
+                        "literal" => node.primitive.literal(&node.value)?,
+                        "union" => node.parts.iter().try_fold(Type::empty(), |a, b| a.union(b))?,
+                        "intersection" => node.parts.iter().try_fold(Type::any(), |a, b| a.intersection(b))?,
+                        _ => Type::from(node),
+                    }
                 };
                 let source = if formula.literals["tag"] == "product" {
                     let component = |side: &str| -> Result<Box<Source>> {
@@ -168,8 +171,7 @@ impl Evaluator {
             "namespace" => Completed::new(Value::Namespace(formula.literals.as_str().or_else(||formula.literals["name"].as_str()).ok_or("namespace has no name")?.into()),StaticType::Namespace),
             "literal" => {
                 let dtype=set_type(&input(0)?.1)?;
-                let key=dtype.restore(&mut self.sets)?;
-                if crate::membership::analyze(&mut self.sets,&serde_json::json!({"method":"accepts_literal","left":key,"value":formula.literals,"builtins":self.types.0,"null":self.types.get("Null")?}))? != true {return Err("literal does not belong to the declared dimension".into());}
+                if !crate::membership::accepts(&dtype, &formula.literals, &self.owned_builtins)? {return Err("literal does not belong to the declared dimension".into());}
                 let expression=if formula.literals.is_null() {Expr::Node(Box::new(Expression::Null{meta:Metadata::default()}))}
                     else {Expr::Node(Box::new(Expression::Literal{meta:Metadata::default(),value:formula.literals.clone()}))};
                 Completed::new(Value::Literal{expression},StaticType::Literal(dtype))
@@ -178,8 +180,7 @@ impl Evaluator {
                 let (domain_id,domain)=input(0)?;
                 let domain=set_type(domain)?;
                 let returns=set_type(&input(1)?.1)?;
-                let key=returns.restore(&mut self.sets)?;
-                let nullable=!self.sets.disjoint(&key,self.types.get("Null")?)?;
+                let nullable = !returns.disjoint(self.owned_builtins.require("Null")?)?;
                 let unique=formula.literals["unique"]==true;
                 if unique && nullable {return Err("invertible metric cannot return null on its domain".into());}
                 let source=Source::Input(domain_id.clone());
@@ -205,26 +206,23 @@ impl Evaluator {
                 // are independent values, just like literal constants.
                 let mut expression=Expr::Input(body_id.clone());
                 let body=if let StaticType::Metric(dtype)=&body.r#type {
-                    let body_domain=dtype.domain.restore(&mut self.sets)?;
-                    let unit=Type::Base(BaseIdentity::Builtin(crate::semantic_plan::identity::BuiltinKind::Unit)).restore(&mut self.sets)?;
-                    let declaration_domain = domain.restore(&mut self.sets)?;
-                    if !self.sets.subtype(&body_domain,&unit)? || self.sets.subtype(&declaration_domain,&unit)? {
+                    let unit = self.owned_builtins.require("Unit")?;
+                    if !dtype.domain.subtype(unit)? || domain.subtype(unit)? {
                         let applied=self.application(domain_id,domain_input,body_id,body,fetch)?;
                         if let Value::Metric(plan)=&applied.value {expression=plan.expression.clone();}
                         applied
                     }else{body.clone()}
                 }else{body.clone()};
                 let returns=if inputs.len()>2 {set_type(&input(2)?.1)?}else{set_type(&body)?};
-                let body_type=set_type(&body)?.restore(&mut self.sets)?;
-                let returns_key=returns.restore(&mut self.sets)?;
-                if !self.sets.subtype(&body_type,&returns_key)? {return Err("metric formula has incompatible result type".into());}
-                let nullable=!self.sets.disjoint(&returns_key,self.types.get("Null")?)?;
+                let body_type = set_type(&body)?;
+                if !body_type.subtype(&returns)? {return Err("metric formula has incompatible result type".into());}
+                let nullable=!returns.disjoint(self.owned_builtins.require("Null")?)?;
                 let unique=formula.literals["unique"]==true;
                 if unique && nullable {return Err("invertible metric cannot return null on its domain".into());}
                 let unused=matches!(&body.value,Value::Metric(plan) if plan.properties.unused);
                 // A literal on the universal formal domain has no population.
                 // Nominal declarations retain their rows, even with literal bodies.
-                let universal=domain.restore(&mut self.sets)?=="1";
+                let universal = domain.tag() == "any";
                 let source=if universal && matches!(&body.value,Value::Literal{..}) {Source::Unit}
                     else{Source::Input(domain_id.clone())};
                 Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source,formula:expression.clone(),expression,

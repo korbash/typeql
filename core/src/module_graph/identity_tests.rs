@@ -7,7 +7,13 @@ pub(super) fn append_fixture(engine: &crate::Engine, packet: Value) -> Result<Va
 
 pub(super) fn proven_fixture(mut value:Value) -> Value {
     use crate::semantic_plan::identity::{BaseIdentity,BuiltinKind};
-    let keys=[("string",BuiltinKind::String),("number",BuiltinKind::Number),("null",BuiltinKind::Null),("record",BuiltinKind::Record),("time",BuiltinKind::Time),("duration",BuiltinKind::Duration),("calendar",BuiltinKind::CalendarDuration)].into_iter().map(|(key,kind)|(key,BaseIdentity::Builtin(kind).key().unwrap())).collect::<BTreeMap<_,_>>();
+    use crate::semantic_plan::Type;
+    let mut keys=[("string",BuiltinKind::String),("number",BuiltinKind::Number),("null",BuiltinKind::Null),("record",BuiltinKind::Record),("time",BuiltinKind::Time),("duration",BuiltinKind::Duration),("calendar",BuiltinKind::CalendarDuration)].into_iter().map(|(key,kind)|(key,BaseIdentity::Builtin(kind).key().unwrap())).collect::<BTreeMap<_,_>>();
+    let mut integer = Type::syntax("refinement");
+    integer.parent = Type::builtin(BuiltinKind::Number);
+    integer.predicate = "integer".into();
+    integer.base_union = true;
+    keys.insert("integer", Type::from(integer).wire_key().unwrap());
     fn walk(value:&mut Value,keys:&BTreeMap<&str,String>) {
         if let Some(object)=value.as_object_mut() {
             if matches!(object.get("kind").and_then(Value::as_str),Some("field"|"dimension"|"formula")) {object.entry("declared_by").or_insert(json!("fixture"));
@@ -66,10 +72,8 @@ fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbac
         let domain=graph.reference_cell(&json!("@typeql:row"))?;
         for name in ["amount","flag","text","missing"] {
             let reference=json!(format!("@typeql:{name}"));let selected=graph.reference_cell(&reference)?;
-            let declaration=graph.expression(&reference)?;
-            let native=crate::catalog::metric_data(declaration.raw)?;
-            let field=crate::arena::typed(native.expression.unwrap())?.to_value();
-            assert_eq!(field["name"],name,"ordinary fields retain the immutable logical column without a row catalogue");
+            let value = c.store.cell_result_required(&selected)?;
+            assert!(matches!(value.value, OwnedValue::Metric(plan) if matches!(&plan.expression, crate::semantic_plan::Expr::Node(field) if matches!(field.as_ref(), crate::formula::Expression::Field { name: column, .. } if column == name))));
             let cell=complete(CellFormula {operation:"member".into(),inputs:vec![crate::storage::CellInput::Cell(domain.clone()),crate::storage::CellInput::Cell(selected)],literals:Value::Null})?;
             let facade=graph.cell_view(&cell,None)?;
             graph.cells.insert(facade,cell);graph.values.insert(format!("@typeql:input-{name}"),AddressValue::Handle(facade));
@@ -102,10 +106,10 @@ fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbac
             let OwnedValue::Metric(plan)=result.value else {panic!("metric plan")};
             assert!(!plan.properties.nullable);
             let expected=BaseIdentity::Builtin(kind).key()?;
-            let saved=dtype.result.restore(&mut c.sets.borrow_mut())?;
-            let raw=crate::catalog::metric_data(expression.raw)?;
-            for actual in [&saved,&expression.dtype,&raw.returns] {
-                let equal={let mut sets=c.sets.borrow_mut();sets.subtype(actual,&expected)?&&sets.subtype(&expected,actual)?};
+            let saved=dtype.result.wire_key()?;
+            for actual in [&saved,&expression.dtype] {
+                let wire = crate::sets::TypeWire;
+                let equal = wire.subtype(actual, &expected)? && wire.subtype(&expected, actual)?;
                 assert!(equal,
                     "{name}: DTO and saved declared result must agree; got {actual}, expected {expected}");
             }
@@ -113,8 +117,7 @@ fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbac
         let expression=graph.expression(&json!("@typeql:result-missing"))?;
         let result=c.store.cell_result_required(&expression.cell)?;
         let StaticType::Metric(dtype)=result.r#type else {panic!("metric result")};
-        let key=dtype.result.restore(&mut c.sets.borrow_mut())?;
-        assert_eq!(c.sets.borrow().node(&key)?.tag,"literal","a genuinely Null input keeps the exact fallback, rather than broadening it");
+        assert_eq!(dtype.result.tag(),"literal","a genuinely Null input keeps the exact fallback, rather than broadening it");
         Ok(())
     })).unwrap();
 }
@@ -195,13 +198,6 @@ fn nominal_type_hash_uses_namespace_and_not_a_native_key() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     engine.with(|| {
-        crate::context::with_sets(|sets| {
-            use crate::semantic_plan::{identity::{BaseIdentity,NominalDeclKey},Type};
-            for namespace in ["models.a","models.b"] {
-                Type::Base(BaseIdentity::Declared(NominalDeclKey{namespace:namespace.into(),name:"Status".into()})).restore(sets).unwrap();
-            }
-            Ok(())
-        }).unwrap();
         let key = |namespace:&str| crate::semantic_plan::identity::BaseIdentity::Declared(crate::semantic_plan::identity::NominalDeclKey{namespace:namespace.into(),name:"Status".into()}).key().unwrap();
         let named = BTreeMap::new();
         let a = type_cell(&key("models.a"), &named).unwrap();
@@ -222,7 +218,7 @@ fn inference_shape_reuses_input_types_after_formula_changes() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     engine.with(|| {
-        let key=crate::context::with_sets(|sets|crate::semantic_plan::Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(crate::semantic_plan::identity::BuiltinKind::Number)).restore(sets)).unwrap();
+        let key=crate::semantic_plan::Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(crate::semantic_plan::identity::BuiltinKind::Number)).wire_key().unwrap();
         let number=type_cell(&key,&BTreeMap::new()).unwrap();
         let literal = |value| {
             complete(

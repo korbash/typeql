@@ -102,18 +102,6 @@ fn generation() -> Result<String, crate::CoreError> {
     ))
 }
 pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
-    if let Some(nodes) = request["nodes"]
-        .as_array()
-        .filter(|_| matches!(request["method"].as_str(), Some("prepare" | "provenance")))
-    {
-        crate::context::with_sets(|e| {
-            for n in nodes {
-                let n = parse::<crate::sets::Node>(n)?;
-                e.insert(n)?;
-            }
-            Ok(())
-        })?;
-    }
     match request["method"].as_str().unwrap_or("") {
         "formula" | "provenance" => crate::presentation::evaluate(request),
         "namespace_visibility" | "namespace_tree" => navigation::evaluate(request),
@@ -132,7 +120,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
         }),
         "prepare" => {
             let mut data: Registration = parse(&request["registration"])?;
-            crate::context::with_sets(|engine| {
+            crate::sets::with_wire(|engine| {
                 for d in &mut data.declarations {
                     if let Some(mut inputs) = d.link.extra.remove("identityRequest") {
                         inputs["method"] = json!("identity_reference");
@@ -171,13 +159,12 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 for d in &data.declarations {
                     roots.extend([json!(d.domain), json!(d.result)]);
                 }
-                let topology = crate::context::with_sets(|engine| {
-                    engine.with_scratch(|engine| {
+                let topology = crate::sets::with_wire(|engine| {
+                    
                         crate::inspection::evaluate(
                             engine,
                             &json!({"method":"graph_nodes","roots":roots,"paths":paths}),
                         )
-                    })
                 })?;
                 crate::context::with(|c| {
                     let mut s = c.explorer.borrow_mut();
@@ -282,7 +269,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 });
             }
             let dimensions = request["dimensions"].clone();
-            let lattice = crate::context::with_sets(|e| {
+            let lattice = crate::sets::with_wire(|e| {
                 crate::inspection::evaluate(e, &json!({"method":"lattice","dimensions":dimensions}))
             })?;
             let mut type_edges = Vec::new();
@@ -594,14 +581,14 @@ mod tests {
         register_with_identity(name, false)
     }
     fn register_with_identity(name: &str, identity: bool) -> String {
-        let mut registration = json!({"dimensions":[{"type":"explorer-atom","link":{"name":name,"path":"base.Model"}}],"aliases":{"dimensions.Alias":"explorer-atom"},"namespaces":[{"name":"core","exports":[]}]});
+        use crate::semantic_plan::{identity::{BaseIdentity, NominalDeclKey}, Type};
+        let dtype = Type::Base(BaseIdentity::Declared(NominalDeclKey { namespace: "core".into(), name: "Model".into() }));
+        let dtype = dtype.wire_key().unwrap();
+        let mut registration = json!({"dimensions":[{"type":dtype,"link":{"name":name,"path":"base.Model"}}],"aliases":{"dimensions.Alias":dtype},"namespaces":[{"name":"core","exports":[]}]});
         if identity {
-            registration["declarations"] = json!([{"domain":"explorer-atom","result":"explorer-atom","link":{"name":"id","path":"base.Model.id","identityReference":true}}]);
+            registration["declarations"] = json!([{"domain":dtype,"result":dtype,"link":{"name":"id","path":"base.Model.id","identityReference":true}}]);
         }
-        let topology = call(
-            "prepare",
-            json!({"registration":registration,"nodes":[{"key":"explorer-atom","tag":"atom","name":"Model"}]}),
-        );
+        let topology = call("prepare", json!({"registration":registration}));
         if topology["ready"] == true {
             return topology["version"].as_str().unwrap().into();
         }
@@ -685,7 +672,7 @@ mod tests {
             .unwrap();
             let result = call(
                 "provenance",
-                json!({"type":"explorer-atom","nodes":[{"key":"explorer-atom","tag":"atom","name":"Model"}],"plan":900,"labels":{"plans":{"900":"local.Model"}}}),
+                json!({"type":crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Number).wire_key().unwrap(),"plan":900,"labels":{"plans":{"900":"local.Model"}}}),
             );
             assert_eq!(result["construction"]["expression"], "(2 == 3)");
             assert_eq!(result["construction"]["children"][0]["truncated"], true);

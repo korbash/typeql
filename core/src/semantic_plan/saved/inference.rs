@@ -7,7 +7,7 @@ use std::collections::HashMap;
 struct Provider {
     nodes: Vec<Option<kernel::Node>>,
     aliases: HashMap<usize, usize>,
-    types: HashMap<usize, String>,
+    types: HashMap<usize, Type>,
     cells: BTreeMap<CellId, usize>,
 }
 impl kernel::Provider for Provider {
@@ -17,8 +17,8 @@ impl kernel::Provider for Provider {
     fn alias(&self, id: usize) -> Option<usize> {
         self.aliases.get(&id).copied()
     }
-    fn dtype(&self, id: usize) -> Option<&str> {
-        self.types.get(&id).map(String::as_str)
+    fn dtype(&self, id: usize) -> Option<&Type> {
+        self.types.get(&id)
     }
     fn guards(&self, _id: usize) -> kernel::GuardBranches {
         Default::default()
@@ -36,7 +36,6 @@ impl Provider {
     fn cell(
         &mut self,
         id: CellId,
-        sets: &mut crate::sets::Engine,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<usize> {
         if let Some(id) = self.cells.get(&id) {
@@ -54,33 +53,31 @@ impl Provider {
                 ))
             }
         };
-        self.types.insert(index, dtype.result.restore(sets)?);
-        self.populate(index, plan.formula, sets, fetch)?;
+        self.types.insert(index, dtype.result);
+        self.populate(index, plan.formula, fetch)?;
         Ok(index)
     }
     fn expression(
         &mut self,
         expr: ExpressionPlan,
-        sets: &mut crate::sets::Engine,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<usize> {
         if let Expr::Input(id) = expr {
-            return self.cell(id, sets, fetch);
+            return self.cell(id, fetch);
         }
         let index = self.reserve();
-        self.populate(index, expr, sets, fetch)?;
+        self.populate(index, expr, fetch)?;
         Ok(index)
     }
     fn populate(
         &mut self,
         index: usize,
         expr: ExpressionPlan,
-        sets: &mut crate::sets::Engine,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<()> {
         match expr {
             Expr::Input(id) => {
-                let target = self.cell(id, sets, fetch)?;
+                let target = self.cell(id, fetch)?;
                 self.aliases.insert(index, target);
             }
             // An application already carries its domain-checked declared type.
@@ -88,7 +85,7 @@ impl Provider {
             Expr::Apply { .. } | Expr::Lookup { .. } | Expr::PairElement { .. } => {}
             Expr::Node(node) => {
                 self.nodes[index] = Some(node.try_map_refs(
-                    &mut |child| self.expression(child, sets, fetch),
+                    &mut |child| self.expression(child, fetch),
                     &mut |_| Ok(usize::MAX),
                     &mut |_| Ok(()),
                 )?);
@@ -101,12 +98,12 @@ impl Evaluator {
     pub(super) fn infer_formula(
         &mut self,
         formula: &ExpressionPlan,
-        fallback: &str,
+        fallback: &Type,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<String> {
+    ) -> Result<Type> {
         let mut provider = Provider::default();
-        let root = provider.expression(formula.clone(), &mut self.sets, fetch)?;
-        provider.types.insert(root, fallback.into());
-        kernel::result(&mut self.sets, root, &provider, None, &self.types)
+        let root = provider.expression(formula.clone(), fetch)?;
+        provider.types.insert(root, fallback.clone());
+        kernel::result(root, &provider, None, &self.owned_builtins)
     }
 }

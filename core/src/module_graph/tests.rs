@@ -17,7 +17,7 @@ fn lua_catalog_registration_is_retired() {
         "{error}"
     );
     assert!(engine
-        .with(|| crate::context::with_sets(|sets| Ok(sets.node("retired-registration").is_err())))
+        .with(|| crate::sets::with_wire(|sets| Ok(sets.node("retired-registration").is_err())))
         .unwrap());
     engine.command("abort").unwrap();
 }
@@ -70,79 +70,31 @@ fn rejected_records_without_project_keep_the_cause_and_clear_after_repair() {
         .unwrap();
 }
 #[test]
-fn cold_type_metadata_copy_uses_the_saved_declaration_cell() {
-    let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
-    append_fixture(&engine,super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
-            {"kind":"project","ref":"@typeql:p","model":true,"sets":[
-                {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-                {"key":"number","tag":"atom","name":"Number"},
-                {"key":"null","tag":"atom","name":"Null"},
-                {"key":"record","tag":"atom","name":"Record","primitive":"record"}]},
-            {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","record_type":"record","null":"null","location":{"path":"/virtual/cold-type.lua","line":1}}
-        ]}))).unwrap();
-    let id = engine
-        .request(json!({"operation":"module_graph","method":"resolve","value":"@typeql:d"}))
-        .unwrap();
-    let original = engine
-        .request(json!({"operation":"storage","method":"definition_get","id":id}))
-        .unwrap();
-    engine.command("commit").unwrap();
-    let mut reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-        engine.0.store.clone(),
-    )));
-    reader.command("begin").unwrap();
-    let publication = json!({"operation":"module_graph","method":"type_facade","key":original["key"],"origin":id,
-        "names":{original["key"].as_str().unwrap():{"name":"Row","named":true,"alias":false,"definition":original["definition"]}}});
-    let id = reader.request(publication.clone()).unwrap();
-    let copied = reader
-        .request(json!({"operation":"storage","method":"definition_get","id":id}))
-        .unwrap();
-    assert_eq!(copied["cell"], original["cell"]);
-    assert!(copied["cell"].is_string());
-    assert!(copied["owner"].is_null());
-    assert_eq!(copied["metadata"], original["metadata"]);
-    let dependent = reader.request(json!({"operation":"allocate"})).unwrap();
-    reader
-        .request(
-            json!({"operation":"storage","method":"definition_put","id":dependent,
-            "definition":{"kind":"Fact","dtype":id,"value":1}}),
-        )
-        .unwrap();
-    reader.command("commit").unwrap();
-    reader.command("begin").unwrap();
-    assert_eq!(reader.request(publication).unwrap(), id);
-    assert_eq!(
-        reader
-            .request(json!({"operation":"storage","method":"definition_get","id":dependent}))
-            .unwrap()["dtype"],
-        id
-    );
+fn saved_type_projection_reads_its_cell_without_publication() {
+    use crate::storage::{CellInput, CellNameKey};
+    let mut owner = crate::Engine::memory().unwrap();
+    owner.command("begin").unwrap();
+    append_fixture(&owner, super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+        {"kind":"project","ref":"@typeql:p","model":true},
+        {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","record_type":"record","null":"null","location":{"path":"/virtual/cold-type.lua","line":1}}
+    ]}))).unwrap();
+    owner.command("commit").unwrap();
+
+    let store = crate::storage::Store::reader(&owner.published().unwrap()).unwrap();
+    let reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(store.clone())));
+    let before = store.stats();
+    let key = CellNameKey { domain: None, namespace: "fixture".into(), name: "Row".into() };
+    let cell = store.cell_name(&key.namespace, &key.name).unwrap().unwrap().cell;
+    let facade = reader.reference_view(CellInput::Name(key)).unwrap();
+    reader.with(|| {
+        let view = store.read_definition(facade).unwrap();
+        assert_eq!(view["cell"], cell.0);
+        assert_eq!(view["name"], "Row");
+        assert_eq!(view["definition"]["path"], "/virtual/cold-type.lua");
+    });
+    assert_eq!(before, store.stats());
 }
-#[test]
-fn anonymous_type_projection_is_stable_across_native_flush() {
-    let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
-    engine.with(|| {
-            let key=crate::context::with_sets(|sets| {
-                sets.insert(crate::sets::Node::syntax("0".into(),"empty"))?;
-                sets.insert(crate::sets::Node::syntax("1".into(),"any"))?;
-                use crate::semantic_plan::{Type, identity::{BaseIdentity, BuiltinKind}};
-                let number=Type::Base(BaseIdentity::Builtin(BuiltinKind::Number)).restore(sets)?;
-                let null=Type::Base(BaseIdentity::Builtin(BuiltinKind::Null)).restore(sets)?;
-                sets.combine("union",&number,&null)
-            }).unwrap();
-            let facades=BTreeMap::new();let named=BTreeMap::new();
-            let id=type_facade(&key,&facades,&named,None,&json!({(key.clone()):{"named":false,"definition":{"path":"/virtual/first.lua","line":1}}})).unwrap();
-            let before=crate::context::with(|c|c.store.read_definition(id)).unwrap();
-            let dependent=handle("type-projection-reader",&()).unwrap();
-            definition(dependent,json!({"kind":"Fact","dtype":id,"value":1})).unwrap();
-            crate::context::with(|c|c.flush()).unwrap();
-            assert_eq!(type_facade(&key,&facades,&named,None,&Value::Null).unwrap(),id);
-            assert_eq!(crate::context::with(|c|c.store.read_definition(id)).unwrap(),before);
-            crate::context::with(|c|c.store.read_definition(dependent)).unwrap();
-        });
-}
+
 #[test]
 fn changing_realization_does_not_invalidate_a_logical_member() {
     let mut engine = crate::Engine::memory().unwrap();
@@ -163,8 +115,8 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         let graph=c.module_graph.borrow();
         let domain=graph.reference_cell(&json!("@typeql:d"))?;
         let crate::semantic_plan::values::StaticType::Set(dtype)=c.store.cell_result_required(&domain)?.r#type else {panic!("domain")};
-        crate::context::with_sets(|sets| {
-            let row=dtype.restore(sets)?;
+        crate::sets::with_wire(|sets| {
+            let row=dtype.wire_key()?;
             let null=crate::semantic_plan::identity::BaseIdentity::Builtin(crate::semantic_plan::identity::BuiltinKind::Null).key()?;
             sets.combine("union",&row,&null)
         })
@@ -173,7 +125,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         {"kind":"field","ref":"@typeql:compound","domain":both,"name":"compound","project":"@typeql:p","returns":"number","null":"null"}
     ]}))).unwrap();
     let compound_key=crate::storage::CellNameKey{namespace:"fixture".into(),name:"compound".into(),
-        domain:Some(engine.with(||crate::context::with_sets(|sets|crate::semantic_plan::Type::capture(sets,&both)?.hash())).unwrap())};
+        domain:Some(engine.with(||crate::sets::with_wire(|sets|sets.dtype(&both)?.hash())).unwrap())};
     let snapshot=|engine:&crate::Engine|engine.with(||crate::context::with(|c|->Result<Value> {
         let binding=c.store.cell_name(&compound_key.namespace,&compound_key.storage_name())?.unwrap();
         Ok(json!({"cell":binding.cell,"result":c.store.cell_result_required(&binding.cell)?}))
@@ -237,81 +189,6 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         engine.0.store.clone(),
     )));
     assert_eq!(snapshot(&reader),original);
-}
-
-#[test]
-#[ignore = "step 5: retire distinct native alias facade handles; recover name origins through owned names"]
-fn native_type_aliases_preserve_each_name_origin_and_store() {
-    let publish = |engine: &crate::Engine, name: &str, path: &str| {
-        engine.request(super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"type_facade","key":"string",
-            "names":{"string":{"name":name,"named":true,"alias":true,"definition":{"path":path,"line":7}}}}))).unwrap()
-    };
-    let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
-    engine
-        .request(
-            super::identity_tests::proven_fixture(json!({"operation":"sets","method":"restore","left":"string","nodes":[
-        {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-        {"key":"string","tag":"atom","name":"String","primitive":"string"}]})),
-        )
-        .unwrap();
-    let left = publish(&engine, "Left", "/a.lua");
-    let right = publish(&engine, "Right", "/b.lua");
-    assert_ne!(left, right);
-    let body = |engine: &crate::Engine, id: &Value| {
-        engine
-            .request(json!({"operation":"storage","method":"definition_get","id":id}))
-            .unwrap()
-    };
-    assert_eq!(body(&engine, &left)["cell"], body(&engine, &right)["cell"]);
-    assert_eq!(body(&engine, &left)["definition"]["path"], "/a.lua");
-    assert_eq!(body(&engine, &right)["definition"]["path"], "/b.lua");
-    let mut other = crate::Engine::memory().unwrap();
-    other.command("begin").unwrap();
-    other.request(json!({"operation":"allocate"})).unwrap();
-    other
-        .request(
-            super::identity_tests::proven_fixture(json!({"operation":"sets","method":"restore","left":"string","nodes":[
-        {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-        {"key":"string","tag":"atom","name":"String","primitive":"string"}]})),
-        )
-        .unwrap();
-    let local = publish(&other, "Left", "/other.lua");
-    assert_eq!(body(&other, &local)["definition"]["path"], "/other.lua");
-    assert_eq!(body(&engine, &left)["definition"]["path"], "/a.lua");
-}
-
-#[test]
-#[ignore = "step 5: retire bare native type facade publication; owned dimension reconstruction does not support view aliases yet"]
-fn bare_type_publication_does_not_adopt_an_unrelated_owned_view() {
-    let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
-    append_fixture(&engine,super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
-        {"kind":"project","ref":"@typeql:p","model":true,"sets":[
-            {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-            {"key":"number","tag":"atom","name":"Number","primitive":"number"},
-            {"key":"null","tag":"atom","name":"Null"},
-            {"key":"record","tag":"atom","name":"Record","primitive":"record"}]},
-        {"kind":"dimension","ref":"@typeql:view","project":"@typeql:p","name":"OwnedNumber","representation":"number","view":"number","record_type":"record","null":"null","location":{"path":"/owned.lua","line":1}}
-    ]}))).unwrap();
-    let view = engine
-        .request(json!({"operation":"module_graph","method":"resolve","value":"@typeql:view"}))
-        .unwrap();
-    let bare = engine.request(super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"type_facade","key":"number","names":{"number":{"name":"Number","named":true}}}))).unwrap();
-    let body = engine
-        .request(json!({"operation":"storage","method":"definition_get","id":bare}))
-        .unwrap();
-    assert!(body["owner"].is_null());
-    assert!(body["metadata"].is_null());
-    assert!(body["canonical"].is_null());
-    let copied = engine.request(super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"type_facade","key":"number","origin":view,"names":{"number":{"name":"OwnedNumber","named":true}}}))).unwrap();
-    let copy = engine
-        .request(json!({"operation":"storage","method":"definition_get","id":copied}))
-        .unwrap();
-    assert!(copy["owner"].is_null());
-    assert_eq!(copy["metadata"]["name"], "OwnedNumber");
-    assert_eq!(copy["canonical"], view);
-    assert_eq!(copy["cell"], body["cell"]);
 }
 
 #[test]

@@ -129,7 +129,6 @@ impl Graph {
             Enumeration { label, description, entries } => self.enumeration(site, scope, label, description, entries),
             Pair { values, named } | Tuple { values, named } => self.sdk_product(site, name, values, named),
             CubePopulation { by } => {
-                self.seed_argument(&by)?;
                 let mut inputs = Vec::new();
                 let by = self.argument_recipe(&by, &mut inputs)?;
                 self.complete_expression(site, name, CellFormula {
@@ -141,12 +140,6 @@ impl Graph {
             CubeLevel { value } => self.sdk_source(site, name, "cube-level", value, Value::Null),
             Defined { value } | Fact { value } | Witness { value } => self.sdk_source(site, name, name, value, Value::Null),
             Membership { value, target } => {
-                if let Some(nodes) = target.sets {
-                    crate::context::with_sets(|engine| {
-                        for node in nodes.nodes { engine.insert(node)?; }
-                        Ok(())
-                    })?;
-                }
                 let value = self.formula_operand(value)?;
                 let target = if let Some(input) = target.reference { self.formula_operand(input)? }
                     else { self.declaration_operand(target.dimension, true)? };
@@ -168,7 +161,6 @@ impl Graph {
         let mut inputs = Vec::new();
         let mut components = Vec::new();
         for value in values {
-            self.seed_argument(&value.value)?;
             let mut component = json!({"value":self.argument_recipe(&value.value, &mut inputs)?});
             if let Some(name) = value.name { component["name"] = json!(name); }
             components.push(component);
@@ -183,7 +175,7 @@ impl Graph {
         let semantics = self.semantics()?;
         let dtype = text(&semantics["builtins"][value.duration_unit.as_deref().unwrap_or_else(|| value.kind.builtin())])?;
         let literal = match value.duration_unit {
-            Some(_) => json!(crate::context::with_sets(|engine| crate::temporal::duration_value(engine, dtype, &value.datum()))?),
+            Some(_) => json!(crate::sets::with_wire(|engine| crate::temporal::duration_value(&engine.dtype(dtype)?, &value.datum()))?),
             None => value.datum(),
         };
         let literal = complete(CellFormula {
@@ -197,7 +189,7 @@ impl Graph {
     pub(super) fn enumerable_source(&mut self, site: &ExpressionSite, name: Option<String>, expected: String, identity: &str, values: &[LuaDatum]) -> Result<()> {
         let mut dtype = "0".to_owned();
         for value in values {
-            dtype = crate::context::with_sets(|sets| {
+            dtype = crate::sets::with_wire(|sets| {
                 let literal = crate::membership::literal(sets, &json!(value), &expected)?;
                 sets.combine("union", &dtype, &literal)
             })?;

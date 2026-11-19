@@ -16,7 +16,7 @@ pub(super) fn grouping_column(index: usize) -> String {
 pub(super) const LEVEL_VALUE: &str = "__typeql_level_value";
 pub(crate) struct Key<I, P, S, K> {
     pub expression: Expr<I, P, S>,
-    pub dtype: String,
+    pub dtype: super::Type,
     pub shape: crate::model::MetricShape,
     pub nullable: bool,
     pub source_key: K,
@@ -33,16 +33,15 @@ pub(crate) struct Output<I, P, S> {
     pub expression: Expr<I, P, S>,
     pub formula: Expr<I, P, S>,
     pub group: Group<I, P, S>,
-    pub domain: String,
-    pub returns: String,
+    pub domain: super::Type,
+    pub returns: super::Type,
     pub nullable: bool,
 }
 pub(crate) fn apply<I: Clone, P: Clone, S: Clone, K: SourceKey>(
-    sets: &mut crate::sets::Engine,
     name: &str,
     receiver: Operand<I, S, K>,
     dimensions: Vec<Key<I, P, S, K>>,
-    types: &impl Builtins,
+    types: &crate::temporal::Types,
 ) -> Result<Output<I, P, S>> {
     if !is_method(name) {
         return Err(format!("unknown aggregate {name}").into());
@@ -51,7 +50,7 @@ pub(crate) fn apply<I: Clone, P: Clone, S: Clone, K: SourceKey>(
     if !count_facts {
         crate::metrics::require_scalar(receiver.shape, name)?;
     }
-    let kind = crate::semantics::storage_kind(sets, &receiver.dtype)?;
+    let kind = receiver.dtype.storage_kind()?;
     if matches!(name, "sum" | "avg") && kind != "number" && !(name == "sum" && kind == "boolean") {
         return Err(format!("{name} requires a numeric metric").into());
     }
@@ -59,20 +58,19 @@ pub(crate) fn apply<I: Clone, P: Clone, S: Clone, K: SourceKey>(
     // An ungrouped, unfiltered Unit source is known to contain its one fact.
     let nullable = !dimensions.is_empty() || !receiver.source_key.is_unit() || receiver.nullable;
     let temporal = if matches!(name, "sum" | "avg") {
-        crate::temporal::operation(sets, name, &receiver.temporal_type, &receiver.dtype, types)?
+        crate::temporal::operation(name, &receiver.temporal_type, &receiver.dtype, types)?
     } else {
         None
     };
     let returns = result_type(
-        sets,
         name,
         &receiver.dtype,
-        temporal.as_deref(),
-        types.get("Integer")?,
-        types.get("Number")?,
-        types.get("Null")?,
+        temporal.as_ref(),
+        types.require("Integer")?,
+        types.require("Number")?,
+        types.require("Null")?,
     )?;
-    let (domain, group) = group(sets, receiver.source, &receiver.source_key, dimensions, types)?;
+    let (domain, group) = group( receiver.source, &receiver.source_key, dimensions, types)?;
     let plan = |value| {
         Expr::Node(Box::new(Expression::Aggregate {
             meta: Metadata {
@@ -104,12 +102,11 @@ pub(crate) fn apply<I: Clone, P: Clone, S: Clone, K: SourceKey>(
 }
 
 pub(super) fn group<I: Clone, P: Clone, S: Clone, K: SourceKey>(
-    sets: &mut crate::sets::Engine,
     input: S,
     source_key: &K,
     mut keys: Vec<Key<I, P, S, K>>,
-    types: &impl Builtins,
-) -> Result<(String, Group<I, P, S>)> {
+    types: &crate::temporal::Types,
+) -> Result<(super::Type, Group<I, P, S>)> {
     let named = keys.iter().any(|key| key.role.is_some());
     let rollup = keys.iter().any(|key| key.rolled);
     if named && !rollup {
@@ -130,12 +127,12 @@ pub(super) fn group<I: Clone, P: Clone, S: Clone, K: SourceKey>(
             return Err("aggregation dimension must be derived from the metric source".into());
         }
         // Population and source predicates never narrow the key type.
-        let dtype = crate::set_ops::nonnull(sets, &key.dtype, types.get("Null")?)?;
+        let dtype = key.dtype.without_null(types.require("Null")?)?;
         if let Some(role) = &key.role {
             if role == "level" {
                 return Err("cube role level conflicts with the level metric".into());
             }
-            let axis = super::CubeAxis { dtype: super::Type::capture(sets, &dtype)?, rolled: key.rolled };
+            let axis = super::CubeAxis { dtype: dtype, rolled: key.rolled };
             if roles.insert(role.clone(), axis).is_some() {
                 return Err(format!("duplicate cube role {role}").into());
             }
@@ -157,21 +154,20 @@ pub(super) fn group<I: Clone, P: Clone, S: Clone, K: SourceKey>(
     }
     let cube = named.then_some(super::CubeSchema { roles });
     let domain = match &cube {
-        Some(schema) => super::Type::Cube(schema.clone()).restore(sets)?,
-        None => domain(sets, regular_axes, types)?,
+        Some(schema) => super::Type::Cube(schema.clone()),
+        None => domain( regular_axes, types)?,
     };
     let dimensions = keys.into_iter().map(|key| key.expression).collect();
     Ok((domain, Group { input, dimensions, filter, cube }))
 }
 
 pub(super) fn domain(
-    sets: &mut crate::sets::Engine,
-    axes: Vec<String>,
-    types: &impl Builtins,
-) -> Result<String> {
+    axes: Vec<super::Type>,
+    types: &crate::temporal::Types,
+) -> Result<super::Type> {
     let mut axes = axes.into_iter();
-    let Some(first) = axes.next() else { return Ok(types.get("Unit")?.into()); };
-    axes.try_fold(first, |domain, axis| crate::set_ops::product(sets, &domain, &axis))
+    let Some(first) = axes.next() else { return Ok(types.require("Unit")?.clone()); };
+    Ok(axes.fold(first, |domain, axis| domain.product(&axis)))
 }
 
 /// The by syntax has one deterministic decoding rule for original and saved
@@ -214,20 +210,19 @@ pub(crate) fn arguments(value: Option<&serde_json::Value>, out: &mut Vec<(Option
 }
 
 fn result_type(
-    sets: &mut crate::sets::Engine,
     name: &str,
-    input: &str,
-    temporal: Option<&str>,
-    integer: &str,
-    number: &str,
-    null: &str,
-) -> Result<String> {
-    let input = crate::set_ops::nonnull(sets, input, null)?;
+    input: &super::Type,
+    temporal: Option<&super::Type>,
+    integer: &super::Type,
+    number: &super::Type,
+    null: &super::Type,
+) -> Result<super::Type> {
+    let input = input.without_null(null)?;
     if matches!(name, "count" | "uniq") {
-        return Ok(integer.into());
+        return Ok(integer.clone());
     }
-    if matches!(name, "min" | "max") || name == "sum" && sets.subtype(&input, integer)? {
+    if matches!(name, "min" | "max") || name == "sum" && input.subtype(integer)? {
         return Ok(input);
     }
-    crate::set_ops::nonnull(sets, temporal.unwrap_or(number), null)
+    temporal.unwrap_or(number).without_null(null)
 }

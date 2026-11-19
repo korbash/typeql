@@ -142,9 +142,9 @@ impl Graph {
             }
             for (name, dtype) in &types {
                 let value = row.get(name).map_or(Value::Null, PhysicalLiteral::json);
-                let accepts = crate::context::with_sets(|engine| {
-                    let dtype = dtype.restore(engine)?;
-                    crate::membership::accepts(engine, &dtype, &value, &semantics)
+                let accepts = crate::sets::with_wire(|engine| {
+                    let dtype = dtype.wire_key()?;
+                    crate::membership::accepts(&engine.dtype(&dtype)?, &value, &crate::temporal::decode_builtins(engine, &semantics)?)
                 })?;
                 if !accepts {
                     return Err(format!("catalog value does not belong to column {name}").into());

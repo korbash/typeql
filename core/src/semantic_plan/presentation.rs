@@ -71,7 +71,7 @@ pub(crate) fn dimension(store:&crate::storage::Store,cell:&CellId,columns:Vec<(S
     let mut temporary=BTreeMap::new();let mut selected=Vec::new();
     for (name,metric) in columns {
         let formula=CellFormula{operation:"member".into(),inputs:vec![CellInput::Cell(cell.clone()),CellInput::Cell(metric)],literals:serde_json::json!({})};
-        let value=evaluator.evaluate(&formula,|id|Ok((store.cell_formula(id)?.ok_or("missing display metric formula")?,store.cell_result_required(id)?)),crate::semantics::binary_type)?;
+        let value=evaluator.evaluate(&formula,|id|Ok((store.cell_formula(id)?.ok_or("missing display metric formula")?,store.cell_result_required(id)?)))?;
         if let Value::Error(cause)=&value.value{return Err(cause.clone().into());}
         let id=formula.id()?;temporary.insert(id.clone(),(formula,value));selected.push((name,id));
     }

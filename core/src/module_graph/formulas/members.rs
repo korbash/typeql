@@ -242,7 +242,7 @@ impl Graph {
             })? {
                 return Ok(false);
             }
-            crate::context::with_sets(|sets| {
+            crate::sets::with_wire(|sets| {
                 let kind = crate::semantics::storage_kind(sets, &receiver.dtype)?;
                 Ok(matches!(kind.as_str(), "date" | "datetime" | "time"))
             })

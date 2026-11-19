@@ -87,7 +87,7 @@ fn builtin(s: &Value, name: &str) -> Result<Value> {
         .ok_or_else(|| crate::CoreError::Invalid(format!("missing builtin {name}")))
 }
 fn kind(t: &Value, _s: &Value) -> Result<Value> {
-    crate::context::with_sets(|e| {
+    crate::sets::with_wire(|e| {
         Ok(json!(crate::semantics::storage_kind(
             e,
             t.as_str().ok_or("missing metric type")?
@@ -147,20 +147,17 @@ fn argument(
         return Ok(m);
     }
     let kind = crate::semantic_plan::LiteralKind::parse(a["kind"].as_str().unwrap_or(""))?;
-    let plan = crate::context::with_sets(|engine| {
+    let plan = crate::sets::with_wire(|engine| {
         crate::semantic_plan::literal::<usize, usize, crate::formula::FormulaSource>(
-            engine,
             kind,
             &a["value"],
-            expected
-                .map(|value| value.as_str().ok_or("missing literal type"))
-                .transpose()?,
-            s,
+            expected.map(|value| engine.dtype(value.as_str().ok_or("missing literal type")?)).transpose()?.as_ref(),
+            &crate::temporal::decode_builtins(engine, s)?,
             true,
         )
     })?;
     let id = plan.plan.intern()?;
-    let dtype = plan.dtype;
+    let dtype = plan.dtype.wire_key()?;
     Ok(Operand {
         id: None,
         shape: crate::catalog::MetricShape::Scalar,

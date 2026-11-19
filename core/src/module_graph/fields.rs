@@ -7,12 +7,6 @@ use crate::storage::{CellInput, CellNameKey};
 impl Graph {
     pub(super) fn publish_field(&mut self, field: FieldPublication, foreign: bool) -> Result<()> {
         self.publish_metric(field.declaration, foreign, true, |graph, key, domain| {
-            if let Some(sets) = field.sets {
-                crate::context::with_sets(|engine| {
-                    for node in sets.nodes { engine.insert(node)?; }
-                    Ok(())
-                })?;
-            }
             let mut result = graph.declaration_operand(field.returns, true)?;
             if field.nullable { result = graph.nullable_type_input(result)?; }
             let operation = if field.identity { "identity-field" } else if field.inverse_alias { "identity-representation" } else { "source-field" };

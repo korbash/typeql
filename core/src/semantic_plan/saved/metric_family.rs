@@ -123,7 +123,7 @@ impl Evaluator {
         }
         for (index, a) in domains.iter().enumerate() {
             for b in &domains[index + 1..] {
-                let reason = match a.compatibility(&mut self.sets, b)? {
+                let reason = match a.compatibility(b)? {
                     Compatibility::Compatible => continue,
                     Compatibility::Equal => {
                         return Err(format!("duplicate metric domain {namespace}.{name}").into())

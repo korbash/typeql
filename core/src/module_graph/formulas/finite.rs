@@ -30,13 +30,13 @@ impl Graph {
             let entries = &attribute.entries;
             let mut dtype = "0".to_owned();
             for entry in entries {
-                dtype = crate::context::with_sets(|sets| {
+                dtype = crate::sets::with_wire(|sets| {
                     let literal = crate::membership::literal(sets, &json!(entry.1), base)?;
                     sets.combine("union", &dtype, &literal)
                 })?;
             }
             if !attribute.complete {
-                dtype = crate::context::with_sets(|sets| {
+                dtype = crate::sets::with_wire(|sets| {
                     sets.combine("union", &dtype, text(&semantics["null"])?)
                 })?;
             }

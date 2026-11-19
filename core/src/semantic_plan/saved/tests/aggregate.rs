@@ -50,16 +50,7 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
     let partial = aggregate(&mut cells, &mut evaluator, "sum", buyer.clone(), seller_rolled.clone(), true);
     let other_partial = aggregate(&mut cells, &mut evaluator, "sum", buyer_rolled.clone(), seller.clone(), true);
     let detail = aggregate(&mut cells, &mut evaluator, "sum", buyer, seller, false);
-    let user_key = user.restore(&mut evaluator.sets).unwrap();
-    let string_key = types["String"].restore(&mut evaluator.sets).unwrap();
-    let combined = |engine: &mut crate::sets::Engine, left, right| {
-        let key = engine.combine("union", left, right).unwrap();
-        Type::capture(engine, &key).unwrap()
-    };
-    let keys = [
-        combined(&mut evaluator.sets, &user_key, &string_key),
-        combined(&mut evaluator.sets, &string_key, &user_key),
-    ].map(|dtype| {
+    let keys = [user.union(&types["String"]).unwrap(), types["String"].union(&user).unwrap()].map(|dtype| {
         let key = constant(&mut cells, &deals, &user, &dtype, 3);
         roll(&mut cells, &mut evaluator, key)
     });
@@ -83,10 +74,10 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
     assert_eq!(cube_domain(&cells, &typed).hash().unwrap(), cube_domain(&cells, &commuted).hash().unwrap());
     assert_ne!(cube_domain(&cells, &typed).hash().unwrap(), cube_domain(&cells, &role_type_changed).hash().unwrap());
     assert_ne!(cube_domain(&cells, &partial).hash().unwrap(), cube_domain(&cells, &other_partial).hash().unwrap());
-    let cube_key = schema.restore(&mut evaluator.sets).unwrap();
+    let cube_key = schema.clone();
     for other in [&user, &cube_domain(&cells, &detail), &types["Unit"]] {
-        let key = other.restore(&mut evaluator.sets).unwrap();
-        assert!(evaluator.sets.disjoint(&cube_key, &key).unwrap());
+        let key = other.clone();
+        assert!(cube_key.disjoint(&key).unwrap());
     }
 
     let project = |cells: &mut Cells, evaluator: &mut Evaluator, operation: &str, input: &CellId, literals| {
@@ -164,10 +155,10 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
         let StaticType::Metric(dtype) = &mut completed.r#type else {
             panic!("metric")
         };
-        let key = dtype.result.restore(&mut evaluator.sets).unwrap();
-        let null = evaluator.types.0["Null"].clone();
-        let union = evaluator.sets.combine("union", &key, &null).unwrap();
-        dtype.result = Type::capture(&evaluator.sets, &union).unwrap();
+        let key = dtype.result.clone();
+        let null = evaluator.owned_builtins["Null"].clone();
+        let union = key.union(&null).unwrap();
+        dtype.result = union.clone();
         let Value::Metric(plan) = &mut completed.value else {
             panic!("metric")
         };
@@ -193,10 +184,10 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
         item.hash().unwrap(),
         "population cannot narrow a User key domain"
     );
-    let integer = types["Integer"].restore(&mut evaluator.sets).unwrap();
-    let null = evaluator.types.0["Null"].clone();
-    let result_type = evaluator.sets.combine("union", &integer, &null).unwrap();
-    assert_eq!(dtype.result.hash().unwrap(), Type::capture(&evaluator.sets, &result_type).unwrap().hash().unwrap());
+    let integer = types["Integer"].clone();
+    let null = evaluator.owned_builtins["Null"].clone();
+    let result_type = integer.union(&null).unwrap();
+    assert_eq!(dtype.result.hash().unwrap(), result_type.clone().hash().unwrap());
     let Value::Metric(plan) = &result.value else {
         panic!("metric")
     };
@@ -214,11 +205,11 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
     let StaticType::Metric(dtype) = &two_result.r#type else {
         panic!("{two_result:?}")
     };
-    let domain_type = dtype.domain.restore(&mut evaluator.sets).unwrap();
-    let node = evaluator.sets.node(&domain_type).unwrap();
+    let domain_type = dtype.domain.clone();
+    let node = domain_type.node();
     assert_eq!(node.tag, "product");
-    let left = Type::capture(&evaluator.sets, &node.left).unwrap();
-    let right = Type::capture(&evaluator.sets, &node.right).unwrap();
+    let left = node.left.clone();
+    let right = node.right.clone();
     assert_eq!(left.hash().unwrap(), item.hash().unwrap());
     assert_eq!(right.hash().unwrap(), types["String"].hash().unwrap());
     let pair = CellFormula {
@@ -364,15 +355,15 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
             let completed = evaluate(&mut evaluator, &formula, &cells);
             completed.validate_inputs(&formula).unwrap();
             let StaticType::Metric(dtype) = &completed.r#type else {
-                panic!("{method} {expected}: {completed:?}")
+                panic!("{method} {expected:?}: {completed:?}")
             };
             assert_eq!(dtype.domain.hash().unwrap(), types["Unit"].hash().unwrap());
-            let wanted = types[expected].restore(&mut evaluator.sets).unwrap();
-            let null = evaluator.types.0["Null"].clone();
-            let wanted = evaluator.sets.combine("union", &wanted, &null).unwrap();
+            let wanted = types[expected].clone();
+            let null = evaluator.owned_builtins["Null"].clone();
+            let wanted = wanted.union(&null).unwrap();
             assert_eq!(
                 dtype.result.hash().unwrap(),
-                Type::capture(&evaluator.sets, &wanted).unwrap().hash().unwrap()
+                wanted.clone().hash().unwrap()
             );
             let Value::Metric(plan) = completed.value else {
                 panic!("metric")
@@ -519,10 +510,10 @@ fn saved_aggregate_nullable_values_empty_key_domain_and_nonnull_false_zero_empty
     let mut evaluator = Evaluator::new(&types).unwrap();
     let mut cells = Cells::new();
     let domain = domain(&mut cells, &item);
-    let integer = types["Integer"].restore(&mut evaluator.sets).unwrap();
-    let null = evaluator.types.0["Null"].clone();
-    let nullable = evaluator.sets.combine("union", &integer, &null).unwrap();
-    let nullable = Type::capture(&evaluator.sets, &nullable).unwrap();
+    let integer = types["Integer"].clone();
+    let null = evaluator.owned_builtins["Null"].clone();
+    let nullable = integer.union(&null).unwrap();
+    let nullable = nullable.clone();
     let amount = value(&mut cells, &domain, &item, &nullable, json!(null), true);
     let call = |method: &str, key: Option<&CellId>| CellFormula {
         operation: "call".into(),
@@ -548,9 +539,9 @@ fn saved_aggregate_nullable_values_empty_key_domain_and_nonnull_false_zero_empty
             panic!("metric")
         };
         assert!(plan.properties.nullable);
-        let wanted = types[expected].restore(&mut evaluator.sets).unwrap();
-        let wanted = evaluator.sets.combine("union", &wanted, &null).unwrap();
-        let wanted = Type::capture(&evaluator.sets, &wanted).unwrap();
+        let wanted = types[expected].clone();
+        let wanted = wanted.union(&null).unwrap();
+        let wanted = wanted.clone();
         assert_eq!(dtype.result.hash().unwrap(), wanted.hash().unwrap());
     }
     let missing = value(
@@ -565,9 +556,9 @@ fn saved_aggregate_nullable_values_empty_key_domain_and_nonnull_false_zero_empty
     let StaticType::Metric(dtype) = empty.r#type else {
         panic!("metric")
     };
-    let key = dtype.domain.restore(&mut evaluator.sets).unwrap();
+    let key = dtype.domain.clone();
     assert!(
-        evaluator.sets.is_empty(&key).unwrap(),
+        key.is_empty().unwrap(),
         "all-null key creates no group domain"
     );
     for (literal, kind) in [
@@ -614,20 +605,19 @@ fn saved_aggregate_duration_rules_reuse_temporal_typing() {
     ] {
         types.insert(name.into(), types["Time"].clone());
     }
-    let mut evaluator = Evaluator::new(&types).unwrap();
-    let duration = evaluator.types.0["Duration"].clone();
-    let calendar = evaluator.types.0["CalendarDuration"].clone();
+    let duration = types["Duration"].clone();
+    let calendar = types["CalendarDuration"].clone();
     for (name, parent, temporal, unit, step) in [
         ("Days", duration, "duration", "day", 86400.),
         ("Months", calendar, "calendar", "month", 1.),
     ] {
-        let mut node = Node::syntax(name.into(), "refinement");
+        let mut node = Type::syntax("refinement");
         node.parent = parent;
         node.temporal = temporal.into();
         node.unit = unit.into();
         node.step = Some(step);
-        let key = evaluator.sets.insert(node).unwrap();
-        types.insert(name.into(), Type::capture(&evaluator.sets, &key).unwrap());
+        node.base_union = true;
+        types.insert(name.into(), node.into());
     }
     let mut evaluator = Evaluator::new(&types).unwrap();
     let mut cells = Cells::new();
@@ -648,10 +638,10 @@ fn saved_aggregate_duration_rules_reuse_temporal_typing() {
         let StaticType::Metric(dtype) = result.r#type else {
             panic!("{input}:{method} {result:?}")
         };
-        let wanted = types[expected].restore(&mut evaluator.sets).unwrap();
-        let null = evaluator.types.0["Null"].clone();
-        let wanted = evaluator.sets.combine("union", &wanted, &null).unwrap();
-        assert_eq!(dtype.result.hash().unwrap(), Type::capture(&evaluator.sets, &wanted).unwrap().hash().unwrap(), "{input}:{method}");
+        let wanted = types[expected].clone();
+        let null = evaluator.owned_builtins["Null"].clone();
+        let wanted = wanted.union(&null).unwrap();
+        assert_eq!(dtype.result.hash().unwrap(), wanted.clone().hash().unwrap(), "{input}:{method}");
     }
 }
 
@@ -667,10 +657,10 @@ fn owned_aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_c
     let mut evaluator = Evaluator::new(&types).unwrap();
     let mut cells = Cells::new();
     let domain = domain(&mut cells, &item);
-    let null = evaluator.types.0["Null"].clone();
-    let string = types["String"].restore(&mut evaluator.sets).unwrap();
-    let nullable = evaluator.sets.combine("union", &string, &null).unwrap();
-    let nullable = Type::capture(&evaluator.sets, &nullable).unwrap();
+    let null = evaluator.owned_builtins["Null"].clone();
+    let string = types["String"].clone();
+    let nullable = string.union(&null).unwrap();
+    let nullable = nullable.clone();
     let field = |cells: &mut Cells, name: &str, dtype: &Type, nullable: bool| {
         let expression = Expr::Node(Box::new(Expression::Field {
             meta: Default::default(),

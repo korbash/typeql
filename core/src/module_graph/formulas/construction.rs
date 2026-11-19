@@ -22,8 +22,8 @@ impl Graph {
         let normalized;
         let argument = if let Some(unit) = &argument.duration_unit {
             let dtype = text(&semantics["builtins"][unit])?;
-            let value = crate::context::with_sets(|engine| {
-                crate::temporal::duration_value(engine, dtype, &argument.datum())
+            let value = crate::sets::with_wire(|engine| {
+                crate::temporal::duration_value(&engine.dtype(dtype)?, &argument.datum())
             })?;
             normalized = ScalarSyntax {
                 kind: ScalarKind::Number, dtype: Some(DimensionInput::Address(dtype.into())),
@@ -40,10 +40,10 @@ impl Graph {
         if let Some(explicit) = &argument.dtype {
             dtype = self.project_type(explicit.clone())?;
         } else if carrier != "Null" {
-            dtype = crate::context::with_sets(|sets| crate::membership::literal(sets, &value, &dtype))?;
+            dtype = crate::sets::with_wire(|sets| crate::membership::literal(sets, &value, &dtype))?;
         }
         if carrier == "Null" {
-            dtype = crate::context::with_sets(|e| {
+            dtype = crate::sets::with_wire(|e| {
                 e.combine("union", &dtype, text(&semantics["null"])?)
             })?;
         }

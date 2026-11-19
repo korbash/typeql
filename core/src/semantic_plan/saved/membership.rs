@@ -14,16 +14,16 @@ impl Evaluator {
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
         let [candidate] = arguments else { return Err("window:contains expects one value".into()) };
-        let window_type = metric(window)?.1.result.restore(&mut self.sets)?;
+        let window_type = metric(window)?.1.result.clone();
         let candidate = if let Some(index) = candidate["input"].as_u64() {
             self.check_operand(inputs.get(index as usize).ok_or("missing window candidate")?, fetch)?
         } else {
             self.basic_literal(candidate, Some(&window_type), inputs)?.value
         };
         crate::metrics::require_scalar(candidate.shape, "window:contains")?;
-        let candidate_type = crate::set_ops::nonnull(&mut self.sets, &candidate.dtype, self.types.get("Null")?)?;
-        let window_type = crate::set_ops::nonnull(&mut self.sets, &window_type, self.types.get("Null")?)?;
-        if !self.sets.subtype(&candidate_type, &window_type)? {
+        let candidate_type = candidate.dtype.without_null(self.owned_builtins.require("Null")?)?;
+        let window_type = window_type.without_null(self.owned_builtins.require("Null")?)?;
+        if !candidate_type.subtype(&window_type)? {
             return Err("window:contains expects a value of the parameter's temporal type".into());
         }
         let parameter = Expr::Input(Argument::Cell(window.cell.clone()));
@@ -37,7 +37,7 @@ impl Evaluator {
                 formula: expression.clone(),
                 expression,
                 source: candidate.source,
-                returns: self.types.get("Bool")?.into(),
+                returns: self.owned_builtins.require("Bool")?.clone(),
                 nullable: false,
             },
             inputs,
@@ -88,7 +88,7 @@ impl Evaluator {
                 Ok(value)
             }
             (Value::Literal { .. }, StaticType::Literal(dtype)) => {
-                let dtype = dtype.restore(&mut self.sets)?;
+                let dtype = dtype.clone();
                 Ok(Operand {
                     expression: Argument::Cell(input.cell.clone()),
                     formula: Argument::Cell(input.cell.clone()),
@@ -96,7 +96,7 @@ impl Evaluator {
                     temporal_type: dtype.clone(),
                     inference_type: dtype.clone(),
                     shape: crate::model::MetricShape::Scalar,
-                    nullable: !self.sets.disjoint(&dtype, self.types.get("Null")?)?,
+                    nullable: !dtype.disjoint(self.owned_builtins.require("Null")?)?,
                     source: Source::Unit,
                     source_key: Source::Unit.comparison_key()?,
                     parameter: false,
@@ -169,7 +169,7 @@ impl Evaluator {
             }),
             StaticType::Metric(MetricType {
                 domain,
-                result: Type::capture(&self.sets, &output.returns)?,
+                result: output.returns,
             }),
         )
     }
@@ -185,17 +185,17 @@ impl Evaluator {
         let value = self.check_operand(&inputs[0], fetch)?;
         let target = &inputs[1];
         let (dtype, population) = self.membership_target(target, fetch)?;
-        let output = kernel::apply(&mut self.sets, value, &dtype, population, &self.types)?;
+        let output = kernel::apply(value, &dtype, population, &self.owned_builtins)?;
         self.complete_check(output, &inputs)
     }
     pub(super) fn membership_target(
         &mut self, target: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<(String, Option<kernel::Population<Argument, Source, Source>>)> {
+    ) -> Result<(Type, Option<kernel::Population<Argument, Source, Source>>)> {
         let result = match (&target.value.value, &target.value.r#type) {
             (Value::Set { plan, source }, StaticType::Set(dtype)) => {
-                let key = dtype.restore(&mut self.sets)?;
-                let kind = crate::semantics::storage_kind(&mut self.sets, &key)?;
+                let key = dtype.clone();
+                let kind = key.storage_kind()?;
                 let dynamic = if let Some(source) = source {
                     let resolved =
                         super::super::values::resolve_source(source, &target.formula, |id| {
@@ -219,9 +219,9 @@ impl Evaluator {
             }
             (Value::Metric(plan), StaticType::Metric(dtype)) => {
                 crate::metrics::require_scalar(plan.shape, "is target")?;
-                let result = dtype.result.restore(&mut self.sets)?;
+                let result = dtype.result.clone();
                 if super::super::values::is_parameter(&target.cell, fetch)? {
-                    let kind = crate::semantics::storage_kind(&mut self.sets, &result)?;
+                    let kind = result.storage_kind()?;
                     return Ok((result.clone(), Some(kernel::Population {
                         target: result,
                         kind,
@@ -231,11 +231,11 @@ impl Evaluator {
                         parameter: true,
                     })));
                 }
-                if self.sets.subtype(&result, self.types.get("Null")?)? {
-                    return Ok(("0".into(), None));
+                if result.subtype(self.owned_builtins.require("Null")?)? {
+                    return Ok((Type::empty(), None));
                 }
-                let key = dtype.domain.restore(&mut self.sets)?;
-                let kind = crate::semantics::storage_kind(&mut self.sets, &key)?;
+                let key = dtype.domain.clone();
+                let kind = key.storage_kind()?;
                 let source = Source::Input(target.cell.clone());
                 let predicate = Expr::Node(Box::new(Expression::NullCheck {
                     meta: Metadata {
@@ -300,14 +300,12 @@ impl Evaluator {
                 let key = if let Some(index) = argument["dtype"]["input"].as_u64() {
                     let input = inputs.get(index as usize).ok_or("is lost a literal type")?;
                     let StaticType::Set(dtype) = &input.value.r#type else {return Err("is literal type must be a dimension".into());};
-                    let dtype = dtype.restore(&mut self.sets)?;
-                    let carrier = self.sets.carrier(&dtype)?;
-                    crate::membership::literal(&mut self.sets, &argument["value"], &carrier)?
+                    dtype.carrier().literal(&argument["value"])?
                 } else { literal.value.inference_type };
                 (key, None)
             });
         }
-        let output = kernel::apply_many(&mut self.sets, receiver, targets, formula.literals["method"]=="is_not", &self.types)?;
+        let output = kernel::apply_many(receiver, targets, formula.literals["method"]=="is_not", &self.owned_builtins)?;
         self.complete_check(output, &inputs)
     }
     pub(super) fn parameter(
@@ -318,9 +316,9 @@ impl Evaluator {
         let inputs = self.check_inputs(formula, fetch)?;
         let first = inputs.first().ok_or("parameter needs a receiver")?;
         let (dtype, source) = match &first.value.r#type {
-            StaticType::Set(dtype) => (dtype.restore(&mut self.sets)?, Source::Unit),
+            StaticType::Set(dtype) => (dtype.clone(), Source::Unit),
             StaticType::Metric(dtype) => (
-                dtype.result.restore(&mut self.sets)?,
+                dtype.result.clone(),
                 Source::Input(first.cell.clone()),
             ),
             _ => return Err("parameter requires a dimension or metric".into()),
@@ -338,20 +336,19 @@ impl Evaluator {
             .as_str()
             .ok_or("parameter description must be a non-empty string")?;
         let scalar =
-            crate::semantics::scalar_type(&mut self.sets, &dtype, self.types.get("Null")?, false)?;
+            crate::semantics::scalar(&dtype, self.owned_builtins.require("Null")?, false)?;
         let named = self
-            .types
-            .0
+            .owned_builtins
             .iter()
             .find(|(_, t)| **t == scalar.dtype)
             .map(|(name, _)| name.clone());
         let value_type = match named {
             Some(name) => name,
-            None => match Type::capture(&self.sets, &scalar.dtype)? {
+            None => match &scalar.dtype {
                 Type::Base(super::super::identity::BaseIdentity::Declared(declaration))
-                | Type::OpaqueSubset { declaration, .. } => declaration.name,
+                | Type::OpaqueSubset { declaration, .. } => declaration.name.clone(),
                 _ => {
-                    match crate::semantics::storage_kind(&mut self.sets, &scalar.dtype)?.as_str() {
+                    match scalar.dtype.storage_kind()?.as_str() {
                         "number" => "Number",
                         "boolean" => "Bool",
                         "string" => "String",

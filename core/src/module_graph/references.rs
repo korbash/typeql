@@ -99,12 +99,6 @@ impl Graph {
     }
 
     fn set_syntax(&self, syntax: SetSyntax) -> Result<CellId> {
-        crate::context::with_sets(|sets| {
-            for node in syntax.nodes {
-                sets.insert(node)?;
-            }
-            Ok(())
-        })?;
         let mut cells = vec![self.syntax_cell(syntax.left)?];
         if let Some(right) = syntax.right {
             cells.push(self.syntax_cell(right)?);
@@ -129,10 +123,9 @@ impl Graph {
         // cached type key or the syntax for constructing that type.
         if structural {
             use crate::semantic_plan::values::StaticType;
-            let result = cell_evaluator()?.evaluate(&formula, fetch, crate::semantics::binary_type)?;
+            let result = cell_evaluator()?.evaluate(&formula, fetch)?;
             if let StaticType::Set(dtype) = result.r#type {
-                let key = crate::context::with_sets(|sets| dtype.restore(sets))?;
-                return self.type_cell(&key);
+                return type_cell_for(&dtype, &mut complete);
             }
         }
         complete(formula)
@@ -171,18 +164,14 @@ impl Graph {
             }
             DimensionInput::Address(key) => Ok(key),
             DimensionInput::Set(syntax) => {
-                let SetSyntax { operator, left, right, null, fields, nodes } = *syntax;
-                crate::context::with_sets(|engine| {
-                    for node in nodes { engine.insert(node)?; }
-                    Ok(())
-                })?;
+                let SetSyntax { operator, left, right, null, fields } = *syntax;
                 let left = self.project_type(left)?;
                 let right = right.map(|input| self.project_type(input)).transpose()?;
                 let fields = fields.into_iter().map(|field| {
                     Ok((field.name, self.project_type(field.dimension)?))
                 }).collect::<Result<Vec<_>>>()?;
                 let right = right.as_deref().unwrap_or("0");
-                crate::context::with_sets(|engine| match operator {
+                crate::sets::with_wire(|engine| match operator {
                     SetOperator::Negate => engine.negate(&left),
                     SetOperator::Union => engine.combine("union", &left, right),
                     SetOperator::Intersection => engine.combine("intersection", &left, right),
@@ -197,8 +186,11 @@ impl Graph {
                     CellInput::Name(key) => crate::context::with(|c| c.store.cell_name(&key.namespace, &key.storage_name()))?
                         .ok_or_else(|| CoreError::Invalid(format!("no namespace export {}.{}", key.namespace, key.name)))?.cell,
                 };
+                if let Some(dimension) = self.project.as_ref().and_then(|project| project.dimensions.get(&cell.0)) {
+                    return Ok(dimension.key.clone());
+                }
                 match crate::context::with(|c| c.store.cell_result_required(&cell))?.r#type {
-                    crate::semantic_plan::values::StaticType::Set(dtype) => crate::context::with_sets(|engine| dtype.restore(engine)),
+                    crate::semantic_plan::values::StaticType::Set(dtype) => dtype.wire_key(),
                     _ => Err("namespace type reference is not a dimension".into()),
                 }
             }

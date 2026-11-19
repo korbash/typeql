@@ -127,11 +127,11 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     );
     // Two explicit reads: core.Deal and out.total. Saved changes recreate
     // only out.total; each read creation/deletion writes five graph rows.
-    counters(&first, 3, 87, 912, 0);
-    counters(&changed, 1, 29, 381, 29);
-    counters(&changed_key, 1, 36, 501, 35);
-    counters(&failed, 1, 30, 416, 30);
-    counters(&repaired, 1, 31, 416, 30);
+    counters(&first, 3, 87, 703, 0);
+    counters(&changed, 1, 29, 383, 29);
+    counters(&changed_key, 1, 39, 503, 35);
+    counters(&failed, 1, 30, 418, 30);
+    counters(&repaired, 1, 31, 418, 30);
 }
 
 #[test]

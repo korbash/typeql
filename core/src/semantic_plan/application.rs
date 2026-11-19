@@ -2,7 +2,7 @@
 //! pass typed operands here, after the unique Name binding has been selected.
 use super::{
     membership::{self, Population},
-    Expr,
+    Expr, Type,
 };
 use crate::{
     formula::{Branch, Expression, Metadata},
@@ -11,35 +11,34 @@ use crate::{
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
 pub(crate) struct Analysis {
-    pub returns: String,
+    pub returns: Type,
     pub nullable: bool,
     pub empty: bool,
     pub guard_domain: bool,
     pub guard_null: bool,
 }
 pub(crate) fn analyze(
-    sets: &mut crate::sets::Engine,
-    receiver: &str,
-    domain: &str,
-    result: &str,
-    types: &impl Builtins,
+    receiver: &Type,
+    domain: &Type,
+    result: &Type,
+    types: &crate::temporal::Types,
 ) -> Result<Analysis> {
-    let null = types.get("Null")?;
-    let nonnull = crate::set_ops::nonnull(sets, receiver, null)?;
-    let empty = sets.is_empty(&nonnull)?;
-    if !empty && sets.disjoint(&nonnull, domain)? {
+    let null = types.require("Null")?;
+    let nonnull = receiver.without_null(null)?;
+    let empty = nonnull.is_empty()?;
+    if !empty && nonnull.disjoint(domain)? {
         return Err("selected metric is not applicable to receiver domain".into());
     }
-    let guard_domain = !empty && !sets.subtype(&nonnull, domain)?;
-    let guard_null = !empty && !sets.disjoint(receiver, null)?;
+    let guard_domain = !empty && !nonnull.subtype(domain)?;
+    let guard_null = !empty && !receiver.disjoint(null)?;
     let returns = if empty {
-        null.into()
+        null.clone()
     } else if guard_domain || guard_null {
-        sets.combine("union", result, null)?
+        result.union(null)?
     } else {
-        result.into()
+        result.clone()
     };
-    let nullable = !sets.disjoint(&returns, null)?;
+    let nullable = !returns.disjoint(null)?;
     Ok(Analysis {
         returns,
         nullable,
@@ -51,9 +50,9 @@ pub(crate) fn analyze(
 pub(crate) struct Input<I, P, S> {
     pub function: I,
     pub receiver: I,
-    pub receiver_type: String,
-    pub domain: String,
-    pub result: String,
+    pub receiver_type: Type,
+    pub domain: Type,
+    pub result: Type,
     /// Exact domain population, read through the selected function input.
     pub population: Population<I, P, S>,
 }
@@ -62,12 +61,10 @@ pub(crate) struct Output<I, P, S> {
     pub analysis: Analysis,
 }
 pub(crate) fn apply<I: Clone, P: Clone, S: Clone>(
-    sets: &mut crate::sets::Engine,
     input: Input<I, P, S>,
-    types: &impl Builtins,
+    types: &crate::temporal::Types,
 ) -> Result<Output<I, P, S>> {
     let mut analysis = analyze(
-        sets,
         &input.receiver_type,
         &input.domain,
         &input.result,
@@ -76,7 +73,7 @@ pub(crate) fn apply<I: Clone, P: Clone, S: Clone>(
     if !analysis.empty && input.population.dynamic {
         analysis.guard_domain = true;
         analysis.nullable = true;
-        analysis.returns = sets.combine("union", &analysis.returns, types.get("Null")?)?;
+        analysis.returns = analysis.returns.union(types.require("Null")?)?;
     }
     let null = || {
         Expr::Node(Box::new(Expression::Null {
@@ -101,13 +98,7 @@ pub(crate) fn apply<I: Clone, P: Clone, S: Clone>(
     if analysis.guard_domain {
         // The selected function supplies one exact domain population, including
         // its predicates. Type decomposition cannot invent component populations.
-        let check = crate::membership::symbolic(
-            sets,
-            &input.receiver_type,
-            &input.domain,
-            types,
-            true,
-        )?;
+        let check = crate::membership::Check::Lookup(input.domain);
         let when = membership::build(
             &check,
             &Expr::Input(input.receiver.clone()),

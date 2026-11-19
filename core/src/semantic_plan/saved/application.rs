@@ -37,7 +37,7 @@ impl Evaluator {
             (Value::Set { .. }, StaticType::Set(dtype)) =>
                 (dtype, dtype.clone(), Source::Input(receiver.clone())),
             (Value::Literal { .. }, StaticType::Literal(dtype)) =>
-                (dtype, Type::capture(&self.sets, self.types.get("Unit")?)?, Source::Unit),
+                (dtype, self.owned_builtins.require("Unit")?.clone(), Source::Unit),
             (Value::Error(cause), _) => return Err(cause.clone().into()),
             _ => return Err(format!("{method} needs a scalar receiver").into()),
         };
@@ -64,8 +64,8 @@ impl Evaluator {
             if !matches!(source, Source::Group { dimensions, .. } if dimensions.len() == 1) {
                 return Err("asof requires exactly one grouping key".into());
             }
-            let key = dtype.domain.restore(&mut self.sets)?;
-            if !matches!(crate::semantics::storage_kind(&mut self.sets, &key)?.as_str(),
+            let key = &dtype.domain;
+            if !matches!(key.storage_kind()?.as_str(),
                 "number" | "string" | "date" | "datetime" | "time")
             {
                 return Err("asof requires an ordered grouping key".into());
@@ -78,20 +78,18 @@ impl Evaluator {
             if !plan.unique {
                 return Err("metric is not invertible".into());
             }
-            (Lookup::Inverse, dtype.result.restore(&mut self.sets)?, &dtype.domain)
+            (Lookup::Inverse, &dtype.result, &dtype.domain)
         };
-        let null = self.types.get("Null")?;
-        let receiver_type = receiver_type.restore(&mut self.sets)?;
-        let nonnull = crate::set_ops::nonnull(&mut self.sets, &receiver_type, null)?;
-        if !self.sets.subtype(&nonnull, &key)? {
+        let null = self.owned_builtins.require("Null")?;
+        let nonnull = receiver_type.without_null(null)?;
+        if !nonnull.subtype(key)? {
             return Err(format!("{method} receiver is incompatible with the lookup key").into());
         }
-        let empty = self.sets.is_empty(&nonnull)?;
+        let empty = nonnull.is_empty()?;
         let (expression, result) = if empty {
-            (Expr::Node(Box::new(Expression::Null { meta: Metadata::default() })), null.into())
+            (Expr::Node(Box::new(Expression::Null { meta: Metadata::default() })), null.clone())
         } else {
-            let result = result.restore(&mut self.sets)?;
-            let result = self.sets.combine("union", &result, null)?;
+            let result = result.union(null)?;
             (Expr::Lookup { function: function.clone(), receiver: receiver.clone(), lookup }, result)
         };
         let mut properties = plan.properties.clone();
@@ -105,7 +103,7 @@ impl Evaluator {
                 properties,
                 unique: false,
             }),
-            StaticType::Metric(MetricType { domain, result: Type::capture(&self.sets, &result)? }),
+            StaticType::Metric(MetricType { domain, result }),
         )
     }
 
@@ -157,7 +155,7 @@ impl Evaluator {
         receiver: &Completed,
         selected_id: &CellId,
         selected: &Completed,
-        narrowed: Option<&str>,
+        narrowed: Option<&Type>,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
         let (plan, dtype) = match (&selected.value, &selected.r#type) {
@@ -176,9 +174,9 @@ impl Evaluator {
             ),
             _ => return Err("member receiver is not a dimension or metric".into()),
         };
-        let receiver_type = match narrowed {Some(dtype) => dtype.to_owned(), None => receiver_type.restore(&mut self.sets)?};
-        let metric_domain = dtype.domain.restore(&mut self.sets)?;
-        let mut result = dtype.result.restore(&mut self.sets)?;
+        let receiver_type = narrowed.cloned().unwrap_or(receiver_type);
+        let metric_domain = dtype.domain.clone();
+        let mut result = dtype.result.clone();
         let source = Source::Input(selected_id.clone());
         let (selected_formula, _) = fetch(selected_id)?;
         let resolved =
@@ -217,7 +215,7 @@ impl Evaluator {
                 }
             }
             if defined {
-                result = crate::set_ops::nonnull(&mut self.sets, &result, self.types.get("Null")?)?;
+                result = result.without_null(self.owned_builtins.require("Null")?)?;
             }
         }
         // Aggregation remains total on its key domain, including empty groups.
@@ -228,12 +226,12 @@ impl Evaluator {
                 Domain::metric(&selected_formula, selected, fetch)?,
                 Domain::dimension(&receiver_formula, receiver, fetch)?,
             ) {
-                dynamic = !domain.covers(&mut self.sets, &receiver)?;
+                dynamic = !domain.covers(&receiver)?;
             }
         }
         let population = Population {
             target: metric_domain.clone(),
-            kind: crate::semantics::storage_kind(&mut self.sets, &metric_domain)?,
+            kind: metric_domain.storage_kind()?,
             candidate: Expr::Node(Box::new(Expression::Field {
                 meta: Metadata::default(),
                 plan: source.clone(),
@@ -244,7 +242,6 @@ impl Evaluator {
             parameter: false,
         };
         let output = kernel::apply(
-            &mut self.sets,
             kernel::Input {
                 function: selected_id.clone(),
                 receiver: receiver_id.clone(),
@@ -253,7 +250,7 @@ impl Evaluator {
                 result,
                 population,
             },
-            &self.types,
+            &self.owned_builtins,
         )?;
         let mut properties = plan.properties.clone();
         properties.nullable = output.analysis.nullable;
@@ -281,7 +278,7 @@ impl Evaluator {
             }),
             StaticType::Metric(MetricType {
                 domain,
-                result: Type::capture(&self.sets, &output.analysis.returns)?,
+                result: output.analysis.returns,
             }),
         )
     }

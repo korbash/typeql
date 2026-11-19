@@ -176,8 +176,6 @@ pub(super) enum Definition {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cell: Option<String>,
         key: String,
-        #[serde(default)]
-        presentation_keys: Vec<String>,
         name: String,
         definition: Option<Location>,
         description: Option<String>,

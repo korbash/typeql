@@ -31,7 +31,7 @@ impl Graph {
         )
     }
     pub(crate) fn type_view(&self, dtype: &Type) -> Result<u64> {
-        let key = crate::context::with_sets(|sets| sets.with_scratch(|sets| dtype.restore(sets)))?;
+        let key = dtype.wire_key()?;
         Ok(crate::context::with(|c| {
             c.definition_view(json!({"kind":"Dimension","key":key,"name":"","definition":null,"description":null,"alias":false,"named":false,"filtered":false,"literal_variants":null,"owner":null,"metadata":null,"shape":null,"canonical":null}))
         }))
@@ -41,7 +41,7 @@ impl Graph {
     /// the physical plan address is retained from the active binding adapter.
     fn dimension_view(&self, cell: &CellId, dtype: &Type, name: Option<&crate::storage::CellNameKey>) -> Result<u64> {
         let Some((project,dimension))=self.project.iter().find_map(|p|p.dimensions.values().find(|d|&d.cell==cell).map(|d|(p,d))) else { return self.type_view(dtype) };
-        let key=crate::context::with_sets(|sets|sets.with_scratch(|sets|dtype.restore(sets)))?;
+        let key=dtype.wire_key()?;
         let mut fields=BTreeMap::new();
         let current=crate::context::with(|c|c.store.cell_name(&cell.0,"*"))?;
         if let Some(current)=current {
@@ -83,7 +83,14 @@ impl Graph {
         if let Some(name)=name {
             if let Some(binding)=crate::context::with(|c|c.store.cell_candidates(&name.namespace,&name.storage_name()))?.into_iter().find(|binding|binding.cell==*cell) {
                 let mut body=crate::context::with(|c|c.store.read_definition(facade))?;
-                if body["kind"]=="Expression" {
+                if body["kind"] == "Dimension" {
+                    body["cell"] = json!(cell.0);
+                    body["name"] = json!(name.name);
+                    body["definition"] = binding.metadata["definition"].clone();
+                    body["description"] = binding.metadata["doc"].clone();
+                    body["named"] = json!(true);
+                    crate::context::with(|c| { c.views.borrow_mut().insert(facade, body); });
+                } else if body["kind"]=="Expression" {
                     body["syntax"]["name"]=json!(name.name);body["syntax"]["doc"]=binding.metadata["explicit_doc"].clone();
                     body["syntax"]["definition"]=binding.metadata["definition"].clone();
                     body["syntax"]["documentation"]=json!({"description":binding.metadata["doc"]});
@@ -111,8 +118,13 @@ impl Graph {
                 Ok(match source {
                     Source::Read { .. } | Source::Product { .. } | Source::Union(_) | Source::Filter { .. } | Source::Group { .. } | Source::Cube { .. } | Source::CubeLevel { .. } => true,
                     Source::Nominal { domain } => {
-                        let key=crate::context::with_sets(|sets|sets.with_scratch(|sets|domain.restore(sets)))?;
-                        !graph.named_types.get(&key).is_some_and(|cell|graph.project.iter().any(|p|p.dimensions.contains_key(&cell.0)))
+                        use crate::semantic_plan::identity::BaseIdentity;
+                        let declaration = match domain {
+                            Type::Base(BaseIdentity::Declared(declaration)) | Type::OpaqueSubset { declaration, .. } => declaration,
+                            _ => return Ok(true),
+                        };
+                        let binding = crate::context::with(|c| c.store.cell_name(&declaration.namespace, &declaration.name))?;
+                        !binding.is_some_and(|name| graph.project.as_ref().is_some_and(|project| project.dimensions.contains_key(&name.cell.0)))
                     },
                     _ => false,
                 })
@@ -181,16 +193,15 @@ impl Graph {
         )? else {
             return self.owned_reference_view(cell, completed, name);
         };
-        let scalar = crate::context::with_sets(|sets| {
-            sets.with_scratch(|sets| {
-                let returns = result_type.restore(sets)?;
+        let scalar = crate::sets::with_wire(|sets| {
+            
+                let returns = result_type.wire_key()?;
                 let null =
                     Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(
                         crate::semantic_plan::identity::BuiltinKind::Null,
                     ))
-                    .restore(sets)?;
+                    .wire_key()?;
                 crate::semantics::scalar_type(sets, &returns, &null, false)
-            })
         })?;
         let project = self.project.as_ref();
         let raw = crate::context::with(|c| -> Result<u64> {
@@ -256,7 +267,7 @@ mod tests {
         let definition = store.read_definition(dtype).unwrap();
         let key = definition["key"].as_str().unwrap();
         assert_eq!(
-            crate::context::with_sets(|sets| sets.node(key)).unwrap().name,
+            crate::sets::with_wire(|sets| sets.node(key)).unwrap().name,
             "Number"
         );
         let completed = store.cell_result_required(cell).unwrap();

@@ -17,7 +17,7 @@ impl Graph {
                     ArithmeticOperand::Scalar(value) if value.duration_unit.is_some() => {
                         let semantics = graph.semantics()?;
                         let dtype = text(&semantics["builtins"][value.duration_unit.unwrap()])?;
-                        let literal = crate::context::with_sets(|engine| crate::temporal::duration_value(engine, dtype, &json!(value.value)))?;
+                        let literal = crate::sets::with_wire(|engine| crate::temporal::duration_value(&engine.dtype(dtype)?, &json!(value.value)))?;
                         let cell = complete(CellFormula { operation:"literal".into(),
                             inputs:vec![CellInput::Cell(graph.type_cell(dtype)?)], literals: json!(literal) })?;
                         inputs.push(CellInput::Cell(cell));

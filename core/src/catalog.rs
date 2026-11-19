@@ -158,7 +158,7 @@ pub(crate) fn register_plans(plans: Vec<Plan>) -> Result<(), crate::CoreError> {
                         .type_key
                         .as_deref()
                         .ok_or("column requires a storage type")?;
-                    field.kind = crate::context::with_sets(|sets| {
+                    field.kind = crate::sets::with_wire(|sets| {
                         crate::semantics::storage_kind(sets, key)
                     })?;
                 }
@@ -317,13 +317,6 @@ mod storage_tests {
                     .unwrap()
                     .as_u64()
                     .unwrap();
-                crate::context::with_sets(|engine| {
-                    engine
-                        .insert(crate::sets::Node::syntax("0".into(), "empty"))
-                        .unwrap();
-                    Ok(())
-                })
-                .unwrap();
                 let expression = crate::arena::put(json!({"tag":"literal","value":1})).unwrap();
                 let runtime = crate::allocate().unwrap();
                 let source_id = crate::context::with(|c| {

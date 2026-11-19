@@ -17,7 +17,7 @@ fn union_preserves_disjoint_nominal_facts_and_deduplicates_type_without_new_base
     let ba=union(&mut e,&mut cells,&[bi.clone(),ai.clone()]);
     assert_ne!(ab,ba);assert_eq!(cells[&ab].1.type_hash,cells[&ba].1.type_hash);
     let aa=union(&mut e,&mut cells,&[ai.clone(),ai.clone()]);assert_eq!(cells[&aa].1.type_hash,cells[&ai].1.type_hash);
-    let ak=a.restore(&mut e.sets).unwrap();let bk=b.restore(&mut e.sets).unwrap();assert!(e.sets.disjoint(&ak,&bk).unwrap());
+    let ak=a.clone();let bk=b.clone();assert!(ak.disjoint(&bk).unwrap());
     let StaticType::Set(dtype)=cells[&ab].1.r#type.clone() else {panic!("union set")};
     let entry=super::dates::scalar(&mut cells,&ab,&dtype,&types["Number"],json!(1),false);
     let graph=crate::semantic_plan::presentation::graph(&entry,"value","snowflake",|id|Ok(cells[id].clone()),|_,dtype|Ok(serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","fact_domain":dtype.hash().unwrap(),"identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap())).unwrap();
@@ -34,5 +34,5 @@ fn metric_union_uses_defined_input_facts_and_keeps_falsy_values() {
   assert!(matches!(&cells[&result].1.value,Value::Set{source:Some(Source::Union(parts)),..} if parts.iter().all(|part|matches!(part,Source::Filter{..}))));
  }
  let metric=super::dates::scalar(&mut cells,&rows,&item,&types["Null"],Json::Null,true);let result=union(&mut e,&mut cells,&[metric.clone(),metric]);
- let StaticType::Set(dtype)=&cells[&result].1.r#type else {panic!("dimension")};let key=dtype.restore(&mut e.sets).unwrap();assert!(e.sets.is_empty(&key).unwrap());
+ let StaticType::Set(dtype)=&cells[&result].1.r#type else {panic!("dimension")};let key=dtype.clone();assert!(key.is_empty().unwrap());
 }

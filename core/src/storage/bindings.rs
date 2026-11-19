@@ -401,7 +401,6 @@ impl Store {
                 "identity must explicitly select a declared invertible nonnull metric".into(),
             );
         }
-        let mut sets = crate::sets::Engine::default();
         for (name, cell) in target {
             let source = decoded
                 .get(&name)
@@ -412,9 +411,7 @@ impl Store {
             ) else {
                 return Err("binding columns must be metrics".into());
             };
-            let expected = target.result.restore(&mut sets)?;
-            let actual = actual.result.restore(&mut sets)?;
-            if !sets.subtype(&actual, &expected)? {
+            if !actual.result.subtype(&target.result)? {
                 return Err(format!(
                     "decoder metric {name} has incompatible type or nullable result"
                 )

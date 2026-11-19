@@ -27,8 +27,7 @@ mod implementation;
 mod support;
 pub(crate) use selection::{SelectionCondition,Selection,NameBinding};
 pub(crate) struct Evaluator {
-    sets: crate::sets::Engine,
-    types: crate::temporal::Types,
+    owned_builtins: BTreeMap<String, Type>,
 }
 struct Input {
     cell: CellId,
@@ -65,24 +64,12 @@ fn metric(input: &Input) -> Result<(&MetricPlan, &MetricType)> {
 }
 impl Evaluator {
     pub(crate) fn new(types: &BTreeMap<String, Type>) -> Result<Self> {
-        let mut sets = crate::sets::Engine::default();
-        let types = types
-            .iter()
-            .map(|(name, dtype)| Ok((name.clone(), dtype.restore(&mut sets)?)))
-            .collect::<Result<_>>()?;
-        Ok(Self {
-            sets,
-            types: crate::temporal::Types(types),
-        })
+        Ok(Self { owned_builtins: types.clone() })
     }
     pub(crate) fn evaluate(
         &mut self,
         formula: &CellFormula,
         mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-        mut infer: impl FnMut(
-            &mut crate::sets::Engine,
-            crate::semantics::BinaryType<'_>,
-        ) -> Result<Option<String>>,
     ) -> Result<Completed> {
         let value = match formula.operation.as_str() {
             "defined" | "fact" | "witness" | "membership" => self.support(formula,&mut fetch),
@@ -90,7 +77,7 @@ impl Evaluator {
             "error" => Completed::new(Value::Error(formula.literals.as_str().ok_or("error has no cause")?.into()), StaticType::Error),
             "one-of" => self.union(formula, &mut fetch),
             "case" => self.case(formula, &mut fetch),
-            "binary" => self.binary(formula, &mut fetch, &mut infer),
+            "binary" => self.binary(formula, &mut fetch),
             "tuple" | "pair" => self.product(formula,&mut fetch),
             "call" if formula.literals["method"].as_str().is_some_and(super::aggregate::is_method) => self.aggregate(formula, &mut fetch),
             "call" if formula.literals["method"]=="cube" => self.cube_key(formula, &mut fetch),
@@ -122,10 +109,6 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-        infer: &mut impl FnMut(
-            &mut crate::sets::Engine,
-            crate::semantics::BinaryType<'_>,
-        ) -> Result<Option<String>>,
     ) -> Result<Completed> {
         use crate::temporal::Builtins;
         let mut inputs = Vec::new();
@@ -146,10 +129,10 @@ impl Evaluator {
         }
         let first = inputs.first().ok_or("binary operation requires a metric")?;
         let (_, first_type) = metric(first)?;
-        let null = self.types.get("Null")?;
-        let first_result = first_type.result.restore(&mut self.sets)?;
+        let null = self.owned_builtins.require("Null")?;
+        let first_result = first_type.result.clone();
         let expected =
-            crate::semantics::scalar_type(&mut self.sets, &first_result, null, false)?.dtype;
+            crate::semantics::scalar(&first_result, null, false)?.dtype;
         let literals = formula.literals["literals"]
             .as_array()
             .filter(|v| v.len() == 2)
@@ -172,8 +155,8 @@ impl Evaluator {
                     crate::CoreError::Internal("binary formula lost a cell operand".into())
                 })?;
                 let (plan, dtype) = metric(input)?;
-                let returns = dtype.result.restore(&mut self.sets)?;
-                let scalar = crate::semantics::scalar_type(&mut self.sets, &returns, null, false)?;
+                let returns = dtype.result.clone();
+                let scalar = crate::semantics::scalar(&returns, null, false)?;
                 let resolved = super::values::resolve_source(&plan.source, &input.formula, |id| {
                     let (formula, value) = fetch(id)?;
                     value.validate_inputs(&formula)?;
@@ -191,13 +174,13 @@ impl Evaluator {
                 let kind = LiteralKind::parse(literal["kind"].as_str().unwrap_or(""))?;
                 let value = &literal["value"];
                 let plan = super::binary_literal(
-                    &mut self.sets, kind, value, &expected, &self.types,
+                    kind, value, &expected, &self.owned_builtins,
                 )?;
-                let carrier = self.types.get(kind.builtin())?;
+                let carrier = self.owned_builtins.require(kind.builtin())?;
                 let dtype = if matches!(kind, LiteralKind::Null) {
                     carrier.to_owned()
                 } else {
-                    crate::membership::literal(&mut self.sets, value, carrier)?
+                    carrier.literal(value)?
                 };
                 let arg = Argument::Literal(plan.plan);
                 operands.push(Operand {
@@ -223,15 +206,13 @@ impl Evaluator {
         }
         let mut operands = operands.into_iter();
         let result = super::binary(
-            &mut self.sets,
             operator,
             operands.next().unwrap(),
             operands.next().unwrap(),
-            &self.types,
-            infer,
+            &self.owned_builtins,
         )?;
         let scalar =
-            crate::semantics::scalar_type(&mut self.sets, &result.returns, null, result.nullable)?;
+            crate::semantics::scalar(&result.returns, null, result.nullable)?;
         let domain = match &result.source {
             Source::Input(id) => metric(
                 inputs
@@ -285,7 +266,7 @@ impl Evaluator {
             Value::Metric(value),
             StaticType::Metric(MetricType {
                 domain,
-                result: Type::capture(&self.sets, &scalar.returns)?,
+                result: scalar.returns,
             }),
         )
     }
@@ -303,59 +284,21 @@ mod tests {
     mod case;
     use super::*;
     use crate::{
-        formula::Metadata, metric_create::Properties, semantic_plan::values::SetPlan, sets::Node,
+        formula::Metadata, metric_create::Properties, semantic_plan::values::SetPlan,
     };
     use serde_json::{json, Value as Json};
     fn setup() -> (BTreeMap<String, Type>, Type) {
-        let mut sets = crate::sets::Engine::default();
-        for node in json!([
-            {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-            {"key":"number","tag":"atom","name":"Number","primitive":"number"},
-            {"key":"integer","tag":"refinement","parent":"number","predicate":"integer"},
-            {"key":"string","tag":"atom","name":"String","primitive":"string"},
-            {"key":"null","tag":"atom","name":"Null","primitive":"null"},
-            {"key":"boolean","tag":"atom","name":"Bool","primitive":"boolean"},
-            {"key":"user","tag":"atom","name":"Item","namespace":"demo","primitive":"number"}
-        ])
-        .as_array()
-        .unwrap()
-        {
-            sets.insert(serde_json::from_value::<Node>(node.clone()).unwrap())
-                .unwrap();
-        }
-        use crate::semantic_plan::identity::{BaseIdentity as B, BuiltinKind as K, NominalDeclKey};
-        let known = BTreeMap::from([
-            ("number".into(), B::Builtin(K::Number)),
-            ("string".into(), B::Builtin(K::String)),
-            ("null".into(), B::Builtin(K::Null)),
-            ("boolean".into(), B::Builtin(K::Bool)),
-            (
-                "user".into(),
-                B::Declared(NominalDeclKey {
-                    namespace: "demo".into(),
-                    name: "Item".into(),
-                }),
-            ),
-        ]);
-        let types = [
-            ("Number", "number"),
-            ("Integer", "integer"),
-            ("String", "string"),
-            ("Null", "null"),
-            ("Bool", "boolean"),
-            ("Time", "0"),
-            ("Duration", "0"),
-            ("CalendarDuration", "0"),
-        ]
-        .into_iter()
-        .map(|(name, key)| {
-            (
-                name.into(),
-                Type::capture_known(&sets, key, &known).unwrap(),
-            )
-        })
-        .collect();
-        (types, Type::capture_known(&sets, "user", &known).unwrap())
+        use crate::semantic_plan::identity::{BaseIdentity, BuiltinKind as K, NominalDeclKey};
+        let mut types: BTreeMap<String, Type> = [K::Number, K::String, K::Bool, K::Null, K::Unit, K::Time, K::Duration, K::CalendarDuration].into_iter()
+            .map(|kind| (kind.name().into(), Type::builtin(kind)))
+            .collect();
+        let mut integer = Type::syntax("refinement");
+        integer.parent = types["Number"].clone();
+        integer.predicate = "integer".into();
+        integer.base_union = true;
+        types.insert("Integer".into(), integer.into());
+        let item = Type::Base(BaseIdentity::Declared(NominalDeclKey { namespace: "demo".into(), name: "Item".into() }));
+        (types, item)
     }
     type Cells = BTreeMap<CellId, (CellFormula, Completed)>;
     fn file_selection(cells:&mut Cells,receiver:&CellId,name:Option<&str>,method:Option<&str>,imports:Vec<crate::scope::Import>)->(CellFormula,crate::storage::CellNameKey,CellId) {
@@ -451,13 +394,11 @@ mod tests {
                         .cloned()
                         .ok_or_else(|| crate::CoreError::Internal("missing test cell".into()))
                 },
-                crate::semantics::binary_type,
             )
             .unwrap()
     }
     #[test]
     fn saved_product_error_without_an_explicit_return_type_remains_selectable() {
-        use crate::temporal::Builtins;
         let (types,item)=setup();let mut evaluator=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
         let domain=domain(&mut cells,&item);
         let cause="product components must have the same source";
@@ -465,7 +406,7 @@ mod tests {
         let declaration=CellFormula{operation:"formula".into(),inputs:vec![CellInput::Cell(domain.clone()),CellInput::Cell(body)],literals:json!({})};
         let error=evaluate(&mut evaluator,&declaration,&cells);let declaration=insert(&mut cells,declaration,error);
         let key=crate::storage::CellNameKey{domain:None,namespace:"demo".into(),name:"broken".into()};
-        let mut optional=item.restore(&mut evaluator.sets).unwrap();optional=evaluator.sets.combine("union",&optional,evaluator.types.get("Null").unwrap()).unwrap();let optional=Type::capture(&evaluator.sets,&optional).unwrap();
+        let optional = item.union(&types["Null"]).unwrap();
         let receiver=insert(&mut cells,CellFormula{operation:"test-optional-domain".into(),inputs:vec![],literals:json!(null)},Completed::new(Value::Set{plan:SetPlan::Static(optional.clone()),source:None},StaticType::Set(optional)).unwrap());
         for operation in ["member","lookup-read"] {
             let (formula,scope_key,scope_cell)=file_selection(&mut cells,&receiver,Some("broken"),(operation=="lookup-read").then_some("interface"),vec![imported("demo")]);
@@ -511,8 +452,8 @@ mod tests {
             {"name":"note","value":{"kind":"string","value":""}}]})};
         let result=evaluate(&mut evaluator,&formula,&Cells::new());
         let StaticType::Metric(dtype)=&result.r#type else {panic!("{result:?}")};
-        let key=dtype.result.restore(&mut evaluator.sets).unwrap();
-        let shape=evaluator.sets.node(&key).unwrap();
+        let key=dtype.result.clone();
+        let shape=key.node();
         assert_eq!(shape.fields.iter().map(|field|field.name.as_str()).collect::<Vec<_>>(),vec!["amount","flag","note"]);
         let Value::Metric(plan)=&result.value else {panic!("metric")};
         assert!(matches!(plan.source,Source::Unit));
@@ -534,9 +475,9 @@ mod tests {
                     properties:Properties{nullable:true,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types["Null"].clone()})).unwrap());
             let formula=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(null)],literals:json!({"method":"coalesce","arguments":[{"kind":kind,"value":value}]})};
             let result=evaluate(&mut evaluator,&formula,&cells);let StaticType::Metric(t)=&result.r#type else{panic!("{result:?}")};assert_eq!(crate::storage::canonical_key(&t.domain).unwrap(),crate::storage::canonical_key(&dtype).unwrap());
-            let actual=t.result.restore(&mut evaluator.sets).unwrap();
-            let expected=crate::membership::literal(&mut evaluator.sets,&value,&evaluator.types.0[carrier]).unwrap();
-            assert!(evaluator.sets.subtype(&actual,&expected).unwrap() && evaluator.sets.subtype(&expected,&actual).unwrap());
+            let actual=t.result.clone();
+            let expected=evaluator.owned_builtins[carrier].literal(&value).unwrap();
+            assert!(actual.subtype(&expected).unwrap() && expected.subtype(&actual).unwrap());
             let Value::Metric(plan)=&result.value else{panic!("metric")};assert!(!plan.properties.nullable);
             let formula_id=formula.id().unwrap();
             let type_hash=result.type_hash.clone();
@@ -557,8 +498,8 @@ mod tests {
                 let applied=evaluate(&mut evaluator,&application,&cells);
                 if !is_null {assert!(matches!(applied.value,Value::Error(cause) if cause.contains("not applicable to receiver domain")));continue;}
                 let StaticType::Metric(t)=applied.r#type else{panic!("applied metric")};
-                let actual=t.result.restore(&mut evaluator.sets).unwrap();let null=evaluator.types.0["Null"].clone();
-                assert!(evaluator.sets.subtype(&actual,&null).unwrap() && evaluator.sets.subtype(&null,&actual).unwrap());
+                let actual=t.result.clone();let null=evaluator.owned_builtins["Null"].clone();
+                assert!(actual.subtype(&null).unwrap() && null.subtype(&actual).unwrap());
             }
             let different=CellFormula{literals:json!({"method":"coalesce","arguments":[{"kind":kind,"value":value},{"kind":"nil","value":null}]}),..formula};
             assert_ne!(different.id().unwrap(),formula_id,"ordered input/literals enter CellId even with the same inferred result");
@@ -583,10 +524,10 @@ mod tests {
                     let result=evaluate(&mut evaluator,&formula,&cells);
                     let StaticType::Metric(t)=&result.r#type else{panic!("{result:?}")};
                     assert_eq!(crate::storage::canonical_key(&t.domain).unwrap(),crate::storage::canonical_key(&dtype).unwrap());
-                    let actual=t.result.restore(&mut evaluator.sets).unwrap();
-                    assert_eq!(crate::membership::accepts(&mut evaluator.sets,&actual,&value,&evaluator.types).unwrap(),condition==json!(true));
-                    let null=evaluator.types.0["Null"].clone();
-                    assert_eq!(!evaluator.sets.disjoint(&actual,&null).unwrap(),condition!=json!(true));
+                    let actual=t.result.clone();
+                    assert_eq!(crate::membership::accepts(&actual,&value,&evaluator.owned_builtins).unwrap(),condition==json!(true));
+                    let null=evaluator.owned_builtins["Null"].clone();
+                    assert_eq!(!actual.disjoint(&null).unwrap(),condition!=json!(true));
                     let Value::Metric(plan)=&result.value else{panic!("metric")};
                     assert!(matches!(&plan.expression,Expr::Node(n) if matches!(**n,Expression::Case{..})));
                     let total=insert(&mut cells,formula,result);
@@ -600,8 +541,8 @@ mod tests {
                             continue;
                         }
                         let StaticType::Metric(t)=applied.r#type else{panic!("application")};
-                        let actual=t.result.restore(&mut evaluator.sets).unwrap();
-                        assert!(evaluator.sets.subtype(&actual,&null).unwrap() && evaluator.sets.subtype(&null,&actual).unwrap());
+                        let actual=t.result.clone();
+                        assert!(actual.subtype(&null).unwrap() && null.subtype(&actual).unwrap());
                     }
                 }
             }
@@ -620,11 +561,11 @@ mod tests {
         };
         let result = evaluate(&mut evaluator, &formula, &cells);
         let StaticType::Metric(t) = &result.r#type else { panic!("metric type") };
-        let actual=t.result.restore(&mut evaluator.sets).unwrap();
-        let null=evaluator.types.0["Null"].clone();
-        assert!(evaluator.sets.disjoint(&actual,&null).unwrap());
-        assert!(crate::membership::accepts(&mut evaluator.sets,&actual,&json!(0),&evaluator.types).unwrap());
-        assert!(!crate::membership::accepts(&mut evaluator.sets,&actual,&json!(9),&evaluator.types).unwrap());
+        let actual=t.result.clone();
+        let null=evaluator.owned_builtins["Null"].clone();
+        assert!(actual.disjoint(&null).unwrap());
+        assert!(crate::membership::accepts(&actual,&json!(0),&evaluator.owned_builtins).unwrap());
+        assert!(!crate::membership::accepts(&actual,&json!(9),&evaluator.owned_builtins).unwrap());
         let wrong=CellFormula{literals:json!({"method":"coalesce","arguments":[{"kind":"string","value":"bad"}]}),..formula.clone()};
         let failed=evaluate(&mut evaluator,&wrong,&cells);
         assert!(matches!(failed.value,Value::Error(_)));
@@ -702,9 +643,9 @@ mod tests {
     fn unsupported_and_internal_failures_never_become_completed_model_errors() {
         let (types,_)=setup();let mut evaluator=Evaluator::new(&types).unwrap();
         let formula=CellFormula{operation:"not-ported".into(),inputs:vec![],literals:json!(null)};
-        assert!(matches!(evaluator.evaluate(&formula, |_|panic!("unsupported must fail before reading"),crate::semantics::binary_type),Err(crate::CoreError::Internal(_))));
+        assert!(matches!(evaluator.evaluate(&formula, |_|panic!("unsupported must fail before reading")),Err(crate::CoreError::Internal(_))));
         let formula=CellFormula{operation:"formula".into(),inputs:vec![CellInput::Cell(CellId("missing".into()))],literals:json!({})};
-        assert!(matches!(evaluator.evaluate(&formula, |_|Err(crate::CoreError::Internal("broken store".into())),crate::semantics::binary_type),Err(crate::CoreError::Internal(cause)) if cause=="broken store"));
+        assert!(matches!(evaluator.evaluate(&formula, |_|Err(crate::CoreError::Internal("broken store".into()))),Err(crate::CoreError::Internal(cause)) if cause=="broken store"));
     }
 
     #[test]
@@ -735,7 +676,6 @@ mod tests {
             .evaluate(
                 &formula,
                 |id| Ok(cells[id].clone()),
-                |_, _| panic!("input error must propagate before type inference"),
             )
             .unwrap();
         assert!(matches!(result.value,Value::Error(message) if message==cause));
@@ -754,18 +694,18 @@ mod tests {
         let (formula,scope_key,scope_cell)=file_selection(&mut cells,&domain,Some("a"),None,vec![imported("provider"),imported("other")]);
         let mut bindings=BTreeMap::from([(scope_key,vec![scope_cell])]);
         let mut evaluator=Evaluator::new(&types).unwrap();
-        let missing=evaluator.evaluate(&formula,|id|Ok(cells[id].clone()),crate::semantics::binary_type).unwrap();
+        let missing=evaluator.evaluate(&formula,|id|Ok(cells[id].clone())).unwrap();
         assert!(matches!(missing.value,Value::Error(cause) if cause=="no metric a"));
         bindings.insert(key_a.clone(),vec![a.clone()]);
         let selected=evaluator.select(&formula,|key|Ok(name_rows(key,&bindings)),|id|Ok(cells[id].clone())).unwrap();
         assert_eq!(selected.inputs[1],CellInput::Cell(a.clone()));
         assert_ne!(selected.id().unwrap(),formula.id().unwrap());
-        let repaired=evaluator.evaluate(&selected,|id|Ok(cells[id].clone()),crate::semantics::binary_type).unwrap();
+        let repaired=evaluator.evaluate(&selected,|id|Ok(cells[id].clone())).unwrap();
         assert!(matches!(repaired.value,Value::Metric(_)));
         repaired.validate_inputs(&selected).unwrap();
         bindings.insert(key_b.clone(),vec![b.clone()]);
         let ambiguous=evaluator.select(&selected,|key|Ok(name_rows(key,&bindings)),|id|Ok(cells[id].clone())).unwrap();
-        let failed=evaluator.evaluate(&ambiguous,|id|Ok(cells[id].clone()),crate::semantics::binary_type).unwrap();
+        let failed=evaluator.evaluate(&ambiguous,|id|Ok(cells[id].clone())).unwrap();
         assert!(matches!(failed.value,Value::Error(cause) if cause=="ambiguous metric a"));
         // The selected old immutable result did not consult current bindings.
         assert!(matches!(repaired.value,Value::Metric(_)));
@@ -855,7 +795,7 @@ mod tests {
         db.cell_bind("fixture", "lookup", &crate::storage::CellName { source: None, cell: read, metadata: json!({}) }).unwrap();
         let wave=|evaluator:&mut Evaluator|db.cell_substitute(BTreeMap::new(),&std::collections::BTreeSet::from([later_key.clone()]),|formula,_|Ok(formula.clone()),|formula| {
             let formula=evaluator.select(formula,|key|db.cell_selector_bindings(key),|id|Ok((db.cell_formula(id)?.ok_or("missing selection formula")?,db.cell_result_required(id)?)))?;
-            let value=evaluator.evaluate(&formula,|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)),crate::semantics::binary_type)?;Ok((formula,value))
+            let value=evaluator.evaluate(&formula,|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)))?;Ok((formula,value))
         }).unwrap();
         db.cell_bind(&later_key.namespace,&later_key.storage_name(),&crate::storage::CellName{source:None,cell:other1.clone(),metadata:json!({})}).unwrap();
         let changed=wave(&mut evaluator);
@@ -873,8 +813,8 @@ mod tests {
     #[test]
     fn universal_literal_formulas_are_source_free_and_nominal_formulas_retain_their_population() {
         let (types,item)=setup();let mut evaluator=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
-        evaluator.sets.insert(serde_json::from_value(json!({"key":"1","tag":"any"})).unwrap()).unwrap();
-        let any=Type::capture(&evaluator.sets,"1").unwrap();
+
+        let any=Type::any();
         let mut set=|dtype:Type,tag:&str|insert(&mut cells,CellFormula{operation:"set".into(),inputs:vec![],literals:json!({"tag":tag})},
             Completed::new(Value::Set{plan:SetPlan::Static(dtype.clone()),source:None},StaticType::Set(dtype)).unwrap());
         let any_cell=set(any.clone(),"any");let null_type=set(types["Null"].clone(),"null");
@@ -922,9 +862,9 @@ mod tests {
         ] {
             let result=evaluate(&mut evaluator,&formula,&cells);result.validate_inputs(&formula).unwrap();
             let StaticType::Metric(dtype)=&result.r#type else{panic!("{result:?}")};
-            let actual=dtype.result.restore(&mut evaluator.sets).unwrap();let mut wanted=types[expected].restore(&mut evaluator.sets).unwrap();
-            if nullable {wanted=evaluator.sets.combine("union",&wanted,evaluator.types.0.get("Null").unwrap()).unwrap();}
-            assert!(evaluator.sets.subtype(&actual,&wanted).unwrap() && evaluator.sets.subtype(&wanted,&actual).unwrap(),"{actual} != {wanted}");
+            let actual=dtype.result.clone();let mut wanted=types[expected].clone();
+            if nullable {wanted=wanted.union(evaluator.owned_builtins.get("Null").unwrap()).unwrap();}
+            assert!(actual.subtype(&wanted).unwrap() && wanted.subtype(&actual).unwrap(),"{actual:?} != {wanted:?}");
             let Value::Metric(plan)=&result.value else{panic!("metric")};assert_eq!(plan.properties.nullable,nullable);
             let Expr::Node(node)=&plan.expression else{panic!("owned expression")};assert_eq!(match node.as_ref(){Expression::Unary{..}=>"unary",Expression::Compare{..}=>"compare",Expression::NullCheck{..}=>"null_check",Expression::Call{..}=>"call",_=>"other"},tag);
             let repeated=evaluate(&mut evaluator,&formula,&cells);assert_eq!(result.type_hash,repeated.type_hash);

@@ -1,11 +1,11 @@
 //! Owned static types. No cell/native handles occur in a type's normal form:
 //! changing a formula while retaining its type therefore retains type_hash.
-use super::identity::{BaseIdentity, NominalDeclKey};
-use crate::sets::{Engine, Node};
+use super::identity::{BaseIdentity, BuiltinKind, NominalDeclKey};
+use crate::sets::Node;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Hash, Serialize, Deserialize)]
 pub(crate) enum Type {
     #[default]
     Absent,
@@ -15,154 +15,68 @@ pub(crate) enum Type {
         declaration: NominalDeclKey,
         parent: Box<Type>,
     },
-    Set(Box<Node<Type>>),
+    Set(std::rc::Rc<Node<Type>>),
     Cube(CubeSchema),
     CubeLevel(Option<BTreeMap<String, bool>>),
 }
 
 /// Roles identify axes. Rollable roles vary independently, which describes
 /// the allowed role sets without storing their exponential expansion.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Hash, Serialize, Deserialize)]
 pub(crate) struct CubeSchema {
     pub roles: BTreeMap<String, CubeAxis>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Hash, Serialize, Deserialize)]
 pub(crate) struct CubeAxis {
     pub dtype: Type,
     pub rolled: bool,
 }
 type Result<T> = std::result::Result<T, crate::CoreError>;
 impl Type {
-    pub(super) fn storage_kind(&self) -> Result<String> {
-        let mut engine = Engine::default();
-        let key = self.restore(&mut engine)?;
-        crate::semantics::storage_kind(&mut engine, &key)
+    pub(crate) fn storage_kind(&self) -> Result<String> {
+        self.storage_kind_with(&mut |_| Ok(None))
     }
-    pub(crate) fn capture(engine: &Engine, key: &str) -> Result<Self> {
-        Self::capture_known(engine, key, &BTreeMap::new())
-    }
-    pub(crate) fn capture_known(
-        engine: &Engine,
-        key: &str,
-        known: &BTreeMap<String, BaseIdentity>,
-    ) -> Result<Self> {
-        fn visit(
-            engine: &Engine,
-            key: &str,
-            active: &mut BTreeSet<String>,
-            memo: &mut BTreeMap<String, Type>,
-            known: &BTreeMap<String, BaseIdentity>,
-        ) -> Result<Type> {
-            if let Some(value) = memo.get(key) {
-                return Ok(value.clone());
-            }
-            if !active.insert(key.into()) {
-                return Err("cyclic static type".into());
-            }
-            let mut node = engine.node(key)?.as_ref().clone();
-            if node.tag == "cube-level" || node.predicate == "cube-roles" {
-                let roles = if node.tag == "cube-level" {
-                    None
-                } else {
-                    Some(node.schema.split_terminator('\0').map(|entry| {
-                        let role = entry.get(1..).filter(|role| !role.is_empty()).ok_or("invalid cube role")?;
-                        let rolled = match entry.as_bytes()[0] {
-                            b'0' => false,
-                            b'1' => true,
-                            _ => return Err("invalid cube level range".into()),
-                        };
-                        Ok((role.into(), rolled))
-                    }).collect::<Result<BTreeMap<_, _>>>()?)
-                };
-                let value = Type::CubeLevel(roles);
-                active.remove(key);
-                memo.insert(key.into(), value.clone());
-                return Ok(value);
-            }
-            if node.tag == "cube" {
-                if node.schema.len() != node.fields.len() {
-                    return Err("invalid cube presence schema".into());
-                }
-                let roles = node.fields.iter().zip(node.schema.bytes()).map(|(axis, rolled)| {
-                    let dtype = visit(engine, &axis.dtype, active, memo, known)?;
-                    let rolled = match rolled {
-                        b'0' => false,
-                        b'1' => true,
-                        _ => return Err("invalid cube presence schema".into()),
-                    };
-                    Ok((axis.name.clone(), CubeAxis { dtype, rolled }))
-                }).collect::<Result<BTreeMap<_, _>>>()?;
-                let value = Type::Cube(CubeSchema { roles });
-                active.remove(key);
-                memo.insert(key.into(), value.clone());
-                return Ok(value);
-            }
-            if node.tag == "atom" {
-                let identity = known
-                    .get(key)
-                    .cloned()
-                    .map(Ok)
-                    .unwrap_or_else(|| BaseIdentity::from_key(key))?;
-                let value = Type::Base(identity);
-                active.remove(key);
-                memo.insert(key.into(), value.clone());
-                return Ok(value);
-            }
-            if node.tag == "refinement"
-                && node.predicate.is_empty()
-                && node.temporal.is_empty()
-                && node.unit.is_empty()
-                && node.step.is_none()
-            {
-                let declaration = super::identity::subset_declaration(key)?;
-                let parent = visit(engine, &node.parent, active, memo, known)?;
-                let value = Type::OpaqueSubset {
-                    declaration,
-                    parent: Box::new(parent),
-                };
-                active.remove(key);
-                memo.insert(key.into(), value.clone());
-                return Ok(value);
-            }
-            node.key.clear();
-            if node.tag != "atom" {
-                node.name.clear();
-                node.namespace.clear();
-            }
-            let atom = node.tag == "atom";
-            let mut node = node.try_map_refs(|key, role| {
-                if key.is_empty() {
-                    Ok(Type::Absent)
-                } else if atom && role == "primitive" {
-                    Ok(Type::Storage(key))
-                } else {
-                    visit(engine, &key, active, memo, known)
-                }
-            })?;
-            // Commutative operands have semantic order, independent of a
-            // temporary engine's spelling/allocation of their type keys.
-            if matches!(node.tag.as_str(), "union" | "intersection") {
-                let mut parts = node
-                    .parts
-                    .into_iter()
-                    .map(|p| Ok((crate::storage::canonical_key(&p)?, p)))
-                    .collect::<Result<Vec<_>>>()?;
-                parts.sort_by(|a, b| a.0.cmp(&b.0));
-                node.parts = parts.into_iter().map(|(_, p)| p).collect();
-            }
-            let value = Type::Set(Box::new(node));
-            active.remove(key);
-            memo.insert(key.into(), value.clone());
-            Ok(value)
+
+    pub(crate) fn storage_kind_with(
+        &self,
+        declared: &mut impl FnMut(&NominalDeclKey) -> Result<Option<String>>,
+    ) -> Result<String> {
+        if let Self::Base(BaseIdentity::Declared(identity)) = self {
+            return Ok(declared(identity)?.unwrap_or_else(|| "any".into()));
         }
-        visit(
-            engine,
-            key,
-            &mut BTreeSet::new(),
-            &mut BTreeMap::new(),
-            known,
-        )
+        let node = self.node();
+        if !node.storage.is_empty() {
+            return Ok(node.storage.clone());
+        }
+        Ok(match node.tag.as_str() {
+            "empty" | "any" | "product" | "cube" | "not" => "any".into(),
+            "literal" => node.primitive.storage_kind_with(declared)?,
+            "refinement" => node.parent.storage_kind_with(declared)?,
+            "union" | "intersection" => {
+                let mut kinds = BTreeSet::new();
+                for part in &node.parts {
+                    let kind = part.storage_kind_with(declared)?;
+                    if kind != "null" && kind != "any" {
+                        kinds.insert(kind);
+                    }
+                }
+                if kinds.len() == 1 {
+                    kinds.into_iter().next().unwrap()
+                } else {
+                    "any".into()
+                }
+            }
+            _ => match &node.primitive {
+                Self::Storage(kind) => match kind.as_str() {
+                    "unit" => "string",
+                    "duration" | "calendar_duration" => "number",
+                    kind => kind,
+                },
+                _ => "string",
+            }
+            .into(),
+        })
     }
     pub(crate) fn hash(&self) -> Result<String> {
         Ok(format!(
@@ -170,262 +84,576 @@ impl Type {
             Sha256::digest(crate::storage::canonical_key(self)?)
         ))
     }
-    /// Reify only into the temporary semantic set engine. The owned type is the
-    /// result authority; a native key is never written back into it.
-    pub(crate) fn restore(&self, engine: &mut Engine) -> Result<String> {
-        for (key, tag) in [("0", "empty"), ("1", "any")] {
-            if engine.node(key).is_err() {
-                engine.insert(Node::syntax(key.into(), tag))?;
+    pub(crate) fn wire_key(&self) -> Result<String> {
+        crate::sets::TypeWire::encode(self)
+    }
+}
+
+/// Type algebra over immutable values. Logical entailment does not require
+/// allocating a cell or registering a counterpart for either operand.
+impl Type {
+    pub(crate) fn empty() -> Self {
+        Self::syntax("empty").into()
+    }
+
+    pub(crate) fn any() -> Self {
+        Self::syntax("any").into()
+    }
+
+    pub(crate) fn builtin(kind: BuiltinKind) -> Self {
+        Self::Base(BaseIdentity::Builtin(kind))
+    }
+
+    pub(crate) fn syntax(tag: &str) -> Node<Self> {
+        Node::syntax(String::new(), tag)
+    }
+
+    pub(crate) fn tag(&self) -> &str {
+        match self {
+            Self::Absent | Self::Storage(_) => "",
+            Self::Base(_) => "atom",
+            Self::OpaqueSubset { .. } | Self::CubeLevel(Some(_)) => "refinement",
+            Self::Set(node) => &node.tag,
+            Self::Cube(_) => "cube",
+            Self::CubeLevel(None) => "cube-level",
+        }
+    }
+
+    pub(crate) fn node(&self) -> std::borrow::Cow<'_, Node<Self>> {
+        use std::borrow::Cow;
+        if let Self::Set(node) = self {
+            return Cow::Borrowed(node);
+        }
+        let mut node = Self::syntax(self.tag());
+        node.base_union = !matches!(self, Self::Absent | Self::Storage(_));
+        match self {
+            Self::Base(BaseIdentity::Builtin(kind)) => {
+                node.name = kind.name().into();
+                node.primitive = Self::Storage(kind.primitive().into());
+                if *kind == BuiltinKind::Unit {
+                    node.singleton = serde_json::json!("unit");
+                }
+            }
+            Self::Base(BaseIdentity::Declared(declaration)) => {
+                node.name = declaration.name.clone();
+                node.namespace = declaration.namespace.clone();
+                node.storage = "any".into();
+            }
+            Self::OpaqueSubset { parent, .. } => node.parent = parent.as_ref().clone(),
+            Self::Cube(schema) => {
+                for (role, axis) in &schema.roles {
+                    node.fields.push(crate::sets::Component {
+                        name: role.clone(),
+                        dtype: axis.dtype.clone(),
+                        path: Vec::new(),
+                    });
+                    node.schema.push(if axis.rolled { '1' } else { '0' });
+                }
+            }
+            Self::CubeLevel(Some(roles)) => {
+                node.parent = Self::CubeLevel(None);
+                node.predicate = "cube-roles".into();
+                for (role, rolled) in roles {
+                    node.schema.push(if *rolled { '1' } else { '0' });
+                    node.schema.push_str(role);
+                    node.schema.push('\0');
+                }
+                node.storage = "any".into();
+            }
+            Self::CubeLevel(None) => node.storage = "any".into(),
+            Self::Absent | Self::Storage(_) | Self::Set(_) => {}
+        }
+        Cow::Owned(node)
+    }
+
+    fn refinement_parent(&self) -> Option<&Self> {
+        match self {
+            Self::OpaqueSubset { parent, .. } => Some(parent),
+            Self::Set(node) if node.tag == "refinement" => Some(&node.parent),
+            Self::CubeLevel(Some(_)) => Some(&Type::CubeLevel(None)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn carrier(&self) -> &Self {
+        let mut dtype = self;
+        while let Some(parent) = dtype.refinement_parent() {
+            dtype = parent;
+        }
+        dtype
+    }
+
+    pub(crate) fn ancestor(&self, ancestor: &Self) -> bool {
+        self == ancestor
+            || self
+                .refinement_parent()
+                .is_some_and(|parent| parent.ancestor(ancestor))
+    }
+
+    pub(crate) fn product(&self, other: &Self) -> Self {
+        if self.tag() == "empty" || other.tag() == "empty" {
+            return Self::empty();
+        }
+        let mut node = Self::syntax("product");
+        node.left = self.clone();
+        node.right = other.clone();
+        node.base_union = self.node().base_union && other.node().base_union;
+        node.into()
+    }
+
+    pub(crate) fn literal(&self, value: &serde_json::Value) -> Result<Self> {
+        use serde_json::Value;
+        let value = match value {
+            Value::String(_) | Value::Bool(_) | Value::Null => value.clone(),
+            Value::Number(n) if n.is_i64() || n.is_u64() => value.clone(),
+            Value::Number(n) => {
+                let v = n.as_f64().ok_or("invalid numeric literal")?;
+                if v.fract() == 0. && v >= i64::MIN as f64 && v < i64::MAX as f64 {
+                    Value::from(v as i64)
+                } else {
+                    value.clone()
+                }
+            }
+            _ if value["nonfinite"] == true => return Err("literal values must be finite".into()),
+            _ => return Err("unsupported fact literal".into()),
+        };
+        let mut node = Self::syntax("literal");
+        node.primitive = self.clone();
+        node.base_union = true;
+        node.value = value;
+        Ok(node.into())
+    }
+
+    pub(crate) fn component(
+        &self,
+        side: &str,
+        internal: bool,
+        null: &Self,
+    ) -> Result<Option<Self>> {
+        let node = self.node();
+        if node.tag == "product" && (internal || node.fields.is_empty()) {
+            return Ok(Some(if side == "left" {
+                node.left.clone()
+            } else {
+                node.right.clone()
+            }));
+        }
+        if self.subtype(null)? {
+            return Ok(Some(null.clone()));
+        }
+        if node.tag != "union" {
+            return Ok(None);
+        }
+        let mut result = Self::empty();
+        for part in &node.parts {
+            let Some(value) = part.component(side, internal, null)? else {
+                return Ok(None);
+            };
+            result = result.union(&value)?;
+        }
+        Ok(Some(result))
+    }
+
+    pub(crate) fn named_path(&self, name: &str, null: &Self) -> Result<Option<Vec<String>>> {
+        let node = self.node();
+        if node.tag == "product" {
+            return Ok(node
+                .fields
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| f.path.clone()));
+        }
+        if node.tag != "union" {
+            return Ok(None);
+        }
+        let mut path = None;
+        for part in &node.parts {
+            if part.subtype(null)? {
+                continue;
+            }
+            let value = part.named_path(name, null)?;
+            if value.is_none() || path.is_some() && path != value {
+                return Ok(None);
+            }
+            path = value;
+        }
+        Ok(path)
+    }
+
+    pub(crate) fn named_product(&self, fields: &[(String, Self)]) -> Result<Self> {
+        if self.tag() == "empty" {
+            return Ok(self.clone());
+        }
+        let components = crate::semantics::product_fields(fields)?;
+        let binary = self.node();
+        let mut node = Self::syntax("product");
+        node.left = binary.left.clone();
+        node.right = binary.right.clone();
+        node.base_union = binary.base_union;
+        node.schema = components
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        node.fields = components;
+        Ok(node.into())
+    }
+
+    pub(crate) fn without_null(&self, null: &Self) -> Result<Self> {
+        if self.disjoint(null)? {
+            return Ok(self.clone());
+        }
+        if self.subtype(null)? {
+            return Ok(Self::empty());
+        }
+        if let Self::Set(node) = self {
+            if node.tag == "union" {
+                return node.parts.iter().try_fold(Self::empty(), |clean, part| {
+                    clean.union(&part.without_null(null)?)
+                });
             }
         }
-        fn visit(value: &Type, engine: &mut Engine) -> Result<String> {
-            match value {
-                Type::Absent => Ok(String::new()),
-                Type::Storage(kind) => Ok(kind.clone()),
-                Type::Base(identity) => {
-                    let key = identity.key()?;
-                    let mut node = Node::syntax(key.clone(), "atom");
-                    node.base_union = true;
-                    match identity {
-                        BaseIdentity::Builtin(kind) => {
-                            node.name = kind.name().into();
-                            node.primitive = kind.primitive().into();
-                            if matches!(kind, super::identity::BuiltinKind::Unit) {
-                                node.singleton = serde_json::json!("unit");
+        self.intersection(&null.negate())
+    }
+
+    pub(crate) fn public_union(&self, other: &Self, null: &Self) -> Result<Self> {
+        if self != null && other != null && !(self.node().base_union && other.node().base_union) {
+            return Err("| accepts base dimensions, products and their unions; use intersection for derived dimensions".into());
+        }
+        self.union(other)
+    }
+
+    pub(crate) fn union(&self, other: &Self) -> Result<Self> {
+        self.combine(other, "union")
+    }
+
+    pub(crate) fn intersection(&self, other: &Self) -> Result<Self> {
+        self.combine(other, "intersection")
+    }
+
+    fn combine(&self, other: &Self, tag: &str) -> Result<Self> {
+        let union = tag == "union";
+        let (top, bottom) = if union {
+            ("any", "empty")
+        } else {
+            ("empty", "any")
+        };
+        if self == other || self.tag() == top || other.tag() == bottom {
+            return Ok(self.clone());
+        }
+        if other.tag() == top || self.tag() == bottom {
+            return Ok(other.clone());
+        }
+
+        let mut parts = BTreeMap::new();
+        for value in [self, other] {
+            let children = match value {
+                Self::Set(node) if node.tag == tag => node.parts.as_slice(),
+                _ => std::slice::from_ref(value),
+            };
+            for part in children {
+                parts.insert(crate::storage::canonical_key(part)?, part.clone());
+            }
+        }
+        let mut node = Self::syntax(tag);
+        node.base_union = union && parts.values().all(|part| part.node().base_union);
+        node.parts = parts.into_values().collect();
+        Ok(node.into())
+    }
+
+    pub(crate) fn negate(&self) -> Self {
+        match self.tag() {
+            "empty" => Self::any(),
+            "any" => Self::empty(),
+            "not" => self.node().parent.clone(),
+            _ => {
+                let mut node = Self::syntax("not");
+                node.parent = self.clone();
+                node.into()
+            }
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> Result<bool> {
+        for term in self.dnf(false) {
+            if possible(term)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn subtype(&self, other: &Self) -> Result<bool> {
+        if self == other || self.tag() == "empty" || other.tag() == "any" {
+            return Ok(true);
+        }
+        match (self.tag(), other.tag()) {
+            ("atom" | "refinement", "atom" | "refinement") if self.ancestor(other) => {
+                return Ok(true)
+            }
+            ("atom" | "refinement", "atom" | "refinement") if self.carrier().tag() == "atom" => {
+                return Ok(false)
+            }
+            ("union", _) => {
+                for part in &self.node().parts {
+                    if !part.subtype(other)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+            (_, "intersection") => {
+                for part in &other.node().parts {
+                    if !self.subtype(part)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+            ("product", "product") => {
+                let a = self.node();
+                let b = other.node();
+                return Ok(self.is_empty()?
+                    || a.schema == b.schema
+                        && a.left.subtype(&b.left)?
+                        && a.right.subtype(&b.right)?);
+            }
+            _ => {}
+        }
+        self.intersection(&other.negate())?.is_empty()
+    }
+
+    pub(crate) fn disjoint(&self, other: &Self) -> Result<bool> {
+        match (self.tag(), other.tag()) {
+            ("product", "product") => {
+                let a = self.node();
+                let b = other.node();
+                return Ok(a.schema != b.schema
+                    || a.left.disjoint(&b.left)?
+                    || a.right.disjoint(&b.right)?);
+            }
+            ("union", _) => {
+                for part in &self.node().parts {
+                    if !part.disjoint(other)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+            (_, "union") => return other.disjoint(self),
+            ("atom" | "refinement", "atom" | "refinement")
+                if self.carrier().tag() == "atom" && other.carrier().tag() == "atom" =>
+            {
+                return Ok(self.carrier() != other.carrier());
+            }
+            _ => {}
+        }
+        self.intersection(other)?.is_empty()
+    }
+
+    fn dnf(&self, neg: bool) -> Vec<Term<'_>> {
+        match self.tag() {
+            "empty" => {
+                if neg {
+                    vec![vec![]]
+                } else {
+                    vec![]
+                }
+            }
+            "any" => {
+                if neg {
+                    vec![]
+                } else {
+                    vec![vec![]]
+                }
+            }
+            "refinement" => {
+                let mut terms = self.refinement_parent().unwrap().dnf(neg);
+                if neg {
+                    terms.push(vec![(self, true)]);
+                } else {
+                    for term in &mut terms {
+                        term.push((self, false));
+                    }
+                }
+                terms
+            }
+            tag @ ("not" | "union" | "intersection") => {
+                let Self::Set(node) = self else {
+                    unreachable!()
+                };
+                if tag == "not" {
+                    return node.parent.dnf(!neg);
+                }
+                let union = (tag == "union") != neg;
+                let mut out = if union { Vec::new() } else { vec![Vec::new()] };
+                for part in &node.parts {
+                    let terms = part.dnf(neg);
+                    if union {
+                        out.extend(terms);
+                    } else {
+                        let mut next = Vec::new();
+                        for left in &out {
+                            for right in &terms {
+                                let mut term = left.clone();
+                                term.extend_from_slice(right);
+                                next.push(term);
                             }
                         }
-                        BaseIdentity::Declared(declaration) => {
-                            node.name = declaration.name.clone();
-                            node.namespace = declaration.namespace.clone();
-                            node.storage = "any".into();
-                        }
+                        out = next;
                     }
-                    engine.insert(node)
                 }
-                Type::OpaqueSubset {
-                    declaration,
-                    parent,
-                } => {
-                    let parent_key = visit(parent, engine)?;
-                    let mut node = Node::syntax(
-                        super::identity::subset_key(declaration, &parent.hash()?)?,
-                        "refinement",
-                    );
-                    node.parent = parent_key;
-                    node.base_union = true;
-                    engine.insert(node)
-                }
-                Type::Cube(schema) => {
-                    let mut node = Node::syntax(format!("type:{}", value.hash()?), "cube");
-                    for (role, axis) in &schema.roles {
-                        node.fields.push(crate::sets::Component {
-                            name: role.clone(), dtype: visit(&axis.dtype, engine)?, path: Vec::new(),
-                        });
-                        node.schema.push(if axis.rolled { '1' } else { '0' });
-                    }
-                    node.base_union = true;
-                    engine.insert(node)
-                }
-                Type::CubeLevel(roles) => {
-                    let key = format!("type:{}", value.hash()?);
-                    let mut node = if let Some(roles) = roles {
-                        let mut node = Node::syntax(key, "refinement");
-                        node.parent = visit(&Type::CubeLevel(None), engine)?;
-                        node.predicate = "cube-roles".into();
-                        for (role, rolled) in roles {
-                            node.schema.push(if *rolled { '1' } else { '0' });
-                            node.schema.push_str(role);
-                            node.schema.push('\0');
-                        }
-                        node
-                    } else {
-                        Node::syntax(key, "cube-level")
-                    };
-                    node.storage = "any".into();
-                    node.base_union = true;
-                    engine.insert(node)
-                }
-                Type::Set(node) => {
-                    if node.tag == "atom" {
-                        return Err("unproven atom in structural type".into());
-                    }
-                    let mut node = node
+                out
+            }
+            _ => vec![vec![(self, neg)]],
+        }
+    }
+}
+
+impl From<Node<Type>> for Type {
+    fn from(node: Node<Type>) -> Self {
+        Self::Set(node.into())
+    }
+}
+
+type Term<'a> = Vec<(&'a Type, bool)>;
+
+/// Whether the conjunction can have a fact. An opaque refinement represents an
+/// arbitrary subset of its parent. A possible fact is not evidence of existence.
+fn possible(term: Term<'_>) -> Result<bool> {
+    let (mut positive, mut negative) = (Vec::new(), Vec::new());
+    for (dtype, negated) in term {
+        let (own, other) = if negated {
+            (&mut negative, &positive)
+        } else {
+            (&mut positive, &negative)
+        };
+        if other.contains(&dtype) {
+            return Ok(false);
+        }
+        own.push(dtype);
+    }
+    let (mut atom, mut literal, mut product): (Option<&Type>, Option<&Type>, Option<String>) =
+        (None, None, None);
+    let (mut left, mut right) = (Type::any(), Type::any());
+    for dtype in &positive {
+        match dtype.tag() {
+            "refinement" => {}
+            "product" => {
+                let node = dtype.node();
+                if atom.is_some()
+                    || product
                         .as_ref()
-                        .clone()
-                        .try_map_refs(|child, _| visit(&child, engine))?;
-                    // Inclusion and literal construction share the semantic
-                    // kernel's canonical fact key, rather than a second name
-                    // for the same singleton that its algebra treats as distinct.
-                    if node.tag == "literal" {
-                        return crate::membership::literal(engine, &node.value, &node.primitive);
+                        .is_some_and(|schema| schema != &node.schema)
+                {
+                    return Ok(false);
+                }
+                product = Some(node.schema.clone());
+                left = left.intersection(&node.left)?;
+                right = right.intersection(&node.right)?;
+            }
+            _ => {
+                if product.is_some() {
+                    return Ok(false);
+                }
+                if let Type::Cube(schema) = dtype {
+                    for axis in schema.roles.values() {
+                        if !axis.rolled && axis.dtype.is_empty()? {
+                            return Ok(false);
+                        }
                     }
-                    node.key = match node.tag.as_str() {
-                        "empty" => "0".into(),
-                        "any" => "1".into(),
-                        _ => format!("type:{}", value.hash()?),
-                    };
-                    engine.insert(node)
+                }
+                let carrier = if let Type::Set(node) = dtype {
+                    if node.tag == "literal" {
+                        node.primitive.carrier()
+                    } else {
+                        dtype.carrier()
+                    }
+                } else {
+                    dtype.carrier()
+                };
+                if atom.is_some_and(|previous| previous != carrier) {
+                    return Ok(false);
+                }
+                atom = Some(carrier);
+                if dtype.tag() == "literal" {
+                    if literal.is_some_and(|previous| previous != *dtype) {
+                        return Ok(false);
+                    }
+                    literal = Some(dtype);
                 }
             }
         }
-        match self {
-            Self::Set(_) | Self::Base(_) | Self::OpaqueSubset { .. } | Self::Cube(_) | Self::CubeLevel(_) => visit(self, engine),
-            _ => Err("static result type is not a set".into()),
-        }
     }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn number(key: &str) -> Node {
-        let mut node = Node::syntax(key.into(), "atom");
-        node.name = "Number".into();
-        node.primitive = "number".into();
-        node
-    }
-    #[test]
-    fn normal_form_and_hash_ignore_native_keys_and_roundtrip_through_another_engine() {
-        let mut a = Engine::default();
-        let mut b = Engine::default();
-        a.insert(number("original-native-key")).unwrap();
-        b.insert(number("different-native-key")).unwrap();
-        let owned = Type::capture_known(
-            &a,
-            "original-native-key",
-            &BTreeMap::from([(
-                "original-native-key".into(),
-                BaseIdentity::Builtin(super::super::identity::BuiltinKind::Number),
-            )]),
-        )
-        .unwrap();
-        let other = Type::capture_known(
-            &b,
-            "different-native-key",
-            &BTreeMap::from([(
-                "different-native-key".into(),
-                BaseIdentity::Builtin(super::super::identity::BuiltinKind::Number),
-            )]),
-        )
-        .unwrap();
-        assert_eq!(owned.hash().unwrap(), other.hash().unwrap());
-        let mut fresh = Engine::default();
-        let key = owned.restore(&mut fresh).unwrap();
-        assert_eq!(
-            Type::capture(&fresh, &key).unwrap().hash().unwrap(),
-            owned.hash().unwrap()
-        );
-        assert_eq!(
-            crate::semantics::storage_kind(&mut fresh, &key).unwrap(),
-            "number"
-        );
-    }
-    #[test]
-    fn an_unknown_atom_is_not_identified_by_its_name_or_carrier() {
-        let mut engine = Engine::default();
-        engine.insert(number("unproven-a-handle")).unwrap();
-        assert!(Type::capture(&engine, "unproven-a-handle").is_err());
-    }
-
-    #[test]
-    fn owned_literal_sets_accept_their_value_and_reject_another_after_restore() {
-        use super::super::identity::BuiltinKind;
-        let mut source=Engine::default();
-        let number=Type::Base(BaseIdentity::Builtin(BuiltinKind::Number)).restore(&mut source).unwrap();
-        for value in [serde_json::json!(1),serde_json::json!(2)] {
-            let literal=crate::membership::literal(&mut source,&value,&number).unwrap();
-            let owned=Type::capture(&source,&literal).unwrap();
-            let mut restored=Engine::default();
-            let builtins=[BuiltinKind::Number,BuiltinKind::Null,BuiltinKind::Time,BuiltinKind::Duration,BuiltinKind::CalendarDuration].into_iter().map(|kind| {
-                (kind.name().to_owned(),Type::Base(BaseIdentity::Builtin(kind)).restore(&mut restored).unwrap())
-            }).collect::<BTreeMap<_,_>>();
-            let singleton=owned.restore(&mut restored).unwrap();
-            for (probe,expected) in [(value.clone(),true),(serde_json::json!(3),false)] {
-                let request=serde_json::json!({"method":"accepts_literal","left":singleton,"value":probe,"builtins":builtins,"null":builtins["Null"]});
-                assert_eq!(crate::membership::analyze(&mut restored,&request).unwrap(),expected,"owned {owned:?}, probe {probe}");
+    if let Some(schema) = product {
+        let mut rectangles = vec![(left, right)];
+        for dtype in &negative {
+            let node = dtype.node();
+            if node.tag != "product" || node.schema != schema {
+                continue;
             }
-            assert_eq!(Type::capture(&restored,&singleton).unwrap().hash().unwrap(),owned.hash().unwrap());
+            let mut next = Vec::new();
+            let nl = node.left.negate();
+            let nr = node.right.negate();
+            for (l, r) in rectangles {
+                next.push((l.intersection(&nl)?, r.clone()));
+                next.push((l, r.intersection(&nr)?));
+            }
+            rectangles = next;
         }
+        for (l, r) in rectangles {
+            if !l.is_empty()? && !r.is_empty()? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
     }
-
-    #[test]
-    fn sdk_number_and_owned_number_have_the_same_proven_base_in_both_directions() {
-        let mut engine = Engine::default();
-        let key = super::super::identity::construct_fixture(
-            &mut engine,
-            "nominal-dimension",
-            &serde_json::json!({"builtin":"Number","name":"Number","primitive":"number"}),
-        )
-        .unwrap();
-        let owned = Type::capture(&engine, &key).unwrap();
-        let restored = owned.restore(&mut engine).unwrap();
-        assert_eq!(key, restored);
-        assert!(engine.subtype(&key, &restored).unwrap());
-        assert!(engine.subtype(&restored, &key).unwrap());
-        let mut other = Engine::default();
-        let roundtrip = owned.restore(&mut other).unwrap();
-        assert_eq!(key, roundtrip);
+    let Some(atom) = atom else {
+        return Ok(true);
+    };
+    if negative.contains(&atom) {
+        return Ok(false);
     }
-    #[test]
-    fn distinct_declared_bases_with_the_same_carrier_remain_disjoint() {
-        let mut engine = Engine::default();
-        let a = super::super::identity::construct_fixture(
-            &mut engine,
-            "nominal-dimension",
-            &serde_json::json!({"module":"one","name":"Same","primitive":"number"}),
-        )
-        .unwrap();
-        let b = super::super::identity::construct_fixture(
-            &mut engine,
-            "nominal-dimension",
-            &serde_json::json!({"module":"two","name":"Same","primitive":"number"}),
-        )
-        .unwrap();
-        assert_eq!(
-            crate::semantics::storage_kind(&mut engine, &a).unwrap(),
-            "number"
-        );
-        assert_eq!(
-            crate::semantics::storage_kind(&mut engine, &b).unwrap(),
-            "number"
-        );
-        let ta = Type::capture(&engine, &a).unwrap();
-        let tb = Type::capture(&engine, &b).unwrap();
-        assert_ne!(ta.hash().unwrap(), tb.hash().unwrap());
-        let mut restored = Engine::default();
-        let a = ta.restore(&mut restored).unwrap();
-        let b = tb.restore(&mut restored).unwrap();
-        assert!(restored.disjoint(&a, &b).unwrap());
+    let base = atom.node();
+    if let Some(literal) = literal {
+        let literal = literal.node();
+        if !base.singleton.is_null() && literal.value != base.singleton {
+            return Ok(false);
+        }
+        for dtype in &positive {
+            if !crate::sets::accepts(&dtype.node(), &literal.value) {
+                return Ok(false);
+            }
+        }
+        for dtype in &negative {
+            let node = dtype.node();
+            if node.tag == "refinement"
+                && dtype.carrier() == atom
+                && (!node.predicate.is_empty() || !node.temporal.is_empty())
+                && crate::sets::accepts(&node, &literal.value)
+            {
+                return Ok(false);
+            }
+        }
+    } else if !base.singleton.is_null() {
+        return Ok(!negative.iter().any(|dtype| {
+            let node = dtype.node();
+            node.tag == "literal" && node.primitive == *atom && node.value == base.singleton
+        }));
+    } else if matches!(atom, Type::Base(BaseIdentity::Builtin(BuiltinKind::Bool))) {
+        let mut excluded = [false; 2];
+        for dtype in negative {
+            let node = dtype.node();
+            if node.tag == "literal" && node.primitive.carrier() == atom {
+                if let Some(value) = node.value.as_bool() {
+                    excluded[usize::from(value)] = true;
+                }
+            }
+        }
+        return Ok(!excluded.into_iter().all(|excluded| excluded));
     }
-    #[test]
-    fn structural_refinement_names_do_not_change_identity_and_unions_restore_structurally() {
-        let mut engine = Engine::default();
-        let number = super::super::identity::construct_fixture(
-            &mut engine,
-            "nominal-dimension",
-            &serde_json::json!({"builtin":"Number","name":"Number"}),
-        )
-        .unwrap();
-        let string = super::super::identity::construct_fixture(
-            &mut engine,
-            "nominal-dimension",
-            &serde_json::json!({"builtin":"String","name":"String"}),
-        )
-        .unwrap();
-        let a=super::super::identity::construct_fixture(&mut engine,"refinement",&serde_json::json!({"module":"one","name":"First","parent":number,"predicate":"integer"})).unwrap();
-        let b=super::super::identity::construct_fixture(&mut engine,"refinement",&serde_json::json!({"module":"two","name":"Second","parent":number,"predicate":"integer"})).unwrap();
-        assert_eq!(a, b);
-        assert_eq!(
-            Type::capture(&engine, &a).unwrap().hash().unwrap(),
-            Type::capture(&engine, &b).unwrap().hash().unwrap()
-        );
-        let union = engine.combine("union", &number, &string).unwrap();
-        let own = Type::capture(&engine, &union).unwrap();
-        let mut fresh = Engine::default();
-        let key = own.restore(&mut fresh).unwrap();
-        assert_eq!(fresh.node(&key).unwrap().tag, "union");
-        assert_eq!(
-            own.hash().unwrap(),
-            Type::capture(&fresh, &key).unwrap().hash().unwrap()
-        );
-    }
+    Ok(true)
 }
+
+// Non-finite strides cannot be constructed by the set declaration boundary.
+impl Eq for Type {}

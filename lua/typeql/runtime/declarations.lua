@@ -132,7 +132,7 @@ end
 local function sets(value,options,source_names)
   if symbols[value] then return nil end
   local S=require('typeql.dimensions.set')
-  local packet,preferred,pending=S.prepare('declaration',value,nil,options)
+  local _,preferred,pending=S.prepare('declaration',value,nil,options)
   local names=J.object()
   for key,value in pairs(preferred) do names[key]=type_names(value,false) end
   local expressions=J.array()
@@ -140,28 +140,19 @@ local function sets(value,options,source_names)
     local shape=S.state(value)
     if rawget(shape,'name') and (source_names or rawget(shape,'formula')) then expressions[#expressions+1]={value=M.reference(value,'type'),metadata={name=rawget(shape,'name'),named=true,alias=true,literal_variants=rawget(shape,'literal_variants'),description=rawget(shape,'description'),definition=rawget(shape,'definition') and location(rawget(shape,'definition'))}} end
   end
-  return {nodes=packet.nodes,names=names,expression_names=expressions}
-end
-function M.type_facade(value)
-  local S=require('typeql.dimensions.set')
-  S.request('restore',value)
-  local description=sets(value,nil,true)
-  description.names[S.state(value).key]=type_names(value,true)
-  local st=S.state(value)
-  local origin=require('typeql.runtime.definitions').known_id(st.alias_of or st.canonical_of or value)
-  return N.request{operation='module_graph',method='type_facade',key=st.key,names=description.names,origin=origin and N.same_store(origin) and origin or nil}
+  return {names=names,expression_names=expressions}
 end
 builtins=function(export_names)
   local S=require('typeql.dimensions.set')
-  local T=require('typeql.types');local entries,roots,keys={},{},J.array()
+  local T=require('typeql.types');local entries,keys={},J.array()
   for name,value in pairs(S) do if S.is(value) then entries[#entries+1]={name=name,value=value} end end
   for name,value in pairs{Record=T.record,Pair=T.pair} do entries[#entries+1]={name=name,value=value} end
   table.sort(entries,function(a,b)local x,y=S.state(a.value).key,S.state(b.value).key;return x==y and a.name<b.name or x<y end)
   for i,entry in ipairs(entries) do
-    local state=S.state(entry.value);roots[i]=entry.value
+    local state=S.state(entry.value)
     keys[i]={key=state.key,name=export_names and entry.name or state.name or '',definition=state.definition and location(state.definition),description=state.description}
   end
-  return {sets=S.prepare('declaration',nil,nil,{types=roots}).nodes,builtins=keys}
+  return {builtins=keys}
 end
 function M.project(value,spec,model)
   local ref=model and '@typeql:model-project' or token();remember(value,ref)
@@ -227,9 +218,8 @@ function M.dimension(project,name,representation,options)
   remember(value,ref)
   D.symbol_dimension(value,{project=project,type=value,representation=representation,catalog={value},row_fields=options and options.row_fields})
   local record_type=require('typeql.types').record
-  local inputs={record_type};if options and options.view then inputs[#inputs+1]=options.view end;if options and options.parent and not symbols[options.parent] then inputs[#inputs+1]=options.parent end;if not symbols[representation] then inputs[#inputs+1]=representation end
   append{kind='dimension',ref=ref,project=assert(symbols[project]),namespace=options and options.namespace,name=name,view=options and options.view and M.reference(options.view,'type'),
-    parent=options and options.parent and M.reference(options.parent,'type'),representation=M.reference(representation,'type'),representation_project=D.stored_owner(representation) and M.reference(D.stored_owner(representation).project),sets=sets(nil,{types=inputs}),
+    parent=options and options.parent and M.reference(options.parent,'type'),representation=M.reference(representation,'type'),representation_project=D.stored_owner(representation) and M.reference(D.stored_owner(representation).project),
     record_type=S.state(record_type).key,null=S.state(S.Null).key,
     location=location(loc),identity_name=options and options.identity_name,simple=not options or options.simple~=false,
     has_identity=not options or options.has_identity~=false,row_fields=options and options.row_fields,doc=options and options.doc}
@@ -305,7 +295,7 @@ function M.metric(project,domain,name,returns,options,schema_field)
   end
   remember(value,ref)
   append{kind='field',ref=ref,project=assert(symbols[project]),namespace=options.namespace,access_path=options.access_path,domain=M.reference(domain),name=name,
-    returns=M.reference(returns,'type'),returns_project=D.stored_owner(returns) and M.reference(D.stored_owner(returns).project),sets=sets(returns),null=D.sets.state(D.sets.Null).key,
+    returns=M.reference(returns,'type'),returns_project=D.stored_owner(returns) and M.reference(D.stored_owner(returns).project),null=D.sets.state(D.sets.Null).key,
     location=location(loc),doc=options.doc,unique=options.inverse==true or options.unique==true,
     nullable=options.nullable==true,unused=options.unused==true,identity=schema_field and options.identity==true,
     inverse_alias=schema_field and name=='id' and options.inverse==true,schema_field=schema_field==true}
@@ -400,7 +390,7 @@ end
 local function argument(value)
   local D=require('typeql.dimensions.core')
   value=D.qualified_receiver(value) or value
-  if D.sets.is(value) then return {reference=D.stored_owner(value) and M.reference(value),dimension=M.reference(value,'type'),sets=sets(value)} end
+  if D.sets.is(value) then return {reference=D.stored_owner(value) and M.reference(value),dimension=M.reference(value,'type')} end
   if D.is(value) or require('typeql.metric').is_metric(value) then
     local state=D.is(value) and D.state(value)
     if state and rawget(state,'literal_syntax') then return state.literal_syntax end
@@ -410,7 +400,7 @@ local function argument(value)
   if D.is_value(value) then local state=D.fact_state(value);return {kind=type(state.value),value=N.scalar(state.value),dtype=M.reference(state.type,'type')} end
   if value==nil then return {kind='nil',value=J.null} end
   if require('typeql.contract').is_field(value) then
-    return {kind='declaration',dtype=M.reference(value.returns,'type'),unused=value.unused,unique=value.unique,doc=value.doc,sets=sets(value.returns)}
+    return {kind='declaration',dtype=M.reference(value.returns,'type'),unused=value.unused,unique=value.unique,doc=value.doc}
   end
   if require('typeql.fields').is_fields(value) then
     local entries=J.array()
@@ -574,15 +564,13 @@ function M.dimension_sum(project,spec)
     assert(D.sets.is(value),'dimension sum expects dimensions')
     alternatives[i]=M.reference(value)
   end
-  local types={}
   for name,contract in pairs(spec.metrics or {}) do
     local field=C.declared(contract)
     columns[#columns+1]={name=name,returns=M.reference(field.returns,'type'),doc=field.doc}
-    types[#types+1]=field.returns
   end
   table.sort(columns,function(a,b)return a.name<b.name end)
   return node('sdk',project,{name='dimension_sum',label=spec.name,description=spec.doc,alternatives=alternatives,
-    columns=columns,sets=sets(nil,{types=types}),dimension_result=true,scope=file_scope_context(project)})
+    columns=columns,dimension_result=true,scope=file_scope_context(project)})
 end
 function M.product(name,...)
   local D=require('typeql.dimensions.core')
@@ -605,7 +593,7 @@ end
 function M.support(name,value,dimension)
   local D=require('typeql.dimensions.core')
   local project=D.state(value).project
-  local target=dimension and {dimension=M.reference(dimension,'type'),reference=symbols[dimension],sets=sets(dimension)}
+  local target=dimension and {dimension=M.reference(dimension,'type'),reference=symbols[dimension]}
   local result=node('sdk',project,{name=name,value=M.reference(value),target=target,dimension_result=name=='defined',scope=file_scope_context(project)})
   if dimension then local state=D.state(result);state.member_of=dimension;state.member=value end
   return result

@@ -165,7 +165,7 @@ pub(crate) fn decode(name: &str, kind: &str, args: &mut Vec<Value>) -> Result<Op
 }
 pub(crate) struct Plan {
     pub call: Option<String>,
-    pub returns: String,
+    pub returns: super::Type,
     pub milliseconds: bool,
 }
 impl Plan {
@@ -208,20 +208,19 @@ fn instant(kind: &str) -> bool {
     matches!(kind, "datetime" | "date" | "month" | "year")
 }
 pub(crate) fn plan<I, S, K: SourceKey, G>(
-    sets: &mut crate::sets::Engine,
     operation: &Operation,
     receiver: &Input<I, S, K, G>,
     args: &[Input<I, S, K, G>],
-    types: &impl Builtins,
+    types: &crate::temporal::Types,
 ) -> Result<Plan> {
-    let kind = crate::semantics::storage_kind(sets, &receiver.value.dtype)?;
+    let kind = receiver.value.dtype.storage_kind()?;
     for arg in args {
         crate::metrics::require_scalar(arg.value.shape, "temporal argument")?;
     }
     if kind == "null" {
         return Ok(Plan {
             call: None,
-            returns: types.get("Null")?.into(),
+            returns: types.require("Null")?.clone(),
             milliseconds: false,
         });
     }
@@ -230,11 +229,11 @@ pub(crate) fn plan<I, S, K: SourceKey, G>(
         Operation::Round(unit) => {
             // TimeOfDay has a numeric hour extractor; moments round to Hour.
             if matches!(unit, Unit::Hour) && kind == "time" {
-                (Some("hour".into()), types.get("Number")?.into())
+                (Some("hour".into()), types.require("Number")?.clone())
             } else {
                 let method = format!("to_{}", unit.name());
                 let p =
-                    crate::temporal::method(sets, &receiver.value.temporal_type, &method, types)?
+                    crate::temporal::method(&receiver.value.temporal_type, &method, types)?
                         .ok_or_else(|| {
                         crate::CoreError::Invalid(format!("{method} requires a temporal metric"))
                     })?;
@@ -243,7 +242,7 @@ pub(crate) fn plan<I, S, K: SourceKey, G>(
         }
         Operation::Count { calendar } => {
             let name = if *calendar { "in_months" } else { "in_seconds" };
-            let p = crate::temporal::method(sets, &receiver.value.temporal_type, name, types)?
+            let p = crate::temporal::method(&receiver.value.temporal_type, name, types)?
                 .ok_or_else(|| {
                     crate::CoreError::Invalid(format!(
                         "{name} requires a {} duration",
@@ -259,38 +258,38 @@ pub(crate) fn plan<I, S, K: SourceKey, G>(
                 return Err("to_datetime epoch requires a numeric metric".into());
             }
             milliseconds = *scale;
-            (Some("to_timestamp_tz".into()), types.get("Time")?.into())
+            (Some("to_timestamp_tz".into()), types.require("Time")?.clone())
         }
         Operation::Timezone => {
             if !instant(&kind) && kind != "null" {
                 return Err("to_timezone expects a temporal metric".into());
             }
             let zone = args.first().ok_or("to_timezone expects a timezone name")?;
-            let zone_kind = crate::semantics::storage_kind(sets, &zone.value.dtype)?;
+            let zone_kind = zone.value.dtype.storage_kind()?;
             if !matches!(zone_kind.as_str(), "string" | "null")
                 || zone.literal_value.as_str().is_some_and(str::is_empty)
             {
                 return Err("to_timezone expects a non-empty timezone name".into());
             }
-            (Some("convert_timezone".into()), types.get("Time")?.into())
+            (Some("convert_timezone".into()), types.require("Time")?.clone())
         }
         Operation::Diff(unit) => {
             if !instant(&kind) && kind != "time" && kind != "null" {
                 return Err("diff receiver expects a temporal metric".into());
             }
             let arg = args.first().ok_or("diff start is missing")?;
-            let kind = crate::semantics::storage_kind(sets, &arg.value.dtype)?;
+            let kind = arg.value.dtype.storage_kind()?;
             if !instant(&kind) && kind != "time" && kind != "null" {
                 return Err("diff start expects a temporal metric".into());
             }
             (
                 Some(format!("datediff_{}", unit.name())),
-                types.get("Number")?.into(),
+                types.require("Number")?.clone(),
             )
         }
         Operation::Convert { method, formatted } => {
             if let Some(p) =
-                crate::temporal::method(sets, &receiver.value.temporal_type, method, types)?
+                crate::temporal::method(&receiver.value.temporal_type, method, types)?
             {
                 (p.call, p.returns)
             } else {
@@ -308,21 +307,21 @@ pub(crate) fn plan<I, S, K: SourceKey, G>(
                 if *formatted {
                     let arg = args.first().ok_or("format is missing")?;
                     if !matches!(
-                        crate::semantics::storage_kind(sets, &arg.value.dtype)?.as_str(),
+                        arg.value.dtype.storage_kind()?.as_str(),
                         "string" | "null"
                     ) {
                         return Err("temporal format must be a string".into());
                     }
                 }
-                (Some(call.into()), types.get(result)?.into())
+                (Some(call.into()), types.require(result)?.clone())
             }
         }
     };
     let returns = if kind == "null"
         || args.iter().any(|a| {
-            crate::semantics::storage_kind(sets, &a.value.dtype).is_ok_and(|v| v == "null")
+            a.value.dtype.storage_kind().is_ok_and(|v| v == "null")
         }) {
-        types.get("Null")?.into()
+        types.require("Null")?.clone()
     } else {
         returns
     };

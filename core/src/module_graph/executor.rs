@@ -75,10 +75,6 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
                 
                 graph.resolve(&request["value"])
             }
-            "type_facade" => {
-                
-                graph.publish_type(request)
-            }
             "interface" => {
                 
                 graph.member_interface(request)
@@ -135,7 +131,7 @@ impl Graph {
             let wave=c.store.cell_substitute(BTreeMap::new(),&changed,|formula,changed| {
                 evaluator.borrow_mut().select_changed(formula,changed,|key|c.store.cell_selector_bindings(key),|id|Ok((c.store.cell_formula(id)?.ok_or("missing selection formula")?,c.store.cell_result_required(id)?)))
             },|formula| {
-                let value=evaluator.borrow_mut().evaluate(formula,|id|Ok((c.store.cell_formula(id)?.ok_or("missing saved formula")?,c.store.cell_result_required(id)?)),crate::semantics::binary_type)?;
+                let value=evaluator.borrow_mut().evaluate(formula,|id|Ok((c.store.cell_formula(id)?.ok_or("missing saved formula")?,c.store.cell_result_required(id)?)))?;
                 Ok((formula.clone(),value))
             })?;
             // The topological wave already processed its retargeted Names.

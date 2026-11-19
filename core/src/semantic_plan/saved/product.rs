@@ -29,23 +29,22 @@ impl Evaluator {
                 crate::metric_create::Properties {nullable: false, unused: false, unused_origins: None}),
             _ => return Err("projection requires a product dimension or metric value".into()),
         };
-        let result = result.restore(&mut self.sets)?;
-        let null = self.types.get("Null")?.to_owned();
+        let null = self.owned_builtins.require("Null")?.to_owned();
         let name = formula.literals["lookup"]["name"].as_str().ok_or("projection has no name")?;
-        let path = super::super::product::projection_path(&mut self.sets, &result, name, &null)?
+        let path = super::super::product::projection_path(&result, name, &null)?
             .ok_or_else(|| crate::CoreError::Invalid(format!("no metric {name} in scope")))?;
         let expression = Expr::Input(cell.clone());
         let (expression, returns) = super::super::product::project(
-            &mut self.sets, expression, &result, &path, &null,
+            expression, &result, &path, &null,
         )?;
-        let nullable = !self.sets.disjoint(&returns, &null)?;
+        let nullable = !returns.disjoint(&null)?;
         properties.nullable = nullable;
         Completed::new(Value::Metric(MetricPlan {
             shape: crate::model::MetricShape::Scalar,
             source: Source::Input(cell.clone()),
             formula: expression.clone(), expression, properties, unique: false,
         }), StaticType::Metric(MetricType {
-            domain, result: Type::capture(&self.sets, &returns)?,
+            domain, result: returns,
         }))
     }
     pub(super) fn product(
@@ -98,7 +97,7 @@ impl Evaluator {
                         self.basic_input(input, fetch)?.value
                     }
                     (Value::Literal { .. }, StaticType::Literal(dtype)) => {
-                        let returns = dtype.restore(&mut self.sets)?;
+                        let returns = dtype.clone();
                         Operand {
                             expression: Argument::Cell(input.cell.clone()),
                             formula: Argument::Cell(input.cell.clone()),
@@ -106,7 +105,7 @@ impl Evaluator {
                             temporal_type: returns.clone(),
                             inference_type: returns.clone(),
                             shape: crate::model::MetricShape::Scalar,
-                            nullable: !self.sets.disjoint(&returns, self.types.get("Null")?)?,
+                            nullable: !returns.disjoint(self.owned_builtins.require("Null")?)?,
                             source: Source::Unit,
                             source_key: Source::Unit.comparison_key()?,
                             parameter: false,
@@ -129,7 +128,6 @@ impl Evaluator {
         }
         let pair = formula.operation == "pair";
         let result = super::super::product::apply(
-            &mut self.sets,
             pair,
             (formula.literals["named"] == true).then_some(names.as_slice()),
             values,
@@ -181,7 +179,7 @@ impl Evaluator {
             }),
             StaticType::Metric(MetricType {
                 domain,
-                result: Type::capture(&self.sets, &result.returns)?,
+                result: result.returns,
             }),
         )
     }

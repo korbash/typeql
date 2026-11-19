@@ -17,8 +17,7 @@ impl Evaluator {
             };
             let source_key = first.source_key.clone();
             let input = Source::Input(first_id.clone());
-            let (dtype, group) = kernel::group(&mut self.sets, input, &source_key, keys, &self.types)?;
-            let dtype = Type::capture(&self.sets, &dtype)?;
+            let (dtype, group) = kernel::group(input, &source_key, keys, &self.owned_builtins)?;
             if !matches!(dtype, Type::Cube(_)) {
                 return Err("cube requires named axes".into());
             }
@@ -60,9 +59,8 @@ impl Evaluator {
                 let kind = axis.dtype.storage_kind()?;
                 let value = Expr::call(&format!("tuple_element_{kind}"), vec![role_fact(index), literal(1.into())]);
                 if axis.rolled {
-                    let axis = axis.dtype.restore(&mut self.sets)?;
-                    let axis = self.sets.combine("union", &axis, self.types.get("Null")?)?;
-                    (when_present(index, value), Type::capture(&self.sets, &axis)?, true)
+                    let axis = axis.dtype.union(self.owned_builtins.require("Null")?)?;
+                    (when_present(index, value), axis, true)
                 } else {
                     (value, axis.dtype.clone(), false)
                 }
@@ -95,12 +93,12 @@ impl Evaluator {
         let mut axes = Vec::new();
         for (role, axis) in &schema.roles {
             if present.contains(role) {
-                axes.push(axis.dtype.restore(&mut self.sets)?);
+                axes.push(axis.dtype.clone());
             } else if !axis.rolled {
                 return Err("cube level must include all fixed roles".into());
             }
         }
-        let domain = kernel::domain(&mut self.sets, axes, &self.types)?;
+        let domain = kernel::domain(axes, &self.owned_builtins)?;
         let source = Source::CubeLevel { metric: input.cell.clone(), present };
         let expression = Expr::Node(Box::new(Expression::Field {
             meta: Default::default(), plan: source.clone(), name: kernel::LEVEL_VALUE.into(),
@@ -109,7 +107,7 @@ impl Evaluator {
             source, expression: expression.clone(), formula: expression,
             ..plan.clone()
         }), StaticType::Metric(MetricType {
-            domain: Type::capture(&self.sets, &domain)?,
+            domain,
             result: dtype.result.clone(),
         }))
     }
@@ -160,19 +158,17 @@ impl Evaluator {
         }
         let keys = self.group_keys(&inputs, options.map(|v| &v["entries"]["s:by"]), fetch)?;
         let output = kernel::apply::<_, Source, _, _>(
-            &mut self.sets,
-            formula.literals["method"]
+                formula.literals["method"]
                 .as_str()
                 .ok_or("missing aggregate")?,
             receiver,
             keys,
-            &self.types,
+            &self.owned_builtins,
         )?;
         let source = group_source(output.group)?;
-        let scalar = crate::semantics::scalar_type(
-            &mut self.sets,
-            &output.returns,
-            self.types.get("Null")?,
+        let scalar = crate::semantics::scalar(
+                &output.returns,
+            self.owned_builtins.require("Null")?,
             output.nullable,
         )?;
         let parents = inputs
@@ -209,8 +205,8 @@ impl Evaluator {
                 unique: false,
             }),
             StaticType::Metric(MetricType {
-                domain: Type::capture(&self.sets, &output.domain)?,
-                result: Type::capture(&self.sets, &scalar.returns)?,
+                domain: output.domain,
+                result: scalar.returns,
             }),
         )
     }
@@ -233,10 +229,10 @@ impl Evaluator {
                 if role.is_some() { return Err("a cube role requires one scalar key metric".into()); }
                 let (_, dtype) = metric(input)?;
                 let values = super::super::values::pair_components(&input.cell, &mut *fetch)?;
-                let result = dtype.result.restore(&mut self.sets)?;
-                let types = super::super::product::component_types(&self.sets, &result, values.len())?;
+                let result = &dtype.result;
+                let types = super::super::product::component_types(result, values.len())?;
                 for (index, (dtype, (_, _, expression))) in types.into_iter().zip(values).enumerate() {
-                    let nullable = !self.sets.disjoint(&dtype, self.types.get("Null")?)?;
+                    let nullable = !dtype.disjoint(self.owned_builtins.require("Null")?)?;
                     keys.push(kernel::Key {
                         expression: Expr::PairElement { input: Argument::Cell(input.cell.clone()), index },
                         dtype, shape: crate::model::MetricShape::Scalar, nullable,
@@ -275,7 +271,7 @@ impl Evaluator {
                 },
                 StaticType::Set(dtype),
             ) => {
-                let dtype = dtype.restore(&mut self.sets)?;
+                let dtype = dtype.clone();
                 let resolved =
                     super::super::values::resolve_source(source, &input.formula, |id| {
                         let (formula, value) = fetch(id)?;

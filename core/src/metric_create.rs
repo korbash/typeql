@@ -258,11 +258,10 @@ pub(crate) fn create(request: &Value, draft: Draft) -> Result<Value, crate::Core
 mod tests {
     use super::*;
     fn create(metric: Value) -> Result<Value, crate::CoreError> {
-        evaluate(
-            &json!({"metric":metric,"scalar":{"method":"scalar_result","left":"number","null":"null","nodes":[
-            {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-            {"key":"number","tag":"atom","name":"Number"},{"key":"null","tag":"atom","name":"Null"}]}}),
-        )
+        use crate::semantic_plan::{identity::BuiltinKind, Type};
+        let number = Type::builtin(BuiltinKind::Number).wire_key()?;
+        let null_type = Type::builtin(BuiltinKind::Null).wire_key()?;
+        evaluate(&json!({"metric":metric,"scalar":{"method":"scalar_result","left":number,"null":null_type}}))
     }
     #[test]
     fn creation_reads_current_parents_and_honors_explicit_nullability() {

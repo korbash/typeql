@@ -8,7 +8,6 @@ impl Graph {
         if foreign {
             return self.constructor_error(&syntax.site, "", "value belongs to another project".into());
         }
-        for argument in &syntax.arguments { self.seed_argument(argument)?; }
         let callee = match self.expression_for(syntax.callee.clone()) {
             Ok(callee) => Some(callee),
             Err(CoreError::Invalid(_)) => None,
@@ -73,6 +72,7 @@ impl Graph {
         Ok(Value::Object(value))
     }
 
+
     fn call_native(&mut self, syntax: &CallConstruction, callee: Expression, arguments: &[&LuaArgument], recipe: &CellFormula) -> Result<bool> {
         if let Some(builtin) = syntax.builtin.as_deref() {
             if builtin == "filter" { return Ok(false); }
@@ -111,30 +111,6 @@ impl Graph {
             _ => self.type_call(syntax, callee, arguments, recipe),
         }?;
         Ok(true)
-    }
-
-    pub(super) fn seed_argument(&self, argument: &LuaArgument) -> Result<()> {
-        let nodes = match argument {
-            LuaArgument::Reference(value) => value.sets.as_ref(),
-            LuaArgument::Dimension(value) => value.sets.as_ref(),
-            LuaArgument::Compound(CompoundArgument::Declaration { sets, .. }) => sets.as_ref(),
-            LuaArgument::Compound(CompoundArgument::Table { entries }) => {
-                for entry in entries.values() { self.seed_argument(entry)?; }
-                None
-            }
-            LuaArgument::Compound(CompoundArgument::Fields { entries }) => {
-                for entry in entries { self.seed_argument(&entry.value)?; }
-                None
-            }
-            LuaArgument::Scalar(_) => None,
-        };
-        if let Some(nodes) = nodes {
-            crate::context::with_sets(|engine| {
-                for node in &nodes.nodes { engine.insert(node.clone())?; }
-                Ok(())
-            })?;
-        }
-        Ok(())
     }
 
     /// Serializes literal syntax for a saved recipe and puts references in its input list.

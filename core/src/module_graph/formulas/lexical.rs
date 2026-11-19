@@ -21,10 +21,7 @@ impl Graph {
             Self::file_scope_key(scope.path.as_deref().or(path).unwrap_or(""))
         }
     }
-    pub(in crate::module_graph) fn existing_scope(&self, record: &Value) -> Result<Option<(CellId, crate::scope::FileScope)>> {
-        self.existing_scope_at(record["scope"]["path"].as_str().or_else(|| record["location"]["path"].as_str()).unwrap_or(""))
-    }
-    fn existing_scope_at(&self, path: &str) -> Result<Option<(CellId, crate::scope::FileScope)>> {
+    pub(in crate::module_graph) fn existing_scope_at(&self, path: &str) -> Result<Option<(CellId, crate::scope::FileScope)>> {
         let key = Self::file_scope_key(path);
         if let Some(binding) = crate::context::with(|c| c.store.cell_name(&key.namespace, &key.storage_name()))? {
             if let Some(formula) = crate::context::with(|c| c.store.cell_formula(&binding.cell))? {

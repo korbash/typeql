@@ -524,29 +524,23 @@ fn apply_binding(descriptor:&mut Value,binding:&Value) {
 
 /// One transient inventory per pinned request, from current file Scope and Names.
 /// Lua locals and declaration source names never supply visible aliases.
+#[derive(Default)]
 pub(crate) struct TypePresentation {
-    aliases: Vec<Value>,
-    boolean: String,
+    aliases: Vec<crate::type_presentation::Alias>,
+    definitions: Vec<Value>,
 }
 impl TypePresentation {
-    pub(crate) fn current(engine: &crate::Engine, store: &Store, path: &str) -> Result<Self, CoreError> {
-        let entries = engine.request(json!({"operation":"module_graph","method":"file_entries","scope":{"path":path},"types":true}))?;
-        let mut aliases = Vec::new();
-        for entry in entries.as_array().into_iter().flatten() {
-            let Some(id) = entry["reference"].as_u64() else {continue};
-            let dtype = store.read_definition(id)?;
-            if let Some(key) = dtype["key"].as_str() {
-                aliases.push(json!({"type":key,"name":entry["name"],"definition":entry["definition"]}));
-            }
+    pub(crate) fn current(engine: &crate::Engine, _store: &Store, path: &str) -> Result<Self, CoreError> {
+        let rows = engine.with(|| crate::context::with(|context| context.module_graph.borrow().visible_types(path)))?;
+        let mut types = Self::default();
+        for (name, dtype, definition) in rows {
+            types.definitions.push(definition);
+            types.aliases.push(crate::type_presentation::Alias { dtype, name, index: types.definitions.len() });
         }
-        let boolean = engine.with(|| crate::context::with_sets(|sets| sets.with_scratch(|sets| {
-            crate::semantic_plan::Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(
-                crate::semantic_plan::identity::BuiltinKind::Bool,
-            )).restore(sets)
-        })))?;
-        Ok(Self { aliases, boolean })
+        crate::type_presentation::sort_aliases(&mut types.aliases);
+        Ok(types)
     }
-    pub(crate) fn owned(&self,engine:&crate::Engine,store:&Store,dtype:&crate::semantic_plan::Type)->Result<Value,CoreError> {
+    pub(crate) fn owned(&self,_engine:&crate::Engine,store:&Store,dtype:&crate::semantic_plan::Type)->Result<Value,CoreError> {
         use crate::semantic_plan::{Type,identity::BaseIdentity,values::StaticType};
         // Definition fallback only: visible alias spelling is still chosen by
         // describe from the exact saved file Scope. No global alias search.
@@ -570,22 +564,47 @@ impl TypePresentation {
             }
             _=>Value::Null,
         };
-        let key=engine.with(||crate::context::with_sets(|sets|sets.with_scratch(|sets|dtype.restore(sets))))?;
-        self.describe(engine,&json!({"key":key,"definition":definition}))
+        self.describe_type(dtype, &definition)
     }
-    fn describe(&self, engine: &crate::Engine, dtype: &Value) -> Result<Value, CoreError> {
-        let Some(key) = dtype["key"].as_str() else {return Ok(Value::Null)};
-        // Presentation consumes scratch type keys; the construction transport's
-        // promote_value boundary must never persist them from a pinned reader.
-        let form = engine.with(|| crate::context::with_sets(|sets| {
-            crate::type_presentation::evaluate(sets, &json!({"left":key,"bool":self.boolean,"aliases":self.aliases,"names":{}}))
-        }))?;
-        let definition = form["alias_index"].as_u64()
-            .and_then(|index| self.aliases.get(index as usize - 1))
-            .map(|alias| alias["definition"].clone())
-            .unwrap_or_else(|| dtype["definition"].clone());
-        Ok(json!({"key":key,"name":form["name"],"definition":definition}))
+    fn describe(&self, _engine: &crate::Engine, dtype: &Value) -> Result<Value, CoreError> {
+        let Some(key) = dtype["key"].as_str() else { return Ok(Value::Null); };
+        self.describe_type(&crate::sets::TypeWire::default().dtype(key)?, &dtype["definition"])
     }
+    fn describe_type(&self, dtype: &crate::semantic_plan::Type, fallback: &Value) -> Result<Value, CoreError> {
+        let form = crate::type_presentation::owned(dtype, &self.aliases)?;
+        let definition = form.alias_index.and_then(|index| self.definitions.get(index - 1)).unwrap_or(fallback);
+        Ok(json!({"key":dtype.wire_key()?,"name":form.name,"definition":definition}))
+    }
+}
+
+/// Use the declared identity representation to present available methods.
+fn editor_storage_kind(store: &Store, dtype: &crate::semantic_plan::Type) -> Result<String, CoreError> {
+    use crate::{semantic_plan::{Type, values::StaticType}, storage::{CellId, CellInput}};
+    fn kind(store: &Store, dtype: &Type, active: &mut HashSet<CellId>) -> Result<String, CoreError> {
+        dtype.storage_kind_with(&mut |declaration| {
+            let Some(binding) = store.cell_name(&declaration.namespace, &declaration.name)? else {
+                return Ok(None);
+            };
+            let Some(formula) = store.cell_formula(&binding.cell)? else { return Ok(None) };
+            if formula.operation != "dimension"
+                || formula.literals["namespace"].as_str() != Some(&declaration.namespace)
+                || formula.literals["source"].as_str() != Some(&declaration.name)
+            {
+                return Ok(None);
+            }
+            let Some(CellInput::Cell(input)) = formula.inputs.first() else { return Ok(None) };
+            let StaticType::Set(representation) = store.cell_result_required(input)?.r#type else {
+                return Ok(None);
+            };
+            if !active.insert(binding.cell.clone()) {
+                return Ok(None);
+            }
+            let result = kind(store, &representation, active).map(Some);
+            active.remove(&binding.cell);
+            result
+        })
+    }
+    kind(store, dtype, &mut HashSet::new())
 }
 
 fn describe(
@@ -612,11 +631,15 @@ fn describe(
     }
     let kind = object["kind"].as_str().unwrap_or("");
     let (dtype, definition, description) = match kind {
-        "Dimension" => (
-            object.clone(),
-            object["definition"].clone(),
-            object["description"].clone(),
-        ),
+        "Dimension" => {
+            let mut dtype = object.clone();
+            if object["cell"].is_string() {
+                // The Name supplies the declaration link. A linked type name
+                // in the heading requires an alias visible in this file.
+                dtype["definition"] = Value::Null;
+            }
+            (dtype, object["definition"].clone(), object["description"].clone())
+        }
         "Expression" => {
             let Some(dtype) = object["syntax"]["dtype"].as_u64() else {
                 return Ok(Value::Null);
@@ -648,10 +671,20 @@ fn describe(
         _ => return Ok(Value::Null),
     };
     let metrics: Vec<Value> = Vec::new();
-    let mut storage = engine
-        .with(|| crate::set_requests::evaluate(&json!({"method":"storage","left":dtype["key"]})))
-        .map(|v| v["value"].clone())
-        .unwrap_or(Value::Null);
+    let mut storage = if let Some(cell) = object["cell"].as_str().filter(|_| kind == "Dimension") {
+        let cell = crate::storage::CellId(cell.into());
+        let completed = store.cell_result_required(&cell)?;
+        let crate::semantic_plan::values::StaticType::Set(dtype) = completed.r#type else {
+            return Err(CoreError::Internal("saved dimension has no type".into()));
+        };
+        let kind = editor_storage_kind(store, &dtype)?;
+        json!({"kind":kind,"capabilities":crate::semantics::storage_capabilities(&dtype, &kind)})
+    } else {
+        engine
+            .with(|| crate::set_requests::evaluate(&json!({"method":"storage","left":dtype["key"]})))
+            .map(|v| v["value"].clone())
+            .unwrap_or(Value::Null)
+    };
     let metric = if kind == "Expression" {
         object["syntax"]["value"].as_u64()
     } else {
@@ -785,7 +818,6 @@ mod saved_explorer_tests {
         let reader=Store::reader(&owner.published().unwrap()).unwrap();
         let engine=crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(reader.clone())));
         engine.with(|| {
-            crate::context::with_sets(|sets|sets.with_scratch(|sets|number().restore(sets))).unwrap();
             let before=reader.stats();
             for version in ["0","1"] {
                 *engine.0.explorer.borrow_mut()=crate::explorer::State::for_revision(version.into());

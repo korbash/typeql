@@ -1,14 +1,14 @@
 //! Global applicability and inspection are computed from declaration identities.
 //! Visibility never changes the global matrix; local resolution receives only
 //! the declarations exposed by the adapter at the actual Lua call site.
-use crate::{dimensions::accessible, sets::Engine};
+use crate::{dimensions::accessible, sets::TypeWire};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
-    engine.with_scratch(|engine| evaluate_inner(engine, request))
+pub(crate) fn evaluate(engine: &mut TypeWire, request: &Value) -> Result<Value, crate::CoreError> {
+    evaluate_inner(engine, request)
 }
-fn evaluate_inner(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
+fn evaluate_inner(engine: &mut TypeWire, request: &Value) -> Result<Value, crate::CoreError> {
     let dtype = request["left"].as_str().unwrap_or("0");
     let null = request["null"].as_str().unwrap_or("");
     let method = request["method"].as_str().unwrap_or("");
@@ -250,12 +250,12 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
-fn equal(engine: &mut Engine, a: &str, b: &str) -> Result<bool, crate::CoreError> {
+fn equal(engine: &mut TypeWire, a: &str, b: &str) -> Result<bool, crate::CoreError> {
     Ok(engine.subtype(a, b)? && engine.subtype(b, a)?)
 }
 
 // Canonicalize equal aliases and close set structure before drawing graph cards.
-fn graph_nodes(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
+fn graph_nodes(engine: &mut TypeWire, request: &Value) -> Result<Value, crate::CoreError> {
     let roots = request["roots"].as_array().ok_or("missing graph roots")?;
     let paths = &request["paths"];
     let mut nodes = Vec::<Value>::new();
@@ -277,7 +277,7 @@ fn graph_nodes(engine: &mut Engine, request: &Value) -> Result<Value, crate::Cor
         if node.tag == "atom" {
             atoms.push(key);
         }
-        if engine.nodes.contains_key(&node.primitive)? {
+        if engine.node(&node.primitive).is_ok() {
             pending.push(node.primitive.clone());
         }
         pending.extend(
@@ -291,7 +291,7 @@ fn graph_nodes(engine: &mut Engine, request: &Value) -> Result<Value, crate::Cor
     atoms.sort();
     let mut buckets: HashMap<Option<String>, Vec<usize>> = HashMap::new();
     fn add(
-        engine: &mut Engine,
+        engine: &mut TypeWire,
         original: &str,
         paths: &Value,
         nodes: &mut Vec<Value>,
@@ -391,7 +391,7 @@ fn graph_nodes(engine: &mut Engine, request: &Value) -> Result<Value, crate::Cor
 
 // One semantic pass over an inspection: aliases, nullability, formulas and all
 // candidate relationships. Lua supplies handles and lexical/source metadata.
-fn description(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
+fn description(engine: &mut TypeWire, request: &Value) -> Result<Value, crate::CoreError> {
     let root = request["left"].as_str().ok_or("missing description root")?;
     let null = request["null"].as_str().ok_or("missing null type")?;
     let parts = accessible(engine, root, null)?;
@@ -473,35 +473,23 @@ fn description(engine: &mut Engine, request: &Value) -> Result<Value, crate::Cor
 mod warmup_tests {
     use super::*;
     #[test]
-    fn graph_index_ignores_unrelated_projects_and_storage_primitive_names() {
-        let mut engine = Engine::default();
-        let mut atom = crate::sets::Node::syntax("a".into(), "atom");
-        atom.primitive = "number".into();
-        engine.insert(atom).unwrap();
-        let request = json!({"roots":["a"],"paths":{"a":"base.A"}});
-        let expected = graph_nodes(&mut engine, &request).unwrap();
-        for i in 0..100 {
-            engine
-                .insert(crate::sets::Node::syntax(format!("other{i}"), "atom"))
-                .unwrap();
-        }
-        assert_eq!(graph_nodes(&mut engine, &request).unwrap(), expected);
-        assert_eq!(expected["nodes"].as_array().unwrap().len(), 1);
+    fn graph_index_does_not_treat_storage_primitive_names_as_type_edges() {
+        let dtype = crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Number);
+        let dtype = dtype.wire_key().unwrap();
+        let request = json!({"roots":[dtype],"paths":{(dtype):"base.A"}});
+        let result = graph_nodes(&mut TypeWire::default(), &request).unwrap();
+        assert_eq!(result["nodes"].as_array().unwrap().len(), 1);
     }
     #[test]
     fn bitset_lattice_crosses_word_boundaries_and_retains_only_immediate_edges() {
-        let mut engine = Engine::default();
+        let mut engine = TypeWire::default();
         let mut dimensions = Vec::new();
-        let mut previous = "0".to_owned();
-        engine
-            .insert(crate::sets::Node::syntax(previous.clone(), "empty"))
-            .unwrap();
+        use crate::semantic_plan::{identity::{BaseIdentity, NominalDeclKey}, Type};
+        let mut previous = Type::empty();
         for i in 0..70 {
-            let atom = engine
-                .insert(crate::sets::Node::syntax(format!("a{i}"), "atom"))
-                .unwrap();
-            previous = engine.combine("union", &previous, &atom).unwrap();
-            dimensions.push(json!({"id":i,"type":previous}));
+            let atom = Type::Base(BaseIdentity::Declared(NominalDeclKey { namespace: "lattice".into(), name: format!("a{i}") }));
+            previous = previous.union(&atom).unwrap();
+            dimensions.push(json!({"id":i,"type":previous.wire_key().unwrap()}));
         }
         let edges = evaluate(
             &mut engine,

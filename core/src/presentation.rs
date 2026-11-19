@@ -308,7 +308,7 @@ fn formula(id: usize, labels: &Labels) -> Result<Value, crate::CoreError> {
     Ok(json!({"code":code,"language":"typeql","dependencies":r.dependencies}))
 }
 fn structure(
-    engine: &crate::sets::Engine,
+    engine: &crate::sets::TypeWire,
     dtype: &str,
     level: usize,
     budget: &mut usize,
@@ -484,7 +484,7 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     let dtype = request["type"]
         .as_str()
         .ok_or("missing construction type")?;
-    let structure = crate::context::with_sets(|e| structure(e, dtype, 0, &mut 96))?;
+    let structure = crate::sets::with_wire(|e| structure(e, dtype, 0, &mut 96))?;
     let plan = request["plan"].as_u64().map(|p| p as usize);
     let construction = if let Some(metric) = request["metric"].as_u64() {
         let metric = crate::catalog::metric_data(metric)?;

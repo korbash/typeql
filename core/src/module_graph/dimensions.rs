@@ -25,21 +25,14 @@ impl Graph {
     }
 
     fn install_dimension(&mut self, declaration: crate::lua_boundary::DimensionDeclaration, foreign: bool, location: &Value) -> Result<()> {
-        use crate::semantic_plan::{identity::{BaseIdentity, NominalDeclKey}, Type};
         use crate::storage::CellInput;
 
         if foreign { return Err("value belongs to another project".into()); }
         let crate::lua_boundary::DimensionDeclaration {
             reference: token, name, namespace, representation, representation_project: _, parent, view, record_type, null,
-            location: _, identity_name, sets, simple, has_identity, row_fields, doc,
+            location: _, identity_name, simple, has_identity, row_fields, doc,
         } = declaration;
         crate::context::with(|c| c.store.cell_check_dimension_declaration(&namespace,&name,&json!(token)))?;
-        if let Some(sets) = sets {
-            crate::context::with_sets(|engine| {
-                for node in sets.nodes { engine.insert(node)?; }
-                Ok(())
-            })?;
-        }
 
         let representation_key = self.project_type(representation.clone())?;
         let representation_type = self.declaration_operand(representation, true)?;
@@ -62,24 +55,17 @@ impl Graph {
                 literals: json!({"namespace":namespace,"source":name,"identity":identity}),
             },location,&Value::Null,None,&name)?,
         };
-        let nominal = NominalDeclKey {namespace:namespace.clone(),name:name.clone()};
+
         let key = if let Some(view) = &view_key {
             view.clone()
-        } else if let Some(parent) = &parent_key {
-            let parent = crate::context::with_sets(|engine| Type::capture(engine,parent))?;
-            crate::semantic_plan::identity::subset_key(&nominal,&parent.hash()?)?
         } else {
-            BaseIdentity::Declared(nominal).key()?
+            let value = crate::context::with(|c| c.store.cell_result_required(&cell))?;
+            let crate::semantic_plan::values::StaticType::Set(dtype) = value.r#type else {
+                return Err("dimension has no static type".into());
+            };
+            let kind = storage(&representation_key)?["kind"].as_str().unwrap_or("string").to_owned();
+            crate::sets::TypeWire::present(&dtype, &name, &kind)?
         };
-        let kind = storage(&representation_key)?["kind"].as_str().unwrap_or("string").to_owned();
-        if view_key.is_none() {
-            let mut node = crate::sets::Node::syntax(key.clone(), if parent_key.is_some() {"refinement"} else {"atom"});
-            node.parent = parent_key.clone().unwrap_or_default();
-            node.name = name.clone();
-            node.base_union = true;
-            node.storage = kind;
-            crate::context::with_sets(|engine| engine.insert(node))?;
-        }
 
         let project = self.project.as_mut().ok_or("unknown declaration project")?;
         let proposed = if simple {

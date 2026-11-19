@@ -110,7 +110,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 47; // Saved syntax diagnostics are revision-local.
+const SCHEMA_VERSION: u32 = 48; // Set and proof tables removed.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 17; // Range membership is total on nullable dates and times.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -120,7 +120,6 @@ const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
 const LOOKUP: TableDefinition<(u8, &[u8]), u64> = TableDefinition::new("objects.by_role_key");
 const FORMULAS: TableDefinition<(&[u8], &[u8]), u64> = TableDefinition::new("objects.by_formula");
 const FORMULA_KEYS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects.formula_key");
-const TYPE_KEYS: TableDefinition<u64, &str> = TableDefinition::new("objects.type_key");
 
 /// Closed roles select a typed record codec within the common object table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,11 +130,7 @@ pub(crate) enum Role {
     Plan = 3,
     Declaration = 4,
     Source = 5,
-    Set = 6,
     Dimension = 7,
-    EmptyFact = 8,
-    SubtypeFact = 9,
-    DisjointFact = 10,
     Scope = 11,
     DimensionSource = 15,
     Definition = 17,
@@ -162,8 +157,7 @@ impl Role {
             Self::Metric | Self::Declaration => ObjectKind::Metric,
             Self::Plan => ObjectKind::Plan,
             Self::Source | Self::SourceKey => ObjectKind::Source,
-            Self::Set | Self::Dimension => ObjectKind::Dimension,
-            Self::EmptyFact | Self::SubtypeFact | Self::DisjointFact => ObjectKind::Fact,
+            Self::Dimension => ObjectKind::Dimension,
             Self::Scope => ObjectKind::Scope,
             Self::DimensionSource | Self::Definition => ObjectKind::Binding,
         }
@@ -177,7 +171,6 @@ enum ObjectKind {
     Source,
     Plan,
     Scope,
-    Fact,
     Binding,
 }
 #[derive(Serialize, Deserialize)]
@@ -388,7 +381,6 @@ pub(crate) struct Store {
     cell_deletions: std::cell::Cell<u64>,
     model_writes: std::cell::Cell<u64>,
     row_write_bytes: std::cell::Cell<u64>,
-    scratch_next: std::cell::Cell<u64>,
     object_id_floor: std::cell::Cell<u64>,
     command_inputs: RefCell<HashSet<String>>,
     command_environment: RefCell<HashSet<String>>,
@@ -541,7 +533,6 @@ impl Store {
             cell_deletions: Default::default(),
             model_writes: Default::default(),
             row_write_bytes: Default::default(),
-            scratch_next: std::cell::Cell::new(usize::MAX as u64),
             object_id_floor: Default::default(),
             command_inputs: Default::default(),
             command_environment: Default::default(),
@@ -937,11 +928,6 @@ impl Store {
         *self.explicit_inputs.borrow_mut() = parent.explicit_inputs.borrow().clone();
         *self.input_snapshot.borrow_mut() = parent.input_snapshot.borrow().clone();
     }
-    fn temporary_id(&self) -> u64 {
-        let id = self.scratch_next.get();
-        self.scratch_next.set(id - 1);
-        id
-    }
 
 
 
@@ -986,22 +972,8 @@ impl Store {
     }
     fn bind<Q: Serialize + ?Sized>(&self, role: Role, key: &Q, id: u64) -> Result<()> {
         self.ensure_project()?;
-        let type_key = if role == Role::Set {
-            serde_json::to_value(key)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .as_str()
-                .map(str::to_owned)
-        } else {
-            None
-        };
         let key = encode(key)?;
         self.write(|tx| {
-            if let Some(key) = &type_key {
-                tx.open_table(TYPE_KEYS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .insert(id, key.as_str())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            }
             let previous = tx
                 .open_table(LOOKUP)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -1156,164 +1128,6 @@ impl Store {
     }
 
 
-    fn type_columns(
-        role: Role,
-        value: &mut serde_json::Value,
-        mut visit: impl FnMut(&mut serde_json::Value) -> Result<()>,
-    ) -> Result<()> {
-        if !value.is_object() {
-            return Ok(());
-        }
-        let columns: &[&str] = match role {
-            Role::Set => &["parent", "left", "right", "primitive"],
-            Role::Metric => &["type", "returns"],
-            Role::Declaration => &["domain", "result"],
-            Role::Dimension => &["key"],
-            _ => &[],
-        };
-        for column in columns {
-            if let Some(value) = value.get_mut(*column) {
-                visit(value)?;
-            }
-        }
-        if role == Role::Set {
-            for value in value
-                .get_mut("parts")
-                .and_then(serde_json::Value::as_array_mut)
-                .into_iter()
-                .flatten()
-            {
-                visit(value)?;
-            }
-            for field in value
-                .get_mut("fields")
-                .and_then(serde_json::Value::as_array_mut)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(value) = field.get_mut("type") {
-                    visit(value)?;
-                }
-            }
-        }
-        if role == Role::Plan {
-            for field in value
-                .get_mut("schema")
-                .and_then(serde_json::Value::as_array_mut)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(value) = field.get_mut("type_key") {
-                    visit(value)?;
-                }
-            }
-        }
-        Ok(())
-    }
-    fn dehydrate(
-        role: Role,
-        key: &serde_json::Value,
-        value: &mut serde_json::Value,
-        mut type_id: impl FnMut(&str) -> Result<Option<u64>>,
-    ) -> Result<()> {
-        use serde_json::{json, Value};
-        Self::type_columns(role, value, |value| {
-            if let Some(key) = value.as_str() {
-                if let Some(id) = type_id(key)? {
-                    *value = json!(id);
-                }
-            }
-            Ok(())
-        })?;
-        match role {
-            Role::Set => {
-                if let Some(value) = value.as_object_mut() {
-                    value.remove("key");
-                }
-            }
-            Role::EmptyFact | Role::SubtypeFact | Role::DisjointFact => {
-                let operation = match role {
-                    Role::EmptyFact => "empty",
-                    Role::SubtypeFact => "subtype",
-                    _ => "disjoint",
-                };
-                let (left, right) = if role == Role::EmptyFact {
-                    (key.clone(), Value::Null)
-                } else {
-                    (key[0].clone(), key[1].clone())
-                };
-                *value =
-                    json!({"operation":operation,"left_id":left,"right_id":right,"result":value});
-            }
-            Role::Plan => {
-                if let Some(id) = value["result_source"]["source_id"].as_u64() {
-                    value["result_source"] = json!({"source_id":id});
-                }
-            }
-            _ => (),
-        }
-        Ok(())
-    }
-    fn hydrate<K: Serialize + ?Sized>(
-        &self,
-        role: Role,
-        key: &K,
-        value: &mut serde_json::Value,
-    ) -> Result<()> {
-        use serde_json::json;
-        if !matches!(
-            role,
-            Role::Set
-                | Role::Metric
-                | Role::Declaration
-                | Role::Dimension
-                | Role::Plan
-                | Role::EmptyFact
-                | Role::SubtypeFact
-                | Role::DisjointFact
-        ) {
-            return Ok(());
-        }
-        read!(self, tx, {
-            let keys = tx
-                .open_table(TYPE_KEYS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            Self::type_columns(role, value, |value| {
-                if let Some(id) = value.as_u64() {
-                    let key = keys
-                        .get(id)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .ok_or_else(|| {
-                            crate::CoreError::Storage(format!("missing dimension key {id}"))
-                        })?;
-                    *value = json!(key.value());
-                }
-                Ok(())
-            })
-        })?;
-        match role {
-            Role::Set => {
-                if value.is_object() {
-                    value["key"] = serde_json::to_value(key)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                }
-            }
-            Role::EmptyFact | Role::SubtypeFact | Role::DisjointFact => {
-                if value.is_object() {
-                    *value = value.get_mut("result").ok_or("missing fact result")?.take();
-                }
-            }
-            Role::Plan => {
-                if let Some(id) = value["result_source"]["source_id"].as_u64() {
-                    value["result_source"] =
-                        serde_json::to_value(self.source(id, &mut HashSet::new())?)
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                }
-            }
-            _ => (),
-        }
-        Ok(())
-    }
     fn source(&self, id: u64, active: &mut HashSet<u64>) -> Result<crate::catalog::Source> {
         if !active.insert(id) {
             return Err("cyclic stored source".into());
@@ -2288,7 +2102,6 @@ pub(crate) struct ObjectMap<K: Eq + Hash, V> {
     pending: std::collections::HashMap<K, V>,
     dirty: HashSet<K>,
     ephemeral: HashSet<K>,
-    transient_ids: std::collections::HashMap<K, u64>,
 }
 
 pub(crate) struct IdIndex<K: Eq + Hash> {
@@ -2333,7 +2146,6 @@ where
             pending: Default::default(),
             dirty: HashSet::new(),
             ephemeral: HashSet::new(),
-            transient_ids: Default::default(),
         }
     }
     pub(crate) fn get<Q>(&self, key: &Q) -> Result<Option<V>>
@@ -2374,54 +2186,19 @@ where
         Ok(self.pending.get_mut(key))
     }
     pub(crate) fn insert(&mut self, key: K, value: V) -> Result<()> {
-        if self.role.owns_id() || self.role == Role::Set {
-            let id = self.store.reserve(self.role, &key)?;
-            self.transient_ids.insert(key.clone(), id);
+        if self.role.owns_id() {
+            self.store.reserve(self.role, &key)?;
         }
         self.dirty.insert(key.clone());
         self.pending.insert(key, value);
         Ok(())
     }
     pub(crate) fn insert_ephemeral(&mut self, key: K, value: V) {
-        if self.role == Role::Set && !self.transient_ids.contains_key(&key) {
-            self.transient_ids
-                .insert(key.clone(), self.store.temporary_id());
-        }
         self.ephemeral.insert(key.clone());
         self.pending.insert(key, value);
     }
     pub(crate) fn has_ephemeral(&self) -> bool {
         !self.ephemeral.is_empty()
-    }
-    pub(crate) fn promote(&mut self, key: &K) -> Result<bool> {
-        if !self.ephemeral.remove(key) {
-            return Ok(false);
-        }
-        if self.transient_ids.contains_key(key) {
-            let id = self.store.reserve(self.role, key)?;
-            self.transient_ids.insert(key.clone(), id);
-        }
-        self.dirty.insert(key.clone());
-        Ok(true)
-    }
-    pub(crate) fn cached<Q>(&self, key: &Q) -> Option<&V>
-    where
-        K: Borrow<Q>,
-        Q: Eq + Hash + ?Sized,
-    {
-        self.pending.get(key)
-    }
-    pub(crate) fn object_id<Q: Eq + Hash + Serialize + ?Sized>(
-        &self,
-        key: &Q,
-    ) -> Result<Option<u64>>
-    where
-        K: Borrow<Q>,
-    {
-        if let Some(id) = self.transient_ids.get(key) {
-            return Ok(Some(*id));
-        }
-        self.store.lookup(self.role, key)
     }
     pub(crate) fn intern(&self, value: &V) -> Result<u64> {
         self.store.intern(self.role, value)
@@ -2473,14 +2250,12 @@ where
         // later synchronous reads after a declaration flush. They are never
         // written; clear_decoded at command end releases their backing rows.
         self.pending.retain(|key,_|self.ephemeral.contains(key));
-        self.transient_ids.retain(|key,_|self.ephemeral.contains(key));
         Ok(())
     }
     pub(crate) fn clear_decoded(&mut self) {
         self.pending.clear();
         self.dirty.clear();
         self.ephemeral.clear();
-        self.transient_ids.clear();
     }
 }
 
@@ -2678,20 +2453,6 @@ mod tests {
         drop(store);
         assert!(Store::shared(&path).is_ok());
         std::fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
-    fn scratch_ids_do_not_modify_the_persisted_allocator() {
-        let store = Store::memory().unwrap();
-        store.commit().unwrap();
-        store.begin().unwrap();
-        let before = store.next_id().unwrap();
-        let mut rows = ObjectMap::new(Rc::clone(&store), Role::Set);
-        rows.insert_ephemeral("temporary".to_owned(), "scratch".to_owned());
-        assert_eq!(store.next_id().unwrap(), before);
-        assert!(!store.changed.get());
-        assert!(store.transaction.borrow().is_none());
-        assert!(rows.promote(&"temporary".to_owned()).unwrap());
-        assert!(store.changed.get());
     }
     #[test]
     fn ready_rows_use_read_transactions_and_writes_upgrade_only_when_needed() {
@@ -2978,39 +2739,10 @@ mod tests {
         }
         std::fs::remove_dir_all(directory).unwrap();
     }
-    #[test]
-    fn dimension_columns_store_ids_and_round_trip_the_existing_engine_api() {
-        let store = Store::memory().unwrap();
-        let mut rows =
-            ObjectMap::<String, Rc<crate::sets::Node>>::new(Rc::clone(&store), Role::Set);
-        let atom = crate::sets::Node::syntax("atom".into(), "atom");
-        let mut negated = crate::sets::Node::syntax("not(atom)".into(), "not");
-        negated.parent = "atom".into();
-        rows.insert(atom.key.clone(), Rc::new(atom)).unwrap();
-        rows.insert(negated.key.clone(), Rc::new(negated)).unwrap();
-        rows.flush().unwrap();
-        let id = rows.object_id("not(atom)").unwrap().unwrap();
-        store
-            .write(|tx| {
-                let table = tx.open_table(OBJECTS).unwrap();
-                let value = table.get(id).unwrap().unwrap();
-                let record: Record<serde_json::Value> = decode(value.value()).unwrap();
-                assert!(record.body["parent"].is_u64());
-                assert!(record.body.get("key").is_none());
-                Ok(())
-            })
-            .unwrap();
-        store.commit().unwrap();
-        rows.clear_decoded();
-        store.begin().unwrap();
-        let restored = rows.get("not(atom)").unwrap().unwrap();
-        assert_eq!(restored.key, "not(atom)");
-        assert_eq!(restored.parent, "atom");
-    }
     fn put_test_type(engine: &crate::Engine, kind: crate::semantic_plan::identity::BuiltinKind) -> CellName {
         use crate::semantic_plan::{Type, identity::BaseIdentity};
         let cell = engine.with(|| {
-            let key = crate::context::with_sets(|sets| Type::Base(BaseIdentity::Builtin(kind)).restore(sets))?;
+            let key = Type::Base(BaseIdentity::Builtin(kind)).wire_key()?;
             engine.0.module_graph.borrow().type_cell(&key)
         }).unwrap();
         CellName { source: None, cell, metadata: json!({}) }
@@ -3119,7 +2851,6 @@ mod tests {
         store.begin().unwrap();
         assert_eq!(rows.get(&id).unwrap().unwrap().to_value()["value"], false);
         assert!(rows.pending.is_empty());
-        assert!(rows.transient_ids.is_empty());
         assert_eq!(store.find_formula(b"literal:bool:false").unwrap(), Some(id));
     }
 
@@ -3133,7 +2864,6 @@ mod tests {
         store.save(Role::Metric, &id, &"second".to_owned()).unwrap();
         assert_eq!(rows.get(&id).unwrap().unwrap(), "second");
         assert!(rows.pending.is_empty());
-        assert!(rows.transient_ids.is_empty());
         assert!(rows.dirty.is_empty());
     }
     #[test]

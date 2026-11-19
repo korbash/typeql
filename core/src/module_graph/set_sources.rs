@@ -42,10 +42,6 @@ impl Graph {
         let SetSourceDeclaration { site, dtype, name, operation, identity, left, right, scalar_type, element_type, sets } = declaration;
         let mut source = operation.as_deref().unwrap_or("union");
         if source == "product" { return Err("product dimensions use their owned set cell".into()); }
-        crate::context::with_sets(|engine| {
-            for node in sets.nodes { engine.insert(node)?; }
-            Ok(())
-        })?;
         let mut names = sets.names;
         for annotation in sets.expression_names {
             names.insert(self.project_type(annotation.value)?, annotation.metadata);
@@ -76,7 +72,7 @@ impl Graph {
         let fallback = element_type.as_deref().unwrap_or_else(|| semantics["builtins"]["String"].as_str().unwrap_or(""));
         let intersection = (source == "intersection")
             .then(|| (left.as_ref().map(|value| value.dtype.as_str()), right.as_ref().map(|value| value.dtype.as_str())));
-        let finite = crate::context::with_sets(|engine| crate::semantics::finite_values(engine, &dtype, intersection, fallback))?;
+        let finite = crate::sets::with_wire(|engine| crate::semantics::finite_values(engine, &dtype, intersection, fallback))?;
         if finite.is_none() {
             source = "virtual";
         }
@@ -107,11 +103,11 @@ impl Graph {
             let fact_domain = if source == "virtual" {
                 None
             } else {
-                finite.as_ref().map(|finite| crate::context::with_sets(|e| e.carrier(&finite.dtype))).transpose()?
+                finite.as_ref().map(|finite| crate::sets::with_wire(|e| e.carrier(&finite.dtype))).transpose()?
             };
             let name = match name.as_deref() {
                 Some(name) => name.to_owned(),
-                None => crate::context::with_sets(|e| {
+                None => crate::sets::with_wire(|e| {
                     let names = names.iter()
                         .filter(|(_, metadata)| metadata.named)
                         .map(|(key, metadata)| (key.clone(), json!(metadata.name)))

@@ -192,7 +192,7 @@ pub(crate) fn view(request: &Value) -> Result<Value> {
     let mut dtype = r.receiver_type;
     let mut filtered = false;
     if r.name == "filter" {
-        crate::context::with_sets(|e| {
+        crate::sets::with_wire(|e| {
             for c in &r.conditions {
                 if c.same_receiver {
                     if let Some(t) = &c.member_of {
@@ -303,7 +303,7 @@ pub(crate) fn project_group(request: &Value) -> Result<Value> {
     };
     let metric = crate::catalog::metric_data(*component)?;
     let expression = metric.expression.ok_or("missing grouping formula")?;
-    let target = crate::context::with_sets(|sets| {
+    let target = crate::sets::with_wire(|sets| {
         crate::set_ops::nonnull(sets, &metric.returns, r.semantics["null"].as_str().ok_or("missing null dimension")?)
     })?;
     let parents = [r.receiver, *component];

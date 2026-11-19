@@ -38,10 +38,9 @@ impl Evaluator {
         let (domain, nullable) = match &first.value.r#type {
             StaticType::Set(dtype) => (dtype.clone(), false),
             StaticType::Metric(dtype) => {
-                let key = dtype.result.restore(&mut self.sets)?;
                 (
                     dtype.domain.clone(),
-                    !self.sets.disjoint(&key, self.types.get("Null")?)?,
+                    !dtype.result.disjoint(self.owned_builtins.require("Null")?)?,
                 )
             }
             _ => return Err("support needs a dimension or metric".into()),
@@ -129,9 +128,7 @@ impl Evaluator {
             super::super::identity::BuiltinKind::Unit,
         ));
         let returns = if nullable || formula.operation == "membership" {
-            let unit = unit.restore(&mut self.sets)?;
-            let key = self.sets.combine("union", &unit, self.types.get("Null")?)?;
-            Type::capture(&self.sets, &key)?
+            unit.union(self.owned_builtins.require("Null")?)?
         } else {
             unit
         };
