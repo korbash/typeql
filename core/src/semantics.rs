@@ -171,62 +171,6 @@ pub(crate) fn evaluate(e: &mut TypeWire, r: &Value) -> Result<Value, crate::Core
                 value
             }))
         }
-        "identity_reference" => {
-            let target = r["right"].as_str().ok_or("missing identity domain")?;
-            let left = clean(e, t, null)?;
-            let right = clean(e, target, null)?;
-            if !eq(e, &left, &right)? {
-                return Ok(json!(false));
-            }
-            let metric = crate::catalog::metric_data(
-                r["metric"].as_u64().ok_or("missing identity metric")?,
-            )?;
-            let value = metric
-                .formula
-                .or(metric.expression)
-                .ok_or("missing identity formula")?;
-            let key = crate::arena::keys(&[json!(value)])?[0].clone();
-            if let Some(id) = r["fact"].as_u64() {
-                let fact = crate::catalog::metric_data(id)?;
-                if let Some(id) = fact.formula.or(fact.expression) {
-                    if crate::arena::keys(&[json!(id)])?[0] == key {
-                        return Ok(json!(true));
-                    }
-                }
-            }
-            let source = crate::context::with(|c| {
-                let catalog = c.catalog.borrow();
-                let mut id = metric.source_id;
-                let mut seen = std::collections::HashSet::new();
-                loop {
-                    if !seen.insert(id) {
-                        return Err(crate::CoreError::Invalid("cyclic identity source".into()));
-                    }
-                    let record = catalog.sources.get(id)?;
-                    if record.data.tag == "project"
-                        || record.data.dependency_tag.as_deref() == Some("project")
-                    {
-                        if let Some(input) = record.input {
-                            id = input;
-                            continue;
-                        }
-                    }
-                    return Ok(record.data.clone());
-                }
-            })?;
-            if source.tag == "group" && source.dimensions.len() == 1 {
-                let formula = if let Some(id) = source.dimension_metrics.first() {
-                    let dimension = crate::catalog::metric_data(*id)?;
-                    dimension.formula.or(dimension.expression)
-                } else {
-                    source.dimensions.first().copied()
-                };
-                if let Some(id) = formula {
-                    return Ok(json!(crate::arena::keys(&[json!(id)])?[0] == key));
-                }
-            }
-            Ok(json!(false))
-        }
         "finite_values" => {
             if r["set_operation"] == "product" {
                 return Ok(json!({"action":"cross"}));

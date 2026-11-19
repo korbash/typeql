@@ -151,29 +151,6 @@ impl Store {
         self.position_cache.borrow_mut().insert(path, map.clone());
         Ok(map)
     }
-    pub(super) fn canonical_offset(&self, path: &str, offset: u64) -> Result<u64> {
-        let Some(map) = self.sources(path)? else {
-            return Ok(offset);
-        };
-        Ok(map.offset(offset as usize, true, false) as u64)
-    }
-    pub(super) fn position_metric(
-        &self,
-        metric: &mut crate::model::Metric,
-        original: bool,
-    ) -> Result<()> {
-        for location in metric
-            .annotations
-            .definition
-            .iter_mut()
-            .chain(&mut metric.annotations.source_definition)
-        {
-            if let Some(map) = self.sources(&location.path)? {
-                location.line = map.line(location.line.max(0) as u64, original) as i64;
-            }
-        }
-        Ok(())
-    }
     pub(super) fn position_definition(&self, value: &mut Value, original: bool) -> Result<()> {
         fn visit(db: &Store, value: &mut Value, original: bool) -> Result<()> {
             match value {
@@ -257,7 +234,6 @@ pub(super) const REGION_FILES: redb::MultimapTableDefinition<&str, &[u8]> =
     redb::MultimapTableDefinition::new("regions.by_file");
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum RegionOwner {
-    Object(u64),
     Name { #[serde(with="region_name")] key: CellNameKey, declared_by: String },
 }
 mod region_name {
@@ -297,18 +273,10 @@ impl Store {
             Ok(rows)
         })
     }
-    pub(super) fn record_region(
-        &self,
-        owner: u64,
-        role: Role,
-        body: &Value,
-    ) -> Result<()> {
-        self.record_owned_region(RegionOwner::Object(owner),role,body)
-    }
     pub(in crate::storage) fn record_name_region(&self,key:&CellNameKey,value:&CellName)->Result<()> {
         let mut body=serde_json::json!({"name":key.name,"definition":value.metadata["definition"]});
         self.position_definition(&mut body,true)?;
-        self.record_owned_region(RegionOwner::Name{key:key.clone(),declared_by:value.metadata["declared_by"].as_str().unwrap_or("").into()},Role::Declaration,&body)
+        self.record_owned_region(RegionOwner::Name{key:key.clone(),declared_by:value.metadata["declared_by"].as_str().unwrap_or("").into()},&body)
     }
     pub(in crate::storage) fn remove_name_region(&self,key:&CellNameKey,declared_by:&str)->Result<()> {
         let owner=region_key(&RegionOwner::Name{key:key.clone(),declared_by:declared_by.into()})?;
@@ -321,21 +289,9 @@ impl Store {
             Ok(())
         })
     }
-    fn record_owned_region(&self,owner:RegionOwner,role:Role,body:&Value)->Result<()> {
-        let location = match role {
-            Role::Definition => match body["kind"].as_str() {
-                Some("Dimension") => Some(&body["definition"]),
-                Some("Expression") => Some(&body["syntax"]["definition"]),
-                _ => None,
-            },
-            Role::Declaration => Some(&body["definition"]),
-            _ => None,
-        };
-        let Some((path, line)) =
-            location.and_then(|l| Some((l["path"].as_str()?, l["line"].as_u64()?)))
-        else {
-            return Ok(());
-        };
+    fn record_owned_region(&self, owner: RegionOwner, body: &Value) -> Result<()> {
+        let location = &body["definition"];
+        let (Some(path), Some(line)) = (location["path"].as_str(), location["line"].as_u64()) else { return Ok(()); };
         let Some(analysis) = self.analyze_source(path)? else { return Ok(()) };
         let file = &analysis.file;
         let source = file
@@ -344,13 +300,7 @@ impl Store {
             .or(file.source.as_deref())
             .unwrap();
         let statements = &analysis.statements;
-        let name = if body["identity"] == true {
-            Some("identity")
-        } else if role == Role::Definition && body["kind"] == "Dimension" {
-            Some("name")
-        } else {
-            body["name"].as_str()
-        };
+        let name = body["name"].as_str();
         let matching = statements
             .iter()
             .filter(|s| s.first_line <= line as usize && s.last_line >= line as usize);
@@ -497,31 +447,7 @@ mod propagation_tests {
         assert_eq!(db.stats()["object_writes"], 0);
         std::fs::remove_file(path).unwrap();
     }
-    #[test]
-    fn table_field_tokens_select_the_observed_named_declaration() {
-        let path =
-            std::env::temp_dir().join(format!("typeql-field-regions-{}.lua", std::process::id()));
-        let before="local Model=p:dimension {name='Model',metrics={\n a=tq.returns(tq.String),\n b=tq.returns(tq.String),\n}}\n";
-        std::fs::write(&path, before).unwrap();
-        let db = Store::memory().unwrap();
-        db.file(&path.to_string_lossy()).unwrap();
-        let mut ids = Vec::new();
-        for name in ["a", "b"] {
-            let id = db.allocate().unwrap();
-            db.save(Role::Declaration,&id,&serde_json::json!({"project":900,"name":name,"definition":{"path":path,"line":1},"domain":"1","result":"1"})).unwrap();
-            ids.push(id);
-        }
-        let record = db.source_record(&path.to_string_lossy()).unwrap().unwrap();
-        let after = before.replace(" a=tq.returns(tq.String),\n", "");
-        db.update_source_regions(&record, Some(&after)).unwrap();
-        let mut location = serde_json::json!({"path":path,"line":1});
-        db.position_owner_line(ids[1], &mut location).unwrap();
-        assert_eq!(
-            location["line"], 1,
-            "the caller location precedes its nested field interval"
-        );
-        std::fs::remove_file(path).unwrap();
-    }
+    
 
     #[test]
     fn name_source_anchors_follow_retarget_relocation_aliases_and_trivia_without_cell_roots() -> Result<()> {
@@ -560,19 +486,6 @@ mod propagation_tests {
 
 
 
-}
-
-impl Store {
-    pub(super) fn position_owner_line(&self, owner: u64, location: &mut Value) -> Result<()> {
-        let owner_key=region_key(&RegionOwner::Object(owner))?;
-        read!(self, tx, {
-            if let Some(region) = tx.open_table(REGIONS).map_err(|e|crate::CoreError::Storage(e.to_string()))?
-                .get(owner_key.as_slice()).map_err(|e|crate::CoreError::Storage(e.to_string()))? {
-                location["line"] = decode::<Region>(region.value())?.line.into();
-            }
-            Ok(())
-        })
-    }
 }
 
 impl Store {

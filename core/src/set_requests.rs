@@ -1,9 +1,6 @@
 //! Set request decoding belongs above the pure set algorithms.
 use serde_json::{json, Value};
 pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
-    let mut resolved = request.clone();
-    crate::catalog::resolve(&mut resolved)?;
-    let request = &resolved;
     crate::sets::with_wire(|engine| {
         let a = request["left"].as_str().unwrap_or("");
         let b = request["right"].as_str().unwrap_or("");

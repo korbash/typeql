@@ -72,8 +72,6 @@ pub struct Reply {
     pub error: Option<Failure>,
     pub host_ns: u64,
     #[serde(default)]
-    pub semantic_epoch: u64,
-    #[serde(default)]
     pub project_store: u16,
 }
 impl Reply {
@@ -83,7 +81,6 @@ impl Reply {
             value,
             error: None,
             host_ns,
-            semantic_epoch: 0,
             project_store: 0,
         }
     }
@@ -96,7 +93,6 @@ impl Reply {
                 message: message.into(),
             }),
             host_ns,
-            semantic_epoch: 0,
             project_store: 0,
         }
     }

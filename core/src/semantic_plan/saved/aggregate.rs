@@ -75,7 +75,7 @@ impl Evaluator {
             return Completed::new(Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
                 source, expression: expression.clone(), formula: expression,
-                properties: crate::metric_create::Properties {
+                properties: crate::metric_properties::Properties {
                     nullable, unused: false, unused_origins: None,
                 },
                 unique: false,
@@ -176,7 +176,7 @@ impl Evaluator {
             .filter_map(|input| {
                 metric(input)
                     .ok()
-                    .map(|(plan, _)| crate::metric_create::ParentProperties {
+                    .map(|(plan, _)| crate::metric_properties::ParentProperties {
                         shape: plan.shape,
                         nullable: plan.properties.nullable,
                         unused: plan.properties.unused,
@@ -184,8 +184,8 @@ impl Evaluator {
                     })
             })
             .collect::<Vec<_>>();
-        let properties = crate::metric_create::infer_properties(
-            crate::metric_create::PropertyDeclaration {
+        let properties = crate::metric_properties::infer_properties(
+            crate::metric_properties::PropertyDeclaration {
                 shape: crate::model::MetricShape::Scalar,
                 nullable: Some(scalar.nullable),
                 explicit_returns: false,

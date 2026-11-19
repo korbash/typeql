@@ -1,4 +1,4 @@
-//! Transient syntax addresses and persistent facade references.
+//! Transient syntax addresses and immutable cell references.
 use super::*;
 use crate::lua_boundary::{DimensionInput, SetOperator, SetSyntax};
 use crate::storage::CellInput;
@@ -6,8 +6,8 @@ pub(crate) fn check_references(references: &[Value]) -> Result<()> {
     crate::context::with(|c| {
         let graph = c.module_graph.borrow();
         for reference in references.iter().filter_map(Value::as_str) {
-            if let Some(id) = graph.values.get(reference).and_then(AddressValue::as_u64) {
-                if let Some(message) = graph.error_message(id)? {
+            if let Some(cell) = graph.values.get(reference).and_then(AddressValue::cell) {
+                if let Some(message) = graph.error_message(cell)? {
                     return Err(message.into());
                 }
             }
@@ -21,69 +21,41 @@ impl Graph {
             DimensionInput::Name { key } => Ok(CellInput::Name(key)),
             DimensionInput::Cell { cell } => Ok(CellInput::Cell(cell)),
             DimensionInput::Set(syntax) => Ok(CellInput::Cell(self.set_syntax(*syntax)?)),
-            DimensionInput::Address(address) => {
-                if address.starts_with("@typeql:") {
-                    let root = address.strip_suffix(":type").unwrap_or(&address);
-                    if let Some(id) = self.values.get(root).and_then(AddressValue::as_u64) {
-                        self.returned_reference(DimensionInput::Handle(id))
-                    } else {
-                        let value = self.values.get(&address).and_then(AddressValue::as_type)
-                            .ok_or_else(|| CoreError::Invalid(format!("missing dimension address {address}")))?;
-                        Ok(CellInput::Cell(self.type_cell(value)?))
-                    }
-                } else {
-                    Ok(CellInput::Cell(self.type_cell(&address)?))
+            DimensionInput::Address(address) if address.starts_with("@typeql:") => {
+                let value = self.address_value(&address)?;
+                match value {
+                    AddressValue::Published { key, .. } => Ok(CellInput::Name(key.clone())),
+                    _ => Ok(CellInput::Cell(value.cell().ok_or("expected a logical reference")?.clone())),
                 }
             }
-            DimensionInput::Handle(id) => {
-                if let Some(operand) = self.expressions.get(&id) {
-                    return Ok(CellInput::Cell(operand.cell.clone()));
+            DimensionInput::Address(address) => Ok(CellInput::Cell(self.type_cell(&address)?)),
+        }
+    }
+
+    pub(super) fn method_name(&self, input: &DimensionInput) -> Result<Option<&str>> {
+        if let DimensionInput::Address(address) = input {
+            if address.starts_with("@typeql:") {
+                if let AddressValue::Method { name, .. } = self.address_value(address)? {
+                    return Ok(Some(name));
                 }
-                if let Some(input) = crate::context::with(|c| {
-                    c.store.memo_definition_reference(id, |key| self.type_cell(key))
-                })? {
-                    return Ok(input);
-                }
-                self.cells.get(&id).cloned().map(CellInput::Cell).ok_or_else(||
-                    CoreError::Invalid("reference has no logical declaration".into()))
             }
         }
+        Ok(None)
     }
 
     pub(super) fn formula_operand(&self, input: DimensionInput) -> Result<CellId> {
         match input {
             DimensionInput::Address(key) if !key.starts_with("@typeql:") => type_cell_id(&key, &self.named_types),
-            input => self.declaration_operand(input, false),
-        }
-    }
-
-    pub(super) fn declaration_operand(&self, input: DimensionInput, type_slot: bool) -> Result<CellId> {
-        match input {
-            DimensionInput::Address(address) if address.starts_with("@typeql:") => {
-                let value = self.address_value(&address)?;
-                if let Some(key) = value.as_type() { return self.type_cell(key); }
-                if type_slot { return Err("expected a type address".into()); }
-                self.declaration_handle(value.as_u64().ok_or("expected a logical reference")?)
-            }
-            DimensionInput::Address(key) => self.type_cell(&key),
-            DimensionInput::Handle(id) => self.declaration_handle(id),
             input => self.syntax_cell(input),
         }
     }
-    fn declaration_handle(&self, id: u64) -> Result<CellId> {
-        if let Some(operand) = self.expressions.get(&id) {
-            return Ok(operand.cell.clone());
-        }
-        let spec = crate::context::with(|c| c.store.read_definition(id))?;
-        if let Some(binding) = spec.get("name_reference").filter(|value| value.is_object()) {
-            return self.name_input(binding);
-        }
-        self.cells.get(&id).cloned()
-            .or_else(|| spec["cell"].as_str().map(|cell| CellId(cell.into())))
-            .ok_or_else(|| CoreError::Internal("reference has no immutable cell".into()))
-    }
 
     pub(super) fn syntax_cell(&self, reference: DimensionInput) -> Result<CellId> {
+        if let DimensionInput::Address(address) = &reference {
+            if address.starts_with("@typeql:") {
+                return self.address_value(address)?.cell().cloned().ok_or_else(|| "expected a logical reference".into());
+            }
+        }
         match self.returned_reference(reference)? {
             CellInput::Name(key) => self.named_input(key),
             CellInput::Cell(cell) => Ok(cell),
@@ -123,9 +95,8 @@ impl Graph {
         complete(formula)
     }
 
-    /// References diagnose the immutable operation result, including transient views.
-    fn error_message(&self, id: u64) -> Result<Option<String>> {
-        let Some(cell) = self.cells.get(&id) else { return Ok(None); };
+    /// Diagnose the current immutable result.
+    pub(super) fn error_message(&self, cell: &CellId) -> Result<Option<String>> {
         Ok(match crate::context::with(|c| c.store.cell_result_required(cell))?.value {
             crate::semantic_plan::values::Value::Error(cause) => Some(cause),
             _ => None,
@@ -138,12 +109,8 @@ impl Graph {
         if let Some(value) = self.values.get(key) {
             return Ok(value);
         }
-        let root = key.strip_suffix(":native").or_else(|| key.strip_suffix(":type")).unwrap_or(key);
-        if let Some(id) = self.values.get(root).and_then(AddressValue::as_u64) {
-            if let Some(message) = self.error_message(id)? {
-                return Err(message.into());
-            }
-        }
+        let root = key.strip_suffix(":type").unwrap_or(key);
+        if let Some(value) = self.values.get(root) { return Ok(value); }
         Err(format!("unresolved graph reference {key}").into())
     }
 
@@ -151,10 +118,7 @@ impl Graph {
     /// Construction uses `syntax_cell`, which keeps symbolic Name inputs.
     pub(super) fn project_type(&self, input: DimensionInput) -> Result<String> {
         match input {
-            DimensionInput::Address(key) if key.starts_with("@typeql:") => {
-                Ok(self.address_value(&key)?.as_type().ok_or("expected a type address")?.into())
-            }
-            DimensionInput::Address(key) => Ok(key),
+            DimensionInput::Address(key) if !key.starts_with("@typeql:") => Ok(key),
             DimensionInput::Set(syntax) => {
                 let SetSyntax { operator, left, right, null, fields } = *syntax;
                 let left = self.project_type(left)?;
@@ -178,11 +142,11 @@ impl Graph {
                     CellInput::Name(key) => crate::context::with(|c| c.store.cell_name(&key.namespace, &key.storage_name()))?
                         .ok_or_else(|| CoreError::Invalid(format!("no namespace export {}.{}", key.namespace, key.name)))?.cell,
                 };
-                if let Some(dimension) = self.project.as_ref().and_then(|project| project.dimensions.get(&cell.0)) {
-                    return Ok(dimension.key.clone());
-                }
                 match crate::context::with(|c| c.store.cell_result_required(&cell))?.r#type {
-                    crate::semantic_plan::values::StaticType::Set(dtype) => dtype.wire_key(),
+                    crate::semantic_plan::values::StaticType::Set(dtype) => {
+                        let kind = crate::context::with(|c| crate::read_model::editor_storage_kind(&c.store, &dtype))?;
+                        crate::sets::TypeWire::present(&dtype, "", &kind)
+                    }
                     _ => Err("namespace type reference is not a dimension".into()),
                 }
             }
@@ -205,11 +169,10 @@ impl Graph {
     pub(crate) fn resolve(&self, value: &Value) -> Result<Value> {
         match value {
             Value::String(key) if key.starts_with("@typeql:") => {
-                let value = self.address_value(key)?;
-                if let Some(id) = value.as_u64() {
-                    self.expose_operand_view(id, matches!(value, AddressValue::RawMetric(_)))?;
+                if key.ends_with(":type") {
+                    return self.project_type(DimensionInput::Address(key.clone())).map(Value::String);
                 }
-                Ok(value.wire())
+                Ok(self.address_value(key)?.wire())
             }
             Value::Array(values) => values
                 .iter()
@@ -217,7 +180,7 @@ impl Graph {
                 .collect::<Result<Vec<_>>>()
                 .map(Value::Array),
             Value::Object(values) => {
-                if values.contains_key("$typeql_name") || values.contains_key("$typeql_set") {
+                if values.contains_key("$typeql_name") || values.contains_key("$typeql_set") || values.contains_key("$typeql_cell") {
                     let input = serde_json::from_value(value.clone())
                         .map_err(|error| CoreError::Invalid(error.to_string()))?;
                     return self.project_type(input).map(Value::String);
@@ -235,12 +198,5 @@ impl Graph {
             }
             _ => Ok(value.clone()),
         }
-    }
-    pub(super) fn metric_view(&mut self, view: crate::lua_boundary::MetricViewDeclaration) -> Result<()> {
-        let project = self.project.as_ref().map(|p| p.facade);
-        let id = handle("legacy-metric-view", &view.native)?;
-        definition(id, json!({"kind":"Metric","native_id":view.native,"project":project}))?;
-        self.values.insert(view.reference, AddressValue::Handle(id));
-        Ok(())
     }
 }

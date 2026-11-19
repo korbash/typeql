@@ -1,19 +1,14 @@
 //! Exact type presentation over an explicit inventory of visible aliases.
-use crate::{
-    semantic_plan::{identity::BuiltinKind, Type},
-    sets::TypeWire,
-};
-use serde::{Deserialize, Serialize};
+use crate::semantic_plan::{identity::BuiltinKind, Type};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-#[derive(Clone, Deserialize)]
-pub(crate) struct Alias<T = Type> {
-    #[serde(rename = "type")]
-    pub(crate) dtype: T,
+#[derive(Clone)]
+pub(crate) struct Alias {
+    pub(crate) dtype: Type,
     pub(crate) name: String,
-    #[serde(skip)]
     pub(crate) index: usize,
 }
 #[derive(Clone, Serialize)]
@@ -300,57 +295,6 @@ pub(crate) fn owned(dtype: &Type, aliases: &[Alias]) -> Result<Rc<Form>, crate::
 
 pub(crate) fn sort_aliases(aliases: &mut [Alias]) {
     aliases.sort_by(|a, b| a.name.len().cmp(&b.name.len()).then(a.name.cmp(&b.name)));
-}
-
-fn decode_names(wire: &TypeWire, names: &Value) -> Result<HashMap<Type, String>, crate::CoreError> {
-    names
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(key, name)| name.as_str().map(|name| (key, name)))
-        .map(|(key, name)| Ok((wire.dtype(key)?, name.into())))
-        .collect()
-}
-
-pub(crate) fn source_name(
-    wire: &TypeWire,
-    dtype: &str,
-    boolean: &str,
-    names: &Value,
-) -> Result<String, crate::CoreError> {
-    Ok(render(
-        &wire.dtype(dtype)?,
-        &[],
-        &wire.dtype(boolean)?,
-        &decode_names(wire, names)?,
-        &mut HashMap::new(),
-        true,
-    )?
-    .name
-    .clone())
-}
-
-pub(crate) fn evaluate(wire: &TypeWire, request: &Value) -> Result<Value, crate::CoreError> {
-    let inputs: Vec<Alias<String>> = serde_json::from_value(request["aliases"].clone())
-        .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-    let mut aliases = inputs
-        .into_iter()
-        .enumerate()
-        .map(|(index, alias)| {
-            Ok(Alias {
-                dtype: wire.dtype(&alias.dtype)?,
-                name: alias.name,
-                index: index + 1,
-            })
-        })
-        .collect::<Result<Vec<_>, crate::CoreError>>()?;
-    sort_aliases(&mut aliases);
-    let boolean = wire.dtype(request["bool"].as_str().ok_or("missing Boolean type")?)?;
-    let names = decode_names(wire, &request["names"])?;
-    let mut memo = HashMap::new();
-    let dtype = wire.dtype(request["left"].as_str().ok_or("missing display type")?)?;
-    serde_json::to_value(render(&dtype, &aliases, &boolean, &names, &mut memo, false)?)
-        .map_err(|e| crate::CoreError::Invalid(e.to_string()))
 }
 
 #[cfg(test)]

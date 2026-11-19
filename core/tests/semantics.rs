@@ -67,16 +67,6 @@ fn literal_identity_normalizes_float_integers_without_rounding_large_integers() 
     );
 }
 #[test]
-fn pullback_transforms_only_the_selected_domain_fields() {
-    let result = request(
-        json!({"operation":"expressions","method":"pullback","from":1,"parent":3,"projection":{"amount":4},"graph":{
-            "version":1,"source":{"tag":"unit"},"plans":[{"id":1,"tag":"model","identity":"id","schema":[]}],
-            "expression_roots":[1,2],"expressions":{"nodes":{"1":{"tag":"field","plan":1,"name":"id"},"2":{"tag":"field","plan":1,"name":"amount"},"3":{"tag":"literal","value":7},"4":{"tag":"literal","value":42}},"next":5}
-        }}),
-    );
-    assert_eq!(result["values"], json!([3, 4]));
-}
-#[test]
 fn unary_empty_results_never_reference_an_absent_right_operand() {
     let value = sets("nonnull", &builtin("Null"), None, json!({}));
     assert_eq!(value["type"], "0");
@@ -90,20 +80,5 @@ fn canonical_scalar_results_preserve_null_without_nominal_declarations() {
     assert_eq!(result["type"], number);
     assert_eq!(result["nullable"], json!(true));
     assert_eq!(result["returns"], combined("union", &number, &builtin("Null")));
-}
-
-#[test]
-fn rebase_preserves_a_renamed_projection_by_formula_identity() {
-    let result = request(
-        json!({"operation":"expressions","method":"rebase","from":1,"to":2,
-        "source_fields":[{"name":"country","key":"original-country"}],"target_fields":[{"name":"renamed_country","key":"original-country"}],
-        "graph":{"version":1,"expressions":{"nodes":{"1":{"tag":"field","plan":1,"name":"country"}},"next":2},"expression_roots":[1],"plans":[],"source":{"tag":"unit"}}}),
-    );
-    let id = result["values"][0].as_u64().unwrap() as usize;
-    assert_eq!(
-        result["expressions"]["nodes"][id.to_string()]["name"],
-        "renamed_country"
-    );
-    assert_eq!(result["expressions"]["nodes"][id.to_string()]["plan"], 2);
 }
 

@@ -5,7 +5,7 @@ impl Graph {
     /// only ordered receiver/condition/value/default Cell inputs.
     pub(super) fn scalar_argument(&self, argument: &crate::lua_boundary::LuaArgument) -> Result<CellId> {
         if let Some(reference) = argument.reference() { return self.formula_operand(reference.clone()); }
-        if let Some(dimension) = argument.dimension() { return self.declaration_operand(dimension.clone(), true); }
+        if let Some(dimension) = argument.dimension() { return self.syntax_cell(dimension.clone()); }
         let scalar = argument.scalar().ok_or("expected a scalar value or metric expression")?;
         self.literal_cell(scalar, true)
     }
@@ -37,13 +37,6 @@ impl Graph {
         if alternatives.len() < 2 { return Err("tq.one_of expects an array of at least two dimensions".into()); }
         let mut inputs = alternatives.into_iter().map(|input| self.formula_operand(input).map(crate::storage::CellInput::Cell)).collect::<Result<Vec<_>>>()?;
         inputs.sort_by(|a,b|match (a,b) {(crate::storage::CellInput::Cell(a),crate::storage::CellInput::Cell(b))=>a.cmp(b),_=>std::cmp::Ordering::Equal});inputs.dedup();
-        let cell=complete_at(CellFormula{operation:"one-of".into(),inputs,literals:Value::Null}, &json!(site.location), &Value::Null, None, name)?;
-        if let crate::semantic_plan::values::StaticType::Set(dtype)=crate::context::with(|c|c.store.cell_result_required(&cell))?.r#type {
-            let key=dtype.wire_key()?;
-            self.values.insert(format!("{}:type",site.reference.as_str()),AddressValue::Type(key));
-        }
-        let facade=self.cell_view(&cell,None)?;
-        self.cells.insert(facade,cell);self.values.insert(site.reference.as_str().into(),AddressValue::Handle(facade));
-        Ok(())
+        self.complete_expression(site, name, CellFormula { operation: "one-of".into(), inputs, literals: Value::Null })
     }
 }

@@ -1,4 +1,8 @@
 use super::*;
+pub(super) fn reference(graph: &Graph, value: &Value) -> Result<CellId> {
+    let input = serde_json::from_value(value.clone()).map_err(|error| CoreError::Invalid(error.to_string()))?;
+    graph.formula_operand(input)
+}
 pub(super) fn append_fixture(engine: &crate::Engine, packet: Value) -> Result<Value> {
     let batch = serde_json::from_value(packet).map_err(|error| CoreError::Invalid(error.to_string()))?;
     engine.name_facts(batch, false)?;
@@ -39,7 +43,7 @@ pub(super) fn proven_fixture(mut value:Value) -> Value {
 }
 
 #[test]
-fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbacks() {
+fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
     use crate::semantic_plan::{identity::{BaseIdentity,BuiltinKind},values::{StaticType,Value as OwnedValue}};
     let boolean=BaseIdentity::Builtin(BuiltinKind::Bool).key().unwrap();
     let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
@@ -62,32 +66,30 @@ fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbac
         let mut graph=c.module_graph.borrow_mut();
         graph.sdk(serde_json::from_value(json!({"name":"literal","ref":"@typeql:nil-export","value":{"kind":"nil","value":null}}))
             .map_err(|error| CoreError::Invalid(error.to_string()))?, false)?;
-        let exported=graph.reference_cell(&json!("@typeql:nil-export"))?;
+        let exported=reference(&graph, &json!("@typeql:nil-export"))?;
         let formula=c.store.cell_formula(&exported)?.unwrap();assert_eq!(formula.operation,"formula");
         let crate::storage::CellInput::Cell(body)=&formula.inputs[1] else{panic!("literal body")};
         assert_eq!(c.store.cell_formula(body)?.unwrap().operation,"literal");
         let crate::storage::CellInput::Cell(body)=&formula.inputs[1] else{panic!("literal body")};
         assert_eq!(c.store.cell_formula(body)?.unwrap().operation,"literal");
         assert!(matches!(c.store.cell_result_required(&exported)?.value,OwnedValue::Metric(plan) if matches!(plan.source,crate::semantic_plan::values::Source::Unit)));
-        let domain=graph.reference_cell(&json!("@typeql:row"))?;
+        let domain=reference(&graph, &json!("@typeql:row"))?;
         for name in ["amount","flag","text","missing"] {
-            let reference=json!(format!("@typeql:{name}"));let selected=graph.reference_cell(&reference)?;
+            let selected=reference(&graph, &json!(format!("@typeql:{name}")))?;
             let value = c.store.cell_result_required(&selected)?;
             assert!(matches!(value.value, OwnedValue::Metric(plan) if matches!(&plan.expression, crate::semantic_plan::Expr::Node(field) if matches!(field.as_ref(), crate::formula::Expression::Field { name: column, .. } if column == name))));
             let cell=complete(CellFormula {operation:"member".into(),inputs:vec![crate::storage::CellInput::Cell(domain.clone()),crate::storage::CellInput::Cell(selected)],literals:Value::Null})?;
-            let facade=graph.cell_view(&cell,None)?;
-            graph.cells.insert(facade,cell);graph.values.insert(format!("@typeql:input-{name}"),AddressValue::Handle(facade));
+            graph.values.insert(format!("@typeql:input-{name}"),AddressValue::Cell(cell));
         }
         Ok(())
     })).unwrap();
     engine.with(||crate::context::with(|c|->Result<()> {
         let mut graph=c.module_graph.borrow_mut();
         let call=|graph:&mut Graph,input:&Value,name:&str,arguments:Value,result:&str|->Result<()> {
-            let receiver=graph.expression(input)?;
-            let facade = crate::context::with(|c| c.view_id());
-            graph.cells.insert(facade, receiver.cell.clone());
-            graph.expressions.insert(facade, formulas::Expression { method: Some(name.into()), ..receiver });
-            graph.call(serde_json::from_value(json!({"ref":result,"callee":facade,"arguments":arguments}))
+            let receiver=reference(graph,input)?;
+            let callee=format!("{result}:method");
+            graph.values.insert(callee.clone(), AddressValue::Method { receiver, name: name.into() });
+            graph.call(serde_json::from_value(json!({"ref":result,"callee":callee,"arguments":arguments}))
                 .map_err(|error| CoreError::Invalid(error.to_string()))?, false)
         };
         for (name,kind,literal) in [("amount","number",json!(0)),("flag","boolean",json!(false)),("text","string",json!("")),("missing","number",json!(0))] {
@@ -100,22 +102,16 @@ fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbac
     engine.with(||crate::context::with(|c|->Result<()> {
         let graph=c.module_graph.borrow();
         for (name,kind) in [("amount",BuiltinKind::Number),("flag",BuiltinKind::Bool),("text",BuiltinKind::String),("choose",BuiltinKind::Number)] {
-            let expression=graph.expression(&json!(format!("@typeql:result-{name}")))?;
-            let result=c.store.cell_result_required(&expression.cell)?;
+            let cell=reference(&graph,&json!(format!("@typeql:result-{name}")))?;
+            let result=c.store.cell_result_required(&cell)?;
             let StaticType::Metric(dtype)=result.r#type else {panic!("metric result")};
             let OwnedValue::Metric(plan)=result.value else {panic!("metric plan")};
             assert!(!plan.properties.nullable);
-            let expected=BaseIdentity::Builtin(kind).key()?;
-            let saved=dtype.result.wire_key()?;
-            for actual in [&saved,&expression.dtype] {
-                let wire = crate::sets::TypeWire;
-                let equal = wire.subtype(actual, &expected)? && wire.subtype(&expected, actual)?;
-                assert!(equal,
-                    "{name}: DTO and saved declared result must agree; got {actual}, expected {expected}");
-            }
+            let expected=crate::semantic_plan::Type::Base(BaseIdentity::Builtin(kind));
+            assert!(dtype.result.subtype(&expected)? && expected.subtype(&dtype.result)?, "{name}");
         }
-        let expression=graph.expression(&json!("@typeql:result-missing"))?;
-        let result=c.store.cell_result_required(&expression.cell)?;
+        let missing = reference(&graph,&json!("@typeql:result-missing"))?;
+        let result = c.store.cell_result_required(&missing)?;
         let StaticType::Metric(dtype)=result.r#type else {panic!("metric result")};
         assert_eq!(dtype.result.tag(),"literal","a genuinely Null input keeps the exact fallback, rather than broadening it");
         Ok(())
@@ -145,14 +141,15 @@ fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<Va
     }
     append_fixture(engine, proven_fixture(json!({"operation":"module_graph","method":"append","records":records})))
         .unwrap();
-    ["a", "a:field", "b", "b:field"].into_iter().map(|reference| {
-        let id = engine.with(|| crate::context::with(|c| c.module_graph.borrow().resolve(&json!(format!("@typeql:{reference}"))))).unwrap();
-        let body = engine.with(|| super::formulas::read(id.as_u64().unwrap())).unwrap();
-        json!({"id":id,"cell":body["cell"],"key":body["key"]})
-    }).collect()
-}
-fn projected_cell(engine: &mut crate::Engine, facade: &Value) -> CellId {
-    engine.with(||crate::context::with(|c|c.module_graph.borrow().reference_cell(facade))).unwrap()
+    engine.with(|| crate::context::with(|context| {
+        let graph = context.module_graph.borrow();
+        ["a", "a:field", "b", "b:field"].into_iter().map(|address| {
+            let cell = reference(&graph, &json!(format!("@typeql:{address}"))).unwrap();
+            let dtype = context.store.cell_result_required(&cell).unwrap().r#type;
+            let key = match dtype { crate::semantic_plan::values::StaticType::Set(dtype) => Some(dtype.wire_key().unwrap()), _ => None };
+            json!({"cell":cell.0,"key":key})
+        }).collect()
+    }))
 }
 
 #[test]
@@ -160,7 +157,6 @@ fn independent_runs_and_positions_preserve_cell_identity() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     let before = declarations(&mut engine, 1, false);
-    let original_field = projected_cell(&mut engine, &before[1]["id"]);
     assert_ne!(before[0]["cell"], before[2]["cell"]);
     assert_ne!(before[0]["key"], before[2]["key"]);
     engine.with(|| {
@@ -172,21 +168,19 @@ fn independent_runs_and_positions_preserve_cell_identity() {
             }
         })
     });
-    // Fresh stores can assign different presentation handles. Cell identity
-    // and its name binding must be independent of that allocation order.
+    // Cell identity and its name binding are independent of declaration order.
     let mut other = crate::Engine::memory().unwrap();
     other.command("begin").unwrap();
     let fresh = declarations(&mut other, 100, true);
-    assert_eq!(original_field, projected_cell(&mut other, &fresh[1]["id"]));
     for (old, new) in before.iter().zip(fresh) {
         assert_eq!(old["cell"], new["cell"]);
     }
     for (namespace,index) in [("models.a",0),("models.b",2)] {
-        let reference=json!({"$typeql_name":{"namespace":namespace,"name":"Status"}});
-        let actual = engine.cell_identity(serde_json::from_value(reference.clone()).unwrap()).unwrap();
+        let name_reference=json!({"$typeql_name":{"namespace":namespace,"name":"Status"}});
+        let actual = engine.cell_identity(serde_json::from_value(name_reference.clone()).unwrap()).unwrap();
         assert_eq!(actual.0, before[index]["cell"]);
         engine.with(||crate::context::with(|c| {
-            let graph=c.module_graph.borrow();let input=graph.reference_cell(&reference).unwrap();
+            let graph=c.module_graph.borrow();let input=reference(&graph,&name_reference).unwrap();
             assert_ne!(input.0,before[index]["cell"].as_str().unwrap());
             assert_eq!(c.store.cell_formula(&input).unwrap().unwrap().operation,"lookup-read");
         }));
@@ -295,13 +289,13 @@ fn error_results_distinguish_causes_and_ignore_declaration_locations() {
                 ] {
                     graph.reject_module(Some(reference), crate::lua_boundary::DeclarationLocation { path:"errors.lua".into(), line }, None, None, message)?;
                 }
-                let a = graph.values["@typeql:a"].as_u64().unwrap();
-                let b = graph.values["@typeql:b"].as_u64().unwrap();
-                assert_ne!(graph.cells[&a], graph.cells[&b]);
-                let moved = graph.values["@typeql:moved"].as_u64().unwrap();
-                assert_eq!(graph.cells[&a], graph.cells[&moved]);
-                assert!(matches!(c.store.cell_result_required(&graph.cells[&a])?.value, crate::semantic_plan::values::Value::Error(cause) if cause=="first cause"));
-                assert!(matches!(c.store.cell_result_required(&graph.cells[&b])?.value, crate::semantic_plan::values::Value::Error(cause) if cause=="second cause"));
+                let a = graph.values["@typeql:a"].cell().unwrap();
+                let b = graph.values["@typeql:b"].cell().unwrap();
+                assert_ne!(*a, *b);
+                let moved = graph.values["@typeql:moved"].cell().unwrap();
+                assert_eq!(*a, *moved);
+                assert!(matches!(c.store.cell_result_required(&*a)?.value, crate::semantic_plan::values::Value::Error(cause) if cause=="first cause"));
+                assert!(matches!(c.store.cell_result_required(&*b)?.value, crate::semantic_plan::values::Value::Error(cause) if cause=="second cause"));
                 assert_ne!(a, b);
                 Ok::<_, CoreError>(())
             })
@@ -349,11 +343,10 @@ fn changed_binary_formulas_keep_the_descendants_type_hash() {
         .with(|| {
             crate::context::with(|c| {
                 let graph = c.module_graph.borrow();
-                let old = graph.expression(&json!("@typeql:old-child"))?;
-                let new = graph.expression(&json!("@typeql:new-child"))?;
-                assert_ne!(old.cell, new.cell);
-                assert_ne!(old.raw, new.raw);
-                assert_eq!(cell_type_hash(&old.cell)?, cell_type_hash(&new.cell)?);
+                let old = reference(&graph,&json!("@typeql:old-child"))?;
+                let new = reference(&graph,&json!("@typeql:new-child"))?;
+                assert_ne!(old, new);
+                assert_eq!(cell_type_hash(&old)?, cell_type_hash(&new)?);
                 Ok::<_, CoreError>(())
             })
         })

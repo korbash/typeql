@@ -70,20 +70,6 @@ pub(crate) fn method(name: &str, kind: &str, argument_count: usize) -> Option<Me
         default_zero: name == "round",
     })
 }
-impl Operation {
-    pub(crate) fn transport(&self) -> (&'static str, Value) {
-        use serde_json::json;
-        match self {
-            Self::Date(_) => unreachable!("temporal methods use owned construction"),
-            Self::Coalesce | Self::Choose => unreachable!("conditional construction uses owned cells"),
-            Self::Compare(op) => ("compare", json!({"operator":op})),
-            Self::Unary(op) => ("unary", json!({"operator":op})),
-            Self::Boolean(op) => ("boolean", json!({"operator":op})),
-            Self::NullCheck(negated) => ("null_check", json!({"negated":negated})),
-            Self::Call { name, returns } => ("call", json!({"call":name,"returns":returns})),
-        }
-    }
-}
 #[derive(Clone)]
 pub(crate) struct Guard<G> {
     pub target: G,

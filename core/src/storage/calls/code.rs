@@ -1,7 +1,6 @@
 //! Canonical exported Lua-call arguments and executable dependencies.
 use super::*;
 use crate::lua_boundary::{ArgumentHandle, ArgumentKey, CallArgument, CallableKey, DimensionInput, LuaScalar, NamespaceView};
-use crate::storage::facade::Definition;
 
 #[derive(Serialize)]
 enum CanonicalArgument {
@@ -14,58 +13,6 @@ enum CanonicalArgument {
 
 pub(super) fn unavailable(reason: impl std::fmt::Display) -> CoreError {
     CoreError::Invalid(format!("exported Lua memo: {reason}"))
-}
-pub(super) fn definition(db: &Store, id: u64) -> Result<Definition> {
-    if let Some(value) = crate::context::with(|c| {
-        std::ptr::eq(c.store.as_ref(), db)
-            .then(|| c.views.borrow().get(&id).cloned())
-            .flatten()
-    }) {
-        return serde_json::from_value(value).map_err(|e| CoreError::Internal(e.to_string()));
-    }
-    db.record_bytes(Role::Definition, &id)?
-        .map(|(_, bytes)| decode::<Record<Definition>>(&bytes))
-        .transpose()?
-        .filter(|row| !row.deleted)
-        .map(|row| row.body)
-        .ok_or_else(|| unavailable(format!("missing code or argument {id}")))
-}
-#[cfg(test)]
-fn object(db: &Store, id: u64) -> Result<Value> {
-    if crate::project_stores::temporary(id) {
-        return Err(unavailable("temporary project argument"));
-    }
-    let definition = definition(db, id)?;
-    let resolve_type = |key: &str| crate::context::with(|c| c.module_graph.borrow().type_cell(key));
-    if matches!(
-        &definition,
-        Definition::Expression { .. }
-    ) {
-        if let Some(CellInput::Name(name)) = definition.memo_reference(db, resolve_type)? {
-            return Ok(json!({"name":name}));
-        }
-    }
-    match definition {
-        Definition::Project { name, dialect, .. } => {
-            Ok(json!({"project":true,"name":name,"dialect":dialect}))
-        }
-        Definition::Dimension {
-            cell: Some(cell), ..
-        } => Ok(json!({"cell":cell})),
-        Definition::Expression {
-            cell: Some(cell), ..
-        }
-        | Definition::Metric {
-            cell: Some(cell), ..
-        } => Ok(json!({"cell":cell})),
-        Definition::Dimension {
-            key, owner: None, ..
-        } => Ok(json!({"cell":resolve_type(&key)?})),
-        Definition::Literal { value } => Ok(json!({"literal":value})),
-        _ => Err(unavailable(
-            "argument or capture contains mutable Lua state",
-        )),
-    }
 }
 fn argument(
     mut path: Vec<ArgumentKey>,
@@ -177,16 +124,10 @@ pub(super) fn signature(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
+    use serde_json::json;
     #[test]
     fn named_argument_keeps_its_exact_name_across_rebind_without_merging_aliases() {
         let db = Store::memory().unwrap();
-        let save = |value: Value| {
-            let id = db.allocate().unwrap();
-            let body: Definition = serde_json::from_value(value).unwrap();
-            db.save(Role::Definition, &id, &body).unwrap();
-            id
-        };
         let literal=|number| {
             use crate::semantic_plan::{Expr,identity::{BaseIdentity,BuiltinKind},values::{Completed,StaticType,Value as V}};
             let cell=db.cell_put(&CellFormula{operation:"literal".into(),inputs:vec![],literals:json!(number)}).unwrap();
@@ -196,14 +137,20 @@ mod tests {
         let old=literal(1);let new=literal(2);
         let key=CellNameKey{domain:None,namespace:"core".into(),name:"a".into()};
         for name in ["a","b"] {db.cell_bind("core",name,&CellName{source:None,cell:old.clone(),metadata:json!({})}).unwrap();}
-        let named=|name:&str,cell:&CellId|save(json!({"kind":"Expression","cell":cell.0,"syntax":{"value":1,"dtype":2,"memo_name":{"namespace":"core","name":name}}}));
-        let a=object(&db,named("a",&old)).unwrap();
-        assert_eq!(a,json!({"name":{"namespace":"core","name":"a"}}));
+        let bind = |input: DimensionInput| {
+            let value = CallArgument::Object { input, view: None };
+            let mut handles = Vec::new();
+            serde_json::to_value(argument(Vec::new(), value, &mut |input| match input {
+                DimensionInput::Name { key } => Ok(CellInput::Name(key)),
+                DimensionInput::Cell { cell } => Ok(CellInput::Cell(cell)),
+                _ => unreachable!(),
+            }, &mut handles).unwrap()).unwrap()
+        };
+        let a = bind(DimensionInput::Name { key: key.clone() });
         db.cell_retarget_candidate(&key,"",&old,&new).unwrap();
-        assert_eq!(a,object(&db,named("a",&new)).unwrap());
-        assert_ne!(a,object(&db,named("b",&old)).unwrap(),"aliases preserve their exact selected Name context");
-        let anonymous=save(json!({"kind":"Expression","cell":old.0,"syntax":{"value":1,"dtype":2}}));
-        assert_eq!(object(&db,anonymous).unwrap(),json!({"cell":old.0}));
+        assert_eq!(a, bind(DimensionInput::Name { key: key.clone() }));
+        assert_ne!(a, bind(DimensionInput::Name { key: CellNameKey { name: "b".into(), ..key } }));
+        assert_ne!(a, bind(DimensionInput::Cell { cell: old }));
     }
 
     #[test]

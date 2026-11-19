@@ -30,8 +30,6 @@ pub(crate) fn graph(
         nominal_plans: BTreeMap::new(),
         cells: BTreeMap::new(),
         active: BTreeSet::new(),
-        native: None,
-        needs_owned_population: false,
         pullbacks: Vec::new(),
         physical: None,
         physical_columns: BTreeMap::new(),
@@ -59,11 +57,6 @@ pub(crate) fn graph(
         dialect: dialect.into(),
     })
 }
-pub(crate) struct Native {
-    pub expression: usize,
-    pub formula: usize,
-    pub source: model::Source,
-}
 /// Display is a projection of the exact population. No projection column is
 /// added to its row identity, and nullable values never become row predicates.
 pub(crate) fn dimension(store:&crate::storage::Store,cell:&CellId,columns:Vec<(String,CellId)>)->Result<crate::sql::Graph> {
@@ -78,7 +71,7 @@ pub(crate) fn dimension(store:&crate::storage::Store,cell:&CellId,columns:Vec<(S
     let mut view=View{fetch:|id:&CellId|->Result<(CellFormula,Completed)> {
         if let Some(value)=temporary.get(id){return Ok(value.clone());}
         Ok((store.cell_formula(id)?.ok_or("missing SQL input formula")?,store.cell_result_required(id)?))
-    },binding:|_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),native:None,needs_owned_population:false,pullbacks:vec![]};
+    },binding:|_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),pullbacks:vec![]};
     let (formula,value)=view.load(cell)?;
     let source=match value.value {
         Value::Set{source:Some(source),..}=>view.source(cell,&formula,&source)?,
@@ -94,44 +87,6 @@ pub(crate) fn dimension(store:&crate::storage::Store,cell:&CellId,columns:Vec<(S
         _ => None,
     };
     Ok(crate::sql::Graph{version:1,expressions:view.expressions,plans:view.plans,entries,source,row_plan:None,export_grouping:false,grouping,dialect:"snowflake".into()})
-}
-/// Same owned AST traversal, allocating only transport views of immutable data.
-/// A cube or ranked category population keeps the entire view cell-backed.
-pub(crate) fn native(
-    cell: &CellId,
-    fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    binding: impl FnMut(&CellId, &Type) -> Result<model::Plan>,
-    allocate: &mut dyn FnMut(crate::formula::Expression) -> Result<usize>,
-) -> Result<Option<Native>> {
-    let mut view = View {
-        fetch,
-        binding,
-        expressions: Expressions::standalone(),
-        plans: Vec::new(),
-        nominal_plans: BTreeMap::new(),
-        cells: BTreeMap::new(),
-        active: BTreeSet::new(),
-        native: Some(allocate),
-        needs_owned_population: false,
-        pullbacks: Vec::new(),
-        physical: None,
-        physical_columns: BTreeMap::new(),
-        active_bindings: BTreeSet::new(),
-    };
-    let (formula, value) = view.load(cell)?;
-    let (source, plan) = match value.value {
-        Value::Metric(plan) => (plan.source, Some(plan.formula)),
-        Value::Literal { .. } => (Source::Unit, None),
-        Value::Set { source: Some(source), .. } => (source, None),
-        _ => return Err("native expression view has no logical source".into()),
-    };
-    let result = (|| {
-        let source = view.source(cell, &formula, &source)?;
-        let expression = view.cell(cell)?;
-        let formula = match plan { Some(plan) => view.expression(cell, &formula, plan)?, None => expression };
-        Ok(Some(Native { expression, formula, source }))
-    })();
-    if view.needs_owned_population { Ok(None) } else { result }
 }
 /// A transient lowering substitution, never a stored cell or type decision.
 #[derive(Clone, Copy)]
@@ -149,8 +104,6 @@ struct View<'a, R, B> {
     pullbacks: Vec<Pullback>,
     fetch: R,
     binding: B,
-    native: Option<&'a mut dyn FnMut(crate::formula::Expression) -> Result<usize>>,
-    needs_owned_population: bool,
     expressions: Expressions,
     plans: Vec<model::Plan>,
     nominal_plans: BTreeMap<String, usize>,
@@ -271,13 +224,7 @@ where
             Expr::Node(mut node) => {
                 let population = match node.as_mut() {
                     crate::formula::Expression::Window { meta, .. } => meta.source_type.take(),
-                    crate::formula::Expression::Top { input_source, .. } => {
-                        if self.native.is_some() {
-                            self.needs_owned_population = true;
-                            return Err("ranked categories require an owned population view".into());
-                        }
-                        input_source.take()
-                    }
+                    crate::formula::Expression::Top { input_source, .. } => input_source.take(),
                     _ => None,
                 };
                 if let Some(population) = population {
@@ -449,10 +396,7 @@ where
                                     left: previous,
                                     right: predicate,
                                 };
-                                match self.native.as_mut() {
-                                    Some(allocate) => allocate(condition)?,
-                                    None => self.expressions.add(condition)?,
-                                }
+                                self.expressions.add(condition)?
                             }
                         });
                     }
@@ -462,10 +406,7 @@ where
         }
     }
     fn allocate(&mut self, node: crate::formula::Expression) -> Result<usize> {
-        match self.native.as_mut() {
-            Some(allocate) => allocate(node),
-            None => self.expressions.add(node),
-        }
+        self.expressions.add(node)
     }
     /// Query populations bind their own inputs. Only an application's receiver
     /// is substituted; candidate rows and aggregate/key/value sources stay local.
@@ -809,7 +750,6 @@ where
             fact_domain: None, table: None, input: None, left, right, branches: vec![], conditions: vec![],
             rows: vec![], result_source, projections: BTreeMap::new(),
         };
-        if self.native.is_some() {return Err("product SQL requires explicit logical bindings".into());}
         let id = self.plans.len() + 1; plan.id = id; self.plans.push(plan); Ok(id)
     }
     fn cube_group(
@@ -886,10 +826,6 @@ where
         }, identity))
     }
     fn cube_population(&mut self, owner: &CellId, formula: &CellFormula, source: &Source) -> Result<model::Source> {
-        if self.native.is_some() {
-            self.needs_owned_population = true;
-            return Err("cube requires an owned population view".into());
-        }
         let key = self.source_key(source, formula)?;
         let id = if let Some(id) = self.nominal_plans.get(&key) {
             *id
@@ -1084,14 +1020,9 @@ where
                     *id
                 } else {
                     let mut plan = (self.binding)(owner, domain)?;
-                    let id = if self.native.is_some() {
-                        plan.id
-                    } else {
-                        let id = self.plans.len() + 1;
-                        plan.id = id;
-                        self.plans.push(plan);
-                        id
-                    };
+                    let id = self.plans.len() + 1;
+                    plan.id = id;
+                    self.plans.push(plan);
                     self.nominal_plans.insert(key, id);
                     id
                 };
@@ -1102,7 +1033,6 @@ where
                 })
             }
             Source::Union(parts) => {
-                if self.native.is_some() {return Err("union SQL requires explicit logical bindings".into());}
                 let mut distinct=BTreeMap::new();for part in parts {distinct.entry(self.source_key(part,formula)?).or_insert(part);}
                 if distinct.len()==1 {return self.source(owner,formula,distinct.into_values().next().unwrap());}
                 let key=format!("union:{}",self.source_key(source,formula)?);
@@ -1185,10 +1115,7 @@ where
                         left: previous,
                         right: predicate,
                     };
-                    match self.native.as_mut() {
-                        Some(allocate) => allocate(condition)?,
-                        None => self.expressions.add(condition)?,
-                    }
+                    self.expressions.add(condition)?
                 } else {
                     predicate
                 };

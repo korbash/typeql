@@ -42,13 +42,6 @@ impl Graph {
             Err(CoreError::Invalid(cause)) => CellFormula { operation:"error".into(),inputs:vec![],literals:json!(cause) },
             Err(error) => return Err(error),
         };
-        let cell = complete_at(formula, &json!(site.location), &Value::Null, None, "")?;
-        let view = self.cell_view(&cell, None)?;
-        self.cells.insert(view,cell.clone());
-        self.values.insert(site.reference.clone(),AddressValue::Handle(view));
-        if site.raw_result && !matches!(crate::context::with(|c| c.store.cell_result_required(&cell))?.value, crate::semantic_plan::values::Value::Error(_)) {
-            self.raw_projection(&site.reference)?;
-        }
-        Ok(())
+        self.complete_expression(&site, "", formula)
     }
 }

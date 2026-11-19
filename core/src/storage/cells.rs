@@ -4,15 +4,12 @@ use super::*;
 use serde_json::Value;
 mod names;
 mod codec;
-mod project;
 pub(super) mod users;
 mod wave;
 #[cfg(test)]
 mod storage_tests;
 pub(super) use names::Draft as NameDraft;
-pub(crate) use project::{
-    PROJECT_DECLARATIONS, PROJECT_NAMESPACES,
-};
+pub(crate) const PROJECT_NAMESPACES: &str = "@project.namespaces";
 pub(crate) use wave::Wave;
 
 pub(super) const CELLS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("cells.formulas");

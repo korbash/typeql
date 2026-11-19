@@ -866,6 +866,7 @@ impl Store {
     pub(crate) fn cell_name(&self, scope: &str, name: &str) -> Result<Option<Name>> {
         unique(scope, name, self.cell_candidates(scope, name)?)
     }
+    #[cfg(test)]
     pub(crate) fn cell_previous_name(&self, scope: &str, name: &str) -> Result<Option<Name>> {
         unique(scope, name, self.cell_previous_candidates(scope, name)?)
     }

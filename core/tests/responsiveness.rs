@@ -88,130 +88,32 @@ fn repeated_loaded_source_validation_still_rejects_a_changed_payload() {
 }
 
 #[test]
-#[ignore = "step 2: replace legacy module readiness cutoff with Cell/Name user scheduling"]
-fn module_output_cutoff_preserves_consumers_but_changed_output_does_not() {
-    let root = Fixture::new();
-    let leaf = root.0.join("leaf.lua");
-    let parent = root.0.join("parent.lua");
-    fs::write(&leaf, "return 1").unwrap();
-    fs::write(&parent, "return require('leaf')").unwrap();
-    let mut engine = Engine::open(root.0.join("graph.redb")).unwrap();
-    let inputs = EngineInputs {
-        root: root.0.clone(),
-        ..Default::default()
-    };
-    engine.configure(inputs.clone()).unwrap();
-    engine.command("begin").unwrap();
-    let literal = engine
-        .request(json!({"operation":"allocate"}))
-        .unwrap()
-        .as_u64()
-        .unwrap();
-    storage(
-        &engine,
-        json!({"method":"definition_put","id":literal,"definition":{"kind":"Literal","value":1}}),
-    );
-    let file = storage(&engine, json!({"method":"file","path":leaf}));
-    let private = engine.request(json!({"operation":"allocate"})).unwrap();
-    storage(
-        &engine,
-        json!({"method":"definition_put","id":private,"definition":{"kind":"Literal","value":"private old observation"}}),
-    );
-    let child = storage(
-        &engine,
-        json!({"method":"module_put","name":"leaf","path":leaf,"value":literal,"inputs":[file],"declarations":[private],"conservative":[]}),
-    );
-    let parent_file = storage(&engine, json!({"method":"file","path":parent}));
-    storage(
-        &engine,
-        json!({"method":"module_put","name":"parent","path":parent,"value":literal,"inputs":[parent_file,child],"declarations":[],"conservative":[]}),
-    );
-    engine.command("commit").unwrap();
-    fs::write(&leaf, "return 1+0").unwrap();
-    engine.configure(inputs.clone()).unwrap();
-    engine.command("begin").unwrap();
-    let work = storage(&engine, json!({"method":"module_work"}));
-    assert_eq!(work[0]["name"], "leaf");
-    assert_eq!(work.as_array().unwrap().len(), 2);
-    assert!(work
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|row| row["exists"] == true));
-    let remaining = work.as_array().unwrap()[1..].to_vec();
-    storage(
-        &engine,
-        json!({"method":"definition_put","id":private,"definition":{"kind":"Literal","value":"private new observation"}}),
-    );
-    storage(
-        &engine,
-        json!({"method":"module_put","name":"leaf","path":leaf,"value":literal,"inputs":[file],"declarations":[private],"conservative":[]}),
-    );
-    assert_eq!(storage(&engine, json!({"method":"module_work"})), json!([]));
-    assert_eq!(
-        storage(&engine, json!({"method":"module_work","modules":remaining})),
-        json!([]),
-        "the scheduler must prune its remaining warm queue after the child commit"
-    );
-    assert!(
-        storage(&engine, json!({"method":"stats"}))["checked_without_execution"]
-            .as_u64()
-            .unwrap()
-            > 0
-    );
-    engine.command("commit").unwrap();
-    fs::write(&leaf, "return 2").unwrap();
-    engine.configure(inputs).unwrap();
-    engine.command("begin").unwrap();
-    storage(
-        &engine,
-        json!({"method":"definition_put","id":literal,"definition":{"kind":"Literal","value":2}}),
-    );
-    storage(
-        &engine,
-        json!({"method":"module_put","name":"leaf","path":leaf,"value":literal,"inputs":[file],"declarations":[],"conservative":[]}),
-    );
-    let work = storage(&engine, json!({"method":"module_work"}));
-    assert_eq!(work.as_array().unwrap().len(), 1);
-    assert_eq!(work[0]["name"], "parent");
-    engine.command("abort").unwrap();
-}
-
-#[test]
-#[ignore = "step 2: restore byte-input module scheduling through owned Cell/Name users after old graph deletion"]
 fn byte_reads_of_lua_files_do_not_use_the_source_semantic_fingerprint() {
     let root = Fixture::new();
-    let path = root.0.join("data.lua");
-    fs::write(&path, "return 1\n").unwrap();
-    let inputs = EngineInputs {
-        root: root.0.clone(),
-        ..Default::default()
-    };
+    let input = root.0.join("data.lua");
+    let reader = root.0.join("reader.lua");
+    fs::write(&input, "return 1\n").unwrap();
+    fs::write(&reader, "return true\n").unwrap();
     let mut engine = Engine::open(root.0.join("graph.redb")).unwrap();
+    let inputs = EngineInputs { root: root.0.clone(), ..Default::default() };
     engine.configure(inputs.clone()).unwrap();
     engine.command("begin").unwrap();
-    let source = storage(&engine, json!({"method":"file","path":path}));
-    let bytes = storage(&engine, json!({"method":"file_bytes","path":path}));
-    let literal = engine.request(json!({"operation":"allocate"})).unwrap();
-    storage(
-        &engine,
-        json!({"method":"definition_put","id":literal,"definition":{"kind":"Literal","value":1}}),
-    );
-    storage(
-        &engine,
-        json!({"method":"module_put","name":"source","path":path,"value":literal,"inputs":[source],"declarations":[],"conservative":[]}),
-    );
-    storage(
-        &engine,
-        json!({"method":"module_put","name":"data","path":path,"value":literal,"inputs":[bytes],"declarations":[],"conservative":[]}),
-    );
+    for (name, method) in [("source", "lua_code_file"), ("data", "file_bytes")] {
+        engine.module_get(name, reader.to_str().unwrap()).unwrap();
+        engine.saved_name_scope(name, false, false).unwrap();
+        storage(&engine, json!({"method":method,"path":input}));
+        engine.save_module_return(serde_json::from_value(json!({
+            "name":name,"path":reader,"output":{"kind":"Scalar","value":true},
+            "callables":{},"requires":[],"conservative":[]
+        })).unwrap()).unwrap();
+        engine.saved_names_end();
+    }
     engine.command("commit").unwrap();
-    fs::write(&path, "-- changed bytes, same code\nreturn 1\n").unwrap();
+    fs::write(&input, "-- changed bytes, same code\nreturn 1\n").unwrap();
     engine.configure(inputs).unwrap();
     engine.command("begin").unwrap();
-    let work = storage(&engine, json!({"method":"module_work"}));
-    assert_eq!(work.as_array().unwrap().len(), 1, "{work}");
-    assert_eq!(work[0]["name"], "data");
+    let work = engine.module_work(serde_json::from_value(json!({})).unwrap()).unwrap();
+    assert_eq!(work.iter().map(|module| module.name.as_str()).collect::<Vec<_>>(), ["data"]);
     engine.command("abort").unwrap();
 }
 

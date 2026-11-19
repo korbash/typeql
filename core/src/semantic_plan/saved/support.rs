@@ -62,7 +62,7 @@ impl Evaluator {
                     source,
                     expression: fact.clone(),
                     formula: fact,
-                    properties: crate::metric_create::Properties {
+                    properties: crate::metric_properties::Properties {
                         nullable: false,
                         unused: false,
                         unused_origins: None,
@@ -133,7 +133,7 @@ impl Evaluator {
                 source,
                 formula: expression.clone(),
                 expression,
-                properties: crate::metric_create::Properties {
+                properties: crate::metric_properties::Properties {
                     nullable,
                     unused: false,
                     unused_origins: None,

@@ -263,7 +263,7 @@ impl Transport {
         self.totals.host_ns += reply.host_ns;
         let write = matches!(
             key.as_str(),
-            "storage:definition_put"
+            "storage:module_save"
         );
         let entry = self.totals.methods.entry(key).or_default();
         entry.0 += 1;
@@ -289,7 +289,6 @@ fn construction_query(call: &Value) -> bool {
     match call["operation"].as_str().unwrap_or("") {
         "storage" | "transport" | "diagnostics" => false,
         "sets" => call["method"] != "restore",
-        "catalog" => call["method"] != "restore",
         "module_graph" => matches!(
             call["method"].as_str(),
             Some("check" | "diagnostics" | "cell_identity" | "namespace_exports")

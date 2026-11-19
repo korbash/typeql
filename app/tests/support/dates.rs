@@ -38,20 +38,18 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     let (label,hover)=hover_type(&model,"demo/consumer.lua",CONSUMER,"out.day");assert_eq!(label,"Day | Null","{hover}");
     let latest=inspect(&model,&typed,"latest");assert_eq!(latest["result"]["type"]["Metric"]["domain"],json!({"Base":{"Builtin":"Unit"}}));
     assert_eq!(latest["result"]["type_hash"],old_latest["result"]["type_hash"]);
-    // Receiver publications and immutable registration checks are ordinary cells.
-    // A bound method uses its receiver's Cell directly. The public reference
-    // retains its checked Name during reassignment.
-    for (table, expected) in [("cells.formulas", 88), ("cells.refcount", 88), ("cells.results", 88)] {
-        assert_eq!(first["attempt"]["write_tables"][table], expected, "{table}: {}", first["attempt"]);
-    }
-    assert!(first["attempt"]["write_tables"].get("objects.type_key").is_none());
+    assert_eq!(first["attempt"]["write_tables"], json!({
+        "cells.formulas": 88, "cells.refcount": 88, "cells.results": 88, "cells.users": 173,
+        "files": 39, "meta": 2, "modules": 3, "names": 66, "names.users": 57,
+        "regions": 16, "regions.by_file": 16, "scopes": 3
+    }));
     // A value/type edit replaces value plus day/month/diff/zone/latest (six);
     // a unit/error edit replaces epoch plus epoch_day (two). Exact writes include
     // their Cell/Name ownership edges and current presentation metadata.
-    counters(&first,3,88,679,0);
-    counters(&body,1,21,258,21);
-    counters(&unit,1,7,103,7);
-    counters(&failed,1,7,109,7);
-    counters(&repaired,1,7,109,7);
-    counters(&typed,1,24,312,23);
+    counters(&first,3,88,639,0);
+    counters(&body,1,21,257,21);
+    counters(&unit,1,7,102,7);
+    counters(&failed,1,7,108,7);
+    counters(&repaired,1,7,108,7);
+    counters(&typed,1,24,311,23);
 }

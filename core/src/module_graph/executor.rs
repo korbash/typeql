@@ -74,7 +74,7 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
 }
 pub(crate) fn single(request: Value) -> Result<Value> {
     let request = crate::context::with(|c| c.module_graph.borrow().resolve(&request))?;
-    crate::execute_operation(request)
+    crate::execute_operation(&request)
 }
 impl Graph {
     pub(crate) fn saved_cell_wave(&mut self)->Result<crate::storage::CellWave> {
@@ -104,9 +104,7 @@ impl Graph {
         let formula = CellFormula { operation: "error".into(), inputs: vec![], literals: json!(module_failure_message(message)) };
         let cell = complete_at(formula, &json!({"path":location.path,"line":location.line,"code":code}), &Value::Null, owner, "failure")?;
         if let Some(reference) = reference {
-            let facade = self.cell_view(&cell, None)?;
-            self.cells.insert(facade, cell);
-            self.values.insert(reference.into(), AddressValue::Handle(facade));
+            self.values.insert(reference.into(), AddressValue::Cell(cell));
         }
         Ok(())
     }

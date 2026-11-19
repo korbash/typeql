@@ -1,5 +1,6 @@
 -- Set-theoretic types. Named bases are disjoint; aliases retain identity.
 -- Negation is internal to inclusion/emptiness and does not widen the public |.
+local json = require('typeql.json')
 local M = {}
 local states = setmetatable({}, { __mode = 'k' })
 local cache = setmetatable({}, {__mode="v"})
@@ -64,18 +65,11 @@ function M.refine(name, parent, options)
   end
   return node(shape)
 end
-local function construction(method,a,b)
-  local result=M.request(method,a,b)
-  if result.reference=='left' then return a end
-  if result.reference=='right' then return b end
-  return assert(M.from_key(result.type),'Rust constructor returned an unknown dimension')
-end
-M.carrier=function(x) return construction('carrier',x) end
-M.nonnull=function(x) return construction('nonnull',x) end
 local function expression(method,a,b,fields)
   local value=setmetatable({},mt)
   local shape={formula={operation=method,left=a,right=b,fields=fields},definition=caller_definition()}
   states[value]=setmetatable(shape,{__index=function(_,key)
+    require('typeql.native').require_inspection()
     local result=M.request('union',value,M.empty)
     local loaded=M.from_key(result.type,result)
     local decoded={};for name,item in pairs(state(loaded)) do decoded[name]=item end
@@ -119,11 +113,6 @@ function M.named_path(dtype,name)
   return M.request('named_path',dtype,nil,{name=name})
 end
 function M.cache_stats() return {named_path_hits=named_path_stats.hits,named_path_misses=named_path_stats.misses} end
-function M.components(x)
-  local s=state(x)
-  if s.tag~='product' then return {} end
-  return s.fields or {{name='left',type=s.left,path={'left'}},{name='right',type=s.right,path={'right'}}}
-end
 function M.literal(value,primitive)
   local result=M.request('literal',primitive,nil,{value=require('typeql.native').scalar(value)})
   return assert(M.from_key(result.type,result))
@@ -135,10 +124,6 @@ function M.from_key(key,response)
   local result=require('typeql.native').request{operation='sets',method='shape',left=key}
   M.decode(result,{})
   return assert(M.from_key(key,result),'missing saved dimension '..key)
-end
-function M.scalar_result(value,nullable)
-  local result=M.request('scalar_result',value,nil,{add_null=nullable==true})
-  return {type=M.from_key(result.type,result),returns=M.from_key(result.returns,result),nullable=result.nullable}
 end
 local function import(nodes,preferred,root)
   -- Reuse immutable Lua types supplied by the caller. Only new nodes need
@@ -177,26 +162,34 @@ local function import(nodes,preferred,root)
   for _,n in ipairs(nodes or {}) do get(n.key) end
   return resolved
 end
+local function syntax_reference(value)
+  if not value then return nil end
+  local shape=state(value);local formula=rawget(shape,'formula')
+  if formula then
+    local fields
+    if formula.fields then fields=json.array();for i,entry in ipairs(formula.fields) do fields[i]={name=entry.name,type=syntax_reference(entry.value)} end end
+    return {['$typeql_set']=formula.operation,left=syntax_reference(formula.left),right=syntax_reference(formula.right),fields=fields,null=state(M.Null).key}
+  end
+  if rawget(shape,'name_reference') then return {['$typeql_name']=shape.name_reference} end
+  if rawget(shape,'cell_reference') then return {['$typeql_cell']=shape.cell_reference} end
+  local R=package.loaded['typeql.runtime.declarations']
+  return R and R.symbol(value) and not rawget(shape,'key') and R.symbol(value)..':type' or shape.key
+end
 function M.prepare(method,a,b,options)
-  local json=require('typeql.json')
-  local roots={a or M.empty,b or M.empty,M.Null}
-  for _,t in ipairs(options and options.types or {}) do roots[#roots+1]=t end
-
-  local preferred,seen,pending={},{},{}
+  local preferred,seen={},{}
   local function remember(value)
     if not value or seen[value] then return end
     seen[value]=true
     local shape=state(value)
     local formula=rawget(shape,'formula')
     if formula then
-      pending[#pending+1]=value
       remember(formula.left);remember(formula.right)
       for _,field in ipairs(formula.fields or {}) do remember(field.value) end
       return
     end
     if rawget(shape,'name_reference') or rawget(shape,'cell_reference') then return end
     local key=rawget(shape,'key')
-    if not key then pending[#pending+1]=value;return end
+    if not key then return end
     preferred[key]=preferred[key] or value
     for _,name in ipairs{'parent','left','right','primitive'} do
       if type(shape[name])=='table' then remember(shape[name]) end
@@ -209,28 +202,15 @@ function M.prepare(method,a,b,options)
   remember(a);remember(b)
   for _,dtype in ipairs(options and options.types or {}) do remember(dtype) end
   local known=json.array();for key in pairs(preferred) do known[#known+1]=key end
-  local function reference(value)
-    if not value then return nil end
-    local shape=state(value);local formula=rawget(shape,'formula')
-    if formula then
-      local fields
-      if formula.fields then fields=json.array();for i,entry in ipairs(formula.fields) do fields[i]={name=entry.name,type=reference(entry.value)} end end
-      return {['$typeql_set']=formula.operation,left=reference(formula.left),right=reference(formula.right),fields=fields,null=state(M.Null).key}
-    end
-    if rawget(shape,'name_reference') then return {['$typeql_name']=shape.name_reference} end
-    if rawget(shape,'cell_reference') then return {['$typeql_cell']=shape.cell_reference} end
-    local R=package.loaded['typeql.runtime.declarations']
-    return R and R.symbol(value) and not rawget(shape,'key') and R.symbol(value)..':type' or shape.key
-  end
-  local left,right=reference(a),reference(b)
+  local left,right=syntax_reference(a),syntax_reference(b)
   local request={known=known,operation='sets',method=method,left=left,right=right,null=state(M.Null).key}
   for name,value in pairs(options or {}) do if name~='types' then request[name]=value end end
-  return request,preferred,pending
+  return request,preferred
 end
 function M.syntax(value)
   local shape=state(value)
   if not rawget(shape,"formula") then return nil end
-  return M.prepare("declaration",value).left
+  return syntax_reference(value)
 end
 function M.decode(result,preferred)
   if type(result)=='table' and result.nodes then
@@ -255,7 +235,8 @@ function M.accepts(x,value) return analyze('accepts',x,nil,value) end
 function M.subtract(a,b) return M.intersection(a,M.negate(b)) end
 function M.name(x)
   local s=state(x)
-  if s.name then return s.name end
+  if rawget(s,'name') then return s.name end
+  if rawget(s,'formula') then return '<symbolic dimension>' end
   if s.tag=='literal' then return type(s.value)=='string' and string.format('%q',s.value) or tostring(s.value) end
   if s.tag=='product' then
     if s.fields then

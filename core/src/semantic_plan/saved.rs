@@ -233,7 +233,7 @@ impl Evaluator {
         let parents = inputs
             .iter()
             .filter_map(|input| metric(input).ok().map(|(plan, _)| {
-                crate::metric_create::ParentProperties {
+                crate::metric_properties::ParentProperties {
                     shape: plan.shape,
                     nullable: plan.properties.nullable,
                     unused: plan.properties.unused,
@@ -241,8 +241,8 @@ impl Evaluator {
                 }
             }))
             .collect::<Vec<_>>();
-        let mut properties = crate::metric_create::infer_properties(
-            crate::metric_create::PropertyDeclaration {
+        let mut properties = crate::metric_properties::infer_properties(
+            crate::metric_properties::PropertyDeclaration {
                 shape: crate::model::MetricShape::Scalar,
                 nullable: Some(result.nullable),
                 explicit_returns: false,
@@ -283,7 +283,7 @@ mod tests {
     mod case;
     use super::*;
     use crate::{
-        formula::Metadata, metric_create::Properties, semantic_plan::values::SetPlan,
+        formula::Metadata, metric_properties::Properties, semantic_plan::values::SetPlan,
     };
     use serde_json::{json, Value as Json};
     fn setup() -> (BTreeMap<String, Type>, Type) {

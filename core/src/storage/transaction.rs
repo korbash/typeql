@@ -84,43 +84,6 @@ impl ReadSnapshot {
             .map(Arc::new)
     }
 }
-// Build stamps and MessagePack map ordering do not distinguish an object
-// from its saved counterpart. Every payload field still does.
-fn equivalent(name: &str, saved: &[u8], incoming: &[u8]) -> Result<bool, E> {
-    if saved == incoming {
-        return Ok(true);
-    }
-    if name != "objects" {
-        return Ok(false);
-    }
-    let field = |bytes, name| {
-        super::record_field::<u64>(bytes, name).map_err(|e| E::Corrupted(e.to_string()))
-    };
-    let (_, begin, end) = field(saved, "built_revision")?
-        .ok_or_else(|| E::Corrupted("missing build stamp".into()))?;
-    let (_, other_begin, other_end) = field(incoming, "built_revision")?
-        .ok_or_else(|| E::Corrupted("missing build stamp".into()))?;
-    if saved[..begin] == incoming[..other_begin] && saved[end..] == incoming[other_end..] {
-        return Ok(true);
-    }
-    // Native codecs keep payload bytes stable, including nonfinite numbers.
-    // Facade definitions are JSON transport values and can reorder map keys.
-    if !super::record_field::<super::Role>(saved, "role")
-        .map_err(|e| E::Corrupted(e.to_string()))?
-        .is_some_and(|(role, _, _)| role == super::Role::Definition)
-    {
-        return Ok(false);
-    }
-    let saved: super::Record<serde_json::Value> =
-        super::decode(saved).map_err(|e| E::Corrupted(e.to_string()))?;
-    let incoming: super::Record<serde_json::Value> =
-        super::decode(incoming).map_err(|e| E::Corrupted(e.to_string()))?;
-    Ok(saved.id == incoming.id
-        && saved.kind == incoming.kind
-        && saved.role == incoming.role
-        && saved.deleted == incoming.deleted
-        && saved.body == incoming.body)
-}
 type E = redb::StorageError;
 pub(super) struct Guard<V: Value + 'static> {
     data: Arc<Vec<u8>>,
@@ -145,7 +108,6 @@ impl<V: Value + 'static> Guard<V> {
 }
 type Rows<'a, K, V> = Box<dyn Iterator<Item = Result<(Guard<K>, Guard<V>), E>> + 'a>;
 type Values<V> = std::vec::IntoIter<Result<Guard<V>, E>>;
-type MultiRows<'a, K, V> = Box<dyn Iterator<Item = Result<(Guard<K>, Values<V>), E>> + 'a>;
 #[derive(Clone)]
 pub(super) enum Memory {
     Write(Rc<RefCell<Layer>>),
@@ -556,13 +518,7 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                     .map(|table| table.get(key))
                     .transpose()?
                     .flatten();
-                let same = common
-                    .as_ref()
-                    .map(|entry| {
-                        equivalent(name, V::as_bytes(&entry.value()).as_ref(), bytes.as_ref())
-                    })
-                    .transpose()?
-                    .unwrap_or(false);
+                let same = common.as_ref().is_some_and(|entry| V::as_bytes(&entry.value()).as_ref() == bytes.as_ref());
                 state.normal_write(name, |d| {
                     let key = K::as_bytes(key);
                     if same && !d.cleared {
@@ -831,83 +787,6 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
             _ => Err(E::Corrupted("read-only multimap".into())),
         }
     }
-    pub(super) fn iter(&self) -> Result<MultiRows<'_, K, V>, E> {
-        self.range::<K::SelfType<'static>>(..)
-    }
-    pub(super) fn range<'a, 'k, KR>(
-        &'a self,
-        range: impl RangeBounds<KR> + 'a + 'k,
-    ) -> Result<MultiRows<'a, K, V>, E>
-    where
-        KR: Borrow<K::SelfType<'k>> + 'a + 'k,
-        'k: 'a,
-    {
-        let owned = |b: Bound<&KR>| match b {
-            Bound::Included(k) => Bound::Included(K::as_bytes(k.borrow()).as_ref().to_vec()),
-            Bound::Excluded(k) => Bound::Excluded(K::as_bytes(k.borrow()).as_ref().to_vec()),
-            Bound::Unbounded => Bound::Unbounded,
-        };
-        let lower = owned(range.start_bound());
-        let upper = owned(range.end_bound());
-        let cast = |row: Result<(redb::AccessGuard<'_, K>, redb::MultimapValue<'_, V>), E>| {
-            row.and_then(|(k, v)| {
-                Ok((
-                    Guard::new(K::as_bytes(&k.value()).as_ref().to_vec()),
-                    owned_values(v)?,
-                ))
-            })
-        };
-        match self {
-            Self::Read(t) => Ok(Box::new(t.range(range)?.map(cast))),
-            Self::Write(t) => Ok(Box::new(t.range(range)?.map(cast))),
-            Self::Memory {
-                base, state, name, ..
-            } => {
-                let delta = state.multi(name);
-                let keys = delta
-                    .rows
-                    .range(lower, upper)
-                    .map(|(k, _)| k.clone())
-                    .collect::<Vec<_>>();
-                let mut saved_keys = Vec::new();
-                // Only matching keys are materialized; no full-layer sort.
-                if !delta.cleared {
-                    if let Some(t) = base {
-                        for row in t.range(range)? {
-                            let (k, _) = row?;
-                            saved_keys.push(K::as_bytes(&k.value()).as_ref().to_vec());
-                        }
-                    }
-                }
-                let mut private = keys.into_iter().peekable();
-                let mut saved = saved_keys.into_iter().peekable();
-                let mut keys = Vec::new();
-                while private.peek().is_some() || saved.peek().is_some() {
-                    let ordering = match (private.peek(), saved.peek()) {
-                        (Some(a), Some(b)) => K::compare(a, b),
-                        (Some(_), None) => Ordering::Less,
-                        _ => Ordering::Greater,
-                    };
-                    if ordering == Ordering::Less {
-                        keys.push(private.next().unwrap());
-                    } else {
-                        if ordering == Ordering::Equal {
-                            private.next();
-                        }
-                        keys.push(saved.next().unwrap());
-                    }
-                }
-                let mut rows = Vec::new();
-                for key in keys {
-                    let values = self.get(K::from_bytes(&key))?;
-                    if values.len() > 0 {
-                        rows.push(Ok((Guard::new(key), values)));
-                    }
-                }
-                Ok(Box::new(rows.into_iter()))
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -922,20 +801,20 @@ mod tests {
         );
         let saved = database.begin_write().unwrap();
         saved
-            .open_table(super::super::OBJECTS)
+            .open_table(super::super::FILES)
             .unwrap()
-            .insert(1, b"saved".as_slice())
+            .insert("fixture", b"saved".as_slice())
             .unwrap();
         saved.commit().unwrap();
         let first = WriteTransaction::staged(database.clone()).unwrap();
-        // A sentinel: comparing these as object records would fail decoding.
+        // An unrelated saved payload may remain opaque bytes.
         let WriteTransaction::Memory { state, .. } = &first else {
             unreachable!()
         };
         Memory::Write(state.clone())
-            .normal_write("objects", |table| {
+            .normal_write("files", |table| {
                 table.rows.insert(
-                    1u64.to_le_bytes().to_vec(),
+                    b"fixture".to_vec(),
                     Some(Arc::new(b"private".to_vec())),
                 );
             })
@@ -947,9 +826,9 @@ mod tests {
             .insert("one.lua", b"two".as_slice())
             .unwrap();
         assert_eq!(
-            next.open_table(super::super::OBJECTS)
+            next.open_table(super::super::FILES)
                 .unwrap()
-                .get(1)
+                .get("fixture")
                 .unwrap()
                 .unwrap()
                 .value(),
@@ -960,18 +839,7 @@ mod tests {
     #[test]
     #[ignore = "isolated release timing check: typeql-dev check"]
     fn one_record_commit_scaling_stays_within_twenty_percent() {
-        use super::super::{encode, Record, Role, OBJECTS};
-        let record = |id, value| {
-            encode(&Record {
-                id,
-                kind: Role::Definition.kind(),
-                role: Role::Definition,
-                deleted: false,
-                built_revision: 0,
-                body: serde_json::json!({"kind":"Literal","value":value}),
-            })
-            .unwrap()
-        };
+        use super::super::FILES;
         let mut layers = Vec::new();
         for size in [2_000, 20_000] {
             let database = Arc::new(
@@ -990,9 +858,9 @@ mod tests {
             let first = WriteTransaction::staged(database.clone()).unwrap();
             for id in 0..size {
                 first
-                    .open_table(OBJECTS)
+                    .open_table(FILES)
                     .unwrap()
-                    .insert(id, record(id, id).as_slice())
+                    .insert(format!("{id:05}").as_str(), id.to_le_bytes().as_slice())
                     .unwrap();
             }
             first.commit().unwrap();
@@ -1002,11 +870,11 @@ mod tests {
         for round in 0..9 {
             for index in if round % 2 == 0 { [0, 1] } else { [1, 0] } {
                 let mut total = std::time::Duration::ZERO;
-                for value in 0..2_000 {
+                for value in 0u64..2_000 {
                     let tx = WriteTransaction::staged(layers[index].clone()).unwrap();
-                    tx.open_table(OBJECTS)
+                    tx.open_table(FILES)
                         .unwrap()
-                        .insert(7, record(7, value).as_slice())
+                        .insert("00007", value.to_le_bytes().as_slice())
                         .unwrap();
                     let target = if index == 0 { 1_999 } else { 19_999 };
                     {
@@ -1108,77 +976,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sparse_insert_preserves_nonfinite_payloads_without_json_conversion() {
-        let encode = |revision, value| {
-            super::super::encode(&super::super::Record {
-                id: 1,
-                kind: super::super::Role::Expression.kind(),
-                role: super::super::Role::Expression,
-                deleted: false,
-                built_revision: revision,
-                body: value,
-            })
-            .unwrap()
-        };
-        let saved = encode(1, f64::NAN);
-        assert!(equivalent("objects", &saved, &encode(2, f64::NAN)).unwrap());
-        assert!(!equivalent("objects", &saved, &encode(2, f64::INFINITY)).unwrap());
-        assert!(!equivalent("objects", &saved, &encode(2, 0.0)).unwrap());
-    }
-    #[test]
-    fn identical_objects_drop_build_stamps_and_encoding_copies() {
-        use super::super::{encode, Record, Role, OBJECTS};
-        let database = Arc::new(
-            redb::Database::builder()
-                .create_with_backend(redb::backends::InMemoryBackend::new())
-                .unwrap(),
-        );
-        let row = Record {
-            id: 1,
-            kind: Role::Definition.kind(),
-            role: Role::Definition,
-            deleted: false,
-            built_revision: 1,
-            body: super::super::facade::Definition::Literal {
-                value: serde_json::json!({"z":1,"a":2}),
-            },
-        };
-        let bytes = encode(&row).unwrap();
-        let saved = database.begin_write().unwrap();
-        saved
-            .open_table(OBJECTS)
-            .unwrap()
-            .insert(1, bytes.as_slice())
-            .unwrap();
-        saved.commit().unwrap();
-        let transaction = WriteTransaction::staged(database.clone()).unwrap();
-        let mut copy: Record<serde_json::Value> = super::super::decode(&bytes).unwrap();
-        copy.built_revision = 2;
-        let normalized = encode(&copy).unwrap();
-        assert_ne!(bytes, normalized);
-        transaction
-            .open_table(OBJECTS)
-            .unwrap()
-            .insert(1, normalized.as_slice())
-            .unwrap();
-        assert_eq!(transaction.layer_usage(), (0, 0));
-        copy.body["value"]["z"] = serde_json::json!(3);
-        transaction
-            .open_table(OBJECTS)
-            .unwrap()
-            .insert(1, encode(&copy).unwrap().as_slice())
-            .unwrap();
-        assert_eq!(transaction.layer_usage().1, 1);
-        transaction
-            .open_table(OBJECTS)
-            .unwrap()
-            .insert(1, normalized.as_slice())
-            .unwrap();
-        assert_eq!(transaction.layer_usage(), (0, 0));
-        transaction.open_table(OBJECTS).unwrap().remove(1).unwrap();
-        assert_eq!(transaction.layer_usage().1, 1);
-    }
     #[test]
     fn sparse_multimap_keeps_membership_order_and_tombstones_at_high_fanout() {
         const TABLE: redb::MultimapTableDefinition<u64, u64> =

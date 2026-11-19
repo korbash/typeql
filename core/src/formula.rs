@@ -21,7 +21,6 @@ pub(crate) enum Field {
     Parameter,
     Metric,
     Dimensions,
-    MetricSource,
     PartitionBy,
     OrderBy,
     By,
@@ -37,8 +36,6 @@ pub(crate) enum Field {
     ValueSource,
     Description,
     ValueType,
-    Inverse,
-    Negated,
     Asof,
     TargetPlan,
 }
@@ -105,8 +102,6 @@ impl std::fmt::Display for Operator {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum FormulaSource {
-    Runtime { _runtime: u64 },
-    Stored { source_id: u64 },
     Data(Box<crate::model::Source>),
 }
 impl FormulaSource {
@@ -132,10 +127,8 @@ impl FormulaSource {
             }
             Ok(())
         }
-        if let Self::Data(s) = self {
-            source(s, f)?;
-        }
-        Ok(())
+        let Self::Data(s) = self;
+        source(s, f)
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1253,7 +1246,6 @@ impl Expression {
             (Self::Aggregate { name, .. }, Field::Name) => json!(name),
             (Self::Aggregate { metric, .. }, Field::Metric) => json!(metric),
             (Self::Aggregate { dimensions, .. }, Field::Dimensions) => json!(dimensions),
-            (Self::Aggregate { metric_source, .. }, Field::MetricSource) => json!(metric_source),
             (Self::Window { name, .. }, Field::Name) => json!(name),
             (Self::Window { metric, .. }, Field::Metric) => json!(metric),
             (Self::Window { arguments, .. }, Field::Arguments) => json!(arguments),
@@ -1287,19 +1279,10 @@ impl Expression {
                 Field::Name => json!(self.meta().name),
                 Field::Description => json!(self.meta().description),
                 Field::ValueType => json!(self.meta().value_type),
-                Field::Inverse => json!(self.meta().inverse),
-                Field::Negated => json!(self.meta().negated),
                 Field::Asof => json!(self.meta().asof),
                 Field::TargetPlan => json!(self.meta().target_plan),
                 _ => Value::Null,
             },
-        }
-    }
-    pub(crate) fn flag(&self, key: Field) -> bool {
-        match key {
-            Field::Inverse => self.meta().inverse.unwrap_or(false),
-            Field::Negated => self.meta().negated.unwrap_or(false),
-            _ => false,
         }
     }
     pub(crate) fn id(&self, key: Field) -> Result<Id, crate::CoreError> {
@@ -1636,58 +1619,22 @@ impl Expression {
         Ok(())
     }
 }
-pub(crate) const CHILDREN: &[&str] = &[
-    "left",
-    "right",
-    "operand",
-    "metric",
-    "parent",
-    "candidate",
-    "key",
-    "by",
-    "other",
-    "default",
-    "parameter",
-    "dimension_filter",
-    "field_parent",
-];
-pub(crate) const LISTS: &[&str] = &[
-    "arguments",
-    "dimensions",
-    "candidates",
-    "partition_by",
-    "order_by",
-    "alternatives",
-    "values",
-];
-pub(crate) const SOURCES: &[&str] = &[
-    "candidate_source",
-    "value_source",
-    "input_source",
-    "metric_source",
-];
-
-/// Formula views use stable IDs in native and standalone requests.
+/// Expression indices belong to a single closed SQL graph.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Expressions {
     nodes: BTreeMap<usize, Expression>,
     next: usize,
-    global_ids: bool,
 }
 impl Expressions {
     pub(crate) fn standalone() -> Self {
-        Self {nodes:BTreeMap::new(),next:1,global_ids:false}
+        Self {nodes:BTreeMap::new(),next:1}
     }
     pub fn get(&self, id: usize) -> Option<&Expression> {
         self.nodes.get(&id)
     }
     pub fn add(&mut self, node: Expression) -> Result<usize, crate::CoreError> {
         node.validate()?;
-        let id = if self.global_ids {
-            crate::allocate()? as usize
-        } else {
-            self.next
-        };
+        let id = self.next;
         self.next = id + 1;
         self.nodes.insert(id, node);
         Ok(id)
@@ -1699,8 +1646,6 @@ impl<'de> serde::Deserialize<'de> for Expressions {
         struct Input {
             nodes: BTreeMap<String, Value>,
             next: usize,
-            #[serde(default)]
-            global_ids: bool,
         }
         let input = Input::deserialize(deserializer)?;
         let nodes = input
@@ -1721,7 +1666,6 @@ impl<'de> serde::Deserialize<'de> for Expressions {
         Ok(Self {
             nodes,
             next: input.next,
-            global_ids: input.global_ids,
         })
     }
 }

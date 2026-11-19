@@ -238,68 +238,6 @@ describe('Warmup caches',function()
     expect.truthy(rawequal(S.from_key(value.type,value),union))
     expect.truthy(rawequal(S.from_key(S.state(a).key,value),a))
   end)
-  it('sends source declarations once and refreshes unversioned child mutations and conflicting handles',function()
-    local E=require('typeql.metric');local native=require('typeql.native')
-    local source={tag='filter',key='warmup-live-source',input=E.unit_source(),conditions={}}
-    local parent={tag='group',key='warmup-live-parent',input=source,dimensions={}}
-    local function build(s) return E.build{type=tq.Number,source=s,expression={tag='literal',value=1}} end
-    local first=build(parent)
-    local before=native.request{operation='diagnostics'}
-    build(parent)
-    local after=native.request{operation='diagnostics'}
-    expect.equal(after.source_registrations,before.source_registrations)
-    local hidden=E.build{type=tq.Bool,unused=true,name='HiddenSourceCondition',expression={tag='literal',value=true}}
-    source.conditions[1]=hidden
-    local current=build(parent)
-    local origins=native.request{operation='dependencies',method='origins',id=E.state(current).native_id}
-    expect.equal(origins[1],'HiddenSourceCondition')
-    source.conditions[1]=nil
-    local cleared=build(parent)
-    expect.equal(#native.request{operation='dependencies',method='origins',id=E.state(cleared).native_id},0)
-    -- One semantic key can have multiple runtime objects. Switching objects
-    -- must restore the declaration rather than trust a runtime-only receipt.
-    local alternate={tag='filter',key=source.key,input=E.unit_source(),conditions={hidden}}
-    build(alternate)
-    local restored=build(parent)
-    expect.equal(#native.request{operation='dependencies',method='origins',id=E.state(restored).native_id},0)
-    -- A canonical native/legacy update invalidates the recorded Lua revision.
-    native.request{operation='metric_create',metric={shape='scalar',source={tag='filter',key=source.key},
-      source_data={tag='filter',key=source.key,conditions={E.state(hidden).native_id}}},scalar=S.prepare('scalar_result',tq.Number)}
-    local retried=build(parent)
-    expect.equal(#native.request{operation='dependencies',method='origins',id=E.state(retried).native_id},0)
-    expect.truthy(first)
-  end)
-  it('refreshes source snapshots between metadata reads and cleans up failed reads',function()
-    local A=require('typeql.ast');local E=require('typeql.metric')
-    local condition=E.build{type=tq.Bool,expression={tag='literal',value=true}}
-    local source={tag='filter',key='warmup-metadata-source',input=E.unit_source(),conditions={}}
-    local first=A.read_sources(function()return A.source_revision(source) end)
-    source.conditions[1]=condition
-    local second=A.read_sources(function()return A.source_revision(source) end)
-    expect.falsy(first==second)
-    expect.raises('metadata read failure',function()A.read_sources(function()error('metadata read failure') end)end)
-    source.conditions[1]=nil
-    expect.falsy(A.read_sources(function()return A.source_revision(source) end)==second)
-  end)
-  it('confirms source updates only after a successful metric response',function()
-    local E=require('typeql.metric');local native=require('typeql.native');local original=native.request
-    local source={tag='filter',key='warmup-failed-send',input=E.unit_source(),conditions={}}
-    local transmissions={}
-    native.request=function(request)
-      if request.operation=='metric_create' then
-        transmissions[#transmissions+1]=#request.source_updates
-        if #transmissions==1 then error('injected transport failure') end
-      end
-      return original(request)
-    end
-    local ok,err=pcall(function()
-      local function build() return E.build{type=tq.Number,source=source,expression={tag='literal',value=1}} end
-      expect.raises('injected transport failure',build)
-      build();build()
-      expect.truthy(transmissions[1]>0);expect.truthy(transmissions[2]>0);expect.equal(transmissions[3],0)
-    end)
-    native.request=original;if not ok then error(err) end
-  end)
   it('retains caller-local display aliases for the same static type',function()
     local A=S.base('WarmAliasBase')
     local First=S.alias(A,'WarmFirstAlias')

@@ -5,7 +5,6 @@ local M = {}
 
 local put_state, get_state, maybe_state = util.new_state_store("TypeQL Project")
 
-local restored=setmetatable({}, {__mode='v'})
 local metatable = {
   __index = function(self, key)
     local state = get_state(self)
@@ -24,9 +23,8 @@ local metatable = {
 }
 
 
-function M.from_engine(id) return restored[id] end
 local implicit
-function M.begin_request() restored=setmetatable({}, {__mode='v'});implicit=nil end
+function M.begin_request() implicit=nil end
 
 
 local function construct(spec,model)
@@ -36,8 +34,7 @@ local function construct(spec,model)
     dialect = spec.dialect or "snowflake",
   }
   put_state(object, state)
-  state.native_id=declarations.project(object,state,model)
-  restored[state.native_id]=object
+  declarations.project(object,model)
 
   return object
 end

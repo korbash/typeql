@@ -3,7 +3,6 @@ local N=require('typeql.native')
 local J=require('typeql.json')
 local D=require('typeql.dimensions.core')
 local S=D.sets
-local E=require('typeql.metric')
 local P=require('typeql.project')
 local NS=require('typeql.namespaces')
 local M={}
@@ -19,7 +18,7 @@ local function traceback(err)
 end
 function M.begin_request()
   module_wrappers={}
-  P.begin_request();NS.begin_request();require('typeql.runtime.declarations').begin_request();E.begin_request();S.begin_request();D.scope.begin_request();require('typeql.ast').begin_request()
+  P.begin_request();NS.begin_request();require('typeql.runtime.declarations').begin_request();S.begin_request();D.scope.begin_request()
 end
 -- Weak facade metadata belongs to its live object (including CLI transport
 -- handles); command environments and registries must not retain those objects.
@@ -121,7 +120,7 @@ end
 local function logical_output(value)
   local declarations=require("typeql.runtime.declarations")
   local receiver=D.qualified_receiver(value) or value
-  if not (S.is(receiver) or D.is_expr(receiver) or E.is_metric(receiver)) then return nil end
+  if not (D.is(receiver)) then return nil end
   local ns=D.qualified_namespace(value)
   local view=ns and NS.state(ns)
   return {input=declarations.reference(receiver),shape=S.is(receiver) and "Dimension" or "Metric",

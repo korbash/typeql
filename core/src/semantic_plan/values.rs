@@ -47,7 +47,7 @@ pub(crate) struct MetricPlan {
     pub source: Source,
     pub expression: ExpressionPlan,
     pub formula: ExpressionPlan,
-    pub properties: crate::metric_create::Properties,
+    pub properties: crate::metric_properties::Properties,
     pub unique: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -313,7 +313,7 @@ mod tests {
     use super::*;
     use crate::{
         formula::{Expression, Metadata, Operator},
-        metric_create::Properties,
+        metric_properties::Properties,
     };
     use std::collections::BTreeMap;
     fn scalar_type(name: &str) -> Type {

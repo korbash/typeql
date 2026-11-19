@@ -75,15 +75,7 @@ impl PublishedModel {
                 std::collections::BTreeMap<String, String>,
             >::new();
             for (scope, name, binding) in store.cell_names()? {
-                let location = binding.metadata["facade"]
-                    .as_u64()
-                    .map(|id| store.declaration_location(id))
-                    .transpose()?
-                    .flatten();
-                let path = location
-                    .as_ref()
-                    .map(|l| l.path.as_str())
-                    .or_else(|| binding.metadata["definition"]["path"].as_str())
+                let path = binding.metadata["definition"]["path"].as_str()
                     .or_else(|| binding.metadata["path"].as_str());
                 let module = path
                     .map(|path| store.module_namespace(path))
@@ -434,7 +426,6 @@ fn read_expression(
     }
 
     let types = TypePresentation::current(engine, store, path)?;
-    let mut binding = Value::Null;
     if request["namespace_reference"]["literal"].is_object() {
         use crate::semantic_plan::{Type,identity::{BaseIdentity,BuiltinKind}};
         let literal=&request["namespace_reference"]["literal"];
@@ -450,7 +441,7 @@ fn read_expression(
         return Ok(json!({"descriptor":{"kind":"function","name":name,"parameters":[],"variadic":true},"revision":store.read_revision()}));
     }
     let declaration = &request["declaration"];
-    let id = if let (Some(name), Some(line)) = (declaration["name"].as_str(), declaration["range"]["start"]["line"].as_u64()) {
+    let (key, cell) = if let (Some(name), Some(line)) = (declaration["name"].as_str(), declaration["range"]["start"]["line"].as_u64()) {
         // Positions identify a published export for editor presentation only;
         // they never supply DSL visibility or immutable Cell identity.
         let mut matches = std::collections::BTreeSet::new();
@@ -466,14 +457,7 @@ fn read_expression(
           }
         }
         if matches.len() != 1 { return Ok(missing()); }
-        let (key, cell) = matches.into_iter().next().unwrap();
-        let (namespace,name)=(&key.namespace,&key.name);
-        if let Some(candidate) = store.cell_candidates(namespace,&key.storage_name())?.into_iter().find(|candidate|candidate.cell==cell) {
-            binding = binding_descriptor(&key, &candidate.cell, &json!(name), &candidate.metadata, None);
-        }
-        if let Some(packet)=owned_metric_packet(store,engine,&types,&cell,name,path,&binding)? {return Ok(packet);}
-        let Some(id) = engine.namespace_member_view(namespace, name)? else { return Ok(missing()) };
-        id
+        matches.into_iter().next().unwrap()
     } else {
         let reference=&request["namespace_reference"];
         // SDK calls supply addresses of current saved Names, never declaration
@@ -504,12 +488,16 @@ fn read_expression(
                 let name = name.as_str();
                 if reference["sdk"]==true && !request["sdk_exports"].as_array().into_iter().flatten().any(|export|export.as_str()==Some(name)) {continue}
                 let candidates=store.cell_candidates(namespace,name)?;
-                if candidates.len()==1 {let completed=store.cell_result_required(&candidates[0].cell)?;
-                    if let crate::semantic_plan::values::StaticType::Metric(dtype)=&completed.r#type {
-                        let dtype=types.owned(engine,store,&dtype.result)?;entries.push(json!({"name":name,"kind":"Expression","typeLabel":dtype["name"]}));continue;
-                    }
-                }
-                if let Some(id)=engine.namespace_member_view(namespace, name)? {let child=describe(store,engine,&types,id,name,path,&mut HashSet::new())?;entries.push(json!({"name":name,"kind":store.read_definition(id)?["kind"],"typeLabel":child["type"]["name"]}));}
+                let [candidate] = candidates.as_slice() else { continue; };
+                let completed = store.cell_result_required(&candidate.cell)?;
+                use crate::semantic_plan::values::StaticType;
+                let (kind, type_label) = match completed.r#type {
+                    StaticType::Metric(dtype) => ("Expression", types.owned(engine, store, &dtype.result)?["name"].clone()),
+                    StaticType::Set(dtype) => ("Dimension", types.describe_type(&dtype, &Value::Null)?["name"].clone()),
+                    StaticType::Callable => ("Function", Value::Null),
+                    _ => continue,
+                };
+                entries.push(json!({"name":name,"kind":kind,"typeLabel":type_label}));
             }
             return Ok(json!({"descriptor":{"kind":"namespace","name":if reference["sdk"]==true{"typeql"}else{namespace},"members":entries},"revision":store.read_revision()}));
         }
@@ -521,77 +509,36 @@ fn read_expression(
             }
         }
         let candidates=store.cell_candidates(namespace,name)?;
-        if members.len()==1 && candidates.len()==1 {
-            let candidate=&candidates[0];
-            let binding=binding_descriptor(&crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:name.into()},&candidate.cell,&json!(name),&candidate.metadata,None);
-            if let Some(packet)=owned_metric_packet(store,engine,&types,&candidate.cell,name,path,&binding)? {return Ok(packet);}
-        }
         if members.len()>1 {
             if candidates.len()!=1 {return Ok(missing());}
             return owned_metrics::read_chain(store,engine,&types,&candidates[0].cell,&members[1..],path,&reference["qualification"]);
         }
-        if candidates.len()==1 {binding=binding_descriptor(&crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:name.into()},&candidates[0].cell,&json!(name),&candidates[0].metadata,None);}
-        let Some(current)=engine.namespace_member_view(namespace, name)? else { return Ok(missing()) };
-        current
+        let [candidate] = candidates.as_slice() else { return Ok(missing()); };
+        (crate::storage::CellNameKey::stored(namespace, name), candidate.cell.clone())
     };
-    let object = store.read_definition(id)?;
-    if object["kind"] == "Error" {
-        return Err(object["message"]
-            .as_str()
-            .unwrap_or("invalid formula")
-            .into());
-    }
-    if let Some(cell)=object["cell"].as_str() {
-        if let Some(packet)=owned_metric_packet(store,engine,&types,&crate::storage::CellId(cell.into()),parts.last().copied().unwrap_or(""),path,&binding)? {return Ok(packet);}
-    }
-    let mut seen = HashSet::new();
-    let mut descriptor = if request["operation"] == "hover"
-        && matches!(
-            object["kind"].as_str(),
-            Some("Project" | "Group" | "Namespace")
-        ) {
-        Value::Null
-    } else {
-        describe(
-            &store,
-            &engine,
-            &types,
-            id,
-            parts.last().copied().unwrap_or(""),
-            path,
-            &mut seen,
-        )?
-    };
-    apply_binding(&mut descriptor,&binding);
-    if matches!(object["kind"].as_str(),Some("Dimension"|"Expression")) {
-        let qualification=&request["namespace_reference"]["qualification"];
-        let mut scope=crate::lua_boundary::DisplayScope { path: Some(path.into()), ..Default::default() };
-        if qualification.is_object() {
-            scope.namespace=if qualification["file_namespace"]==true {Some(file_namespace_reference(store,path,qualification))}else{qualification["namespace"].as_str().map(str::to_owned)};
+    let binding = store.cell_candidates(&key.namespace, &key.storage_name())?.into_iter()
+        .find(|candidate| candidate.cell == cell)
+        .map(|candidate| binding_descriptor(&key, &cell, &json!(key.name), &candidate.metadata, None))
+        .unwrap_or(Value::Null);
+    if let Some(formula) = store.cell_formula(&cell)? {
+        if formula.operation == "code-export" {
+            let callable = serde_json::from_value(formula.literals).map_err(|error| CoreError::Internal(error.to_string()))?;
+            let Some(code) = store.module_callable(&callable)? else { return Ok(missing()); };
+            let descriptor = json!({"kind":"function","name":key.name,"parameters":code.parameters,
+                "variadic":code.vararg,"definition":{"path":code.path,"line":code.line},
+                "description":json!(code.documentation)["description"],
+                "fallbacks":code.fallbacks,"documentation":code.documentation});
+            return Ok(json!({"descriptor":descriptor,"revision":store.read_revision()}));
         }
-        let selection=engine.with(|| crate::context::with(|c| {
-            let graph=c.module_graph.borrow();
-            let receiver=match object["cell"].as_str() {
-                Some(cell)=>crate::storage::CellId(cell.into()),
-                None=>graph.reference_cell(&json!(id))?,
-            };
-            graph.editor_candidates(&receiver,&scope)
-        }))?;
-        let mut metrics=Vec::new();
-        for name in selection["response"]["value"]["names"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            let entry=&selection["response"]["value"]["entries"][name];
-            let best=entry["best"].as_array().ok_or("missing completion candidates")?;
-            if best.len()>1 {return Err(format!("ambiguous metric {name}: {}",selection["candidates"]).into());}
-            if best.is_empty() {continue}
-            let Some(candidate)=selection["candidates"].as_array().into_iter().flatten().find(|c|c["id"]==best[0]["id"]) else {continue};
-            let Some(reference)=candidate["reference"].as_u64() else {continue};
-            let child=describe(store,engine,&types,reference,name,path,&mut HashSet::new())?;
-            let result=if candidate["result_type"].is_object() || candidate["result_type"].is_string() {types.owned(engine,store,&serde_json::from_value(candidate["result_type"].clone()).map_err(|e|CoreError::Invalid(e.to_string()))?)?}else{child["type"].clone()};
-            metrics.push(json!({"name":name,"typeLabel":result["name"],"definition":candidate["definition"],"description":candidate["doc"],"binding":candidate["binding"],"applicability":if entry["full"]==true{"full"}else{"partial"}}));
-        }
-        descriptor["metrics"]=json!(metrics);
     }
-    Ok(json!({"id":id,"object":object,"descriptor":descriptor,"revision":store.read_revision()}))
+    let qualification = &request["namespace_reference"]["qualification"];
+    let namespace = if qualification["file_namespace"] == true {
+        Some(file_namespace_reference(store, path, qualification))
+    } else { qualification["namespace"].as_str().map(str::to_owned) };
+    let scope = crate::lua_boundary::DisplayScope { path: Some(path.into()), namespace, ..Default::default() };
+    let reference_name = parts.last().copied().unwrap_or(&key.name);
+    owned_metrics::owned_cell_packet(store, engine, &types, &cell, reference_name, &scope, &binding)
+        .map(|packet| packet.unwrap_or_else(missing))
 }
 /// Presentation of the already selected Name, never an alias search by Cell.
 /// The effective spelling comes from the executed saved Scope views, without changing object spellings.
@@ -651,10 +598,6 @@ impl TypePresentation {
         };
         self.describe_type(dtype, &definition)
     }
-    fn describe(&self, _engine: &crate::Engine, dtype: &Value) -> Result<Value, CoreError> {
-        let Some(key) = dtype["key"].as_str() else { return Ok(Value::Null); };
-        self.describe_type(&crate::sets::TypeWire::default().dtype(key)?, &dtype["definition"])
-    }
     fn describe_type(&self, dtype: &crate::semantic_plan::Type, fallback: &Value) -> Result<Value, CoreError> {
         let form = crate::type_presentation::owned(dtype, &self.aliases)?;
         let definition = form.alias_index.and_then(|index| self.definitions.get(index - 1)).unwrap_or(fallback);
@@ -663,7 +606,7 @@ impl TypePresentation {
 }
 
 /// Use the declared identity representation to present available methods.
-fn editor_storage_kind(store: &Store, dtype: &crate::semantic_plan::Type) -> Result<String, CoreError> {
+pub(crate) fn editor_storage_kind(store: &Store, dtype: &crate::semantic_plan::Type) -> Result<String, CoreError> {
     use crate::{semantic_plan::{Type, values::StaticType}, storage::{CellId, CellInput}};
     fn kind(store: &Store, dtype: &Type, active: &mut HashSet<CellId>) -> Result<String, CoreError> {
         dtype.storage_kind_with(&mut |declaration| {
@@ -692,173 +635,6 @@ fn editor_storage_kind(store: &Store, dtype: &crate::semantic_plan::Type) -> Res
     kind(store, dtype, &mut HashSet::new())
 }
 
-fn describe(
-    store: &Store,
-    engine: &crate::Engine,
-    types: &TypePresentation,
-    id: u64,
-    name: &str,
-    path:&str,
-    seen: &mut HashSet<u64>,
-) -> Result<Value, CoreError> {
-    if !seen.insert(id) || seen.len() > 256 {
-        return Ok(Value::Null);
-    }
-    let object = store.read_definition(id)?;
-    // Saved metrics always use their owned descriptor, including namespace
-    // lists reached through another value family. The remaining native branch
-    // serves legacy values that have no available Metric CellResult.
-    if let Some(cell)=object["cell"].as_str() {
-        let cell=crate::storage::CellId(cell.into());
-        if store.cell_result(&cell)?.is_some() {
-            if let Some(packet)=owned_metric_packet(store,engine,types,&cell,name,path,&Value::Null)? {return Ok(packet["descriptor"].clone());}
-        }
-    }
-    let kind = object["kind"].as_str().unwrap_or("");
-    let (dtype, definition, description) = match kind {
-        "Dimension" => {
-            let mut dtype = object.clone();
-            if object["cell"].is_string() {
-                // The Name supplies the declaration link. A linked type name
-                // in the heading requires an alias visible in this file.
-                dtype["definition"] = Value::Null;
-            }
-            (dtype, object["definition"].clone(), object["description"].clone())
-        }
-        "Expression" => {
-            let Some(dtype) = object["syntax"]["dtype"].as_u64() else {
-                return Ok(Value::Null);
-            };
-            (
-                store.read_definition(dtype)?,
-                published_location(store, &object)?,
-                object["syntax"]["doc"].clone(),
-            )
-        }
-        "Function" => {
-            return Ok(
-                json!({"kind":"function","name":name,"parameters":object["parameters"],"variadic":object["vararg"],"definition":{"path":object["path"],"line":object["line"]},"description":object["documentation"]["description"],"fallbacks":object["fallbacks"],"documentation":object["documentation"]}),
-            )
-        }
-        "Group" | "Namespace" => {
-            let mut members = Vec::new();
-            for (key, id) in object["members"].as_object().into_iter().flatten() {
-                if let (Some(name), Some(id)) = (key.strip_prefix("s:"), id.as_u64()) {
-                    let child = store.read_definition(id)?;
-                    let label = if matches!(child["kind"].as_str(), Some("Dimension" | "Expression")) {
-                        describe(store, engine, types, id, name, path, seen)?["type"]["name"].clone()
-                    } else {child["name"].clone()};
-                    members.push(json!({"name":name,"kind":child["kind"],"typeLabel":label}));
-                }
-            }
-            return Ok(json!({"kind":"namespace","name":name,"members":members}));
-        }
-        _ => return Ok(Value::Null),
-    };
-    let metrics: Vec<Value> = Vec::new();
-    let mut storage = if let Some(cell) = object["cell"].as_str().filter(|_| kind == "Dimension") {
-        let cell = crate::storage::CellId(cell.into());
-        let completed = store.cell_result_required(&cell)?;
-        let crate::semantic_plan::values::StaticType::Set(dtype) = completed.r#type else {
-            return Err(CoreError::Internal("saved dimension has no type".into()));
-        };
-        let kind = editor_storage_kind(store, &dtype)?;
-        json!({"kind":kind,"capabilities":crate::semantics::storage_capabilities(&dtype, &kind)})
-    } else {
-        engine
-            .with(|| crate::set_requests::evaluate(&json!({"method":"storage","left":dtype["key"]})))
-            .map(|v| v["value"].clone())
-            .unwrap_or(Value::Null)
-    };
-    let metric = if kind == "Expression" {
-        object["syntax"]["value"].as_u64()
-    } else {
-        dtype["owner"]["value"]
-            .as_u64()
-            .and_then(|id| store.read_definition(id).ok())
-            .and_then(|m| m["native_id"].as_u64())
-    };
-    let mut shape = metric
-        .and_then(|id| {
-            engine
-                .with(|| crate::context::with(|c| c.catalog.borrow().metrics.get(&id)))
-                .ok()
-                .flatten()
-        })
-        .map(|m| serde_json::to_value(m.shape).unwrap())
-        .unwrap_or_else(|| {
-            json!(if storage["kind"] == "record" {
-                "row"
-            } else {
-                "scalar"
-            })
-        });
-    if dtype["owner"]["row_fields"] == true || dtype["owner"]["group_result"] == true {
-        shape = json!("row");
-        storage["kind"] = json!("record");
-        if let Some(groups) = storage["capabilities"].as_array_mut() {
-            for group in ["typeql.record", "typeql.row_transform"] {
-                if !groups.contains(&json!(group)) {
-                    groups.push(json!(group));
-                }
-            }
-        }
-    }
-    let interface=crate::operations::evaluate(&json!({"method":"interface","shape":shape,"kind":storage["kind"],"groups":storage["capabilities"],"dimension_kind":if kind=="Expression"{"metric"}else{"dimension"}})).unwrap_or(Value::Null);
-    let mut descriptor = json!({"kind":if kind=="Expression"{"metric"}else{"dimension"},"name":name,"type":types.describe(engine, &dtype)?,"definition":definition,"description":description,"metrics":metrics,"functions":interface["functions"],"commonFunctions":interface["common_functions"],"raw":object});
-    if kind == "Expression" {
-        if let Some(id) = object["syntax"]["domain"]
-            .as_u64()
-            .or(object["syntax"]["source"].as_u64())
-        {
-            let source = store.read_definition(id)?;
-            let source = if source["kind"] == "Dimension" {
-                source
-            } else {
-                source["syntax"]["dtype"]
-                    .as_u64()
-                    .map(|id| store.read_definition(id))
-                    .transpose()?
-                    .unwrap_or(Value::Null)
-            };
-            descriptor["domain"] = types.describe(engine, &source)?;
-        }
-        descriptor["invertible"] = object["syntax"]["inverse"].clone();
-        if let Some(id) = metric {
-            if let Ok(native) =
-                engine.request(json!({"operation":"catalog","method":"metric_get","id":id}))
-            {
-                if let Some(expression) =
-                    native["formula"].as_u64().or(native["expression"].as_u64())
-                {
-                    if let Ok(formula) = engine.with(|| crate::presentation::formula(expression as usize)) {
-                        descriptor["formula"] = formula;
-                    }
-                }
-            }
-        }
-    }
-    Ok(descriptor)
-}
-
-fn published_location(store: &Store, object: &Value) -> Result<Value, CoreError> {
-    let mut object = object.clone();
-    let mut seen = HashSet::new();
-    loop {
-        if object["kind"] == "Expression" {
-            if let Some(id) = object["syntax"]["decl"].as_u64() {
-                if !seen.insert(id) {
-                    return Ok(Value::Null);
-                }
-                object = store.read_definition(id)?;
-                continue;
-            }
-            return Ok(object["syntax"]["definition"].clone());
-        }
-        return Ok(object["definition"].clone());
-    }
-}
-
 #[cfg(test)]
 mod saved_explorer_tests {
     use super::*;
@@ -872,7 +648,7 @@ mod saved_explorer_tests {
             engine.0.command("begin").unwrap();
             let cell=store.cell_put(&CellFormula{operation:"saved-metric-link-fixture".into(),inputs:vec![],literals:json!(7)}).unwrap();
             let expr=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
-            store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:number()},expression:expr.clone(),formula:expr,properties:crate::metric_create::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:number(),result:number()})).unwrap()).unwrap();
+            store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:number()},expression:expr.clone(),formula:expr,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:number(),result:number()})).unwrap()).unwrap();
             for domain in ["left","right"] {
                 store.cell_bind("sample",&format!("score\0{domain}"),&CellName{source:None,cell:cell.clone(),metadata:json!({"doc":domain})}).unwrap();
             }
@@ -922,7 +698,7 @@ mod saved_explorer_tests {
             let formula=CellFormula{operation:"saved-explorer-fixture".into(),inputs:vec![],literals:json!(7)};
             let cell=store.cell_put(&formula).unwrap();
             let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
-            store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:number()},expression:expression.clone(),formula:expression,properties:crate::metric_create::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:number(),result:number()})).unwrap()).unwrap();
+            store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:number()},expression:expression.clone(),formula:expression,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:number(),result:number()})).unwrap()).unwrap();
             for (name,line,doc) in [("first",3,"First export"),("second",9,"Second export")] {
                 store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata:json!({"definition":{"path":"/sample.lua","line":line},"doc":doc})}).unwrap();
             }

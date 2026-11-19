@@ -1,6 +1,6 @@
-//! Semantic records shared by formula, catalog and SQL, without registries.
+//! Closed expression and plan inputs to the Rust SQL compiler.
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 type Id = usize;
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -11,13 +11,8 @@ pub struct Source {
     pub input: Option<Box<Source>>,
     #[serde(default)]
     pub dimensions: Vec<Id>,
-    #[serde(default)]
-    pub dimension_metrics: Vec<u64>,
     pub dimension_filter: Option<Id>,
     pub key: Option<String>,
-    pub dependency_tag: Option<String>,
-    #[serde(default)]
-    pub conditions: Vec<u64>,
     #[serde(default)]
     pub alternatives: Vec<Source>,
     #[serde(default)]
@@ -101,88 +96,4 @@ pub(crate) enum MetricShape {
     Row,
     Struct,
     Pair,
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Refinement<T = String> {
-    pub target: String,
-    pub subtype: T,
-    #[serde(default)]
-    pub preserve_null: bool,
-}
-/// Canonical metric metadata. Lua owns callable declarations and source locations.
-/// Production reads share Rc snapshots; full copies are only available in tests
-/// that exercise copy-on-write mutation.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Location {
-    pub path: String,
-    pub line: i64,
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct MetricPhysical<T = String> {
-    pub table: String,
-    pub column: String,
-    pub source_name: Option<String>,
-    pub unique: Option<bool>,
-    pub nullable: Option<bool>,
-    pub grain: Option<Value>,
-    pub r#type: Option<T>,
-    pub semantic_type: Option<T>,
-}
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub(crate) struct Annotations<T = String> {
-    pub definition: Option<Location>,
-    pub source_definition: Option<Location>,
-    pub physical: Option<MetricPhysical<T>>,
-    #[serde(default)]
-    pub is_result: bool,
-    #[serde(default)]
-    pub components: Vec<u64>,
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Metric<T = String> {
-    pub id: u64,
-    pub project_id: Option<u64>,
-    #[serde(default)]
-    pub annotations: Annotations<T>,
-    pub shape: MetricShape,
-    #[serde(rename = "type")]
-    pub dtype: T,
-    pub returns: T,
-    pub source_id: u64,
-    pub expression: Option<usize>,
-    pub formula: Option<usize>,
-    pub plan: Option<u64>,
-    pub name: Option<String>,
-    pub doc: Option<String>,
-    #[serde(default)]
-    pub nullable: bool,
-    #[serde(default)]
-    pub unique: bool,
-    #[serde(default)]
-    pub unused: bool,
-    pub unused_origins: Option<Vec<String>>,
-    #[serde(default)]
-    pub fields: BTreeMap<String, u64>,
-    #[serde(default)]
-    pub semantic_fields: BTreeMap<String, u64>,
-    #[serde(default)]
-    pub ordered_fields: Vec<u64>,
-    #[serde(default)]
-    pub parents: Vec<u64>,
-    #[serde(default)]
-    pub true_refinements: Vec<Refinement<T>>,
-    #[serde(default)]
-    pub false_refinements: Vec<Refinement<T>>,
-}
-impl Metric {
-    pub(crate) fn source(&self) -> Value {
-        json!({"source_id":self.source_id})
-    }
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct DimensionSource {
-    pub(crate) plan: Option<u64>,
-    pub(crate) identity: Option<String>,
-    pub(crate) expression: Option<usize>,
-    pub(crate) source_id: Option<u64>,
 }

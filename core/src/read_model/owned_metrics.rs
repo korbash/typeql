@@ -11,10 +11,23 @@ pub(super) fn owned_metric_packet(
     path: &str,
     binding: &Value,
 ) -> Result<Option<Value>, CoreError> {
+    let scope = crate::lua_boundary::DisplayScope { path: Some(path.into()), ..Default::default() };
+    owned_cell_packet(store, engine, types, cell, name, &scope, binding)
+}
+pub(super) fn owned_cell_packet(
+    store: &Store, engine: &crate::Engine, types: &TypePresentation, cell: &crate::storage::CellId,
+    reference_name: &str, scope: &crate::lua_boundary::DisplayScope, binding: &Value,
+) -> Result<Option<Value>, CoreError> {
     let completed = store.cell_result_required(cell)?;
-    if !matches!(completed.value,OwnedValue::Metric(_) | OwnedValue::Error(_)) {return Ok(None);}
-    let scope=crate::lua_boundary::DisplayScope { path: Some(path.into()), ..Default::default() };
-    let selection=engine.with(|| crate::context::with(|c| c.module_graph.borrow().editor_candidates(cell,&scope)))?;
+    if !matches!(completed.value,OwnedValue::Metric(_) | OwnedValue::Set { .. } | OwnedValue::Error(_)) {return Ok(None);}
+    // An object reference keeps its source spelling. A selected metric keeps
+    // its effective Name, including any rename applied by the file's view.
+    let name = if matches!(completed.value, OwnedValue::Metric(_)) {
+        binding["effective_name"].as_str().unwrap_or(reference_name)
+    } else {
+        reference_name
+    };
+    let selection=engine.with(|| crate::context::with(|c| c.module_graph.borrow().editor_candidates(cell,scope)))?;
     owned_metric_view(store, engine, types, &completed, name, binding, &selection)
 }
 fn owned_metric_view(store:&Store, engine:&crate::Engine, types:&TypePresentation, completed:&crate::semantic_plan::values::Completed, name:&str, binding:&Value, selection:&Value)->Result<Option<Value>,CoreError> {
@@ -26,7 +39,9 @@ fn owned_metric_view(store:&Store, engine:&crate::Engine, types:&TypePresentatio
         (OwnedValue::Set{..},StaticType::Set(dtype))=>(dtype,None,crate::model::MetricShape::Scalar,false,"dimension"),
         _=>return Ok(None),
     };
-    let result=types.owned(engine,store,result_type)?;
+    let result = if kind == "dimension" && binding.is_object() {
+        types.describe_type(result_type, &Value::Null)?
+    } else { types.owned(engine,store,result_type)? };
     let domain=domain_type.map(|domain|types.owned(engine,store,domain)).transpose()?;
     let storage = editor_storage_kind(store, result_type)?;
     if kind == "dimension" && storage == "record" { shape = crate::model::MetricShape::Row; }
@@ -215,7 +230,7 @@ mod tests {
             owner.0.store.cell_bind("sample","Input",&CellName{source:None,cell:declared,metadata:json!({"definition":{"path":"/sample.lua","line":3}})}).unwrap();
             let cell=owner.0.store.cell_put(&CellFormula{operation:"saved-metric-read-fixture".into(),inputs:vec![],literals:json!(7)}).unwrap();
             let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
-            owner.0.store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:domain_type.clone()},formula:expression.clone(),expression,properties:crate::metric_create::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:domain_type.clone(),result:number.clone()})).unwrap()).unwrap();
+            owner.0.store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:domain_type.clone()},formula:expression.clone(),expression,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:domain_type.clone(),result:number.clone()})).unwrap()).unwrap();
             for name in ["first","second"] {owner.0.store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata:json!({"doc":name,"definition":{"path":"/sample.lua","line":1}})}).unwrap();}
             let scope=crate::scope::FileScope::default();let formula=CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(scope)};let scope_cell=owner.0.store.cell_put(&formula).unwrap();owner.0.store.cell_complete(&scope_cell,&Completed::new(OwnedValue::Scope(scope),StaticType::Scope).unwrap()).unwrap();owner.0.store.cell_bind(crate::scope::FILE_SCOPES,"/sample.lua",&CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
             owner.0.command("commit").unwrap();cell

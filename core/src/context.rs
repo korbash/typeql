@@ -3,11 +3,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 pub(crate) struct CoreContext {
     pub store: Rc<crate::storage::Store>,
-    // Transport-only projections; never flushed or shared between stores.
-    pub views: RefCell<std::collections::BTreeMap<u64, serde_json::Value>>,
     pub stats: crate::diagnostics::Stats,
-    pub arena: RefCell<crate::arena::Arena>,
-    pub catalog: RefCell<crate::catalog::Catalog>,
     pub explorer: RefCell<crate::explorer::State>,
     pub module_graph: RefCell<crate::module_graph::Graph>,
     pub project_stores: crate::project_stores::Stores,
@@ -23,9 +19,6 @@ impl Default for CoreContext {
 impl CoreContext {
     pub(crate) fn new(store: Rc<crate::storage::Store>) -> Self {
         Self {
-            arena: RefCell::new(crate::arena::Arena::new(Rc::clone(&store))),
-            catalog: RefCell::new(crate::catalog::Catalog::new(Rc::clone(&store))),
-            views: Default::default(),
             stats: crate::diagnostics::Stats::default(),
             explorer: RefCell::new(crate::explorer::State::default()),
             module_graph: RefCell::new(crate::module_graph::Graph::default()),
@@ -36,41 +29,10 @@ impl CoreContext {
             store,
         }
     }
-    pub(crate) fn view_id(&self) -> u64 {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 52);
-        NEXT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed)
-    }
-    pub(crate) fn definition_view(&self, value: serde_json::Value) -> u64 {
-        let id = self.view_id();
-        self.views.borrow_mut().insert(id, value);
-        id
-    }
     pub(crate) fn flush(&self) -> Result<(), crate::CoreError> {
-        self.project_stores.flush()?;
-        let trace = std::env::var_os("TYPEQL_STORAGE_TRACE").is_some();
-        let mut started = std::time::Instant::now();
-        let mut phase = |name: &str| {
-            if trace {
-                eprintln!(
-                    "typeql-flush: phase={name} elapsed_ms={}",
-                    started.elapsed().as_millis()
-                );
-            }
-            started = std::time::Instant::now();
-        };
-        let result = (|| {
-            self.arena.borrow_mut().flush()?;
-            phase("arena");
-            self.catalog.borrow_mut().flush()?;
-            phase("catalog");
-            Ok(())
-        })();
-        result
+        self.project_stores.flush()
     }
     pub(crate) fn clear_decoded(&self) {
-        self.views.borrow_mut().clear();
-        self.arena.borrow_mut().clear_decoded();
-        self.catalog.borrow_mut().clear_decoded();
         *self.explorer.borrow_mut() = crate::explorer::State::default();
     }
     pub(crate) fn command(&self, method: &str) -> Result<(), crate::CoreError> {
@@ -162,82 +124,4 @@ pub(crate) fn enter<T>(context: Rc<CoreContext>, f: impl FnOnce() -> T) -> T {
     }
     let _restore = Restore(CURRENT.with(|c| c.replace(Some(context))));
     f()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn persisted_formula_dag_reopens_in_a_fresh_owner_and_keeps_shared_arguments() {
-        let path = std::env::temp_dir().join(format!(
-            "typeql-context-{}-{}.redb",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let formula;
-        let child;
-        {
-            let context = Rc::new(CoreContext::new(
-                crate::storage::Store::open(&path).unwrap(),
-            ));
-            (formula, child) = enter(context, || {
-                with(|c| c.command("begin")).unwrap();
-                let child = crate::arena::put(json!({"tag":"literal","value":7})).unwrap();
-                let formula = crate::arena::put(
-                    json!({"tag":"binary","operator":"+","left":child,"right":child}),
-                )
-                .unwrap();
-                with(|c| c.command("commit")).unwrap();
-                with(|c| c.command("begin")).unwrap();
-                assert_eq!(crate::arena::node(formula).unwrap()["left"], child);
-                assert_eq!(
-                    crate::arena::put(
-                        json!({"tag":"binary","operator":"+","left":child,"right":child})
-                    )
-                    .unwrap(),
-                    formula
-                );
-                with(|c| c.command("commit")).unwrap();
-                (formula, child)
-            });
-        }
-        {
-            let context = Rc::new(CoreContext::new(
-                crate::storage::Store::open(&path).unwrap(),
-            ));
-            enter(context, || {
-                with(|c| c.command("begin")).unwrap();
-                let restored = crate::arena::node(formula).unwrap();
-                assert_eq!(restored["left"], child);
-                assert_eq!(restored["right"], child);
-                assert_eq!(crate::arena::node(child).unwrap()["value"], 7);
-                assert_eq!(crate::arena::put(restored).unwrap(), formula);
-                with(|c| c.command("commit")).unwrap();
-            });
-        }
-        std::fs::remove_file(path).unwrap();
-    }
-    #[test]
-    fn isolated_contexts_are_released_and_nested_calls_restore_the_owner() {
-        let first = Rc::new(CoreContext::default());
-        let weak = Rc::downgrade(&first);
-        enter(Rc::clone(&first), || {
-            let id =
-                crate::arena::evaluate(&json!({"method":"put","node":{"tag":"literal","value":7}}))
-                    .unwrap();
-            enter(Rc::new(CoreContext::default()), || {
-                assert!(crate::arena::evaluate(&json!({"method":"get","id":id})).is_err())
-            });
-            assert_eq!(
-                crate::arena::evaluate(&json!({"method":"get","id":id})).unwrap()["value"],
-                7
-            );
-        });
-        drop(first);
-        assert!(weak.upgrade().is_none());
-    }
 }

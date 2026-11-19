@@ -24,7 +24,7 @@ for _, name in ipairs { "String", "Number", "Integer", "Bool", "Date", "DateTime
   M[name] = dimensions.sets[name]
 end
 for _, name in ipairs { "Seconds", "Minutes", "Hours", "Days", "Weeks", "Months", "Quarters", "Years" } do
-  M[name:lower()] = function(value) return dimensions.temporal.duration(name, value) end
+  M[name:lower()] = function(value) return require("typeql.runtime.declarations").duration(name, value) end
 end
 for _, period in ipairs { "second", "minute", "hour", "day", "week", "month", "quarter", "year" } do
   M[period] = function(value) value=dimensions.expression(value);return value["to_" .. period](value) end

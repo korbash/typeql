@@ -2,7 +2,7 @@
 use super::*;
 use crate::semantic_plan::{identity::{BaseIdentity, NominalDeclKey}, values::SetPlan};
 use crate::formula::Metadata;
-use crate::metric_create::Properties;
+use crate::metric_properties::Properties;
 use crate::temporal::Builtins;
 fn set_type(value: &Completed) -> Result<Type> {
     match &value.r#type {

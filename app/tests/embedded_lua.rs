@@ -58,15 +58,17 @@ assert(not nested and not ran and N.error_code(nested_error)=='invalid-request')
 N.request{operation='diagnostics',enabled=true}
 local id=N.request{operation='allocate'}
 assert(N.request{operation='diagnostics'}.rust_allocations>0)
-local data={array=J.array(),object=J.object(),flag=false,nothing=J.null}
-id=N.request{operation='arena',method='put',node={tag='literal',value=data}}
+local path=debug.getinfo(1,'S').source:sub(2)
+local output={kind='Container',value={id=1,entries=J.array{{{String='flag'},{kind='Scalar',value=false}}}}}
+local saved=N.request{operation='storage',method='module_save',name='transport_fixture',path=path,
+  output=output,callables=J.object(),requires=J.array(),conservative=J.array()}
 local caught=pcall(N.request,{operation='invalid-fixture-operation'})
 assert(not caught)
-local saved=N.request{operation='arena',method='get',id=id}.value
-assert(J.encode(saved.array)=='[]' and J.encode(saved.object)=='{}')
-assert(saved.flag==false and saved.nothing==J.null)
+assert(saved.value.entries[1][2].value==false)
+assert(N.request{operation='storage',method='module_callable',key={module='transport_fixture',selector='absent'}}==J.null)
+assert(J.encode(J.array())=='[]' and J.encode(J.object())=='{}')
 local cyclic={};cyclic.self=cyclic
-ok,err=pcall(N.request,{operation='metrics',method='source_key',left=cyclic})
+ok,err=pcall(N.request,{operation='storage',method='syntax_state',path=path,extra=cyclic})
 assert(not ok and N.error_code(err)=='invalid-request')
 assert(arg[0]=='script.lua' and arg[1]=='argument with spaces')
 io.write('embedded-ready\n')
@@ -168,14 +170,16 @@ fn transport_rejects_lossy_lua_values_and_preserves_json_markers() {
     let fixture = Fixture::new();
     let output=fixture.run(r#"
 local N,J=require('typeql.native'),require('typeql.json')
+local path=debug.getinfo(1,'S').source:sub(2)
 local invalid={{1,2,name='x'},{1,nil,3},{[1]=1,[2]=2,[4]=4},0/0,math.huge,-math.huge,J.object{[1]=1}}
 local deep={};local t=deep;for i=1,130 do t.next={};t=t.next end;invalid[#invalid+1]=deep
 for _,v in ipairs(invalid) do
- local ok,e=pcall(N.request,{operation='storage',method='identity',kind='bad',parts=v,distinct=false})
+ local ok,e=pcall(N.request,{operation='storage',method='syntax_state',path=path,extra=v})
  assert(not ok and N.error_code(e)=='invalid-request',tostring(e))
 end
-local id=N.request{operation='arena',method='put',node={tag='literal',value={a=J.array(),o=J.object(),n=J.null}}}
-local value=N.request{operation='arena',method='get',id=id}.value
+local value={a=N.request{operation='storage',method='syntax_state',path=path}.errors,
+ o=N.request{operation='diagnostics'}.requests,
+ n=N.request{operation='storage',method='module_callable',key={module='missing',selector='absent'}}}
 assert(type(value.n)=='table' and #value.n==0 and next(value.n)==nil)
 for _ in pairs(value.n) do error('nonempty null') end
 for _ in ipairs(value.n) do error('nonempty null') end

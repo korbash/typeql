@@ -363,37 +363,6 @@ pub(crate) fn analyze(wire: &TypeWire, request: &Value) -> Result<Value, crate::
         method => Err(format!("unknown temporal operation {method}").into()),
     }
 }
-pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
-    if request["method"] == "instant_cast" && request["kind"].is_null() {
-        let dtype = request["dtype"]
-            .as_str()
-            .ok_or("missing instant source type")?;
-        let kind = crate::sets::with_wire(|sets| crate::semantics::storage_kind(sets, dtype))?;
-        let mut request = request.clone();
-        request["kind"] = json!(kind);
-        return evaluate(&request);
-    }
-    let value = request["value"].as_str().unwrap_or("");
-    let parts = timestamp_parts(value);
-    match request["method"].as_str().unwrap_or("") {
-        "instant_cast" => Ok(json!(if matches!(
-            request["kind"].as_str(),
-            Some("date" | "month" | "year")
-        ) {
-            "utc_date"
-        } else {
-            "cast"
-        })),
-        "parts" => Ok(match parts {
-            Some(p) => {
-                json!({"year":p.year,"month":p.month,"day":p.day,"hour":p.hour,"minute":p.minute,"second":p.second,"fraction":p.fraction})
-            }
-            None => Value::Null,
-        }),
-        _ => Err("unknown timestamp operation".into()),
-    }
-}
-
 pub(crate) fn normalize_timestamp(value: &str) -> Option<String> {
     let p = timestamp_parts(value)?;
     let fraction = value

@@ -1,6 +1,6 @@
 //! Saved operands adapt to the same product body used by ordinary construction.
 use super::*;
-use crate::metric_create::{ParentProperties, PropertyDeclaration};
+use crate::metric_properties::{ParentProperties, PropertyDeclaration};
 use crate::temporal::Builtins;
 impl Evaluator {
     /// Initial declarations and saved substitution consume this same parent.
@@ -26,7 +26,7 @@ impl Evaluator {
                 (dtype.domain.clone(), dtype.result.clone(), plan.properties.clone())
             }
             (Value::Set { .. }, StaticType::Set(dtype)) => (dtype.clone(), dtype.clone(),
-                crate::metric_create::Properties {nullable: false, unused: false, unused_origins: None}),
+                crate::metric_properties::Properties {nullable: false, unused: false, unused_origins: None}),
             _ => return Err("projection requires a product dimension or metric value".into()),
         };
         let null = self.owned_builtins.require("Null")?.to_owned();
@@ -135,7 +135,7 @@ impl Evaluator {
         } else {
             crate::model::MetricShape::Scalar
         };
-        let properties = crate::metric_create::infer_properties(
+        let properties = crate::metric_properties::infer_properties(
             PropertyDeclaration {
                 shape,
                 nullable: Some(false),

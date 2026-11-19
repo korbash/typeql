@@ -114,8 +114,6 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     let repaired = model.save("demo/provider.lua", &key);
     assert_eq!(repaired["errors"], json!([]));
     assert_consumer_unchanged(&model, &repaired);
-    // Repair restores only the remaining expression views, without a declaration catalogue.
-    
     eprintln!("aggregate repair: {}", repaired["attempt"]);
     assert_eq!(
         named(&repaired, "out", "total"),
@@ -127,11 +125,30 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     );
     // Two explicit reads: core.Deal and out.total. Saved changes recreate
     // only out.total; each read creation/deletion writes five graph rows.
-    counters(&first, 3, 87, 703, 0);
-    counters(&changed, 1, 29, 383, 29);
-    counters(&changed_key, 1, 39, 503, 35);
-    counters(&failed, 1, 30, 418, 30);
-    counters(&repaired, 1, 31, 418, 30);
+    counters(&first, 3, 87, 633, 0);
+    counters(&changed, 1, 29, 381, 29);
+    counters(&changed_key, 1, 39, 501, 35);
+    counters(&failed, 1, 30, 416, 30);
+    counters(&repaired, 1, 31, 416, 30);
+    assert_eq!(first["attempt"]["write_tables"], json!({
+        "cells.formulas":87,"cells.refcount":87,"cells.results":87,"cells.users":173,
+        "files":39,"meta":2,"modules":3,"names":67,"names.users":51,
+        "regions":17,"regions.by_file":17,"scopes":3
+    }));
+    assert_eq!(changed["attempt"]["write_tables"], json!({
+        "cells.formulas":58,"cells.refcount":58,"cells.results":58,"cells.users":134,
+        "files":1,"meta":2,"modules":1,"names":23,"names.users":46
+    }));
+    assert_eq!(changed_key["attempt"]["write_tables"], json!({
+        "cells.formulas":70,"cells.refcount":72,"cells.results":70,"cells.users":162,
+        "files":1,"meta":2,"modules":2,"names":35,"names.users":51,"regions":18,"regions.by_file":18
+    }));
+    let repair_tables = json!({
+        "cells.formulas":60,"cells.refcount":63,"cells.results":60,"cells.users":145,
+        "files":1,"meta":2,"modules":1,"names":29,"names.users":52,"regions":2,"regions.by_file":1
+    });
+    assert_eq!(failed["attempt"]["write_tables"], repair_tables);
+    assert_eq!(repaired["attempt"]["write_tables"], repair_tables);
 }
 
 #[test]

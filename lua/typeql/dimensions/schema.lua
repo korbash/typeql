@@ -12,24 +12,6 @@ function M.returns(...)
   spec.definition=core.scope.location()
   return C.metric(dtype,spec)
 end
-function M.dimension(p,spec)
-  if not spec.one_of then return require('typeql.runtime.declarations').schema(p,spec) end
-  assert(spec.relations==nil and spec.fields==nil,'dimension declarations use metrics')
-  assert(not spec.parent,'a dimension parent requires an identity and cannot be combined with one_of')
-  if not S.is(spec.one_of[1]) then
-    assert(not spec.identity,'literal one_of infers its representation; omit identity')
-    assert(not spec.metrics and not spec.relations,'literal one_of does not accept metrics or relations')
-    return require("typeql.runtime.declarations").enumeration(p,spec)
-  end
-  return require("typeql.runtime.declarations").dimension_sum(p,spec)
-end
-function M.derive(p,spec)
-  assert(spec.relations==nil and spec.fields==nil,'derive declarations use metrics')
-  local formula=spec.source~=nil or spec.relation~=nil or core.is(spec.metrics)
-  if not formula then for _,value in pairs(spec.metrics or {}) do if not C.is_field(value) then formula=true;break end end end
-  if not formula then return M.dimension(p,spec) end
-  return require('typeql.runtime.declarations').model(p,spec,true)
-end
 function M.union(values,options)
   return require("typeql.runtime.declarations").union(values,options)
 end

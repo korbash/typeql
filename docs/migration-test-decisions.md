@@ -3681,3 +3681,81 @@ Gate 224 обнаружил преждевременную отправку Scop
   происхождения экспорта и идентичности. Rust Explorer сохраняет
   `sets:identity_reference`. Доказательство области фильтра по факту
   и сохранённое пересечение dimension остаются за пределами этой порции.
+
+### Удаление нативного конструирования
+
+Lua отправляет декларации, операции и факты области в прежнем порядке.
+Возвращённые значения и аргументы используют адрес Name или Cell.
+Типизированные операции, выбор имён и вызовы работают на `CellResult`.
+Rust строит SQL-граф из этих ячеек и явных привязок. Индексы выражений и
+планов живут внутри одной компиляции SQL. Сохранённые метаданные обычного
+Lua-кода и memo результатов остаются в `modules` и `calls`.
+
+Удалены `typeql.ast`, `typeql.metric`, `typeql.model_reference`, eager
+`arena:schema`, сырой `metric_create`, Arena/Catalog/Sources, numeric
+`Definition`, `native_view.rs`, `CoreContext.views` и все четыре таблицы
+`objects*`, существовавшие в схеме 48. Убраны wire `arena`, `catalog`,
+`metric_create`, `expressions`, `metrics`, `dependencies`, `finite`,
+`temporal`, `storage:{scope,definition_put,definitions_put,audit}`,
+`sets:identity_reference` и `NameFact::{MetricView,SetSource}`.
+Устаревшие ветви закрытого SQL-графа с глобальными индексами удалены,
+обычный SQL AST и `MetricPlan` остались. `bind_export` и чтение редактора
+берут Lua-функции из их `CallableKey`/`CallableCode`.
+
+| Проверки прежнего пути | Решение |
+|---|---|
+| `invalidates semantic-ID transport replies when a runtime source is rebound`, `sends one metric draft with parent IDs and lets Rust inherit state`, `sends source declarations once and refreshes unversioned child mutations and conflicting handles`, `refreshes source snapshots between metadata reads and cleans up failed reads`, `confirms source updates only after a successful metric response` | Удалены проверки изменяемых runtime source и передачи parent IDs. Перенос nullable и unused с явными аннотациями проверяет `child_inherits_nullable_and_unused_metadata_from_immutable_parents`. Неизменяемый результат и обновление имени проверяют `saved_types_follow_guards_and_keep_the_exact_falsy_and_null_branches`, `changing_realization_does_not_invalidate_a_logical_member` и приёмка сохранённых физических привязок. |
+| Lua `snapshots formula packets…`, `grows the Lua stack…`, `keeps false, Null, empty arrays and transport errors distinct`, `embedded_lua` | Действующий транспорт module save/get, syntax state и callable metadata. Сохранены снимок Lua-таблицы, глубина более 100 элементов wire, JSON-маркеры и отказ от циклических, разреженных, смешанных и нечисловых значений. |
+| `failed_write_is_reported_at_its_boundary_and_rolls_back_the_callback`, `oversized_reply_returns_an_error_instead_of_holding_the_session` | Проверяют rollback Names после сбоя записи модуля и предел ответа на действующем `syntax_state`. |
+| `arena_transform_tests`, `engine_epoch`, старые `pullback_transforms_only_the_selected_domain_fields`, `rebase_preserves_a_renamed_projection_by_formula_identity`, native view и Explorer formula snapshot | Удалены паритет двух сериализаторов, метрики обхода Arena, runtime aliases и печать Arena-формулы. Проекции, изоляция выборок и pullback проверяются `saved/tests/{application,projection,aggregate}` и SQL-проверками `products`, `imports`, `reverse_sources`. |
+| `conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbacks`, `independent_runs_and_positions_preserve_cell_identity`, `cold_product_construction_publishes_owned_cells_and_survives_view_reset` | Сохранены проверки по CellId, Name и типизированным планам. |
+| `ready_rows_use_read_transactions_and_writes_upgrade_only_when_needed`, `rollback_removes_rows_formulas_names_users_and_refcounts`, `changed_code_refreshes_policy_and_an_incompatible_engine_resets_the_cache`, `unrelated_added_modules_preserve_results_but_observed_mid_command_edits_cannot_publish` | Утверждения о готовой модели и rollback перенесены на Cells. Тесты внутренних кодеков `ObjectMap`, native handle, build stamps и read-only audit удалены. Размеры 2k/20k и порог 20% сохранены, staging использует таблицу `files`. |
+| `module_output_cutoff_preserves_consumers_but_changed_output_does_not`, `retargeting_a_file_link_invalidates_the_logical_file_dependency`, `byte_reads_of_lua_files_do_not_use_the_source_semantic_fingerprint` | Первые две отсрочки тестировали снятый `module_put`/native cache. Смена обычных входов выполняет модуль и его Lua-потребителей в `f1_ordinary_byte_input_reexecutes_its_module_and_scalar_consumer`. Последняя проверка перенесена на сохраняемые метаданные исполнения и активна. |
+
+На границе `dimensions/set.lua::{prepare,decode,from_key,request}`
+и `set_requests::evaluate` обслуживают внутреннюю инспекцию форм и обычное
+равенство фактов вне построения. `storage:type_node` регистрирует ключи
+объявленных типов. `runtime/definitions.lua` и `lsp/session.lua` передают
+наблюдения файлов, Lua-вызовы и module metadata. Отдельный `allocate`
+остался для проверок сессии, rollback и allocator smoke, его идентификатор
+не принимает ни одно объявление. Остаются JSON-рецепты в `CellFormula`,
+`TypeWire` и служебные Scope/Composition/Namespace. Контракт частично
+применимой колонки в физическом представлении остаётся отдельной задачей.
+
+Холодный агрегатный сценарий создаёт и сохраняет ровно 87 ячеек. Число записей
+уменьшилось с 703 до 633. Удалены 20 в objects, 34 в objects.by_role_key, по четыре
+в objects.by_formula и objects.formula_key, четыре записи файлов удалённых
+Lua-модулей, по две записи бывших позиций native-объявлений в regions и
+regions.by_file. Сохранённые имена, индексы пользователей, ячейки и области
+дают прежние счётчики. Четыре правки дают 381/501/416/416 записей вместо
+383/503/418/418. Каждая правка теряет ровно две записи objects. Тест проверяет
+полные новые таблицы, прежние 29/39/30/31 созданных и 29/35/30/30 удалённых
+ячеек и ноль семантических барьеров. Старый разрыв 120/87 не возвращается.
+
+Временной сценарий сохраняет 88 ячеек на холодном запуске. Число записей
+уменьшилось с 679 до 639 после удаления native-объектов, их индексов и служебных
+наблюдений. Пять правок заменяют прежние ячейки без Lua потребителя и без
+барьеров: 257/102/108/108/311 записей вместо 258/103/109/109/312. В каждой правке
+исчезла одна запись в objects.
+
+Перенесённая проверка внешних входов различает `io.open` и `loadfile` одного
+и того же файла. В метаданных исполнения Lua код записывается и проверяется
+по значимым токенам. Буфер, открытый как данные, учитывает все байты.
+
+В Rust остаются три перехода через прежний формат `TypeWire`:
+
+- `module_graph/references.rs::project_type` понижает объявленные формы для
+  привязок и аргументов. Перевести вызывающие места на `Type` и `CellId`.
+- `module_graph/cell_facades.rs::storage` передаёт объявленный ключ через
+  `set_requests::evaluate` для проверки представления родителя. Заменить
+  прямой типизированной проверкой вида хранения.
+- `module_graph/formulas/members.rs::has_method` читает `temporal_info` через
+  `set_requests` и передаёт JSON в `operations::evaluate`. Использовать
+  типизированную информацию `temporal::info` и общий реестр методов.
+
+`dimensions/set.lua::syntax` сериализует только объявленную форму. Разбор
+shape DTO и `dimensions/set.lua::{prepare,decode,from_key,request}` нужны
+проверкам инспекции и фактам. `module_graph::namespace_object` и `sets:fact_equal`
+используются через обёртки с переменным методом. Вызовы `file_bytes` и
+`lua_code_file` передают наблюдения Rust-хоста; `storage:module_callable` и
+`exported_call_*` обслуживают дескрипторы и память обычных Lua-вызовов.

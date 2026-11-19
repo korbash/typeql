@@ -14,10 +14,7 @@ impl Graph {
             PhysicalInput::Key { key } => Ok(key),
             PhysicalInput::Address(address) => match self.address_value(&address)? {
                 AddressValue::Physical(key) => Ok(key.clone()),
-                AddressValue::Handle(handle) | AddressValue::RawMetric(handle) => {
-                    let view = crate::context::with(|c| c.store.read_definition(*handle))?;
-                    Err(view["message"].as_str().unwrap_or("from source must be an explicitly selected materialized handle or finite catalog").into())
-                }
+                AddressValue::Cell(cell) => Err(self.error_message(cell)?.unwrap_or_else(|| "from source must be an explicitly selected materialized handle or finite catalog".into()).into()),
                 _ => Err("from source must be an explicitly selected materialized handle or finite catalog".into()),
             },
         }
@@ -85,7 +82,7 @@ impl Graph {
     }
     pub(super) fn binding_source(&mut self, site: &ExpressionSite, input: DimensionInput, storage: TableBinding, scope: &DisplayScope) -> Result<()> {
         self.saved_cell_wave()?;
-        let domain = self.declaration_operand(input, false)?;
+        let domain = self.syntax_cell(input)?;
         let (selection, scope) = self.physical_selection(&domain, scope)?;
         let TableBinding { database, table } = storage;
         if database.is_empty() || table.is_empty() {
@@ -122,7 +119,7 @@ impl Graph {
         Ok(())
     }
     pub(super) fn binding_catalog(&mut self, site: &ExpressionSite, input: DimensionInput, rows: Vec<BTreeMap<String, PhysicalLiteral>>, label: Option<String>, scope: &DisplayScope) -> Result<()> {
-        let domain = self.declaration_operand(input, false)?;
+        let domain = self.syntax_cell(input)?;
         let (selection, scope) = self.physical_selection(&domain, scope)?;
         let members = crate::context::with(|c| columns(&c.store, &selection))?;
         let semantics = self.semantics()?;
@@ -227,8 +224,8 @@ impl Graph {
         &mut self, target: DimensionInput, target_scope: &DisplayScope, decoded: DimensionInput,
         decoded_scope: &DisplayScope, sources: Vec<NamedSource>, identity: String,
     ) -> Result<()> {
-        let target = self.declaration_operand(target, false)?;
-        let decoded = self.declaration_operand(decoded, false)?;
+        let target = self.syntax_cell(target)?;
+        let decoded = self.syntax_cell(decoded)?;
         if target_scope.namespace.is_none() {
             return Err("from requires an explicit target namespace/view".into());
         }

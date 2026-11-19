@@ -121,19 +121,6 @@ impl<T: Default> Node<T> {
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
-#[derive(Default, Deserialize, Serialize)]
-pub(crate) struct WireValue(Type, Display);
-impl WireValue {
-    pub(crate) fn decode(key: &str) -> Result<Self> {
-        let (dtype, display) = TypeWire::decode(key)?;
-        Ok(Self(dtype, display))
-    }
-
-    pub(crate) fn encode(self) -> Result<String> {
-        TypeWire::present(&self.0, &self.1.name, &self.1.storage)
-    }
-}
-
 /// SDK presentation metadata travels with the returned type. It does not
 /// participate in type equality, name resolution, or model storage.
 #[derive(Default, Deserialize, Serialize)]

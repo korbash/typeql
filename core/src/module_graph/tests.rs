@@ -1,5 +1,5 @@
 use super::*;
-use super::identity_tests::append_fixture;
+use super::identity_tests::{append_fixture, reference};
 #[test]
 fn lua_catalog_registration_is_retired() {
     let mut engine = crate::Engine::memory().unwrap();
@@ -13,7 +13,7 @@ fn lua_catalog_registration_is_retired() {
     assert!(
         error
             .to_string()
-            .contains("unknown catalog operation register"),
+            .contains("unknown TypeQL core operation catalog"),
         "{error}"
     );
     assert!(engine
@@ -103,10 +103,9 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
             {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","record_type":"record","null":"null","location":{"path":"/virtual/cell-model.lua","line":1}},
             {"kind":"field","ref":"@typeql:f","project":"@typeql:p","domain":"@typeql:d","name":"value","returns":"number","null":"null","location":{"path":"/virtual/cell-model.lua","line":2}}
         ]}))).unwrap();
-    let facade = engine.with(|| crate::context::with(|c| c.module_graph.borrow().resolve(&json!("@typeql:d")))).unwrap();
     let both=engine.with(||crate::context::with(|c| {
         let graph=c.module_graph.borrow();
-        let domain=graph.reference_cell(&json!("@typeql:d"))?;
+        let domain=reference(&graph,&json!("@typeql:d"))?;
         let crate::semantic_plan::values::StaticType::Set(dtype)=c.store.cell_result_required(&domain)?.r#type else {panic!("domain")};
         crate::sets::with_wire(|sets| {
             let row=dtype.wire_key()?;
@@ -129,39 +128,11 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         Ok(json!({"cell":binding.cell,"result":c.store.cell_result_required(&binding.cell)?}))
     })).unwrap();
     let original=snapshot(&engine);
-    let row = engine.with(|| {
-        let dimension = super::formulas::read(facade.as_u64().unwrap())?;
-        super::formulas::read(dimension["owner"]["value"].as_u64().unwrap())
-    }).unwrap();
-    let row = engine
-        .request(json!({"operation":"catalog","method":"metric_get","id":row["native_id"]}))
-        .unwrap();
-    engine
-        .request(json!({"operation":"storage","method":"flush"}))
-        .unwrap();
-    // A legacy reader describes the same logical plan. Its first snapshot
-    // must not change a source originally created by the cell executor.
-    engine.with(|| {
-        crate::context::with(|c| {
-            c.catalog
-                .borrow_mut()
-                .sources
-                .update(&json!([{
-                    "handle":{"_runtime":9000,"_revision":1},
-                    "data":{"tag":"plan","id":row["plan"],"dependency_tag":"model"}
-                }]))
-                .unwrap()
-        })
-    });
-    engine
-        .request(json!({"operation":"storage","method":"flush"}))
-        .unwrap();
-    assert_eq!(snapshot(&engine),original);
     engine.with(|| crate::context::with(|c| -> Result<()> {
         use crate::storage::bindings::{Contract, Storage};
         use crate::lua_boundary::{DimensionInput, DisplayScope, ExpressionSite, TableBinding};
         c.module_graph.borrow_mut().binding_source(
-            &ExpressionSite { reference: "@typeql:stored".into(), location: None, raw_result: false },
+            &ExpressionSite { reference: "@typeql:stored".into(), location: None },
             DimensionInput::Address("@typeql:d".into()),
             TableBinding { database: "main".into(), table: "stored".into() },
             &DisplayScope::default(),
@@ -210,9 +181,9 @@ fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
     ]}))).unwrap();
     engine.with(|| crate::context::with(|c| -> Result<()> {
         let graph = c.module_graph.borrow();
-        let receiver = graph.expression(&json!("@typeql:a"))?;
-        let general = graph.reference_cell(&json!("@typeql:general"))?;
-        let specific = graph.reference_cell(&json!("@typeql:specific"))?;
+        let receiver = reference(&graph,&json!("@typeql:a"))?;
+        let general = reference(&graph,&json!("@typeql:general"))?;
+        let specific = reference(&graph,&json!("@typeql:specific"))?;
         for (path, namespace, expected, candidate_count) in [
             ("hidden.lua", "general", general, 1),
             ("visible.lua", "specific", specific, 2),
@@ -265,7 +236,22 @@ fn cold_nominal_and_refined_types_keep_canonical_declaration_names() {
 }
 
 #[test]
-fn cold_product_construction_publishes_owned_cells_and_survives_view_reset() {
+fn cold_product_construction_retains_owned_cells_across_commit() {
+    use crate::formula::Expression;
+    use crate::model::MetricShape;
+    use crate::semantic_plan::{
+        values::{ExpressionPlan, Source, StaticType, Value as SavedValue},
+        Expr,
+    };
+
+    fn literal(expression: &ExpressionPlan) -> &Value {
+        let Expr::Node(node) = expression else { panic!("missing literal node") };
+        let Expression::Literal { value, .. } = node.as_ref() else {
+            panic!("expected literal, got {node:?}");
+        };
+        value
+    }
+
     let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
     append_fixture(&engine,json!({"operation":"module_graph","method":"append","records":[
         {"kind":"sdk","name":"tuple","ref":"@typeql:tuple","named":true,"values":[
@@ -275,28 +261,66 @@ fn cold_product_construction_publishes_owned_cells_and_survives_view_reset() {
         {"kind":"sdk","name":"pair","ref":"@typeql:pair","values":[
             {"value":{"kind":"number","value":0}},{"value":{"kind":"boolean","value":false}}]}
     ]})).unwrap();
-    engine.with(||crate::context::with(|c|->Result<()> {
+    let entries=engine.with(||crate::context::with(|c| -> Result<_> {
         let graph=c.module_graph.borrow();
-        let entries=[("tuple",crate::model::MetricShape::Scalar),("pair",crate::model::MetricShape::Pair)].into_iter().map(|(name,shape)| {
-            let view=graph.resolve(&json!(format!("@typeql:{name}")))?;
-            let body=c.store.read_definition(integer(&view)?)?;let cell=CellId(text(&body["cell"])?.into());
-            Ok((name,shape,cell))
-        }).collect::<Result<Vec<_>>>()?;
-        for (name,shape,cell) in entries {
-            let formula=c.store.cell_formula(&cell)?.unwrap();assert_eq!(formula.operation,name);
-            let result=c.store.cell_result_required(&cell)?;
-            let crate::semantic_plan::values::Value::Metric(plan)=result.value else{panic!("metric")};
-            assert_eq!(plan.shape,shape);assert!(matches!(plan.source,crate::semantic_plan::values::Source::Unit));
-            let first=graph.cell_view(&cell,None)?;
-            c.clear_decoded();
-            let restored=Graph::default().cell_view(&cell,None)?;
-            assert_ne!(first,restored);
-            let raw=c.store.read_definition(restored)?["syntax"]["value"].as_u64().unwrap();
-            let metric=crate::catalog::metric_data(raw)?;
-            assert_eq!(metric.shape,shape);
-            let ast=crate::arena::typed(metric.formula.unwrap())?.to_value();
-            if name=="pair" {assert_eq!(ast["tag"],"pair");}else{assert_eq!(ast["tag"],"call");assert_eq!(ast["named_fields"].as_array().unwrap().len(),3);}
-        }
-        Ok(())
+        ["tuple", "pair"].into_iter().map(|name| {
+            let cell=reference(&graph,&json!(format!("@typeql:{name}")))?;
+            c.store.cell_bind("fixtures",name,&CellName { source: None, cell: cell.clone(), metadata: json!({}) })?;
+            Ok((name,cell))
+        }).collect::<Result<Vec<_>>>()
     })).unwrap();
+    engine.command("commit").unwrap();
+    let store=crate::storage::Store::reader(&engine.published().unwrap()).unwrap();
+    for (name,cell) in entries {
+        assert_eq!(store.cell_name("fixtures",name).unwrap().unwrap().cell,cell);
+        assert_eq!(store.cell_formula(&cell).unwrap().unwrap().operation,name);
+        let completed = store.cell_result_required(&cell).unwrap();
+        let (SavedValue::Metric(plan), StaticType::Metric(dtype)) = (completed.value, completed.r#type) else {
+            panic!("expected saved metric");
+        };
+        assert!(matches!(plan.source, Source::Unit));
+        let Expr::Node(expression) = plan.formula else { panic!("missing formula node") };
+        match (name, expression.as_ref()) {
+            ("pair", Expression::Pair { values, .. }) => {
+                assert_eq!(plan.shape, MetricShape::Pair);
+                assert_eq!(values.iter().map(literal).collect::<Vec<_>>(), [&json!(0), &json!(false)]);
+            }
+            ("tuple", Expression::Call { meta, name, arguments }) => {
+                assert_eq!(plan.shape, MetricShape::Scalar);
+                assert_eq!(name, "tuple");
+                // A three-field tuple lowers to tuple(tuple(amount, flag), note).
+                let [Expr::Node(left), note] = arguments.as_slice() else {
+                    panic!("expected binary outer tuple");
+                };
+                let Expression::Call { name, arguments, .. } = left.as_ref() else {
+                    panic!("expected nested tuple");
+                };
+                assert_eq!(name, "tuple");
+                let [amount, flag] = arguments.as_slice() else { panic!("expected binary inner tuple") };
+                assert_eq!([literal(amount), literal(flag), literal(note)], [&json!(0), &json!(false), &json!("")]);
+
+                let fields = meta.named_fields.as_ref().expect("missing saved field labels");
+                let named_values = fields.iter().map(|field| (field.name.as_str(), literal(&field.value))).collect::<Vec<_>>();
+                assert_eq!(named_values, [("amount", &json!(0)), ("flag", &json!(false)), ("note", &json!(""))]);
+                let null = crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+                for (name, path) in [
+                    ("amount", &["left", "left"][..]),
+                    ("flag", &["left", "right"][..]),
+                    ("note", &["right"][..]),
+                ] {
+                    assert_eq!(dtype.result.named_path(name, &null).unwrap().unwrap(), path);
+                }
+
+                let graph = crate::semantic_plan::presentation::graph(
+                    &cell, "tuple", "snowflake",
+                    |id| Ok((store.cell_formula(id)?.ok_or("missing saved SQL formula")?, store.cell_result_required(id)?)),
+                    |_, _| Err("a Unit tuple does not require a physical binding".into()),
+                ).unwrap();
+                let query = crate::sql::compile_graph(graph).unwrap();
+                let sql = query["sql"].as_str().unwrap();
+                assert!(sql.contains("ARRAY_CONSTRUCT(ARRAY_CONSTRUCT(0, FALSE), '')"), "{sql}");
+            }
+            _ => panic!("unexpected saved product expression"),
+        }
+    }
 }

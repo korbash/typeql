@@ -46,7 +46,7 @@ impl CodeInputs {
         {
             files.keys().map(|path| {
                 let file = db.source_record(path)?;
-                let hash = file.and_then(|file| if bytes { file.disk_hash } else { file.active_hash });
+                let hash = file.and_then(|file| if bytes { file.disk_hash } else { file.semantic_hash });
                 Ok((path.clone(), hash))
             }).collect()
         }
@@ -609,7 +609,7 @@ impl Store {
         let owners=self.regions_for_file(path)?.into_iter().map(|(owner,_)|decode::<source::RegionOwner>(&owner)).collect::<Result<Vec<_>>>()?;
         let mut names=std::collections::BTreeSet::new();
         for owner in owners {
-            let source::RegionOwner::Name{key,declared_by}=owner else {continue};
+            let source::RegionOwner::Name{key,declared_by}=owner;
             if self.cell_candidates(&key.namespace,&key.storage_name())?.iter().any(|candidate|candidate.metadata["declared_by"].as_str().unwrap_or("")==declared_by
                 && candidate.metadata["definition"]["path"].as_str().is_some_and(|definition|self.canonical_file_path(definition)==self.canonical_file_path(path))) {names.insert(key);}
         }

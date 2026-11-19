@@ -17,15 +17,6 @@ impl Graph {
             NameFact::Dimension(declaration) => self.dimension(declaration, foreign),
             NameFact::Binary(binary) => self.binary(binary, foreign),
             NameFact::Unary(unary) => self.unary(unary, foreign),
-            NameFact::MetricView(view) => self.metric_view(view),
-            NameFact::SetSource(declaration) => {
-                let site = declaration.site.clone();
-                let result = if foreign { Err("value belongs to another project".into()) } else { self.set_source(declaration) };
-                match result {
-                    Err(CoreError::Invalid(cause)) => self.constructor_error(&site, "set_source", cause),
-                    result => result,
-                }
-            }
             NameFact::Member(member) => self.member(member, foreign),
             NameFact::Call(call) => self.call(call, foreign),
             NameFact::Sdk(construction) => self.sdk(construction, foreign),
@@ -92,28 +83,7 @@ impl Graph {
         })
     }
     fn project(&mut self, declaration: crate::lua_boundary::ProjectDeclaration) -> Result<()> {
-        let token = declaration.reference;
-        let name = declaration.name.unwrap_or_else(|| "typeql".into());
-        let dialect = declaration.dialect.unwrap_or_else(|| "snowflake".into());
-        let native = handle("store-project", &())?;
-        crate::context::with(|c| {
-            c.store.save_scope(Some(native), None, "project:model", None, Vec::new())
-        })?;
-        let facade = handle("store-project-facade", &())?;
-        let project = Project {
-            display_sequence: 0,
-            native,
-            facade,
-            dimensions: BTreeMap::new(),
-        };
-        definition(
-            facade,
-            json!({"kind":"Project","native_id":native,"name":name,"dialect":dialect}))?;
-        self.register_builtins(declaration.builtins)?;
-        self.values.insert(format!("{token}:native"), AddressValue::Handle(native));
-        self.values.insert(token.clone(), AddressValue::Handle(facade));
-        self.project = Some(project);
-        Ok(())
+        self.register_builtins(declaration.builtins)
     }
     fn namespace(&mut self, declaration: crate::lua_boundary::NamespaceDeclaration) -> Result<()> {
         let name = declaration.name;
@@ -138,7 +108,6 @@ impl Graph {
             let mut row=json!(decision.declarations[index]);
             row["result_type"]=json!(decision.result_types.get(row["name"].as_str().unwrap_or("")));
             row["cell"]=json!(cell.0);
-            row["reference"]=json!(self.cell_view(cell,Some(key))?);
             row["binding"]=crate::read_model::binding_descriptor(key,cell,&row["name"],&binding.metadata,scope.path.as_deref());
             row["definition"]=binding.metadata["definition"].clone();row["doc"]=binding.metadata["doc"].clone();candidates.push(row);
         }
@@ -212,32 +181,6 @@ impl Graph {
         let (names, _) = self.file_scope_names(&scope)?;
         Ok(names.into_iter().map(|(_, name)| name).collect::<std::collections::BTreeSet<_>>().into_iter().collect())
     }
-    pub(crate) fn namespace_member(&self, namespace: &str, name: &str) -> Result<Option<u64>> {
-        let candidates=crate::context::with(|c|c.store.cell_candidates(namespace,name))?;
-        let unique=candidates.iter().map(|binding|binding.cell.clone()).collect::<std::collections::BTreeSet<_>>();
-        if unique.len()>1 {return Err(format!("ambiguous namespace export {namespace}.{name}").into());}
-        match unique.into_iter().next() {
-            Some(cell)=>{
-                if crate::context::with(|c| c.store.cell_formula(&cell))?.is_some_and(|formula| formula.operation == "code-export") { return Ok(None); }
-                if let crate::semantic_plan::values::Completed{value:crate::semantic_plan::values::Value::Set{source,..},r#type:crate::semantic_plan::values::StaticType::Set(dtype),..}=crate::context::with(|c|c.store.cell_result_required(&cell))? {
-                    if matches!(source,None | Some(crate::semantic_plan::values::Source::Product{..} | crate::semantic_plan::values::Source::Union(_) | crate::semantic_plan::values::Source::Input(_))) {
-                    let facade=if source.is_some() {self.cell_view(&cell,None)?} else {self.type_view(&dtype)?};
-                    let mut body=crate::context::with(|c|c.store.read_definition(facade))?;
-                    body["cell"]=json!(cell.0);body["name_reference"]=json!(crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:name.into()});
-                    // This is an explicit namespace alias, never the canonical builtin.
-                    body["alias"]=json!(true);body["named"]=json!(true);body["name"]=json!(name);
-                    crate::context::with(|c|{c.views.borrow_mut().insert(facade,body);});
-                    return Ok(Some(facade));
-                    }
-                }
-                let facade=self.cell_view(&cell,Some(&crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:name.into()}))?;
-                let mut body=crate::context::with(|c|c.store.read_definition(facade))?;
-                body["name_reference"]=json!(crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:name.into()});
-                crate::context::with(|c|{c.views.borrow_mut().insert(facade,body);});
-                Ok(Some(facade))
-            },None=>Ok(None)
-        }
-    }
     fn export(&mut self, declaration: crate::lua_boundary::ExportDeclaration, foreign: bool) -> Result<()> {
         let reference = declaration.reference.clone();
         let location = json!(declaration.location);
@@ -254,9 +197,7 @@ impl Graph {
                 let related = previous.map(|binding| json!([binding.metadata["definition"], location])).unwrap_or(Value::Null);
                 let cell = complete_at(CellFormula { operation: "error".into(), inputs: vec![], literals: json!(cause) },
                     &location, &related, None, &name)?;
-                let facade = self.cell_view(&cell, None)?;
-                self.cells.insert(facade, cell);
-                self.values.insert(reference, AddressValue::Handle(facade));
+                self.values.insert(reference, AddressValue::Cell(cell));
                 Ok(())
             }
             outcome => outcome,

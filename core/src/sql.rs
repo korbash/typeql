@@ -13,7 +13,7 @@ const TOP_KEY: &str = "__typeql_top_key";
 type Id = usize;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
-pub use crate::catalog::{Column, Physical, Plan, Source};
+pub use crate::model::{Column, Physical, Plan, Source};
 pub use crate::formula::Expression;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Entry {

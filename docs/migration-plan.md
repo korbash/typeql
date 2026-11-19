@@ -79,12 +79,10 @@ fact inputs. Связанные отложенные тесты удаляютс
 | 2. Граф без старого пересчёта | готов | отложенное передано в шаг 5 (§3, шаг 5) |
 | Синтаксис `nil`, `:is`, `Receiver:case` | готов | — |
 | 4. Namespaces и видимость | готов | — |
-| 3. Хранилище | 3a/3b готовы | см. остаток нативной части |
-| 5. Граница Lua — Rust и привязки | идёт, Rust-отсрочки закрыты | см. остаток нативной части |
+| 3. Хранилище | готово | служебные ячейки → шаг 6, типизация рецептов → 5.4 |
+| 5. Граница Lua — Rust и привязки | идёт | 5.4, 5.6 и остаток шага 5 |
 | 6. Идентичность и типы | 6 из 8 | служебные `Composition`/`Namespace`, §4.2.C.5 |
 | 7. Производительность | не начат | всё |
-
-Остаток нативной части — явные raw SDK запросы к Arena, Catalog, Sources и Definition и прежние Lua-отсрочки «step 5». Состояние Rust зафиксировано в [реестре](migration-test-decisions.md#закрытие-rust-отсрочек-шага-5).
 
 Уже сделано на шаге 4: `use` на весь файл; удалены захват локальных переменных,
 upvalues и `lexical`, `project`/`p:`, `named`; прямые алиасы `B = A` через `names.users`;
@@ -148,32 +146,13 @@ editor gate возвращён. Исторические physical позиции
 
 ### Шаг 3. Хранилище
 
-Цель: архитектура §8. Одна-две порции.
-- Удалить производные таблицы-копии (`objects.by_*`, представления, группы, каталоги,
-  копии ячеек в `ObjectMap`).
-- Ввести бинарные 32-байтные ключи, компактные значения и multimap для `users`.
-- Одна транзакция на пересборку; несовместимость — полный сброс.
+Схема 49 использует таблицы из архитектуры §8.1, включая `bindings`. Ключи
+ячеек — 32 байта, `users` — multimap. В регистре схемы больше нет таблиц
+`objects`, `objects.by_role_key`, `objects.by_formula` и
+`objects.formula_key`. При несовместимости хранилище пересоздаётся.
 
-**Готово, когда:** схема совпадает с §8.1, число записей на правку одного объявления
-указано в отчёте.
-
-**Состояние: 3a/3b готовы** (схема 43). Ключи ячеек — 32 байта, производные
-копии и `multimaps.*` удалены, правка одного объявления — 10 записей (тест
-`one_declaration_edit_has_ten_record_mutations_without_membership_copies`).
-Схема §8.1 выполнена не полностью: нет `bindings` и остаются native-таблицы
-ниже, каждая удаляется указанной порцией шага 5.
-
-| Таблицы/данные | Реальный caller/назначение; порция удаления |
-|---|---|
-| `objects`, `ObjectMap::pending/dirty/ephemeral/transient_ids` | Arena, Catalog, Sources, sets через load/save/flush; изменяемые native inputs/scratch, без decoded copies. Physical — 5.1, Lua facade/code identity — 5.4, Set/facts — 5.6. CoreContext.views — transient DTO. |
-| `objects.by_name`; `objects` Scope/Binding/Function | storage::evaluate(scope/bind/name), Store::names, removal::delete_object; module_graph::project::{project,namespace,flush,namespace_code_binding} и export bind для callable, catalog::register_declarations native branch, executor::reject related code location. Это code namespace/project scope, не FileScope. Перенести настоящий code descriptor в execution metadata modules и удалить Lua identity в **5.4**, без нового Cell Value. |
-| `objects.by_selector` | selected_id/find_selected_id для registry_get/put/forget, native function/application IDs, environment и file-as-data code inputs. Declaration directories и module:* здесь удалены. Остаток code/facade identity — 5.4; физические execution inputs — 5.1. |
-| `objects.by_role_key` | lookup/keys/bind/reserve/intern_handle для native inputs и code identity. Physical plans/metrics/sources/Arena — 5.1; actual Lua output Group/Namespace and facades — 5.4; Set/facts — 5.6. |
-| `objects.by_formula`, `objects.formula_key` | Arena::intern/flush, sources::Store::intern, codec::snapshot_source; реальный interning native expression/source — 5.1, остаток facade identity — 5.4. |
-| `objects.type_key` | codec::type_name, Store::hydrate, bind(Role::Set) — фактический вход sets::Engine; удалить с ним в 5.6. |
-| `declarations.positions`, `declarations.carriers` | codec::stored/restored, application carrier physical kernel; logical Name owner/location уже в Candidate/Regions. Удаление — 5.1. |
-| `sources.symbols` | source::source_symbol/module_graph::cell_facades::source_symbol — стабильное native SQL имя; удалить с physical binding kernel в 5.1. |
-| `FileRecord.id`, numeric module ID, named native/result DTO codecs | Native source-path diagnostics/code handles; path-keyed Files и Modules — единственные durable records. Удалить id-only API и named DTO вместе с Lua identity в 5.4. |
+В шаге 6 остаётся убрать служебные ячейки. В шаге 5.4 остаётся перевести
+JSON-рецепты в типизированные представления.
 
 ### Шаг 5. Граница Lua — Rust и привязки
 
@@ -202,16 +181,18 @@ editor gate возвращён. Исторические physical позиции
 **5.3. Куб — готово.** Собственный dimension строк с метриками ключей (семантика §6.2,
 архитектура §3.11), приёмка по списку ниже.
 
-**5.4. Удаление Lua-идентичности.** Удалены Lua IR, membership, старый инспектор, компиляция и синхронная инспекция типов из Lua. Остаются raw restore и нативные входы Arena, Catalog, Sources и Definition.
-- Удалить: identity, restore, мемо конструкторов, отслеживание входов, копии графа
-  типов и реестров в Lua, семантические барьеры и их module-users, JSON-транспорт
-  внутри core.
-- Внутренние вызовы — типизированные функции.
-- Включить §4.2.F.1–2.
+**5.4. Довести типизацию границы.** Конструкторы записывают символические
+Name, Cell и форму объявления. Сохранённые метаданные исполнения Lua и результаты
+вызовов обслуживают настоящие зависимости кода. Осталось заменить JSON-рецепты
+внутри core и проволочные пакеты прямыми типизированными вызовами. Контракт
+§4.2.F.1–2 проверяется на модулях и сохранённых формулах.
 
 **5.5. Синтаксические ошибки — готово.**
 
-**5.6. Удалить `sets::Engine` — остаются legacy `sets` и их вызовы из Lua и Rust.**
+**5.6. Убрать остаток set DTO.** Использовать `Type` в оставшихся Rust
+проверках и оставить на границе только объявленные формы и ссылки. Внутренние
+Lua-проверки `TypeWire` ещё запрашивают формы и сравнивают факты вне построения.
+Перенос охвата и конкретные вызовы перечислены в матрице решений.
 
 Каждая порция перечисляет включённые отложенные тесты. Отложенное с шага 2 (list/range
 parameters, `window:contains`, source-free Product/Union DTO, correlated variants,
@@ -228,7 +209,7 @@ finite literal declarations) распределить по 5.1–5.4 в перв
 **Готово, когда:** 0 семантических барьеров на любом допустимом построении (счётчик
 в тесте на `examples/`), в Lua нет identity/restore, ignores/skips «step 5» = 0.
 
-**Остаток шага 5:** Lua-отсрочек нет. Остаются доказательство области фильтра по факту, сохранённое пересечение dimension и нативные пути Arena/Catalog/Sources/Definition для конструирования и фасадов Rust; см. [инвентарь после удаления Lua-инспекции](migration-test-decisions.md#удаление-синхронного-интерфейса-и-raw-schema).
+**Остаток шага 5:** Lua-отсрочек нет. Остаются доказательство области фильтра по факту, сохранённое пересечение dimension и оставшееся кодирование TypeWire и JSON; см. [инвентарь](migration-test-decisions.md#удаление-нативного-конструирования).
 
 ### Шаг 6. Остаток
 

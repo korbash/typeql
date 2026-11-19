@@ -2,7 +2,7 @@
 //! user formulas or asks Lua to resolve a type or render SQL.
 pub use allocations::Allocator;
 pub use error::CoreError;
-pub use storage::{SavedFiles, SourceLocation};
+pub use storage::SavedFiles;
 /// Pure address normalization shared by the Lua file-context bridge and readers.
 /// This addresses a Name; it does not create a namespace or import its exports.
 pub fn file_namespace_name(path: &str, root: &str) -> String {
@@ -13,8 +13,6 @@ mod read_model;
 mod dimension_display;
 pub use read_model::PublishedModel;
 pub const SEMANTICS_VERSION: u32 = storage::SEMANTICS_VERSION;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ObjectId(pub u64);
 pub const ENGINE_HASH: &str = concat!(env!("TYPEQL_SEMANTIC_HASH"), ":", env!("CARGO_PKG_VERSION"));
 pub use formula::{Expression, Operator};
 pub mod lua_boundary;
@@ -33,20 +31,14 @@ pub struct EngineInputs {
     pub environment_hashes: std::collections::HashMap<String, Option<String>>,
 }
 mod allocations;
-mod arena;
-mod arena_transform;
-mod catalog;
 mod context;
 mod diagnostics;
 mod error;
 mod explorer;
 mod formula;
-mod lookup;
-mod metric_create;
-mod metric_operation;
+mod metric_properties;
 mod module_graph;
 mod project_stores;
-mod rows;
 mod semantic_plan;
 mod type_presentation;
 
@@ -100,12 +92,6 @@ impl Engine {
             graph.namespace_names(namespace, views)
         })
     }
-    pub(crate) fn namespace_member_view(&self, namespace: &str, name: &str) -> Result<Option<u64>, CoreError> {
-        self.with(|| {
-            let graph = self.0.module_graph.borrow();
-            graph.namespace_member(namespace, name)
-        })
-    }
     pub fn namespace_object(&self, namespace: &str, name: &str) -> Result<lua_boundary::NamespaceObject, CoreError> {
         self.with(|| {
             let graph = self.0.module_graph.borrow();
@@ -152,9 +138,6 @@ impl Engine {
     }
     pub fn input_environment_hash(&self, name: &str) -> Option<String> {
         self.0.store.environment_hash(name)
-    }
-    pub fn declaration_location(&self, id: ObjectId) -> Result<Option<SourceLocation>, CoreError> {
-        self.0.store.declaration_location(id.0)
     }
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, CoreError> {
         let store = if path.as_ref() == std::path::Path::new(":memory:") {
@@ -270,18 +253,13 @@ impl Engine {
     }
     pub fn reset_runtime(&mut self) {
         self.0.project_stores.reset();
-        self.0.catalog.borrow_mut().sources.reset_runtime();
     }
     /// Discard transient source addresses when the Lua executor changes.
     pub fn reset_query_runtime(&mut self) {
-        self.0.project_stores.reset_runtime_aliases();
-        self.0.catalog.borrow_mut().sources.reset_runtime();
+        self.0.project_stores.reset_active();
     }
     pub fn checkpoint(&self, path: &std::path::Path) -> Result<(), CoreError> {
         self.0.store.checkpoint(path)
-    }
-    pub fn semantic_epoch(&self) -> u64 {
-        self.0.catalog.borrow().sources.semantic_epoch + self.0.project_stores.semantic_epoch()
     }
     pub fn project_store(&self) -> u16 {
         self.0.project_stores.active()
@@ -336,22 +314,17 @@ impl Engine {
 }
 
 pub mod conformance;
-pub mod dependencies;
 mod dimensions;
-pub mod expressions;
-pub mod finite;
 use typeql_protocol::inputs;
 mod membership;
 pub mod metrics;
 mod model;
 mod operations;
-mod presentation;
 mod scope;
 mod semantics;
 mod set_ops;
 mod set_requests;
 pub mod sets;
-mod sources;
 pub mod sql;
 mod storage;
 pub mod temporal;
@@ -362,23 +335,7 @@ pub fn dispatch(request: Value) -> Result<Value, crate::CoreError> {
     }
     project_stores::dispatch(request)
 }
-fn execute_operation(mut request: Value) -> Result<Value, crate::CoreError> {
-    let result = if request["graph"]["arena"] == true {
-        if request["operation"] == "expressions" && request["method"] == "pullback" {
-            let mut handles = vec![request["parent"].clone()];
-            if let Some(projection) = request["projection"].as_object() {
-                handles.extend(projection.values().cloned());
-            }
-            request["graph"]["expression_handles"] = serde_json::json!(handles);
-        }
-        request["graph"] = arena::capture(&request["graph"])?;
-        arena::finish(dispatch_data(&request)?)?
-    } else {
-        dispatch_data(&request)?
-    };
-    Ok(result)
-}
-fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
+fn execute_operation(request: &Value) -> Result<Value, crate::CoreError> {
     match request["operation"].as_str().unwrap_or("") {
         "storage" => context::with(|c| match request["method"].as_str().unwrap_or("") {
             method @ ("begin" | "commit" | "abort") => {
@@ -394,14 +351,6 @@ fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
         "diagnostics" => diagnostics::evaluate(request),
         "allocate" => Ok(serde_json::json!(allocate()?)),
         "sets" => set_requests::evaluate(request),
-        "temporal" => temporal::evaluate(request),
-        "expressions" => expressions::evaluate(request),
-        "finite" => finite::evaluate(request),
-        "metrics" => metrics::evaluate(request),
-        "arena" => arena::evaluate(request),
-        "catalog" => catalog::evaluate(request),
-        "metric_create" => metric_create::evaluate(request),
-        "dependencies" => dependencies::evaluate(request),
         operation => Err(format!("unknown TypeQL core operation {operation}").into()),
     }
 }

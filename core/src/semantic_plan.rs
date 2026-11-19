@@ -1,6 +1,6 @@
 //! Owned operation plans. Input leaves are formal inputs of the containing
 //! formula; nested nodes never introduce stored cell edges or native ids.
-use crate::formula::{Expression, FormulaSource, Metadata, Operator};
+use crate::formula::{Expression, Metadata, Operator};
 pub(crate) mod identity;
 pub(crate) mod saved;
 pub(crate) mod domains;
@@ -45,22 +45,6 @@ impl<I, P, S> Expr<I, P, S> {
             Self::call("utc_date", vec![self])
         } else {
             self
-        }
-    }
-}
-// This adapter is the only allocation of temporary Arena ids for an owned
-// expression. Saved results use CellId leaves and never call it for traversal.
-impl Expr<usize, usize, FormulaSource> {
-    pub(crate) fn intern(self) -> Result<usize, crate::CoreError> {
-        match self {
-            Self::Input(id) => Ok(id),
-            Self::PairElement{..} => Err(crate::CoreError::Internal("pair component needs the cell adapter".into())),
-            Self::Apply{..} => Err(crate::CoreError::Internal("owned application needs the cell adapter".into())),
-            Self::Lookup{..} => Err(crate::CoreError::Internal("owned lookup needs the cell adapter".into())),
-            Self::Node(node) => {
-                let node = node.try_map_refs(&mut |child| child.intern(), &mut Ok, &mut Ok)?;
-                crate::context::with(|c| c.arena.borrow_mut().intern_typed(node))
-            }
         }
     }
 }

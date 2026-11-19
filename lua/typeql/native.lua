@@ -81,10 +81,6 @@ function M.command(fn,...)
   end
   local result
   result=table.pack(native.command(body))
-  for _,name in ipairs{'typeql.dimensions.set','typeql.types','typeql.ast'} do
-    local module=package.loaded[name]
-    if module and module.end_command then module.end_command() end
-  end
   if not result[1] then error(failure(result[2],result[3]),0) end
   return table.unpack(result,2,result.n)
 end

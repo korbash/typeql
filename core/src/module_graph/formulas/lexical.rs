@@ -72,16 +72,16 @@ impl Graph {
         })
     }
     #[cfg(test)]
-    pub(in crate::module_graph) fn lookup_decision(&self, record: &Value, receiver: &Expression, method: Option<&str>) -> Result<crate::semantic_plan::saved::Selection> {
+    pub(in crate::module_graph) fn lookup_decision(&self, record: &Value, receiver: &CellId, method: Option<&str>) -> Result<crate::semantic_plan::saved::Selection> {
         self.lookup_decision_for(record["name"].as_str(), &Self::display_scope(record)?, record["location"]["path"].as_str(), receiver, method)
     }
-    pub(super) fn lookup_decision_for(&self, name: Option<&str>, context: &DisplayScope, path: Option<&str>, receiver: &Expression, method: Option<&str>) -> Result<crate::semantic_plan::saved::Selection> {
+    pub(super) fn lookup_decision_for(&self, name: Option<&str>, context: &DisplayScope, path: Option<&str>, receiver: &CellId, method: Option<&str>) -> Result<crate::semantic_plan::saved::Selection> {
         let (scope, _) = self.file_scope_value_for(context, path)?;
         let scope_key = Self::selection_scope_key_for(context, path);
         let formula = CellFormula {
             operation: if method.is_some() { "lookup-read" } else { "member" }.into(),
             inputs: vec![
-                crate::storage::CellInput::Cell(receiver.cell.clone()),
+                crate::storage::CellInput::Cell(receiver.clone()),
                 crate::storage::CellInput::Cell(scope),
                 crate::storage::CellInput::Name(scope_key.clone()),
             ],

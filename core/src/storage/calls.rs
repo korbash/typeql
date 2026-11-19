@@ -189,14 +189,6 @@ impl Store {
     pub(crate) fn cancel_exported_call(&self, key: &str) -> Result<()> {
         self.call_cancel(key).map(|_| ())
     }
-    pub(crate) fn memo_definition_reference(
-        &self,
-        id: u64,
-        resolve_type: impl FnOnce(&str) -> Result<CellId>,
-    ) -> Result<Option<CellInput>> {
-        code::definition(self, id)?.memo_reference(self, resolve_type)
-    }
-
     pub(crate) fn finish_exported_call(
         &self,
         request: crate::lua_boundary::CallFinish,

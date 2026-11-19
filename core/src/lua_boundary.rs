@@ -17,7 +17,6 @@ pub enum DimensionInput {
     },
     Set(Box<SetSyntax>),
     Address(String),
-    Handle(u64),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -142,8 +141,6 @@ pub(crate) enum NameFact {
     Dimension(DimensionDeclaration),
     Binary(BinaryConstruction),
     Unary(UnaryConstruction),
-    MetricView(MetricViewDeclaration),
-    SetSource(SetSourceDeclaration),
     Member(MemberConstruction),
     Call(CallConstruction),
     Sdk(SdkConstruction),
@@ -167,8 +164,6 @@ pub(crate) struct ExpressionSite {
     #[serde(rename = "ref")]
     pub(crate) reference: String,
     pub(crate) location: Option<DeclarationLocation>,
-    #[serde(default)]
-    pub(crate) raw_result: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -229,7 +224,6 @@ pub(crate) enum CompoundArgument {
         unused: bool,
         #[serde(default)]
         unique: bool,
-        doc: Option<String>,
     },
     Table { entries: std::collections::BTreeMap<String, LuaArgument> },
     Fields { entries: Vec<FieldArgument> },
@@ -239,7 +233,6 @@ pub(crate) enum CompoundArgument {
 pub(crate) struct FieldArgument {
     pub(crate) name: String,
     pub(crate) value: LuaArgument,
-    pub(crate) doc: Option<String>,
 }
 
 impl LuaArgument {
@@ -294,16 +287,6 @@ pub(crate) enum SdkOperator {
     Literal { value: ScalarSyntax },
     Duration { value: ScalarSyntax },
     OneOf { alternatives: Vec<DimensionInput> },
-    DimensionSum {
-        alternatives: Vec<DimensionInput>,
-        #[serde(default)]
-        columns: Vec<UnionColumn>,
-    },
-    Enumeration {
-        label: Option<String>,
-        description: Option<String>,
-        entries: Vec<LuaDatum>,
-    },
     Pair { values: Vec<ProductComponent>, #[serde(default)] named: bool },
     Tuple { values: Vec<ProductComponent>, #[serde(default)] named: bool },
     CubePopulation { by: LuaArgument },
@@ -336,11 +319,6 @@ pub(crate) enum SdkOperator {
 }
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct UnionColumn {
-    pub(crate) returns: DimensionInput,
-}
-
-#[derive(Debug, Deserialize)]
 pub(crate) struct ProductComponent {
     pub(crate) name: Option<String>,
     pub(crate) value: LuaArgument,
@@ -352,8 +330,6 @@ impl SdkOperator {
             Self::Literal { .. } => "literal",
             Self::Duration { .. } => "duration",
             Self::OneOf { .. } => "one_of",
-            Self::DimensionSum { .. } => "dimension_sum",
-            Self::Enumeration { .. } => "enumeration",
             Self::Pair { .. } => "pair",
             Self::Tuple { .. } => "tuple",
             Self::CubePopulation { .. } => "cube_population",
@@ -465,72 +441,7 @@ impl ScalarSyntax {
     pub(crate) fn null() -> Self {
         Self { kind: ScalarKind::Nil, value: None, dtype: None, duration_unit: None }
     }
-    pub(crate) fn boolean(value: bool) -> Self {
-        Self { kind: ScalarKind::Boolean, value: Some(LuaDatum::Scalar(LuaScalar::Boolean(value))), dtype: None, duration_unit: None }
-    }
     pub(crate) fn datum(&self) -> serde_json::Value { serde_json::json!(self.value) }
-    pub(crate) fn string(&self) -> Option<&str> {
-        match &self.value { Some(LuaDatum::Scalar(LuaScalar::String(value))) => Some(value), _ => None }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct SetSourceDeclaration {
-    #[serde(flatten)]
-    pub(crate) site: ExpressionSite,
-    pub(crate) dtype: DimensionInput,
-    pub(crate) name: Option<String>,
-    pub(crate) operation: Option<String>,
-    pub(crate) identity: Option<String>,
-    pub(crate) left: Option<SetSourceOperand>,
-    pub(crate) right: Option<SetSourceOperand>,
-    pub(crate) scalar_type: Option<DimensionInput>,
-    pub(crate) element_type: Option<DimensionInput>,
-    #[serde(default)]
-    pub(crate) sets: SetSourceMetadata,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct SetSourceOperand {
-    pub(crate) reference: Option<DimensionInput>,
-    pub(crate) dimension: Option<DimensionInput>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub(crate) struct SetSourceMetadata {
-    #[serde(default)]
-    pub(crate) names: std::collections::BTreeMap<String, SetSourceLabel>,
-    #[serde(default)]
-    pub(crate) expression_names: Vec<SetSourceAnnotation>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct SetSourceAnnotation {
-    pub(crate) value: DimensionInput,
-    pub(crate) metadata: SetSourceLabel,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-pub(crate) struct SetSourceLabel {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) name: Option<String>,
-    pub(crate) named: bool,
-    pub(crate) alias: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) filtered: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) definition: Option<DeclarationLocation>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) literal_variants: Option<LuaDatum>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct MetricViewDeclaration {
-    #[serde(rename = "ref")]
-    pub(crate) reference: String,
-    pub(crate) native: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -539,8 +450,6 @@ pub(crate) struct ProjectDeclaration {
     pub(crate) reference: String,
     #[serde(default)]
     pub(crate) model: bool,
-    pub(crate) name: Option<String>,
-    pub(crate) dialect: Option<String>,
     #[serde(default)]
     pub(crate) builtins: Vec<BuiltinDeclaration>,
 }
@@ -555,16 +464,10 @@ pub(crate) struct DimensionDeclaration {
     pub(crate) representation_project: Option<String>,
     pub(crate) parent: Option<DimensionInput>,
     pub(crate) view: Option<DimensionInput>,
-    pub(crate) record_type: String,
-    pub(crate) null: String,
     pub(crate) location: DeclarationLocation,
     pub(crate) identity_name: Option<String>,
     #[serde(default = "true_flag")]
-    pub(crate) simple: bool,
-    #[serde(default = "true_flag")]
     pub(crate) has_identity: bool,
-    #[serde(default)]
-    pub(crate) row_fields: bool,
     pub(crate) doc: Option<String>,
 }
 
@@ -669,7 +572,7 @@ pub struct PublishedExport {
     pub(crate) namespace: String,
     pub(crate) name: String,
     pub(crate) path: String,
-    pub(crate) definition: Option<crate::SourceLocation>,
+    pub(crate) definition: Option<DeclarationLocation>,
 }
 
 #[derive(Debug, Deserialize)]

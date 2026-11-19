@@ -1,7 +1,7 @@
 -- Lua syntax and scope adapters. Declarations and plans share dimension handles.
 local sets = require('typeql.dimensions.set')
 local scope = require('typeql.dimensions.scope')
-local temporal = require('typeql.dimensions.temporal')
+require('typeql.types')
 local M = {sets=sets,scope=scope}
 local builtin_types,builtin_keys
 local function builtin_inputs()
@@ -42,21 +42,6 @@ function M.expression(value,project)
   local fact=facts[value]
   if fact and fact.expression then return fact.expression end
   return require('typeql.runtime.declarations').literal(value,project)
-end
-local function owned(t)
-  if ds[t] then return ds[t].project end
-  local s=sets.state(t)
-  local formula=rawget(s,'formula')
-  if formula then return formula.left and owned(formula.left) or formula.right and owned(formula.right) end
-  if s.parts then for _,v in ipairs(s.parts) do local p=owned(v); if p then return p end end end
-end
-sets.on_operation=function(op,t,a,b)
-  local p=owned(a) or owned(b)
-  if not p then return t end
-  assert(not owned(a) or not owned(b) or owned(a)==owned(b),'set operands belong to different projects')
-  if op=='product' or op=='union' then return t end
-  ds[t]={type=t,project=p,operation=op,left=a,right=b}
-  return t
 end
 function M.product(raw_fields)
   local entries=sets.product_entries(raw_fields)
@@ -178,5 +163,4 @@ for _,mt in ipairs{expr_mt,decl_mt} do
 end
 function M.pair(...) return require("typeql.runtime.declarations").product("pair",...) end
 function M.tuple(...) return require("typeql.runtime.declarations").product("tuple",...) end
-M.temporal=temporal
 return M

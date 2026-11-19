@@ -119,19 +119,6 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
         }),
         "prepare" => {
             let mut data: Registration = parse(&request["registration"])?;
-            crate::sets::with_wire(|engine| {
-                for d in &mut data.declarations {
-                    if let Some(mut inputs) = d.link.extra.remove("identityRequest") {
-                        inputs["method"] = json!("identity_reference");
-                        inputs["null"] = request["null"].clone();
-                        let value = crate::semantics::evaluate(engine, &inputs)?;
-                        if value == true {
-                            d.link.extra.insert("identityReference".into(), value);
-                        }
-                    }
-                }
-                Ok(())
-            })?;
             data.dimensions
                 .sort_by(|a, b| a.rank.cmp(&b.rank).then(a.link.path.cmp(&b.link.path)));
             data.declarations
@@ -642,19 +629,5 @@ mod tests {
             assert_ne!(opened["root"], "base.Model");
         })
     }
-    #[test]
-    fn formula_descriptions_read_the_typed_arena() {
-        crate::context::enter(Rc::new(crate::context::CoreContext::default()), || {
-            let left = crate::arena::put(json!({"tag":"literal","value":2})).unwrap();
-            let right = crate::arena::put(json!({"tag":"literal","value":3})).unwrap();
-            let id = crate::arena::put(
-                json!({"tag":"compare","operator":"=","left":left,"right":right}),
-            )
-            .unwrap();
-            assert_eq!(
-                crate::presentation::formula(id).unwrap()["code"],
-                "(2 == 3)"
-            );
-        })
-    }
+    
 }

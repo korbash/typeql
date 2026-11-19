@@ -891,8 +891,6 @@ impl Worker {
             .unwrap_or(0);
         for key in [
             "object_writes",
-            "model_writes",
-            "record_read_bytes",
             "record_write_bytes",
         ] {
             *self.wave.entry(key.into()).or_default() +=

@@ -7,7 +7,7 @@ use crate::storage::{CellInput, CellNameKey};
 impl Graph {
     pub(super) fn publish_field(&mut self, field: FieldPublication, foreign: bool) -> Result<()> {
         self.publish_metric(field.declaration, foreign, true, |graph, key, domain| {
-            let mut result = graph.declaration_operand(field.returns, true)?;
+            let mut result = graph.syntax_cell(field.returns)?;
             if field.nullable { result = graph.nullable_type_input(result)?; }
             let operation = if field.identity { "identity-field" } else if field.inverse_alias { "identity-representation" } else { "source-field" };
             Ok(CellFormula {
@@ -22,11 +22,11 @@ impl Graph {
         self.publish_metric(formula.declaration, foreign, false, |graph, _, domain| {
             let body = match formula.formula.reference {
                 DimensionInput::Address(key) if !key.starts_with("@typeql:") => type_cell_id(&key, &graph.named_types)?,
-                reference => graph.declaration_operand(reference, false)?,
+                reference => graph.syntax_cell(reference)?,
             };
             let mut inputs = vec![CellInput::Cell(domain), CellInput::Cell(body)];
             if let Some(returns) = formula.returns {
-                inputs.push(CellInput::Cell(graph.declaration_operand(returns, true)?));
+                inputs.push(CellInput::Cell(graph.syntax_cell(returns)?));
             }
             let mut literals = json!({"unique":formula.unique});
             if formula.cube_measure { literals["cube_measure"] = json!(true); }
@@ -51,7 +51,7 @@ impl Graph {
                 Some(namespace) => namespace,
                 None => self.default_metric_namespace(access_path.as_deref().or(location["path"].as_str()).unwrap_or(""))?,
             };
-            let domain = self.declaration_operand(domain, false)?;
+            let domain = self.syntax_cell(domain)?;
             let owner = crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
                 .ok_or("metric domain must be a dimension")?;
             let key = MetricDeclKey { namespace, name: name.clone(), domain: owner.key()? };
@@ -73,20 +73,17 @@ impl Graph {
                 c.store.cell_bind(&key.namespace, &key.storage_name(), &CellName {source: None, cell: cell.clone(), metadata})
             })?;
             self.validate_family_at(&location, &Value::Null, None, &name, &key.namespace, &name)?;
-            let view = self.cell_view(&cell, Some(&key.name_key()))?;
-            Ok((view, cell))
+            Ok(AddressValue::Published { cell, key: key.name_key() })
         };
-        let (view, cell) = match publish() {
+        let value = match publish() {
             Ok(result) => result,
             Err(CoreError::Invalid(cause)) => {
-                let cell = complete_at(CellFormula { operation: "error".into(), inputs: vec![], literals: json!(cause) },
-                    &location, &related, None, &name)?;
-                (self.cell_view(&cell, None)?, cell)
+                AddressValue::Cell(complete_at(CellFormula { operation: "error".into(), inputs: vec![], literals: json!(cause) },
+                    &location, &related, None, &name)?)
             }
             Err(error) => return Err(error),
         };
-        self.cells.insert(view, cell);
-        self.values.insert(reference.clone(), AddressValue::Handle(view));
+        self.values.insert(reference, value);
         Ok(())
     }
 

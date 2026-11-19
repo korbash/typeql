@@ -260,7 +260,7 @@ fn hover_type(model: &Model, path: &str, source: &str, needle: &str) -> (String,
 }
 #[test]
 fn saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_context() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.LongName=tq.dimension(tq.Number)\nns.ZZ=ns.LongName;ns.AA=ns.LongName;ns.Longer=ns.LongName\nns.LongName.with_namespace(ns):declare('AA',tq.Number)\nns.LongName.with_namespace(ns):declare('value',ns.LongName)\ntq.use('demo',{hide={'LongName'}})\nlocal item=ns.LongName\nlocal read=item.value\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.LongName=tq.dimension(tq.Number)\nns.ZZ=ns.LongName;ns.AA=ns.LongName;ns.Longer=ns.LongName\nns.LongName.with_namespace(ns):declare('AA',tq.Number)\nns.LongName.with_namespace(ns):declare('value',ns.LongName)\ntq.use('demo',{hide={'LongName'}})\nlocal item=ns.LongName\nlocal projected=ns.LongName.with_namespace(ns)\nlocal probe=projected\nlocal read=item.value\nreturn true\n";
     let model=Model::new(&[("demo/model.lua",source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]));
     assert_eq!(named(&report,"demo","LongName"),named(&report,"demo","AA"));
     for (name, line) in [("LongName", 3), ("AA", 4)] {
@@ -268,6 +268,17 @@ fn saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_
         assert_eq!(definitions[0]["location"]["line"], line);
     }
     assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.LongName").0,"AA");
+    let uri = typeql_lsp::platform::file_uri(&model.0.join("demo/model.lua"));
+    for (needle, alias) in [
+        ("local item", "item"),
+        ("local projected", "projected"),
+        ("local probe=projected", "projected"),
+    ] {
+        let (label, hover) = hover_type(&model, "demo/model.lua", source, needle);
+        assert_eq!(label, "AA");
+        assert!(hover.contains(&format!("Declared at [`{alias}`]({uri}#L3)")), "{hover}");
+        assert!(hover.contains(&format!("**Binding:** [`demo.LongName`]({uri}#L3)")), "{hover}");
+    }
     let (label,text)=hover_type(&model,"demo/model.lua",source,"item.value");assert_eq!(label,"AA");
     assert_eq!(text.split("**Domain:** ").nth(1).unwrap().lines().next().unwrap().split('`').filter(|s|*s=="AA").count(),2,"{text}");
     let line=source.lines().position(|line|line.contains("local read=")).unwrap();

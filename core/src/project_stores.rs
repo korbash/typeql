@@ -11,8 +11,6 @@ use std::{
     rc::Rc,
 };
 type Result<T> = std::result::Result<T, CoreError>;
-const MEMORY: u64 = 1 << 60;
-const SHIFT: u32 = 44;
 const LIMIT: usize = (1 << 15) - 1;
 
 #[derive(Default)]
@@ -20,27 +18,6 @@ pub(crate) struct Stores {
     children: RefCell<BTreeMap<u16, Rc<CoreContext>>>,
     symbols: RefCell<BTreeMap<String, u16>>,
     active: Cell<u16>,
-}
-fn address(id: u64) -> Option<u16> {
-    (id >= MEMORY && id < MEMORY * 2).then(|| ((id - MEMORY) >> SHIFT) as u16)
-}
-pub(crate) fn temporary(id: u64) -> bool {
-    address(id).is_some()
-}
-/// Numeric routes can be reused after a runtime is discarded. A captured
-/// reference belongs to the actual database instance, not to that route.
-pub(crate) fn reference_store(id: u64) -> Result<Option<String>> {
-    let Some(address) = address(id) else {
-        return Ok(None);
-    };
-    context::with(|c| {
-        c.project_stores
-            .children
-            .borrow()
-            .get(&address)
-            .map(|child| child.store.database_id())
-            .transpose()
-    })
 }
 impl Stores {
     pub(crate) fn active(&self) -> u16 {
@@ -51,18 +28,8 @@ impl Stores {
         self.symbols.borrow_mut().retain(|_, store| *store == 0);
         self.active.set(0);
     }
-    pub(crate) fn reset_runtime_aliases(&self) {
+    pub(crate) fn reset_active(&self) {
         self.active.set(0);
-        for child in self.children.borrow().values() {
-            child.catalog.borrow_mut().sources.reset_runtime();
-        }
-    }
-    pub(crate) fn semantic_epoch(&self) -> u64 {
-        self.children
-            .borrow()
-            .values()
-            .map(|child| child.catalog.borrow().sources.semantic_epoch)
-            .sum()
     }
     fn context(&self, root: &Rc<CoreContext>, address: u16) -> Result<Rc<CoreContext>> {
         if address == 0 {
@@ -96,7 +63,7 @@ impl Stores {
         }
         let address = (count + 1) as u16;
         let store = crate::storage::Store::memory()?;
-        store.ephemeral_ids(MEMORY | ((address as u64) << SHIFT), &root.store);
+        store.inherit_inputs(&root.store);
         let child = Rc::new(CoreContext::new(store));
         context::enter(child.clone(), || child.command("begin"))?;
         self.children.borrow_mut().insert(address, child);
@@ -154,60 +121,6 @@ fn resolve(root: &Rc<CoreContext>, value: &Value) -> Result<Value> {
         _ => Ok(value.clone()),
     }
 }
-fn references(value: &Value, targets: &mut BTreeSet<u16>) {
-    match value {
-        Value::Array(values) => {
-            for value in values {
-                references(value, targets);
-            }
-        }
-        Value::Object(values) => {
-            let literal = values
-                .get("tag")
-                .or_else(|| values.get("kind"))
-                .and_then(Value::as_str)
-                .is_some_and(|tag| matches!(tag, "literal" | "Literal"));
-            for (key, value) in values {
-                // Literals, source text, locations and read inventories are data.
-                if matches!(
-                    key.as_str(),
-                    "nodes"
-                        | "known"
-                        | "sets"
-                        | "sourceCode"
-                        | "location"
-                        | "definition"
-                        | "arguments"
-                        | "scope"
-                ) || key == "value" && literal
-                {
-                    continue;
-                }
-                if key == "value" && !value.is_object() {
-                    continue;
-                }
-                references(value, targets);
-            }
-        }
-        Value::Number(value) => {
-            if let Some(address) = value.as_u64().and_then(address) {
-                targets.insert(address);
-            }
-        }
-        Value::String(value) => {
-            // Native set keys embed atom/refinement handles, including inside
-            // unions and products. Literal spellings are outside these runs.
-            for part in value.split(|c: char| !c.is_ascii_alphanumeric()) {
-                if let Some(number) = part.strip_prefix('a').or_else(|| part.strip_prefix('r')) {
-                    if let Some(address) = number.parse::<u64>().ok().and_then(address) {
-                        targets.insert(address);
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-}
 fn control(request: &Value) -> bool {
     request["operation"] == "storage"
         && request["method"].as_str().is_some_and(|method| {
@@ -232,7 +145,6 @@ use crate::lua_boundary::DimensionInput;
 fn dimension_stores(stores: &Stores, reference: &DimensionInput, targets: &mut BTreeSet<u16>) {
     match reference {
         DimensionInput::Address(token) => targets.extend(stores.symbol(token)),
-        DimensionInput::Handle(id) => targets.extend(address(*id)),
         DimensionInput::Set(syntax) => {
             dimension_stores(stores, &syntax.left, targets);
             if let Some(right) = &syntax.right { dimension_stores(stores, right, targets); }
@@ -307,17 +219,6 @@ fn name_fact(
             dimension_stores(&root.project_stores, &unary.value, &mut targets);
             Some(&unary.site.reference)
         }
-        crate::lua_boundary::NameFact::MetricView(view) => Some(&view.reference),
-        crate::lua_boundary::NameFact::SetSource(declaration) => {
-            dimension_stores(&root.project_stores, &declaration.dtype, &mut targets);
-            for input in declaration.left.iter().chain(&declaration.right)
-                .flat_map(|operand| operand.reference.iter().chain(&operand.dimension))
-                .chain(&declaration.scalar_type).chain(&declaration.element_type)
-            {
-                dimension_stores(&root.project_stores, input, &mut targets);
-            }
-            Some(&declaration.site.reference)
-        }
         crate::lua_boundary::NameFact::Member(member) => {
             dimension_stores(&root.project_stores, &member.receiver, &mut targets);
             if let Some(source) = &member.scope.source {
@@ -343,10 +244,6 @@ fn name_fact(
                     if let Some(dtype) = &value.dtype { visit(dtype); }
                 }
                 OneOf { alternatives } => alternatives.iter().for_each(visit),
-                DimensionSum { alternatives, columns } => {
-                    alternatives.iter().chain(columns.iter().map(|column| &column.returns)).for_each(visit);
-                }
-                Enumeration { .. } => (),
                 Pair { values, .. } | Tuple { values, .. } => {
                     for component in values { component.value.inputs(&mut visit); }
                 }
@@ -498,29 +395,12 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
         }
     }
     let request = resolve(&root, &request)?;
-    let mut targets = BTreeSet::new();
-    if !control(&request) {
-        references(&request, &mut targets);
-    }
-    if targets.len() > 1 {
-        return Err("value belongs to another project".into());
-    }
-    let root_id = request["id"]
-        .as_u64()
-        .is_some_and(|id| id > 0 && address(id).is_none());
-    let utility = control(&request) || root_id && targets.is_empty();
-    let address = if utility {
+    let address = if control(&request) || request["operation"] == "allocate" {
         0
     } else {
-        targets
-            .first()
-            .copied()
-            .unwrap_or(root.project_stores.active.get())
+        root.project_stores.active()
     };
     let target = root.project_stores.context(&root, address)?;
-    if !utility {
-        root.project_stores.active.set(address);
-    }
     context::enter(target, || {
         if request["operation"] == "module_graph" {
             crate::module_graph::execute(&request)

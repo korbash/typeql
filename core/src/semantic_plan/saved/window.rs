@@ -1,6 +1,6 @@
 //! Window formulas retain the receiver population and reference their explicit keys.
 use super::*;
-use crate::{formula::Metadata, metric_create, metrics::require_scalar, temporal::Builtins};
+use crate::{formula::Metadata, metric_properties, metrics::require_scalar, temporal::Builtins};
 use serde_json::Value as Syntax;
 
 impl Evaluator {
@@ -101,15 +101,15 @@ impl Evaluator {
         let parents = inputs
             .iter()
             .filter_map(|input| metric(input).ok())
-            .map(|(plan, _)| metric_create::ParentProperties {
+            .map(|(plan, _)| metric_properties::ParentProperties {
                 shape: plan.shape,
                 nullable: plan.properties.nullable,
                 unused: plan.properties.unused,
                 unused_origins: plan.properties.unused_origins.clone(),
             })
             .collect::<Vec<_>>();
-        let properties = metric_create::infer_properties(
-            metric_create::PropertyDeclaration {
+        let properties = metric_properties::infer_properties(
+            metric_properties::PropertyDeclaration {
                 shape: plan.shape,
                 nullable: Some(nullable),
                 explicit_returns: false,

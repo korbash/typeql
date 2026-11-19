@@ -1014,11 +1014,6 @@ impl State {
             Ok(value) => Reply::value(value, ns),
             Err(error) => Reply::failure(error.code(), error.to_string(), ns),
         };
-        reply.semantic_epoch = self
-            .engines
-            .get(&engine)
-            .map(|engine| engine.engine.semantic_epoch())
-            .unwrap_or(0);
         reply.project_store = self
             .engines
             .get(&engine)
@@ -1695,10 +1690,12 @@ mod tests {
             };
             let script = root.join("fault.lua");
             std::fs::write(&script,r#"local N=require('typeql.native')
-local id=N.request{operation='arena',method='put',node={tag='literal',value=7}}
-assert(N.request{operation='arena',method='get',id=id}.value==7)
-local sequence=assert(io.open('fault-value-id','w'));sequence:write(id);sequence:close()
-local invalid=SYNCHRONOUS and {operation='storage',method='definition_put',id=id,definition={kind='InvalidFaultFixture'}} or {operation='module_graph',method='invalid-fault-fixture'}
+local tq,J=require('typeql'),require('typeql.json')
+local ns=tq.namespace('fault_fixture');ns.Row=tq.dimension(tq.Number)
+assert(N.request{operation='module_graph',method='namespace_object',namespace='fault_fixture',name='Row'}.kind=='Dimension')
+local invalid=SYNCHRONOUS and {operation='storage',method='module_save',name='fault_fixture',path=debug.getinfo(1,'S').source:sub(2),
+  output={kind='Symbolic',value={shape='Dimension',input='@typeql:missing-fault-fixture'}},
+  callables=J.object(),requires=J.array(),conservative=J.array()} or {operation='module_graph',method='invalid-fault-fixture'}
 assert(pcall(SYNCHRONOUS and N.request or N.emit,invalid)==not SYNCHRONOUS,'only synchronous writes fail at the call')
 assert(pcall(N.request,{operation='allocate'})==not SYNCHRONOUS)
 local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
@@ -1725,8 +1722,9 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
             let mut client = Client::new(&host);
             client.command("begin");
             assert!(client.call(json!({"operation":"allocate"})).ok);
-            let id: u64 = std::fs::read_to_string(root.join("fault-value-id")).unwrap().parse().unwrap();
-            assert!(!client.call(json!({"operation":"arena","method":"get","id":id})).ok);
+            let exported = client.call(json!({"operation":"module_graph","method":"namespace_object","namespace":"fault_fixture","name":"Row"}));
+            assert!(exported.ok);
+            assert_eq!(exported.value["kind"], "Missing");
             client.command("commit");
             drop(client);
             drop(host);
@@ -1753,11 +1751,14 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
     fn oversized_reply_returns_an_error_instead_of_holding_the_session() {
         let (root, host) = fixture();
         let mut c = Client::new(&host);
+        let path = root.join("large.lua");
+        std::fs::write(&path, format!("return {:?}", "x".repeat(6 * 1024 * 1024))).unwrap();
         c.command("begin");
-        let large = c.call(json!({"operation":"arena","method":"put","node":{"tag":"literal","value":"x".repeat(6*1024*1024)}}));
-        assert!(large.ok);
-        // A batch can exceed the frame bound even though each request and row fits.
-        let calls = vec![json!({"operation":"arena","method":"get","id":large.value}); 3];
+        assert!(c.call(json!({"operation":"storage","method":"file","path":path})).ok);
+        let request = json!({"operation":"storage","method":"syntax_state","path":path});
+        assert!(c.call(request.clone()).ok);
+        // A batch can exceed the frame bound even though each reply fits.
+        let calls = vec![request; 3];
         c.input
             .get_ref()
             .set_read_timeout(Some(Duration::from_secs(3)))

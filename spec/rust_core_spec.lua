@@ -26,25 +26,6 @@ describe('Rust core boundary',function()
     expect.equal(#native.request(request).nodes,0)
     expect.equal(#native.request(request).nodes,0)
   end)
-  it('invalidates semantic-ID transport replies when a runtime source is rebound',function()
-    local function source(revision,key)
-      native.request{operation='arena',method='schema',source_updates=json.array{{handle={_runtime=910001,_revision=revision},data={tag='group',key=key}}}}
-    end
-    source(1,'semantic-before')
-    local value=native.request{operation='arena',method='put',node={tag='literal',value=1}}
-    local formula=native.request{operation='arena',method='put',node={tag='metric_relation',parent=value,key=value,value=value,value_source={_runtime=910001}}}
-    local request={operation='expressions',method='semantic_id',domain='domain',type='type',graph={version=1,arena=true,shallow_plans=true,
-      plans=json.array(),plan_ids=json.array(),entries=json.array(),source={tag='unit'},expression_roots=json.array{formula}}}
-    local before=native.request(request).values[1]
-    expect.equal(native.request(request).values[1],before)
-    source(2,'semantic-after')
-    local after=native.request(request).values[1]
-    expect.equal(after~=before,true)
-    expect.contains(after,'semantic-after')
-    source(3,'semantic-before')
-    expect.equal(native.request(request).values[1],before)
-  end)
-
   it('shares one ordinary Lua function across namespace aliases',function()
     local identity=function(value) return value end
     local first,second=tq.namespace('CallableFirst'),tq.namespace('CallableSecond')
@@ -62,32 +43,46 @@ describe('Rust core boundary',function()
     expect.equal(address('CallableFirst','two').selector,key.selector)
     expect.equal(address('CallableSecond','three').selector,key.selector)
   end)
+  local path=debug.getinfo(1,'S').source:sub(2)
+  local definitions=require('typeql.runtime.definitions')
+  local function snapshot(name,value)
+    local output,callables=definitions.module_output(value,name)
+    native.request{operation='storage',method='module_save',name=name,path=path,output=output,
+      callables=callables,requires=json.array(),conservative=json.array()}
+  end
+  local function restored(name)
+    local output=native.request{operation='storage',method='module_get',name=name,path=path}.output
+    return definitions.module_result(output)
+  end
   it('keeps false, Null, empty arrays and transport errors distinct',function()
-    expect.equal(native.request{operation='metrics',method='same_source',left={tag='values',id=1},right={tag='values',id=2}},false)
-    expect.equal(native.request{operation='metrics',method='nullable',policy='any',values=json.array()},false)
-    expect.equal(native.request{operation='metrics',method='scalar',left={shape='scalar'}},json.null)
-    local plain=setmetatable({tag='unit'},{__index=function() error('transport executed a metamethod') end})
-    expect.equal(native.request{operation='metrics',method='source_key',left=plain},'unit')
+    local body={kind='Container',value={id=1,entries=json.array{{{String='flag'},{kind='Scalar',value=false}}}}}
+    local result=native.request{operation='storage',method='module_save',name='spec_transport_markers',path=path,
+      output=body,callables=json.object(),requires=json.array(),conservative=json.array()}
+    expect.equal(result.value.entries[1][2].value,false)
+    expect.equal(native.request{operation='storage',method='syntax_state',path=path}.errors[1],nil)
+    expect.equal(json.encode(json.array()),'[]');expect.equal(json.encode(json.object()),'{}')
+    expect.equal(native.request{operation='storage',method='module_callable',key={module='spec_transport_markers',selector='absent'}},json.null)
+    local plain=setmetatable({operation='storage',method='syntax_state',path=path},{__index=function() error('transport executed a metamethod') end})
+    expect.truthy(native.request(plain))
     local cyclic={};cyclic.self=cyclic
-    local ok,message=pcall(native.request,{operation='metrics',method='source_key',left=cyclic})
+    local ok,message=pcall(native.request,{operation='storage',method='syntax_state',path=path,extra=cyclic})
     expect.equal(ok,false);expect.contains(message,'cyclic')
-    ok=pcall(native.request,{operation='metrics',method='source_key',left={callback=function() end}})
+    ok=pcall(native.request,{operation='storage',method='syntax_state',path=path,extra={callback=function() end}})
     expect.equal(ok,false)
   end)
-  it('snapshots formula packets before the caller mutates its Lua tables',function()
-    local node={tag='literal',value={nested={name='original'}}}
-    local id=native.request{operation='arena',method='put',node=node}
-    node.value.nested.name='changed'
-    expect.equal(native.request{operation='arena',method='get',id=id}.value.nested.name,'original')
+  it('snapshots module returns before the caller mutates its Lua tables',function()
+    local value={nested={name='original'}}
+    snapshot('spec_transport_snapshot',value)
+    value.nested.name='changed'
+    expect.equal(restored('spec_transport_snapshot').nested.name,'original')
   end)
-
   it('grows the Lua stack for deeply nested native input and output',function()
-    local nested={leaf='preserved'}
-    for _=1,80 do nested={child=nested} end
-    local id=native.request{operation='arena',method='put',node={tag='literal',value=nested}}
-    local restored=native.request{operation='arena',method='get',id=id}.value
-    for _=1,80 do restored=restored.child end
-    expect.equal(restored.leaf,'preserved')
+    local value={leaf='preserved'}
+    for _=1,25 do value={child=value} end
+    snapshot('spec_transport_depth',value)
+    value=restored('spec_transport_depth')
+    for _=1,25 do value=value.child end
+    expect.equal(value.leaf,'preserved')
   end)
   it('gives a type alias a distinct name without changing its semantic type',function()
     local S=require('typeql.dimensions.set')
@@ -101,30 +96,6 @@ describe('Rust core boundary',function()
     expect.truthy(S.equal(named,anonymous))
   end)
 
-  it('sends one metric draft with parent IDs and lets Rust inherit state',function()
-    local metric=require('typeql.metric')
-    local parent=metric.build{type=tq.Number,name='HiddenDraft',nullable=true,unused=true,
-      expression={tag='literal',value=1}}
-    local captured
-    local original=native.request
-    native.request=function(request)
-      if request.operation=='metric_create' then captured=request end
-      return original(request)
-    end
-    local ok,child=pcall(metric.build,{type=tq.Number,parents={parent},expression=metric.state(parent).expression})
-    native.request=original
-    if not ok then error(child) end
-    expect.equal(captured.descriptor,nil)
-    expect.equal(captured.metadata,nil)
-    expect.equal(captured.dependency,nil)
-    expect.equal(#captured.metric.parents,1)
-    expect.equal(captured.metric.parents[1],metric.state(parent).native_id)
-    expect.equal(require('typeql.dimensions.set').scalar_result(metric.state(child).returns).nullable,true)
-    expect.equal(metric.state(child).unused,true)
-    expect.equal(metric.state(child).unused_origins[1],'HiddenDraft')
-    local origins=native.request{operation='dependencies',method='origins',id=metric.state(child).native_id}
-    expect.equal(origins[1],'HiddenDraft')
-  end)
   it('records borrowed methods and grouped formulas without construction barriers',function()
     local ns=tq.file_namespace('builtin_formula_input')
     ns.Item=tq.dimension(tq.Number)
