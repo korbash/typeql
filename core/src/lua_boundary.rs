@@ -740,7 +740,7 @@ pub enum OutputKey {
 pub enum CallOutput {
     Literal(Option<LuaScalar>),
     Symbolic { input: DimensionInput, shape: LogicalShape, view: Option<NamespaceView> },
-    Fact { dtype: DimensionInput, literal: LuaDatum, unit: bool },
+    Fact { dtype: DimensionInput, literal: LuaDatum, unit: bool, #[serde(default)] annotated: bool },
     Namespace(NamespaceView),
     Container { id: u64, entries: Vec<(OutputKey, CallOutput)> },
     Alias(u64),
@@ -787,7 +787,7 @@ pub struct ArgumentHandle {
 #[serde(tag = "kind", content = "value")]
 pub enum ProjectedCallOutput {
     Literal(Option<LuaScalar>),
-    Fact { dtype: CellInput, literal: LuaDatum, unit: bool },
+    Fact { dtype: CellInput, literal: LuaDatum, unit: bool, annotated: bool },
     Namespace(NamespaceView),
     Symbolic { input: CellInput, shape: LogicalShape, view: Option<NamespaceView> },
     Argument(Vec<ArgumentKey>),
@@ -899,7 +899,7 @@ pub enum ModuleInput {
     Namespace(NamespaceView),
     Physical(PhysicalInput),
     Callable(CallableKey),
-    Fact { dtype: DimensionInput, literal: LuaDatum, unit: bool },
+    Fact { dtype: DimensionInput, literal: LuaDatum, unit: bool, #[serde(default)] annotated: bool },
     Container { id: u64, entries: Vec<(OutputKey, ModuleInput)> },
     Alias(u64),
 }
@@ -912,7 +912,7 @@ pub enum ModuleOutput {
     Namespace(NamespaceView),
     Physical(String),
     Callable(CallableKey),
-    Fact { dtype: CellInput, literal: LuaDatum, unit: bool },
+    Fact { dtype: CellInput, literal: LuaDatum, unit: bool, #[serde(default)] annotated: bool },
     Container { id: u64, entries: Vec<(OutputKey, ModuleOutput)> },
     Alias(u64),
 }

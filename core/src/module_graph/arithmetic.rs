@@ -14,12 +14,8 @@ impl Graph {
                         inputs.push(CellInput::Cell(graph.formula_operand(reference)?));
                         literals.push(Value::Null);
                     }
-                    ArithmeticOperand::Scalar(value) if value.duration_unit.is_some() => {
-                        let semantics = graph.semantics()?;
-                        let dtype = text(&semantics["builtins"][value.duration_unit.unwrap()])?;
-                        let literal = crate::sets::with_wire(|engine| crate::temporal::duration_value(&engine.dtype(dtype)?, &json!(value.value)))?;
-                        let cell = complete(CellFormula { operation:"literal".into(),
-                            inputs:vec![CellInput::Cell(graph.type_cell(dtype)?)], literals: json!(literal) })?;
+                    ArithmeticOperand::Scalar(value) if value.dtype.is_some() || value.duration_unit.is_some() => {
+                        let cell = graph.literal_cell(&value, false)?;
                         inputs.push(CellInput::Cell(cell));
                         literals.push(Value::Null);
                     }

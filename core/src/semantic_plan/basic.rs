@@ -183,6 +183,7 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
     let mut returns = receiver.value.dtype.clone();
     let mut nullable = receiver.value.nullable || arguments.iter().any(|a| a.value.nullable);
     let mut guards = Guards::default();
+    let mut compare_date = (false, false);
     let date_plan = if let Date(op)=operation {Some(super::dates::plan(op,&receiver,&arguments,types)?)}else{None};
     match operation {
         Date(_) => { returns=date_plan.as_ref().unwrap().returns.clone(); }
@@ -241,6 +242,12 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
                 &b_kind,
                 operator.as_str(),
             )?;
+            if matches!(a_kind.as_str(), "datetime" | "date") && matches!(b_kind.as_str(), "datetime" | "date") {
+                let day = types.require("Day")?;
+                let left_date = receiver.value.dtype.subtype(day)?;
+                let right_date = b.value.dtype.subtype(day)?;
+                compare_date = (left_date && !right_date, right_date && !left_date);
+            }
             if let Some(mut value) = b
                 .literal_value
                 .as_bool()
@@ -390,8 +397,8 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
             Compare(operator) => Expression::Compare {
                 meta: Metadata::default(),
                 operator: *operator,
-                left: a,
-                right: leaf(&arguments[0]),
+                left: a.instant(compare_date.0),
+                right: leaf(&arguments[0]).instant(compare_date.1),
             },
             Unary(operator) => Expression::Unary {
                 meta: Metadata::default(),

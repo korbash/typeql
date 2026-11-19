@@ -176,6 +176,37 @@ impl Evaluator {
                     else {Expr::Node(Box::new(Expression::Literal{meta:Metadata::default(),value:formula.literals.clone()}))};
                 Completed::new(Value::Literal{expression},StaticType::Literal(dtype))
             }
+            "typed-literal" => {
+                let declared = set_type(&input(0)?.1)?;
+                let raw = &formula.literals["value"];
+                let value = if formula.literals["duration"] == true {
+                    serde_json::json!(crate::temporal::duration_value(&declared, raw)?)
+                } else {
+                    raw.clone()
+                };
+                let (exact, value) = crate::membership::typed_literal(&declared, &value, &self.owned_builtins)?;
+                let expression = if value.is_null() {
+                    Expr::Node(Box::new(Expression::Null { meta: Metadata::default() }))
+                } else {
+                    let literal = |value| Expr::Node(Box::new(Expression::Literal { meta: Metadata::default(), value }));
+                    if exact.node().primitive == Type::builtin(super::super::identity::BuiltinKind::Time) {
+                        if declared.subtype(self.owned_builtins.require("Day")?)? {
+                            let date = value.as_str().and_then(|value| value.get(..10)).ok_or("invalid UTC date")?;
+                            Expr::call("cast_date", vec![literal(serde_json::json!(date))])
+                        } else {
+                            Expr::call("to_timestamp", vec![literal(value)])
+                        }
+                    } else {
+                        literal(value)
+                    }
+                };
+                let dtype = if exact.tag() != "literal" || formula.literals["singleton"] == true {
+                    exact
+                } else {
+                    declared
+                };
+                Completed::new(Value::Literal { expression }, StaticType::Literal(dtype))
+            }
             "source-field" | "identity-field" | "identity-representation" => {
                 let (domain_id,domain)=input(0)?;
                 let domain=set_type(domain)?;

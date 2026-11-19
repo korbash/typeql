@@ -288,10 +288,14 @@ pub(crate) fn evaluate(e: &mut TypeWire, r: &Value) -> Result<Value, crate::Core
             Ok(json!({"kind":kind,"capabilities":storage_capabilities(&e.dtype(t)?,&kind)}))
         }
         "scalar_result" => Ok(json!(scalar_type(e, t, null, r["add_null"] == true)?)),
-        "fact_equal" => Ok(json!(
-            e.carrier(t)? == e.carrier(r["right"].as_str().ok_or("missing fact type")?)?
-                && r["value"] == r["other_value"]
-        )),
+        "fact_equal" => {
+            let types = crate::temporal::decode_builtins(e, r)?;
+            let a = e.dtype(t)?;
+            let b = e.dtype(r["right"].as_str().ok_or("missing fact type")?)?;
+            let a = crate::membership::fact_identity(&a, &r["value"], r["annotated"] == true, &types)?;
+            let b = crate::membership::fact_identity(&b, &r["other_value"], r["other_annotated"] == true, &types)?;
+            Ok(json!(a == b))
+        }
         "named_path" => Ok(json!(named_path(
             e,
             t,
@@ -305,33 +309,6 @@ pub(crate) fn evaluate(e: &mut TypeWire, r: &Value) -> Result<Value, crate::Core
             r["internal"] == true,
             null
         )?)),
-        "cast_type" => {
-            let target = r["right"].as_str().ok_or("missing cast target")?;
-            let source_kind = storage_kind(e, t)?;
-            let target_kind = storage_kind(e, target)?;
-            if source_kind != "null"
-                && source_kind != "any"
-                && target_kind != "any"
-                && source_kind != target_kind
-            {
-                return Err(format!("cannot refine {source_kind} to {target_kind}").into());
-            }
-            if e.node(target)?.tag == "refinement" && r["declared_parent"] != true {
-                let nonnull = clean(e, t, null)?;
-                if !e.subtype(&nonnull, target)? {
-                    return Err(format!(
-                        "as_type cannot prove {}; use a conversion or rounding operation",
-                        r["target_name"].as_str().unwrap_or("type")
-                    )
-                    .into());
-                }
-            }
-            Ok(json!(if e.disjoint(t, null)? {
-                target.into()
-            } else {
-                e.combine("union", target, null)?
-            }))
-        }
         "public_union" => {
             let other = r["right"].as_str().ok_or("missing union operand")?;
             let key = crate::set_ops::public_union(e, t, other, null)?;

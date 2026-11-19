@@ -3067,3 +3067,65 @@ rust_core 5, warmup 11. Отдельно остаются три динамич�
 `golden_outputs_match_the_explicit_semantics_version`, полная Lua-проверка и
 16 seeded SQL-проверок прошли. Первая попытка `saved_syntax` выбрала старый
 release-бинарник. Повтор с `TYPEQL_TEST_LSP_BINARY` прошёл.
+
+### Типизированные литералы и частичная применимость после Gate 205
+
+- `canonicalizes typed literals without confusing their carriers` включён.
+  `tq.value` записывает объявленный тип и представление. Rust проверяет их в
+  ячейке литерала и канонизирует моменты UTC. Тест проверяет различие Time и
+  String, эквивалентные UTC-записи и равенство целого и вещественного представлений
+  одного числа. Ветка с `p:values` и чтением `engine.state(...).plan.rows`
+  относится к удалённому API. Источник `tq.catalog` и обработку повторов через
+  явный декодер проверяет `h_catalog_duplicates_are_preserved_until_an_explicit_grouped_decoder`.
+- `checks temporal constructors and explicit casts` включён на именованных
+  объявлениях. Проверяются длительности, `:literal`, доказанное расширение
+  Hour до Time, сохранение null и ошибки недопустимого уточнения.
+  `typed_literals_keep_their_saved_carrier_and_sql_representation` проверяет
+  сохранённый тип, исходную диагностику даты и её исчезновение после исправления.
+  Snowflake SQL использует timestamp и DATE без преобразования по часовому поясу
+  сессии. Фикстура выполняется в SQLite и сравнивает строки для inline-литерала,
+  именованной метрики и CASE.
+- `preserves explicit nominal targets and their optional properties` заменён на
+  `keeps optional nominal references and requires proof for a cast`. Равные
+  String-идентификаторы в двух непересекающихся базах не доказывают принадлежность
+  факта другой базе (семантика §4.1 и §5). Тест проверяет отказ такого `:as_type`
+  и сохраняет nullable-навигацию через доказанный Cast в прямом и вложенном
+  обращениях. Явное декодирование чужого ключа проверяется в
+  `declared_inverse_navigates_identity_and_returns_null_for_a_missing_key`.
+- В `f2_named_operation_branches_narrow_exact_fields_and_keep_the_wide_union_nullable`
+  прежний симптом `inference input has no scalar result` воспроизводил guard
+  частичного применения, который обращается к текущему факту dimension.
+  Inference читает его завершённый тип из той же ячейки. SQL сохраняет обе строки
+  `cv` и `lite` без барьера построения.
+
+Семантическая версия 20 использует прежний digest `spec/golden/`. Добавлена
+строка в `spec/semantic-goldens.json`.
+
+| `typeql-dev metrics` | Gate 205 | Эта порция |
+|---|---:|---:|
+| Production Rust LOC | 58 251 | 58 294 |
+| Test Rust LOC | 24 473 | 24 521 |
+| Lua SDK LOC | 5 937 | 5 937 |
+| Статические ignore/skip | 52 | 49 |
+
+Остались 29 статических отсрочек шага 5: compiler 7, dimensions 2, golden 1,
+import 1, money 1, namespaces 1, rust_core 5, warmup 11. Отдельно остаются
+три динамических golden и команда SQL `typeql-check spec.sql_suite`.
+Остаток включает native Arena/Catalog/Sources/Definition и запросы
+`schema` и `--warmup`. Отсрочка nominal parent/as_type из шага 6 остаётся.
+
+На совпадающем debug-бинарнике прошли `cargo check --tests`,
+97 тестов `declarations_api`, один `saved_syntax`, проверка семантической
+версии, 113 Lua-тестов (33 пропуска) и 16 SQL-проверок примеров. Адаптер SQLite
+применяет общий форматтер YYYY-MM-DD для `TO_CHAR` в UTC-приведении DATE.
+
+Gate 206 выявил, что проверка принадлежности уже декодированного номинального
+факта повторно применяла проверку сырого литерала. Проверки принадлежности и
+равенства используют идентичность базы декодированного факта. Переданная в
+`tq.value` аннотация продолжает требовать доказательства, в том числе при
+восстановлении результата модуля или вызова. Исходный Rust-тест сохранён и
+дополнен отказом для сырого значения и аннотации. Lua-тест проверяет то же
+различие на границе с Rust.
+После исправления прошли 182 теста библиотеки core (два прежних ignore),
+сохранённые сценарии типизированного SQL и частичного CASE, а также повторная
+Lua-проверка (113 тестов, 33 пропуска).

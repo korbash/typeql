@@ -10,7 +10,7 @@ pub(in crate::storage) const CACHE_PREFIX: &str = "@project/calls/";
 #[serde(tag = "kind", content = "value")]
 pub(super) enum Output {
     Literal(Option<LuaScalar>),
-    Fact { dtype: CellNameKey, literal: LuaDatum, unit: bool },
+    Fact { dtype: CellNameKey, literal: LuaDatum, unit: bool, #[serde(default)] annotated: bool },
     Namespace(NamespaceView),
     Name { key: CellNameKey, shape: LogicalShape, view: Option<NamespaceView> },
     Container {
@@ -61,9 +61,9 @@ impl Capture<'_> {
                 let key = self.leaf(resolve(input)?, &path)?;
                 Output::Name { key, shape, view }
             }
-            CallOutput::Fact { dtype, literal, unit } => {
+            CallOutput::Fact { dtype, literal, unit, annotated } => {
                 let dtype = self.leaf(resolve(dtype)?, &path)?;
-                Output::Fact { dtype, literal, unit }
+                Output::Fact { dtype, literal, unit, annotated }
             }
             CallOutput::Namespace(namespace) => Output::Namespace(namespace),
             CallOutput::Container { id, entries } => {
@@ -319,8 +319,8 @@ pub(super) fn project(
                 }
             }
             Output::Namespace(view) => Projected::Namespace(view.clone()),
-            Output::Fact { dtype, literal, unit } => Projected::Fact {
-                dtype: reference(db, dtype)?, literal: literal.clone(), unit: *unit,
+            Output::Fact { dtype, literal, unit, annotated } => Projected::Fact {
+                dtype: reference(db, dtype)?, literal: literal.clone(), unit: *unit, annotated: *annotated,
             },
             Output::Container { path, entries } => Projected::Container {
                 path: path.clone(),

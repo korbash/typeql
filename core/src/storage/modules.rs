@@ -133,9 +133,9 @@ impl ModuleCapture {
                 let input = self.root(logical(input)?, path)?;
                 ModuleOutput::Symbolic { input, shape, view }
             }
-            ModuleInput::Fact { dtype, literal, unit } => {
+            ModuleInput::Fact { dtype, literal, unit, annotated } => {
                 let dtype = self.root(logical(dtype)?, path)?;
-                ModuleOutput::Fact { dtype, literal, unit }
+                ModuleOutput::Fact { dtype, literal, unit, annotated }
             }
             ModuleInput::Namespace(view) => ModuleOutput::Namespace(view),
             ModuleInput::Physical(input) => ModuleOutput::Physical(physical(input)?),

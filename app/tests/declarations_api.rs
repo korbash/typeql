@@ -132,6 +132,47 @@ fn builtin_unit_accepts_receiver_publication() {
  assert_eq!(value["result"]["type"]["Metric"]["domain"],json!({"Base":{"Builtin":"Unit"}}),"{value}");
 }
 
+#[test]
+fn typed_literals_keep_their_saved_carrier_and_sql_representation() {
+    let source = r#"
+local tq=require('typeql')
+local out=tq.Unit.with_namespace(tq.namespace('typed_outputs'))
+local stamp=tq.value(tq.Time,'2026-06-01')
+out.stamp=stamp
+out.day=tq.value(tq.Day,'2026-06-01')
+out.text='2026-06-01'
+out.same=out.stamp:eq(tq.value(tq.Time,'2026-06-01T00:00:00.000+00:00'))
+out.same_day=out.stamp:eq(tq.value(tq.Day,'2026-06-01'))
+out.named=out.stamp:eq(out.day:as_type(tq.Time))
+out.classification=out.stamp:case{{tq.value(tq.Time,'2026-06-01T00:00:00Z'),'match'},default='other'}
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(report["attempt"]["barriers"], 0);
+    let inspect = |name| model.rpc("typeql/inspect", json!({"cell":metric(&report,"typed_outputs",name)}));
+    assert_eq!(inspect("stamp")["result"]["type"]["Metric"]["result"], json!({"Base":{"Builtin":"Time"}}));
+    assert_eq!(inspect("text")["result"]["type"]["Metric"]["result"], json!({"Base":{"Builtin":"String"}}));
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let sql = query["sql"].as_str().unwrap();
+    assert!(sql.contains("TO_TIMESTAMP_TZ('2026-06-01T00:00:00Z')"), "{sql}");
+    assert!(sql.contains("CAST('2026-06-01' AS DATE)"), "{sql}");
+    assert!(sql.contains("TO_CHAR(CAST('2026-06-01' AS DATE), 'YYYY-MM-DD')"), "{sql}");
+    let fixture = json!({"tables":[],"queries":[{
+        "name":"typed literal representations",
+        "sql":sql,"parameters":query["parameters"],"expected":[
+            {"stamp":"2026-06-01T00:00:00Z","day":"2026-06-01T00:00:00Z","text":"2026-06-01","same":true,"same_day":true,"named":true,"classification":"match"}
+        ]
+    }]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+
+    let invalid = model.save("demo/model.lua", &source.replace("tq.Time,'2026-06-01'", "tq.Time,'2026-02-30'"));
+    assert!(invalid["errors"].to_string().contains("invalid literal for Time"), "{invalid}");
+    let fixed = model.save("demo/model.lua", source);
+    assert_eq!(fixed["errors"], json!([]), "{fixed}");
+}
+
 include!("support/domain_selection.rs");
 include!("support/aggregate_rows.rs");
 include!("support/cubes.rs");
@@ -536,6 +577,8 @@ out.direction=Operation:case{{Incoming,Incoming.direction},{Outgoing,Outgoing.di
 out.left=wide.left
 out.right=wide.right
 out.amount=Operation:case{{Incoming,Incoming.left},{Outgoing,Outgoing.right}}
+local label=wide.left:case{{10,'cv'}}
+out.classification=label:coalesce('lite')
 return out
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
@@ -549,11 +592,12 @@ return out
     assert_eq!(column("right")["nullable"], true);
     assert_eq!(column("amount")["nullable"], false);
     assert_eq!(column("direction")["nullable"], false);
+    assert_eq!(column("classification")["nullable"], false);
     let sql = aggregate_sql(&model, "demo/model.lua");
     let fixture = json!({"tables":[],"queries":[{"name":"exact Operation branches",
         "sql":sql["sql"],"parameters":sql["parameters"],"expected":[
-            {"direction":"in","left":10,"right":null,"amount":10},
-            {"direction":"out","left":null,"right":20,"amount":20}
+            {"direction":"in","left":10,"right":null,"amount":10,"classification":"cv"},
+            {"direction":"out","left":null,"right":20,"amount":20,"classification":"lite"}
         ]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }

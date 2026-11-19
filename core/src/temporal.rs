@@ -390,25 +390,26 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             }
             None => Value::Null,
         }),
-        "normalize" => {
-            let p = parts.ok_or("invalid UTC timestamp")?;
-            let fraction = value
-                .find('.')
-                .map(|i| {
-                    value[i..]
-                        .trim_end_matches('Z')
-                        .trim_end_matches("+00:00")
-                        .trim_end_matches('0')
-                        .trim_end_matches('.')
-                })
-                .unwrap_or("");
-            Ok(json!(format!(
-                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}Z",
-                p.year, p.month, p.day, p.hour, p.minute, p.second
-            )))
-        }
         _ => Err("unknown timestamp operation".into()),
     }
+}
+
+pub(crate) fn normalize_timestamp(value: &str) -> Option<String> {
+    let p = timestamp_parts(value)?;
+    let fraction = value
+        .find('.')
+        .map(|i| {
+            value[i..]
+                .trim_end_matches('Z')
+                .trim_end_matches("+00:00")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+        })
+        .unwrap_or("");
+    Some(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}Z",
+        p.year, p.month, p.day, p.hour, p.minute, p.second
+    ))
 }
 
 /// Public unary typing preserves the existing temporal input dimension.

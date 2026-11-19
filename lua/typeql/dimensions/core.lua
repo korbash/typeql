@@ -130,20 +130,13 @@ local function unview(t) return ds[t] and ds[t].type or t end
 function M.type_of(x)
   if x==nil then return sets.Null end
   require('typeql.native').require_inspection()
-  if facts[x] then return facts[x].type end
+  if facts[x] then return M.type_of(M.expression(x)) end
   if not sets.is(x) and not es[x] then
     return sets.literal(x,types.for_literal(x))
   end
   return sets.is(x) and unview(x) or assert(es[x],'expected metric').type
 end
 function M.unwrap(x)
-  if facts[x] then
-    local f=facts[x]
-    if temporal.info(f.type) and temporal.info(f.type).kind=='instant' then
-      return engine.scalar_call(engine.literal(nil,f.value),'to_timestamp',types.datetime)
-    end
-    return engine.literal(nil,f.value,nil,f.type)
-  end
   local owned=ds[x] or es[x]
   if owned and owned.owned_source then error('owned logical sources require explicit SQL bindings for native consumers',2) end
   if sets.is(x) then return backing(x) end
@@ -151,9 +144,11 @@ function M.unwrap(x)
   return x
 end
 -- Values have no row domain until a declaration or a peer supplies one.
-function M.expression(value)
+function M.expression(value,project)
   if M.is(value) then return value end
-  return require('typeql.runtime.declarations').literal(value)
+  local fact=facts[value]
+  if fact and fact.expression then return fact.expression end
+  return require('typeql.runtime.declarations').literal(value,project)
 end
  -- A grouping's semantic domain depends only on its keys. Its populated rows
 -- and null-key filtering belong to execution, not to set identity.
@@ -339,7 +334,7 @@ local function membership_request(method,dimension,value,dtype,prepare)
     if value==nil then return json.null end
     if facts[value] then
       local fact=facts[value];types[#types+1]=fact.type
-      return {['$typeql_fact']={type=sets.state(fact.type).key,value=native.scalar(fact.value)}}
+      return {['$typeql_fact']={type=sets.state(fact.type).key,value=native.scalar(fact.value),annotated=fact.annotated}}
     end
     if require('typeql.util').is_plain(value) then
       local out={};for name,child in pairs(value) do out[name]=encode(child) end;return out
@@ -350,29 +345,32 @@ local function membership_request(method,dimension,value,dtype,prepare)
   if prepare then return sets.prepare(method,dimension,dtype,options),handles end
   return sets.request(method,dimension,dtype,options),handles
 end
-function M.accepts_literal(dtype,value)
-  local result=membership_request('accepts_literal',dtype,value);return result
-end
-
 local fact_mt={__newindex=function() error('facts are immutable',2) end}
 fact_mt.__tostring=function(x) return rawequal(x,M.unit) and 'unit' or (sets.name(facts[x].type)..'('..tostring(facts[x].value)..')') end
 fact_mt.__eq=function(a,b)
   if not facts[a] or not facts[b] then return false end
-  return sets.request('fact_equal',facts[a].type,facts[b].type,{value=facts[a].value,other_value=facts[b].value})
+  require('typeql.native').require_inspection()
+  local types,builtins=builtin_inputs()
+  local left,right=facts[a],facts[b]
+  return sets.request('fact_equal',left.type,right.type,{types=types,builtins=builtins,
+    value=left.value,annotated=left.annotated,other_value=right.value,other_annotated=right.annotated})
 end
 
 function M.value(dtype,value)
   assert(sets.is(dtype),'value expects a dimension')
-  assert(sets.state(sets.carrier(dtype)).tag=='atom','value expects one scalar carrier')
-  assert(M.accepts_literal(dtype,value),'invalid literal for '..sets.name(dtype)..': '..tostring(value))
-  if temporal.info(dtype) and temporal.info(dtype).kind=='instant' then value=temporal.normalize(value) end
-  return M.recorded_fact(dtype,value,sets.equal(dtype,sets.Unit))
+  if rawequal(dtype,sets.Unit) and value=='unit' then return M.unit end
+  if rawequal(dtype,sets.Null) and value==nil then return nil end
+  local fact=setmetatable({},fact_mt)
+  local syntax={type=dtype,value=value,annotated=true}
+  facts[fact]=syntax
+  syntax.expression=require('typeql.runtime.declarations').literal(fact)
+  return fact
 end
-function M.recorded_fact(dtype,value,unit)
-  if value==nil then return nil end
+function M.recorded_fact(dtype,value,unit,annotated)
+  if value==nil and not annotated then return nil end
   if unit then return M.unit end
   local fact=setmetatable({},fact_mt)
-  facts[fact]={type=dtype,value=value}
+  facts[fact]={type=dtype,value=value,annotated=annotated}
   return fact
 end
 M.unit=setmetatable({},fact_mt)
@@ -450,6 +448,7 @@ function M.membership(dimension,...)
   if select('#',...)==0 then return function(x) return M.membership(dimension,x) end end
   local value=...
   if value==nil then return nil end
+  if facts[value] then value=M.expression(value) end
   if not M.is(value) then return M.check_literal(dimension,value) and M.unit or nil end
   return require('typeql.runtime.declarations').support('membership',value,dimension)
 end

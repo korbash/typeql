@@ -46,6 +46,28 @@ impl Graph {
         let receiver = self.formula_operand(syntax.callee.clone())?;
         let method = callee.and_then(|value| value.method.as_deref());
         if method == Some("case") { return self.case_formula(receiver, arguments); }
+        if method == Some("literal") {
+            use crate::lua_boundary::{ScalarKind, ScalarSyntax};
+            let mut value = arguments.first().and_then(|argument| argument.scalar()).cloned().unwrap_or_else(ScalarSyntax::null);
+            if let Some(dtype) = arguments.get(1).and_then(|argument| argument.dimension()) {
+                value.dtype = Some(dtype.clone());
+            }
+            let literal = if let Some(dtype) = value.dtype.as_ref().filter(|_| value.kind == ScalarKind::Nil) {
+                let dtype = self.nullable_type_input(self.declaration_operand(dtype.clone(), true)?)?;
+                complete(CellFormula {
+                    operation: "literal".into(),
+                    inputs: vec![CellInput::Cell(dtype)],
+                    literals: Value::Null,
+                })?
+            } else {
+                self.literal_cell(&value, value.dtype.is_none())?
+            };
+            return Ok(CellFormula {
+                operation: "call".into(),
+                inputs: vec![CellInput::Cell(receiver), CellInput::Cell(literal)],
+                literals: json!({"method":"literal"}),
+            });
+        }
         let mut inputs = vec![receiver];
         let mut values = Vec::new();
         for (index, argument) in arguments.iter().enumerate() {
@@ -99,6 +121,9 @@ impl Graph {
         }
         let Some(method) = callee.method.as_deref() else { return Ok(false); };
         if callee.raw == 0
+            || matches!(method, "literal" | "as_type")
+            || (arguments.iter().filter_map(|argument| argument.scalar()).any(|value| value.dtype.is_some() || value.duration_unit.is_some())
+                && crate::semantic_plan::basic::method(method, storage(&callee.dtype)?["kind"].as_str().unwrap_or("any"), arguments.len()).is_some())
             || method == "contains" && self.range_parameter(&callee)?
             || matches!(method, "at" | "asof" | "inverse" | "coalesce" | "case" | "choose" | "is" | "is_not" | "cube" | "parameter")
             || crate::semantic_plan::aggregate::is_method(method) || crate::semantic_plan::dates::is_method(method)
@@ -125,15 +150,11 @@ impl Graph {
                 inputs.push(self.declaration_operand(value.dimension.clone(), true)?);
                 json!({"dimension":inputs.len()-1})
             }
-            LuaArgument::Scalar(value) => {
-                let mut syntax = json!({"kind":value.kind,"value":value.value});
-                if let Some(dtype) = &value.dtype {
-                    inputs.push(self.declaration_operand(dtype.clone(), true)?);
-                    syntax["dtype"] = json!({"input":inputs.len()-1});
-                }
-                if let Some(unit) = &value.duration_unit { syntax["duration_unit"] = json!(unit); }
-                syntax
+            LuaArgument::Scalar(value) if value.dtype.is_some() || value.duration_unit.is_some() => {
+                inputs.push(self.literal_cell(value, false)?);
+                json!({"input":inputs.len()-1})
             }
+            LuaArgument::Scalar(value) => json!({"kind":value.kind,"value":value.value}),
             LuaArgument::Compound(CompoundArgument::Declaration { dtype, unused, unique, .. }) => {
                 inputs.push(self.declaration_operand(dtype.clone(), true)?);
                 json!({"kind":"declaration","dtype":{"input":inputs.len()-1},"unused":unused,"unique":unique})

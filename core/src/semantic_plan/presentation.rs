@@ -128,6 +128,7 @@ pub(crate) fn native(
     let (formula, value) = view.load(cell)?;
     let (source, plan) = match value.value {
         Value::Metric(plan) => (plan.source, Some(plan.formula)),
+        Value::Literal { .. } => (Source::Unit, None),
         Value::Set { source: Some(source), .. } => (source, None),
         _ => return Err("native expression view has no logical source".into()),
     };

@@ -22,7 +22,6 @@ function M.info(t)
   return optional(value)
 end
 function M.parts(value) return optional(native.request{operation='temporal',method='parts',value=value}) end
-function M.normalize(value) return native.request{operation='temporal',method='normalize',value=value} end
 function M.accepts(t,value) return optional(request('accepts',t,nil,{value=value})) end
 function M.instant(raw)
   local call=native.request{operation='temporal',method='instant_cast',dtype=S.state(E.state(raw).type).key}

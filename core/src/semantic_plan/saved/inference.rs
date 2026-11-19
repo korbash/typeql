@@ -48,6 +48,12 @@ impl Provider {
         let (expression, dtype) = match (value.value, value.r#type) {
             (Value::Metric(plan), StaticType::Metric(dtype)) => (plan.formula, dtype.result),
             (Value::Literal { expression }, StaticType::Literal(dtype)) => (expression, dtype),
+            (Value::Set { .. }, StaticType::Set(dtype)) => {
+                // A partial metric application can test the current fact of
+                // its receiver dimension in the generated membership guard.
+                self.types.insert(index, dtype);
+                return Ok(index);
+            }
             _ => {
                 return Err(crate::CoreError::Internal(
                     "inference input has no scalar result".into(),

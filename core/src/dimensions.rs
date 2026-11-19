@@ -490,7 +490,7 @@ pub(crate) fn evaluate(engine: &mut TypeWire, request: &Value) -> Result<Value, 
         "storage" | "scalar_result"
         | "refine_metrics" | "merge_metric" | "finite_values" | "literal" | "fact_equal" | "operation_type" | "binary_type" | "named_path"
         | "component" | "defined_type" | "aligned_type"
-        | "identity_reference" | "cast_type" | "public_union" | "named_product" => {
+        | "identity_reference" | "public_union" | "named_product" => {
             crate::semantics::evaluate(engine, request)?
         }
         "description" | "matrix" | "inspection" | "nearest" | "lattice" | "graph_nodes" => {

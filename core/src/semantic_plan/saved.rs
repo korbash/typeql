@@ -105,7 +105,7 @@ impl Evaluator {
             "call" if formula.literals["method"] == "top" => self.top(formula, &mut fetch),
             "unary" | "call" => self.basic(formula,&mut fetch),
             "metric-family" => self.metric_family(formula,&mut fetch),
-            "scope" | "lookup-read" | "set" | "set-expression" | "dimension" | "source-field" | "identity-field" | "identity-representation" | "literal" | "formula" | "namespace" | "code-export" | "composition" | "member" => self.declaration(formula, &mut fetch),
+            "scope" | "lookup-read" | "set" | "set-expression" | "dimension" | "source-field" | "identity-field" | "identity-representation" | "literal" | "typed-literal" | "formula" | "namespace" | "code-export" | "composition" | "member" => self.declaration(formula, &mut fetch),
             operation => {
                 return Err(crate::CoreError::Internal(format!(
                     "cell operation {operation} has no saved evaluator"
@@ -143,8 +143,8 @@ impl Evaluator {
                 value,
             });
         }
-        let first = inputs.first().ok_or("binary operation requires a metric")?;
-        let (_, first_type) = metric(first)?;
+        let first_type = inputs.iter().find_map(|input| metric(input).ok().map(|(_, dtype)| dtype))
+            .ok_or("binary operation requires a metric")?;
         let null = self.owned_builtins.require("Null")?;
         let first_result = first_type.result.clone();
         let expected =
@@ -170,22 +170,7 @@ impl Evaluator {
                 let input = next.next().ok_or_else(|| {
                     crate::CoreError::Internal("binary formula lost a cell operand".into())
                 })?;
-                let (plan, dtype) = metric(input)?;
-                let returns = dtype.result.clone();
-                let scalar = crate::semantics::scalar(&returns, null, false)?;
-                let resolved = super::values::resolve_source(&plan.source, &input.formula, |id| {
-                    let (formula, value) = fetch(id)?;
-                    value.validate_inputs(&formula)?;
-                    Ok((formula, value.value))
-                })?;
-                operands.push(Operand {
-                    expression:Argument::Cell(input.cell.clone()),formula:Argument::Cell(input.cell.clone()),
-                    dtype:scalar.dtype,temporal_type:returns.clone(),inference_type:returns,
-                    shape:plan.shape,nullable:plan.properties.nullable,
-                    source:Source::Input(input.cell.clone()),source_key:resolved.comparison_key()?,
-                    parameter:matches!(&plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression::Parameter{..})),
-                    literal:false,literal_integral:None,
-                });
+                operands.push(self.basic_input(input, fetch)?.value);
             } else {
                 let kind = LiteralKind::parse(literal["kind"].as_str().unwrap_or(""))?;
                 let value = &literal["value"];
@@ -248,16 +233,15 @@ impl Evaluator {
         };
         let parents = inputs
             .iter()
-            .map(|input| {
-                let plan = metric(input)?.0;
-                Ok(crate::metric_create::ParentProperties {
+            .filter_map(|input| metric(input).ok().map(|(plan, _)| {
+                crate::metric_create::ParentProperties {
                     shape: plan.shape,
                     nullable: plan.properties.nullable,
                     unused: plan.properties.unused,
                     unused_origins: plan.properties.unused_origins.clone(),
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+                }
+            }))
+            .collect::<Vec<_>>();
         let mut properties = crate::metric_create::infer_properties(
             crate::metric_create::PropertyDeclaration {
                 shape: crate::model::MetricShape::Scalar,

@@ -55,6 +55,10 @@ pub(crate) fn build<I: Clone, P: Clone, S: Clone>(
             value: raw.clone(),
         }),
         Check::Equal(value) => equal(raw.clone(), literal(value.clone())),
+        Check::EqualInstant { value, input_date } => equal(
+            raw.clone().instant(*input_date),
+            Expr::call("to_timestamp", vec![literal(value.clone())]),
+        ),
         Check::Not(part) => node(Expression::Unary {
             meta: Metadata::default(),
             operator: Operator::Not,

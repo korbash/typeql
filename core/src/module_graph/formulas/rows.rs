@@ -139,7 +139,7 @@ impl Graph {
                         if let Some((_, old, _, _)) = fields.iter().find(|(field, _, _, _)| field == name) {
                             value.dtype = Some(DimensionInput::Address(crate::catalog::metric_data(*old)?.dtype.clone()));
                         }
-                        let (raw, dtype, _) = self.literal(&value, receiver)?;
+                        let (raw, dtype) = self.literal(&value, receiver)?;
                         (raw, dtype)
                     }
                     _ => return Err("expected scalar literal".into()),

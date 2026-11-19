@@ -7,19 +7,7 @@ impl Graph {
         if let Some(reference) = argument.reference() { return self.formula_operand(reference.clone()); }
         if let Some(dimension) = argument.dimension() { return self.declaration_operand(dimension.clone(), true); }
         let scalar = argument.scalar().ok_or("expected a scalar value or metric expression")?;
-        let carrier = scalar.kind.builtin();
-        let semantics = self.semantics()?;
-        let value = scalar.datum();
-        let dtype = if let Some(explicit) = &scalar.dtype {
-            self.declaration_operand(explicit.clone(), true)?
-        } else {
-            let key = text(&semantics["builtins"][carrier])?;
-            let key = if carrier == "Null" { key.into() } else {
-                crate::sets::with_wire(|sets| crate::membership::literal(sets, &value, key))?
-            };
-            self.type_cell(&key)?
-        };
-        complete(CellFormula { operation: "literal".into(), inputs: vec![crate::storage::CellInput::Cell(dtype)], literals: value })
+        self.literal_cell(scalar, true)
     }
     pub(super) fn case_formula(&self, receiver:CellId, arguments:&[&crate::lua_boundary::LuaArgument])->Result<CellFormula> {
         use crate::storage::CellInput::Cell;

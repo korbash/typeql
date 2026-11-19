@@ -96,33 +96,11 @@ impl Evaluator {
                         });
                         self.basic_input(input, fetch)?.value
                     }
-                    (Value::Literal { .. }, StaticType::Literal(dtype)) => {
-                        let returns = dtype.clone();
-                        Operand {
-                            expression: Argument::Cell(input.cell.clone()),
-                            formula: Argument::Cell(input.cell.clone()),
-                            dtype: returns.clone(),
-                            temporal_type: returns.clone(),
-                            inference_type: returns.clone(),
-                            shape: crate::model::MetricShape::Scalar,
-                            nullable: !returns.disjoint(self.owned_builtins.require("Null")?)?,
-                            source: Source::Unit,
-                            source_key: Source::Unit.comparison_key()?,
-                            parameter: false,
-                            literal: true,
-                            literal_integral: None,
-                        }
-                    }
+                    (Value::Literal { .. }, StaticType::Literal(_)) => self.basic_input(input, fetch)?.value,
                     _ => return Err("product requires scalar metrics".into()),
                 }
             } else {
-                let mut value = self.basic_literal(literal, None, &inputs)?.value;
-                // Explicit literal types retain their declared carrier exactly,
-                // as the ordinary literal adapter did before this port.
-                if literal.get("dtype").is_some() && literal["kind"] != "nil" {
-                    value.inference_type = value.dtype.clone();
-                }
-                value
+                self.basic_literal(literal, None)?.value
             };
             values.push(value);
         }

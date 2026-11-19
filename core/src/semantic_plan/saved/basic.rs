@@ -4,11 +4,40 @@ use crate::semantic_plan::basic as kernel;
 use crate::temporal::Builtins;
 impl Evaluator {
     pub(super) fn basic_input(
-        &mut self,
+        &self,
         input: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey, CellId>>
     {
+        if let (Value::Literal { expression }, StaticType::Literal(dtype)) = (&input.value.value, &input.value.r#type) {
+            let scalar = crate::semantics::scalar(dtype, self.owned_builtins.require("Null")?, false)?;
+            let arg = Argument::Cell(input.cell.clone());
+            return Ok(kernel::Input {
+                value: Operand {
+                    expression: arg.clone(),
+                    formula: arg,
+                    dtype: scalar.dtype,
+                    temporal_type: scalar.returns.clone(),
+                    inference_type: scalar.returns,
+                    shape: crate::model::MetricShape::Scalar,
+                    nullable: scalar.nullable,
+                    source: Source::Unit,
+                    source_key: Source::Unit.comparison_key()?,
+                    parameter: false,
+                    literal: false,
+                    literal_integral: None,
+                },
+                guards: kernel::Guards::default(),
+                target: None,
+                literal_value: match expression {
+                    Expr::Node(node) => match node.as_ref() {
+                        Expression::Literal { value, .. } => value.clone(),
+                        _ => serde_json::Value::Null,
+                    },
+                    _ => serde_json::Value::Null,
+                },
+            });
+        }
         let (plan, dtype) = metric(input)?;
         let returns = dtype.result.clone();
         let scalar = crate::semantics::scalar(
@@ -52,44 +81,17 @@ impl Evaluator {
         &mut self,
         literal: &serde_json::Value,
         expected: Option<&Type>,
-        inputs: &[Input],
     ) -> Result<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey, CellId>>
     {
         let kind = LiteralKind::parse(literal["kind"].as_str().unwrap_or(""))?;
-        let explicit = literal
-            .get("dtype")
-            .map(|dtype| -> Result<Type> {
-                let index = dtype["input"]
-                    .as_u64()
-                    .ok_or("typed literal has no type input")? as usize;
-                let input = inputs
-                    .get(index)
-                    .ok_or("typed literal lost its type input")?;
-                let StaticType::Set(dtype) = &input.value.r#type else {
-                    return Err("literal type input is not a set".into());
-                };
-                Ok(dtype.clone())
-            })
-            .transpose()?;
         let plan = super::super::literal(
 
             kind,
             &literal["value"],
-            explicit.as_ref().or(expected),
+            expected,
             &self.owned_builtins,
             false,
         )?;
-        if let Some(explicit) = &explicit {
-            if !matches!(kind, LiteralKind::Null)
-                && !crate::membership::accepts(
-                    explicit,
-                    &literal["value"],
-                    &self.owned_builtins,
-                )?
-            {
-                return Err("literal does not belong to the declared dimension".into());
-            }
-        }
         let carrier = self.owned_builtins.require(kind.builtin())?;
         let inference_type = if matches!(kind, LiteralKind::Null) {
             carrier.clone()
@@ -122,6 +124,7 @@ impl Evaluator {
         formula: &CellFormula,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
+        let operation_is_literal = formula.literals["method"] == "literal";
         let mut inputs = Vec::new();
         for input in &formula.inputs {
             let CellInput::Cell(cell) = input else {
@@ -130,6 +133,9 @@ impl Evaluator {
             let (formula, value) = fetch(cell)?;
             value.validate_inputs(&formula)?;
             if let Value::Error(cause) = &value.value {
+                if operation_is_literal && formula.operation == "typed-literal" && cause.starts_with("invalid literal for ") {
+                    return Err(format!("literal does not belong to the declared dimension: {cause}").into());
+                }
                 return Completed::new(Value::Error(cause.clone()), StaticType::Error);
             }
             inputs.push(Input {
@@ -142,6 +148,9 @@ impl Evaluator {
             return Err("metric call has been removed; apply metrics through receiver.name".into());
         }
         let first = inputs.first().ok_or("scalar operation requires a metric")?;
+        if operation_is_literal || formula.literals["method"] == "as_type" {
+            return self.explicit_value(first, inputs.get(1), operation_is_literal);
+        }
         if formula.literals["method"]=="filter" {
             if let StaticType::Set(domain)=&first.value.r#type {
                 let arguments=formula.literals["arguments"].as_array().ok_or("filter requires one predicate")?;
@@ -222,9 +231,10 @@ impl Evaluator {
                     fetch,
                 )?
             } else {
-                self.basic_literal(argument, expected.as_ref(), &inputs)?
+                self.basic_literal(argument, expected.as_ref())?
             });
         }
+        let precision = operands.first().and_then(|operand| operand.literal_value.as_f64());
         let mut output: kernel::Output<_, _, Source, Source, _> = kernel::apply(
 
             &operation,
@@ -233,7 +243,7 @@ impl Evaluator {
             &self.owned_builtins,
             method.map(|name| kernel::Public {
                 name,
-                precision: arguments.first().and_then(|v| v["value"].as_f64()),
+                precision,
             }),
         )?;
         if matches!(operation, kernel::Operation::Coalesce | kernel::Operation::Choose) {
@@ -310,5 +320,55 @@ impl Evaluator {
                 result: scalar.returns,
             }),
         )
+    }
+
+    fn explicit_value(&self, receiver: &Input, input: Option<&Input>, literal: bool) -> Result<Completed> {
+        let (plan, dtype) = metric(receiver)?;
+        crate::metrics::require_scalar(plan.shape, "explicit scalar value")?;
+        let null = self.owned_builtins.require("Null")?;
+        let (expression, result) = if literal {
+            let input = input.ok_or("literal expects a scalar value")?;
+            let StaticType::Literal(returns) = &input.value.r#type else {
+                return Err("literal expects a scalar value".into());
+            };
+            (Expr::Input(input.cell.clone()), returns.clone())
+        } else {
+            let Some(StaticType::Set(target)) = input.map(|input| &input.value.r#type) else {
+                return Err("as_type expects a dimension".into());
+            };
+            let source = dtype.result.without_null(null)?;
+            if !source.subtype(target)? {
+                let name = target.node().name.clone();
+                let name = if name.is_empty() { "type" } else { &name };
+                return Err(format!("as_type cannot prove {name}; use a conversion or rounding operation").into());
+            }
+            let target = target.without_null(null)?;
+            let mut expression = Expr::Input(receiver.cell.clone());
+            let time = Type::builtin(super::super::identity::BuiltinKind::Time);
+            if !source.is_empty()? && target.subtype(&time)? {
+                let day = self.owned_builtins.require("Day")?;
+                if source.subtype(day)? && !target.subtype(day)? {
+                    expression = expression.instant(true);
+                }
+            }
+            let result = if source.is_empty()? {
+                null.clone()
+            } else if plan.properties.nullable {
+                target.union(null)?
+            } else {
+                target
+            };
+            (expression, result)
+        };
+        let mut properties = plan.properties.clone();
+        properties.nullable = !result.disjoint(null)?;
+        Completed::new(Value::Metric(MetricPlan {
+            shape: plan.shape,
+            source: Source::Input(receiver.cell.clone()),
+            expression: expression.clone(),
+            formula: expression,
+            properties,
+            unique: !literal && plan.unique,
+        }), StaticType::Metric(MetricType { domain: dtype.domain.clone(), result }))
     }
 }

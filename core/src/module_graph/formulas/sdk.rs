@@ -172,15 +172,7 @@ impl Graph {
     }
 
     fn sdk_literal(&mut self, site: &ExpressionSite, name: &str, value: ScalarSyntax) -> Result<()> {
-        let semantics = self.semantics()?;
-        let dtype = text(&semantics["builtins"][value.duration_unit.as_deref().unwrap_or_else(|| value.kind.builtin())])?;
-        let literal = match value.duration_unit {
-            Some(_) => json!(crate::sets::with_wire(|engine| crate::temporal::duration_value(&engine.dtype(dtype)?, &value.datum()))?),
-            None => value.datum(),
-        };
-        let literal = complete(CellFormula {
-            operation: "literal".into(), inputs: vec![CellInput::Cell(self.type_cell(dtype)?)], literals: literal,
-        })?;
+        let literal = self.literal_cell(&value, false)?;
         self.complete_expression(site, name, CellFormula {
             operation: "formula".into(), inputs: vec![CellInput::Cell(self.type_cell("1")?), CellInput::Cell(literal)], literals: Value::Null,
         })

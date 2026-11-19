@@ -262,8 +262,7 @@ function M.get(id,implementation,target)
   elseif spec.kind=='Literal' then value=clean(spec.value)
   elseif spec.kind=='Fact' then
     local dtype=M.get(spec.dtype)
-    if dtype==S.Unit and spec.value=='unit' then value=D.unit
-    else value=D.value(dtype,spec.value) end
+    value=D.recorded_fact(dtype,clean(spec.value),dtype==S.Unit and spec.value=='unit')
   else error('unknown SDK definition kind '..tostring(spec.kind)) end
   if type(value)=='table' then
     ids[value]=id;restored[id]=value
@@ -346,7 +345,7 @@ end
 local function fact_output(value)
   local fact=D.fact_state(value)
   return {dtype=require("typeql.runtime.declarations").reference(fact.type,"type"),
-    literal=N.scalar(fact.value),unit=rawequal(value,D.unit)}
+    literal=fact.value==nil and J.null or N.scalar(fact.value),unit=rawequal(value,D.unit),annotated=fact.annotated}
 end
 
 local function restore_logical(value)
@@ -357,7 +356,7 @@ end
 
 local function restore_fact(value)
   local dtype=require("typeql.runtime.declarations").returned_dimension(value.dtype)
-  return D.recorded_fact(dtype,clean(value.literal),value.unit)
+  return D.recorded_fact(dtype,clean(value.literal),value.unit,value.annotated)
 end
 
 function M.module_output(value,name,source)

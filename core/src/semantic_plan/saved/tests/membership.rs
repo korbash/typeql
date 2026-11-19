@@ -78,6 +78,10 @@ fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_fac
     let fact = json!({"$typeql_fact":{"type":item.wire_key().unwrap(),"value":0}});
     assert!(crate::membership::contains(&item, &fact, &e.owned_builtins).unwrap());
     assert!(!crate::membership::contains(&other, &fact, &e.owned_builtins).unwrap());
+    assert!(!crate::membership::contains(&item, &json!(0), &e.owned_builtins).unwrap());
+    let literal = json!({"$typeql_fact":{"type":item.wire_key().unwrap(),"value":0,"annotated":true}});
+    let error = crate::membership::contains(&item, &literal, &e.owned_builtins).unwrap_err();
+    assert!(error.to_string().contains("invalid literal for Item"));
 }
 #[test]
 fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_distinct_cells() {

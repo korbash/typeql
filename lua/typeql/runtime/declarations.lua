@@ -272,7 +272,7 @@ end
 function M.publish_metric(domain,name,value,namespace,path,cube_measure)
   local D=require('typeql.dimensions.core');assert(D.sets.is(domain),'metric receiver must be a dimension')
   local p=require('typeql.project').implicit()
-  local expression=D.is(value) and value or M.literal(value,p)
+  local expression=D.expression(value,p)
   local ref=token()
   append{kind='formula',declaration=true,ref=ref,project=M.reference(p),namespace=publication_namespace(namespace),cube_measure=cube_measure,
     access_path=path,domain=M.reference(domain),name=name,formula={reference=M.reference(expression)},location=location()}
@@ -397,7 +397,10 @@ local function argument(value)
     return {reference=M.reference(value),member_of=state and state.member_of and M.reference(state.member_of,'type'),
       member=state and state.member and M.reference(state.member)}
   end
-  if D.is_value(value) then local state=D.fact_state(value);return {kind=type(state.value),value=N.scalar(state.value),dtype=M.reference(state.type,'type')} end
+  if D.is_value(value) then
+    local state=D.fact_state(value)
+    return {kind=type(state.value),value=state.value==nil and J.null or N.scalar(state.value),dtype=M.reference(state.type,'type')}
+  end
   if value==nil then return {kind='nil',value=J.null} end
   if require('typeql.contract').is_field(value) then
     return {kind='declaration',dtype=M.reference(value.returns,'type'),unused=value.unused,unique=value.unique,doc=value.doc}

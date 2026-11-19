@@ -18,7 +18,7 @@ impl Evaluator {
         let candidate = if let Some(index) = candidate["input"].as_u64() {
             self.check_operand(inputs.get(index as usize).ok_or("missing window candidate")?, fetch)?
         } else {
-            self.basic_literal(candidate, Some(&window_type), inputs)?.value
+            self.basic_literal(candidate, Some(&window_type))?.value
         };
         crate::metrics::require_scalar(candidate.shape, "window:contains")?;
         let candidate_type = candidate.dtype.without_null(self.owned_builtins.require("Null")?)?;
@@ -71,9 +71,11 @@ impl Evaluator {
         input: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Operand<Argument, Source, super::super::values::ResolvedSourceKey>> {
-        if matches!(input.value.r#type, StaticType::Metric(_)) {
+        if matches!(input.value.r#type, StaticType::Metric(_) | StaticType::Literal(_)) {
             let mut value = self.basic_input(input, fetch)?.value;
-            value.parameter = super::super::values::is_parameter(&input.cell, fetch)?;
+            if matches!(input.value.r#type, StaticType::Metric(_)) {
+                value.parameter = super::super::values::is_parameter(&input.cell, fetch)?;
+            }
             return Ok(value);
         }
         match (&input.value.value, &input.value.r#type) {
@@ -86,23 +88,6 @@ impl Evaluator {
                 let mut value = self.aggregate_input(input, fetch)?;
                 value.shape = crate::model::MetricShape::Scalar;
                 Ok(value)
-            }
-            (Value::Literal { .. }, StaticType::Literal(dtype)) => {
-                let dtype = dtype.clone();
-                Ok(Operand {
-                    expression: Argument::Cell(input.cell.clone()),
-                    formula: Argument::Cell(input.cell.clone()),
-                    dtype: dtype.clone(),
-                    temporal_type: dtype.clone(),
-                    inference_type: dtype.clone(),
-                    shape: crate::model::MetricShape::Scalar,
-                    nullable: !dtype.disjoint(self.owned_builtins.require("Null")?)?,
-                    source: Source::Unit,
-                    source_key: Source::Unit.comparison_key()?,
-                    parameter: false,
-                    literal: true,
-                    literal_integral: None,
-                })
             }
             _ => Err("contains expects a scalar value or a dimension with a logical source".into()),
         }
@@ -296,7 +281,7 @@ impl Evaluator {
             targets.push(if let Some(index) = index {
                 self.membership_target(inputs.get(index as usize).ok_or("is lost a target input")?, fetch)?
             } else {
-                let literal = self.basic_literal(argument, None, &inputs)?;
+                let literal = self.basic_literal(argument, None)?;
                 let key = if let Some(index) = argument["dtype"]["input"].as_u64() {
                     let input = inputs.get(index as usize).ok_or("is lost a literal type")?;
                     let StaticType::Set(dtype) = &input.value.r#type else {return Err("is literal type must be a dimension".into());};

@@ -40,7 +40,7 @@ impl Evaluator {
                 value.parameter = super::super::values::is_parameter(&input.cell, &mut *fetch)?;
                 value
             } else {
-                self.basic_literal(syntax, None, &inputs)?.value
+                self.basic_literal(syntax, None)?.value
             };
             require_scalar(input.shape, name)?;
             if input.source_key != source_key && !input.source_key.is_unit() && !input.parameter {

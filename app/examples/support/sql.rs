@@ -353,6 +353,7 @@ fn cell(v: &Json) -> Cell {
 fn parse(s: &str) -> Result<DateTime<FixedOffset>, String> {
     DateTime::parse_from_rfc3339(s)
         .or_else(|_| DateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%#z"))
+        .or_else(|_| DateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S %:z"))
         .or_else(|_| {
             NaiveDate::parse_from_str(s, "%Y-%m-%d")
                 .map(|d| d.and_hms_opt(0, 0, 0).unwrap().and_utc().fixed_offset())
@@ -397,7 +398,7 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
                 .and_utc()
                 .fixed_offset(),
         ),
-        "TO_VARCHAR" => {
+        "TO_VARCHAR" | "TO_CHAR" => {
             if a.len() == 2 {
                 match text(1)? {
                     "YYYY-MM-DD" => json!(date(0)?.format("%Y-%m-%d").to_string()),
@@ -503,6 +504,7 @@ fn register(db: &Connection) {
         ("TO_TIMESTAMP_TZ", 1),
         ("TO_DATE", 1),
         ("TO_VARCHAR", -1),
+        ("TO_CHAR", 2),
         ("CONVERT_TIMEZONE", 2),
         ("DAYOFWEEKISO", 1),
         ("DATE_TRUNC", 2),
