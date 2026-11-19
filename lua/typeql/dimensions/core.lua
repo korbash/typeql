@@ -2,13 +2,10 @@
 local sets = require('typeql.dimensions.set')
 local scope = require('typeql.dimensions.scope')
 local engine = require('typeql.metric')
-local types = require('typeql.types')
 local refs = require('typeql.model_reference')
-local semantics = require('typeql.contract')
 local fields = require('typeql.fields')
 local temporal = require('typeql.dimensions.temporal')
 local M = {sets=sets,scope=scope}
-local scalar_literals=sets.union(sets.union(sets.String,sets.Number),sets.union(sets.Bool,sets.Null))
 local builtin_types,builtin_keys
 local function builtin_inputs()
   if not builtin_types then
@@ -41,7 +38,7 @@ end
 function M.symbol_declaration(state)
   local value=setmetatable({},decl_mt)
   rawset(es,value,setmetatable(state,{__index=function(_,key)
-    if key=='value' or key=='type' or key=='internal' or key=='native_id' then require('typeql.runtime.declarations').materialize(value);return es[value][key] end
+    if key=='value' or key=='internal' or key=='native_id' then require('typeql.runtime.declarations').materialize(value);return es[value][key] end
   end}))
   local ps=M.project_state(state.project)
   if rawget(state,'native_id') then ps.handles[state.native_id]=value end
@@ -50,7 +47,7 @@ end
 function M.symbol_expression(project,ref)
   local value=setmetatable({},expr_mt)
   local state=setmetatable({project=project},{__index=function(_,key)
-    if key~='value' and key~='type' and key~='native_id' and key~='internal' and key~='domain' and key~='source' and key~='decl' and key~='projection' and key~='identity_owner' and key~='component' and key~='owned_source' then return nil end
+    if key~='value' and key~='native_id' and key~='internal' and key~='domain' and key~='source' and key~='decl' and key~='projection' and key~='identity_owner' and key~='component' and key~='owned_source' then return nil end
     require('typeql.runtime.declarations').materialize(value)
     local loaded=es[value] or ds[value]
     return loaded[key]
@@ -64,7 +61,7 @@ end
 function M.failed_expression(project,definition,message,recorded)
   local value=recorded or setmetatable({},expr_mt)
   local state=setmetatable({project=project,definition=definition},{__index=function(_,key)
-    if key=='type' or key=='value' or key=='native_id' then error(message,2) end
+    if key=='value' or key=='native_id' then error(message,2) end
   end})
   if ds[value] then ds[value]=state end
   rawset(es,value,state);engine.symbol(value,project,state,message)
@@ -119,17 +116,8 @@ function M.project_state(p)
   projects[p]=projects[p] or {state=state,id=state.native_id,handles={}}
   return projects[p]
 end
-local backing,wrap,apply,member
+local backing,wrap,member
 local function unview(t) return ds[t] and ds[t].type or t end
-function M.type_of(x)
-  if x==nil then return sets.Null end
-  require('typeql.native').require_inspection()
-  if facts[x] then return M.type_of(M.expression(x)) end
-  if not sets.is(x) and not es[x] then
-    return sets.literal(x,types.for_literal(x))
-  end
-  return sets.is(x) and unview(x) or assert(es[x],'expected metric').type
-end
 function M.unwrap(x)
   local owned=ds[x] or es[x]
   if owned and owned.owned_source then error('owned logical sources require explicit SQL bindings for native consumers',2) end
@@ -167,16 +155,6 @@ local function attach(t,p,row)
       type=sets.state(t).key,source={plan=plan.id,identity=plan.identity or '__fact'}}
   end
   return t
-end
-local function identity(row,dimension)
-  local state=engine.state(row)
-  local fact=engine.field(row,(state.plan and state.plan.identity) or '__fact')
-    or (refs.type_of(row) and engine.field(row,'id'))
-  if fact then return fact end
-  for _,decl in ipairs(dimension and ds[dimension] and ds[dimension].catalog or {}) do
-    local field=es[decl]
-    if field and field.identity then local value=engine.field(row,field.name);if value then return value end end
-  end
 end
 backing=function(t,p)
   if not ds[t] then require('typeql.runtime.declarations').materialize(t) end
@@ -238,45 +216,6 @@ wrap=function(raw,dtype,source,extra)
   es[x]=s; return x
 end
 M.wrap=wrap
--- Access through products is distinct from inclusion of tuple facts. Each
--- path records its carrier and whether it exists on every union alternative.
-function M.accessible_types(dtype)
-  local result=sets.request('accessible',dtype)
-  for _,part in ipairs(result) do part.type=sets.from_key(part.type) end
-  return result
-end
--- Parsing a representation is explicit. A date-shaped Lua string is still
--- a String fact; it cannot silently belong to the disjoint Time carrier.
-local function membership_request(method,dimension,value,dtype,prepare)
-  local json=require('typeql.json')
-  local native=require('typeql.native')
-  local handles,types,builtins,views={}, {}, {}, json.array()
-  local common,keys=builtin_inputs()
-  builtins=keys;for _,t in ipairs(common) do types[#types+1]=t end
-  local function type_handle(t)
-    if handles[sets.state(t).key] then return end
-    handles[sets.state(t).key]=t
-    if ds[t] and ds[t].view then views[#views+1]=sets.state(t).key end
-    local state=sets.state(t)
-    if state.tag=='not' then type_handle(state.value) end
-    for _,part in ipairs(state.parts or {}) do type_handle(part) end
-  end
-  type_handle(dimension)
-  local function encode(value)
-    if value==nil then return json.null end
-    if facts[value] then
-      local fact=facts[value];types[#types+1]=fact.type
-      return {['$typeql_fact']={type=sets.state(fact.type).key,value=native.scalar(fact.value),annotated=fact.annotated}}
-    end
-    if require('typeql.util').is_plain(value) then
-      local out={};for name,child in pairs(value) do out[name]=encode(child) end;return out
-    end
-    return native.scalar(value)
-  end
-  local options={types=types,builtins=builtins,view_keys=views,value=encode(value)}
-  if prepare then return sets.prepare(method,dimension,dtype,options),handles end
-  return sets.request(method,dimension,dtype,options),handles
-end
 local fact_mt={__newindex=function() error('facts are immutable',2) end}
 fact_mt.__tostring=function(x) return rawequal(x,M.unit) and 'unit' or (sets.name(facts[x].type)..'('..tostring(facts[x].value)..')') end
 fact_mt.__eq=function(a,b)
@@ -307,22 +246,7 @@ function M.recorded_fact(dtype,value,unit,annotated)
 end
 M.unit=setmetatable({},fact_mt)
 facts[M.unit]={type=sets.Unit,value='unit'}
-function M.check_literal(dimension,value)
-  assert(sets.is(dimension) or M.is_expr(dimension),"contains expects a dimension")
-  if value==nil or facts[value] or not M.is(value) then
-    require("typeql.runtime.declarations").materialize(dimension)
-    assert(sets.is(dimension),'contains expects a dimension')
-    return membership_request("contains_literal",dimension,value)
-  end
-  error("literal validator expects a literal",2)
-end
 
-apply=function(declaration,receiver)
-  local records=require('typeql.runtime.declarations')
-  local value=records.call(declaration,receiver);records.materialize(value)
-  return value
-end
-M.apply=apply
 local methods={}
 function methods:keys(names)
   assert(type(names)=='table','keys expects a map of names to 1-based group key positions')
@@ -335,25 +259,6 @@ function methods:filter(predicate)
 end
 function methods:fact()
   return require('typeql.runtime.declarations').support('fact',self)
-end
--- Identity aliases and a single grouping key return the current fact. They
--- are useful in formulas, but are not relationships to another entity.
-function M.identity_reference_inputs(value)
-  local state=es[value]
-  if not state then return nil end
-  if state.decl then return M.identity_reference_inputs(state.decl) end
-  local domain=state.domain or state.source
-  if not domain or not state.value then return nil end
-  local owner=ds[domain]
-  local fact=owner and owner.value and identity(owner.value)
-  return {left=sets.state(state.type).key,right=sets.state(M.type_of(domain)).key,metric=engine.state(state.value).native_id,
-    fact=fact and engine.state(fact).native_id}
-end
-function M.is_identity_reference(value)
-  local inputs=M.identity_reference_inputs(value)
-  if not inputs then return false end
-  local state=es[value];if state and state.decl then return M.is_identity_reference(state.decl) end
-  return sets.request('identity_reference',state.type,sets.from_key(inputs.right),inputs)
 end
 function methods:import(specification)
   require("typeql.runtime.declarations").materialize(self)
@@ -380,7 +285,6 @@ end
 methods.materialized_as=require('typeql.native').file_access(function(path,receiver,storage)
   return require('typeql.runtime.declarations').materialized_as(receiver,storage,path)
 end)
-function methods:returns() return M.type_of(self) end
 local function read_fields(self,method)
   local entries={}
   for _,entry in ipairs(engine.invoke(M.unwrap(self),method):entries()) do
@@ -422,13 +326,16 @@ end
 sets.lookup=member
 sets.apply=function() error('dimension calls have been removed; use value:is(dimension)',2) end
 expr_mt.__index=member
-expr_mt.__tostring=function(x) local s=es[x];return s and (sets.name(s.type)..'['..tostring(s.source)..']') or '<detached metric>' end
+expr_mt.__tostring=function(x)
+  local state=es[x]
+  local dtype=state and rawget(state,'type')
+  return dtype and (sets.name(dtype)..'['..tostring(rawget(state,'source'))..']') or '<symbolic metric>'
+end
 expr_mt.__eq=function(a,b)
   return rawequal(a,b)
 end
 expr_mt.__newindex=M.publish
 decl_mt.__index=member
-decl_mt.__call=apply
 decl_mt.__tostring=function(x) return sets.name(es[x].domain)..'.'..es[x].name end
 decl_mt.__newindex=expr_mt.__newindex
 decl_mt.__eq=expr_mt.__eq

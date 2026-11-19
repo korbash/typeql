@@ -13,7 +13,6 @@ end
 describe('Lua nil semantics',function()
   it('uses nil as the only public null spelling and as a nullable type operand',function()
     expect.equal(tq.null,nil);expect.equal(tq.Null,nil)
-    expect.equal(tq.type_of(nil),S.Null)
     expect.equal(tq.String|nil,S.union(tq.String,S.Null))
     expect.equal(nil|tq.String,tq.String|nil)
     expect.equal(tq.returns(tq.String|nil).returns,tq.String|nil)
@@ -28,36 +27,22 @@ describe('Lua nil semantics',function()
     Row.with_namespace(ns):declare('nil_flag',tq.Bool|nil)
     Row.with_namespace(ns):declare('nil_text',tq.String|nil)
     Row.with_namespace(ns).always_nil=nil
-    expect.equal(tq.type_of(Row.always_nil),S.Null)
     for _,value in ipairs{
       Row.nil_amount:coalesce(nil,0,nil),Row.nil_amount:coalesce(nil,nil,0),
       Row.nil_flag:choose(nil,false),Row.nil_flag:choose(false,nil),
       Row.nil_flag:choose(0,nil),Row.nil_flag:choose(nil,''),
     } do expect.truthy(tq.is_metric(value)) end
-    expect.equal(tq.type_of(Row.nil_amount:coalesce(nil,0,nil)),tq.Number)
-    expect.equal(tq.type_of(Row.nil_flag:coalesce(nil,false,nil)),tq.Bool)
-    expect.equal(tq.type_of(Row.nil_text:coalesce(nil,'',nil)),tq.String)
-    expect.equal(tq.type_of(Row.nil_flag:choose(nil,false)),tq.False|nil)
-    expect.equal(tq.type_of(Row.nil_flag:choose(false,nil)),tq.False|nil)
-    expect.truthy(require('typeql.dimensions.core').check_literal(tq.type_of(Row.nil_amount:round(nil)),nil))
     expect.truthy(require('typeql.namespaces').semantic_id(Row.nil_amount:round())~=require('typeql.namespaces').semantic_id(Row.nil_amount:round(nil)))
     for _,pair in ipairs{tq.pair(nil,Row.nil_amount),tq.pair(Row.nil_amount,nil),tq.tuple(nil,Row.nil_amount),tq.tuple(Row.nil_amount,nil)} do
-      local shape=S.state(tq.type_of(pair));expect.equal(shape.tag,'product')
+      expect.truthy(tq.is_metric(pair))
     end
     local a=Row.nil_amount:coalesce()
     local b=Row.nil_amount:coalesce(nil)
     expect.truthy(require('typeql.namespaces').semantic_id(a)~=require('typeql.namespaces').semantic_id(b))
     expect.raises('two arguments',function() return Row.nil_flag:choose(0) end)
-    expect.equal(tq.type_of(Row.nil_flag:choose(0,nil)),tq.type_of(0)|nil)
   end)
-  it('keeps nil named options and record fields structurally absent',function()
+  it('treats nil named options as absent',function()
     local Row=row('NilOptionsRow')
-    local record=tq.tuple{absent=nil,zero=Row.nil_amount:coalesce(0),flag=false,text=''}
-    local shape=S.state(tq.type_of(record));expect.equal(#shape.fields,3)
-    local fields={}
-    for _,field in ipairs(shape.fields) do expect.truthy(field.name~='absent');fields[field.name]=field end
-    expect.equal(fields.absent,nil)
-    expect.truthy(fields.zero and fields.flag and fields.text)
     local a=Row.nil_amount:sum{}
     local b=Row.nil_amount:sum{by=nil,suffix=nil,default=nil,format=nil}
     expect.equal(require('typeql.namespaces').semantic_id(a),require('typeql.namespaces').semantic_id(b))
@@ -67,7 +52,5 @@ describe('Lua nil semantics',function()
     expect.raises('x:is()',function() return Row.nil_amount:eq(nil) end)
     expect.raises('x:is_not()',function() return Row.nil_amount:ne(nil) end)
     expect.raises('missing comparison operand',function() return Row.nil_amount:eq() end)
-    expect.equal(tq.type_of(Row.nil_amount:eq(Row.nil_amount)),tq.Bool|nil)
-    expect.equal(tq.type_of(Row.nil_amount:ne(Row.nil_amount)),tq.Bool|nil)
   end)
 end)

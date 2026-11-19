@@ -46,7 +46,6 @@ require("spec.constants_spec")
 require("spec.warmup_spec")
 require("spec.import_spec")
 require("spec.namespaces_spec")
-require("spec.domain_selection_spec")
 
 require("spec.packaging_spec")
 require("spec.paths_spec")

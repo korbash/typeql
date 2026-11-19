@@ -1,6 +1,6 @@
 //! Literal membership and symbolic membership formulas.
 use crate::{semantic_plan::{identity::{BaseIdentity, BuiltinKind}, Type}, sets::TypeWire, temporal::{Builtins, Types}};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub(crate) fn literal(
     wire: &TypeWire,
@@ -198,9 +198,3 @@ pub(crate) fn symbolic(dtype:&Type,target:&Type,types:&Types,population:bool)->R
     Ok(Check::Lookup(target.clone()))
 }
 
-pub(crate) fn analyze(wire: &TypeWire, request: &Value) -> Result<Value, crate::CoreError> {
-    let target = wire.dtype(request["left"].as_str().unwrap_or("0"))?;
-    let value = &request["value"];
-    let types = crate::temporal::decode_builtins(wire, request)?;
-    Ok(json!(contains(&target, value, &types)?))
-}

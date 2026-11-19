@@ -353,9 +353,6 @@ pub(crate) fn evaluate(engine: &mut TypeWire, request: &Value) -> Result<Value, 
             crate::semantics::evaluate(engine, request)?
         }
         method if method.starts_with("temporal_") => crate::temporal::analyze(engine, request)?,
-        "contains_literal" => {
-            crate::membership::analyze(engine, request)?
-        }
         method => return Err(format!("unknown set operation {method}").into()),
     };
     Ok(json!({"nodes":exported(engine,&value,&request["known"])?,"value":value}))

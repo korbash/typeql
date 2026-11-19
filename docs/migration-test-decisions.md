@@ -3538,3 +3538,54 @@ Lua SDK LOC 5 086 → 4 928. Ignore/skip 20. JSON используется в т
 ошибки компиляции, три проверяют форму плана и инспекцию.
 111 Lua-spec и одна прежняя отсрочка шага 6. Шесть Lua-тестов с
 перенесёнными проверками полностью сняты с регистрации Lua.
+
+### Удаление синхронной инспекции типов из Lua
+
+Удалены публичные `tq.type_of`, `tq.is_subtype`, методы `:returns()`,
+`:is_subset()`, запросы `sets:subtype` и `sets:contains_literal`.
+Символьные фасады не материализуют вычисленный тип при чтении поля
+`type`. `tq.returns(...)` сохраняет роль аннотации.
+
+| Прежние проверки | Действующий путь |
+|---|---|
+| `builtin_dimensions_spec` | `saved_type_inspection_preserves_temporal_precision_and_nullable_windows`: точные типы арифметики и преобразований, casts, окна, top, nullable и агрегаты. Типы ключей календарного lookup проверяет `saved_identity_lookups_aggregate_results_and_inverse_references_keep_exact_returns`. Включение и пересечение календарей проверяет Rust `calendar_inclusion_preserves_coarser_precision_and_overlap`. Диагностики конструктора остаются активны. |
+| `inference_spec`, `nil_spec`, `logical_checks_spec` | `saved_types_follow_guards_and_keep_the_exact_falsy_and_null_branches`, `saved_membership_types_are_total_and_nominal_branches_keep_their_carriers`: точные singleton, Null, narrowing и неизменное объявление, закрытые case, порядок и пропуски аргументов. `case_public_literals_order_defaults_and_retired_names` инспектирует тело сохранённой метрики. Конечные значения decoder дополнительно проверяет SQL fixture `decoder`. |
+| `core_spec`, `constants_spec`, `named_product_spec`, `unit_cube_spec`, `warmup_spec` | `saved_product_roles_constants_and_nested_projection_types_are_exact`, `saved_identity_lookups_aggregate_results_and_inverse_references_keep_exact_returns`: exact tuple/product, roles, nested projection, Unit, 80 выражений в одном построении, aggregate count и тип поля ссылки. SQL fixtures продолжают проверять explicit decoder и same-type CROSS JOIN. Lua сохраняет диагностики и утверждения о транспорте. |
+| `dimensions_spec`, `set_union_spec` | Rust `inclusion_distinguishes_nominal_carriers_and_product_roles`, `metric_union_uses_defined_input_facts_and_keeps_falsy_values`, `literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_facts`: включение, дополнение, различие ролей и Empty, Null и точное членство. Сохранённые `case`, `projection`, `application` и SQL проверяют классификацию, навигацию и выбор ветви. |
+| `domain_selection_spec`, `import_spec`, `money_spec`, `namespaces_spec`, `rust_core_spec` | `saved_scope_selection_keeps_broad_specific_partial_and_renamed_results`, `a_helper_uses_its_definition_file_scope_including_tail_returns` и D.5–D.9: точные результаты выбора, попадание в нужную область и область файла. `saved_membership_types_are_total_and_nominal_branches_keep_their_carriers` сохраняет типы borrowed methods. SQL fixture `runtime_column` проверяет `_runtime` как число. Ambiguity и другие ошибки остаются активными. |
+| Отсутствие API и доступ к результатам после построения | `model_code_cannot_read_inferred_types_or_semantic_proofs`, `saved_builtin_inspection_is_read_only_and_callable_aliases_keep_code_metadata` и `d9_saved_inspection_is_the_display_path`. Точный `CellResult` читается из завершённой модели. |
+
+Raw restore требуется `runtime/declarations.lua::interface`,
+`dimensions/core.lua::unwrap/backing/read_fields` и
+`metric.lua::symbol/native_metric`. Они ещё вызывают
+`materialize/load_projection`, `reference_view`, `resolve`,
+`definitions.get/get_reference` и `definition_get`; storage читает
+`Role::Definition`. `runtime/cli_request.lua::schema` использует
+`storage_fields` и raw metadata для conformance. `begin_request`
+загружает `ast` и `arena:schema`, `new_metric` вызывает
+`ast.prepare/prepare_source` и `metric_create`. `native_metric`
+восстанавливает `catalog:metric_get`, `ast.plan/source_from_id/ref`,
+`model_reference.restore/resolve` сохраняют нужную raw-связь типа и
+native plan. `sets:identity_reference` сохраняет Rust caller Explorer.
+
+Editor goldens теряют 117 completion-записей `type_of`, 115
+`is_subtype`, 253 метода `returns` и 588 упоминаний `returns()`
+в hover. Все 6 626 запросов пяти снимков совпадают с gate 222 после
+этих удалений. Число непустых hover/completion: dimensions 336/1044,
+reverse 194/612, builtins 358/1235. Конструктор `tq.returns`
+и прежние baseline-версии сохранены. Текущий digest v24 —
+`60934f14b386753c53f8da7231edd3ca1e803757c72c3359b4521ac9bb0d094b`.
+
+Из 111 активных Lua-тестов осталось 82, прежняя отсрочка шага 6
+сохранена. Проверки типов исполняются в Rust на опубликованных
+CellResult и типизированных ядрах. Все 136 SQL-проверок в 16 группах
+сохранили свои SQL fixtures и ожидаемые строки.
+
+Production Rust LOC 57 305 → 57 293, test Rust LOC 25 212 → 25 848,
+Lua SDK LOC 4 928 → 4 788. Rust-тесты добавляют сохранённые модели и
+точные ожидаемые типы вместо вызовов из Lua-spec. Ignore/skip 20.
+JSON используется в тех же 102 файлах core, где остаются другие
+обработчики. В SDK 78 → 75 вызовов `.request` и 63 → 59 пар
+operation/method: ушли `subtype`, `contains_literal`, `accessible`
+и `identity_reference` со стороны SDK. `accessible` сохраняют
+нативный каталог и Rust-проверка доступных проекций.

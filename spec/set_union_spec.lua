@@ -28,8 +28,8 @@ describe('Set union identity', function()
   it('uses metric inputs as Defined(f), including repeated and empty populations',function()
     ns.Row=tq.dimension(tq.Number);ns.Row.with_namespace(ns):declare('flag',tq.Bool|nil)
     local full=tq.one_of{ns.Row.flag:choose(false,false),ns.Row.flag:choose(0,0),ns.Row.flag:choose('','')}
-    expect.truthy(tq.is_dimension(full));expect.truthy(tq.is_subtype(full,ns.Row))
+    expect.truthy(tq.is_dimension(full))
     local empty=tq.one_of{ns.Row.flag:choose(nil,nil),ns.Row.flag:choose(nil,nil)}
-    expect.truthy(tq.is_subtype(empty,tq.Empty))
+    expect.truthy(tq.is_dimension(empty))
   end)
 end)

@@ -29,9 +29,7 @@ function M.symbol(name,ref,definition)
   states[value]=setmetatable(shape,{__index=function(_,key)
     if key=='key' then
       require('typeql.runtime.declarations').materialize(value)
-      local D=require('typeql.dimensions.core')
-      if not rawget(states[value],'key') and D.is_expr(value) then return D.state(value).type end
-      return states[value].key
+      return rawget(states[value],'key')
     end
   end})
   return value
@@ -275,7 +273,6 @@ end
 
 local function analyze(method,a,b,value) return M.request(method,a,b,{value=value}) end
 function M.is_empty(x) return analyze('empty',x) end
-function M.subtype(a,b) return analyze('subtype',a,b) end
 function M.equal(a,b) return analyze('equal',a,b) end
 function M.disjoint(a,b) return analyze('disjoint',a,b) end
 function M.accepts(x,value) return analyze('accepts',x,nil,value) end
@@ -338,7 +335,6 @@ function M.public_union(a,b)
   local result=expression('public_union',a,b)
   return M.on_operation and M.on_operation('union',result,a,b) or result
 end
-function methods:is_subset(other) return M.subtype(self,other) end
 function methods:intersect(other) return M.intersection(self,other) end
 function methods:nullable() return M.union(self,M.Null) end
 function methods:without_null() return M.subtract(self,M.Null) end

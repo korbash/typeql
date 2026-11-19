@@ -336,12 +336,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -440,12 +434,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -942,12 +930,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -1046,12 +1028,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -1782,12 +1758,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -1886,12 +1856,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -2021,7 +1985,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -2043,7 +2007,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -2439,12 +2403,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -2543,12 +2501,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -2792,7 +2744,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -2916,7 +2868,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -2938,7 +2890,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3317,12 +3269,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -3421,12 +3367,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -3670,7 +3610,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3806,7 +3746,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3896,7 +3836,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\nDeclared at [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`core.Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/dimensions/schema.lua#L21): `Number` — full · core.amount\n- [`buyer`](file://$SDK_ROOT/examples/dimensions/schema.lua#L20): `Null | User` — full · core.buyer\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L19): `Number` — full · core.id\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\nDeclared at [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`core.Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/dimensions/schema.lua#L21): `Number` — full · core.amount\n- [`buyer`](file://$SDK_ROOT/examples/dimensions/schema.lua#L20): `Null | User` — full · core.buyer\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L19): `Number` — full · core.id\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3918,7 +3858,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\nDeclared at [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`core.Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/dimensions/schema.lua#L21): `Number` — full · core.amount\n- [`buyer`](file://$SDK_ROOT/examples/dimensions/schema.lua#L20): `Null | User` — full · core.buyer\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L19): `Number` — full · core.id\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\nDeclared at [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`core.Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/dimensions/schema.lua#L21): `Number` — full · core.amount\n- [`buyer`](file://$SDK_ROOT/examples/dimensions/schema.lua#L20): `Null | User` — full · core.buyer\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L19): `Number` — full · core.id\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4314,12 +4254,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -4418,12 +4352,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -4667,7 +4595,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4791,7 +4719,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4813,7 +4741,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4835,7 +4763,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\nDeclared at [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`core.Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/dimensions/schema.lua#L21): `Number` — full · core.amount\n- [`buyer`](file://$SDK_ROOT/examples/dimensions/schema.lua#L20): `Null | User` — full · core.buyer\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L19): `Number` — full · core.id\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\nDeclared at [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`core.Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/dimensions/schema.lua#L21): `Number` — full · core.amount\n- [`buyer`](file://$SDK_ROOT/examples/dimensions/schema.lua#L20): `Null | User` — full · core.buyer\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L19): `Number` — full · core.id\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4869,7 +4797,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5000,7 +4928,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5085,7 +5013,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\nDeclared at [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`core.Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/dimensions/schema.lua#L21): `Number` — full · core.amount\n- [`buyer`](file://$SDK_ROOT/examples/dimensions/schema.lua#L20): `Null | User` — full · core.buyer\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L19): `Number` — full · core.id\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\nDeclared at [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`core.Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/dimensions/schema.lua#L21): `Number` — full · core.amount\n- [`buyer`](file://$SDK_ROOT/examples/dimensions/schema.lua#L20): `Null | User` — full · core.buyer\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L19): `Number` — full · core.id\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5175,7 +5103,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5460,12 +5388,6 @@
             "sortText": "3_parameter"
           },
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
-          },
-          {
             "detail": "Common function · Window",
             "kind": 2,
             "label": "row_number",
@@ -5667,7 +5589,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5932,12 +5854,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -6036,12 +5952,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -6204,7 +6114,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -6489,12 +6399,6 @@
             "sortText": "3_parameter"
           },
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
-          },
-          {
             "detail": "Common function · Window",
             "kind": 2,
             "label": "row_number",
@@ -6696,7 +6600,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -6961,12 +6865,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -7065,12 +6963,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -7245,7 +7137,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -7530,12 +7422,6 @@
             "sortText": "3_parameter"
           },
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
-          },
-          {
             "detail": "Common function · Window",
             "kind": 2,
             "label": "row_number",
@@ -7737,7 +7623,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -8002,12 +7888,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -8106,12 +7986,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -8286,7 +8160,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -8571,12 +8445,6 @@
             "sortText": "3_parameter"
           },
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
-          },
-          {
             "detail": "Common function · Window",
             "kind": 2,
             "label": "row_number",
@@ -8778,7 +8646,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Day`\n\nDeclared at [`Date`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Binding:** [`typeql.Date`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Day`\n\nDeclared at [`Date`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Binding:** [`typeql.Date`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -9043,12 +8911,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -9147,12 +9009,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -9335,7 +9191,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -9620,12 +9476,6 @@
             "sortText": "3_parameter"
           },
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
-          },
-          {
             "detail": "Common function · Window",
             "kind": 2,
             "label": "row_number",
@@ -9827,7 +9677,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -10092,12 +9942,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -10196,12 +10040,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -10376,7 +10214,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -10661,12 +10499,6 @@
             "sortText": "3_parameter"
           },
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
-          },
-          {
             "detail": "Common function · Window",
             "kind": 2,
             "label": "row_number",
@@ -10868,7 +10700,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `false | true`\n\nDeclared at [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Binding:** [`typeql.Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `semantic_subtype()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `false | true`\n\nDeclared at [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Binding:** [`typeql.Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `semantic_subtype()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -11133,12 +10965,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -11237,12 +11063,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -11371,7 +11191,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Binding:** [`core.display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Binding:** [`core.display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -11393,7 +11213,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Binding:** [`core.display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Binding:** [`core.display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -11726,12 +11546,6 @@
             "sortText": "3_parameter"
           },
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
-          },
-          {
             "detail": "Common function · Window",
             "kind": 2,
             "label": "row_number",
@@ -12054,7 +11868,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -12076,7 +11890,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -12477,12 +12291,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -12581,12 +12389,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -12806,7 +12608,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -13159,12 +12961,6 @@
             "kind": 2,
             "label": "parameter",
             "sortText": "3_parameter"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
           },
           {
             "detail": "Common function · Window",
@@ -13732,12 +13528,6 @@
             "sortText": "3_parameter"
           },
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
-          },
-          {
             "detail": "Common function · Window",
             "kind": 2,
             "label": "row_number",
@@ -13939,7 +13729,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -14204,12 +13994,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -14308,12 +14092,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -14488,7 +14266,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -14843,12 +14621,6 @@
             "sortText": "3_parameter"
           },
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
-          },
-          {
             "detail": "Common function · Window",
             "kind": 2,
             "label": "row_number",
@@ -15151,7 +14923,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -15434,12 +15206,6 @@
             "sortText": "3_parameter"
           },
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
-          },
-          {
             "detail": "Common function · Window",
             "kind": 2,
             "label": "row_number",
@@ -15714,7 +15480,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -16069,12 +15835,6 @@
             "sortText": "3_parameter"
           },
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
-          },
-          {
             "detail": "Common function · Window",
             "kind": 2,
             "label": "row_number",
@@ -16377,7 +16137,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -16708,12 +16468,6 @@
             "kind": 2,
             "label": "parameter",
             "sortText": "3_parameter"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
           },
           {
             "detail": "Common function · Window",
@@ -17133,12 +16887,6 @@
             "sortText": "3_parameter"
           },
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
-          },
-          {
             "detail": "Common function · Window",
             "kind": 2,
             "label": "row_number",
@@ -17270,7 +17018,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\nDeclared at [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`core.Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/dimensions/schema.lua#L21): `Number` — full · core.amount\n- [`buyer`](file://$SDK_ROOT/examples/dimensions/schema.lua#L20): `Null | User` — full · core.buyer\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L19): `Number` — full · core.id\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\nDeclared at [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`core.Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/dimensions/schema.lua#L21): `Number` — full · core.amount\n- [`buyer`](file://$SDK_ROOT/examples/dimensions/schema.lua#L20): `Null | User` — full · core.buyer\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L19): `Number` — full · core.id\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -17555,12 +17303,6 @@
             "sortText": "3_parameter"
           },
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
-          },
-          {
             "detail": "Common function · Window",
             "kind": 2,
             "label": "row_number",
@@ -17762,7 +17504,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -18027,12 +17769,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -18131,12 +17867,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",
@@ -18299,7 +18029,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\nDeclared at [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`core.Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/dimensions/schema.lua#L21): `Number` — full · core.amount\n- [`buyer`](file://$SDK_ROOT/examples/dimensions/schema.lua#L20): `Null | User` — full · core.buyer\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L19): `Number` — full · core.id\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\nDeclared at [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`core.Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/dimensions/schema.lua#L21): `Number` — full · core.amount\n- [`buyer`](file://$SDK_ROOT/examples/dimensions/schema.lua#L20): `Null | User` — full · core.buyer\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L19): `Number` — full · core.id\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -18582,12 +18312,6 @@
             "kind": 2,
             "label": "parameter",
             "sortText": "3_parameter"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
           },
           {
             "detail": "Common function · Window",
@@ -18779,7 +18503,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -18801,7 +18525,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\nDeclared at [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`core.Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/dimensions/schema.lua#L21): `Number` — full · core.amount\n- [`buyer`](file://$SDK_ROOT/examples/dimensions/schema.lua#L20): `Null | User` — full · core.buyer\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L19): `Number` — full · core.id\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\nDeclared at [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`core.Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/dimensions/schema.lua#L21): `Number` — full · core.amount\n- [`buyer`](file://$SDK_ROOT/examples/dimensions/schema.lua#L20): `Null | User` — full · core.buyer\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L19): `Number` — full · core.id\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -19084,12 +18808,6 @@
             "kind": 2,
             "label": "parameter",
             "sortText": "3_parameter"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "returns",
-            "sortText": "3_returns"
           },
           {
             "detail": "Common function · Window",
@@ -19293,7 +19011,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `interface()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `members()`, `metrics()`, `min()`, `ne()`, `operations()`, `parameter()`, `row_number()`, `storage_fields()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -19558,12 +19276,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "is_subtype",
-            "sortText": "1_is_subtype"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "literal",
             "sortText": "1_literal"
           },
@@ -19662,12 +19374,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "type_of",
-            "sortText": "1_type_of"
           },
           {
             "detail": "Lua function",

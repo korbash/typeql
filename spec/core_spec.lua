@@ -11,7 +11,6 @@ describe('Canonical dimension representation',function()
     local Event=ns.Event.with_namespace(ns)
     Event:declare('user',ns.User|nil)
     expect.truthy(tq.is_metric(Event.user))
-    expect.equal(tq.type_of(Event.user),ns.User|nil)
   end)
 
   it('records arithmetic without synchronous exchanges',function()
@@ -25,8 +24,6 @@ describe('Canonical dimension representation',function()
     end)
     local after=native.transport_totals()
     expect.equal(after.synchronous_exchanges,before.synchronous_exchanges)
-    expect.equal(tq.type_of(first),tq.Number)
-    expect.equal(tq.type_of(second),tq.Number)
   end)
 
   it('keeps nested aggregate fields available through ordinary metric reads',function()
@@ -39,13 +36,12 @@ describe('Canonical dimension representation',function()
     local count=Item:count()
     collectgarbage('collect')
     out.summary=tq.tuple{count=count,label='summary'}
-    expect.equal(tq.type_of(out.summary.count),tq.Integer|nil)
     local display=tq.Unit.with_namespace(tq.file_namespace('summary_display'))
     display.count=out.summary.count
   end)
 
   it('does not expose removed constructors or a compatibility entry point',function()
-    for _,name in ipairs{'project','base','model','schema','types','semantic_type','semantic_relation','semantic_sum','finite_relation','bind_type','bind_relation','extend_type','register_capability','conversion','source','sources','diagnostics'} do expect.equal(tq[name],nil,name) end
+    for _,name in ipairs{'project','base','model','schema','types','semantic_type','semantic_relation','semantic_sum','finite_relation','bind_type','bind_relation','extend_type','register_capability','conversion','source','sources','diagnostics','type_of','is_subtype'} do expect.equal(tq[name],nil,name) end
     expect.equal(package.searchpath('typeql.internal',package.path),nil)
     expect.equal(type(tq.namespace),'function');expect.equal(tq.import,nil);expect.equal(tq.result,nil);expect.equal(tq.metric,nil);expect.equal(type(tq.set_default_namespace),'function')
   end)

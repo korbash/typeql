@@ -232,7 +232,6 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 "materialized_as",
                 "is",
                 "is_not",
-                "returns",
             ]
         } else {
             &[
@@ -244,7 +243,6 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 "asof",
                 "is",
                 "is_not",
-                "returns",
             ]
         };
         for name in common {

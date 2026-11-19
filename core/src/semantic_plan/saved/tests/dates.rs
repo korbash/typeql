@@ -52,6 +52,18 @@ pub(super) fn temporal_types() -> (BTreeMap<String, Type>, Type) {
     types.insert("Date".into(), types["Day"].clone());
     (types, item)
 }
+#[test]
+fn calendar_inclusion_preserves_coarser_precision_and_overlap() {
+    let (types, _) = temporal_types();
+    let subtype = |a, b| types[a].subtype(&types[b]).unwrap();
+    assert!(subtype("Year", "Month"));
+    assert!(subtype("Day", "Minute"));
+    assert!(!subtype("Week", "Month"));
+    assert!(!subtype("Month", "Week"));
+    assert!(!types["Week"].disjoint(&types["Month"]).unwrap());
+    let truth = types["Bool"].literal(&json!(true)).unwrap();
+    assert!(types["Day"].product(&truth).subtype(&types["Hour"].product(&types["Bool"])).unwrap());
+}
 pub(super) fn scalar(
     cells: &mut Cells,
     domain: &CellId,

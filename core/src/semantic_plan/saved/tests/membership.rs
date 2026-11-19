@@ -82,6 +82,31 @@ fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_fac
     let literal = json!({"$typeql_fact":{"type":item.wire_key().unwrap(),"value":0,"annotated":true}});
     let error = crate::membership::contains(&item, &literal, &e.owned_builtins).unwrap_err();
     assert!(error.to_string().contains("invalid literal for Item"));
+    let contains = |dtype: &Type, value: Json| crate::membership::contains(dtype, &value, &e.owned_builtins).unwrap();
+    let time = &types["Time"];
+    let stamp = |value: &str| json!({"$typeql_fact":{"type":time.wire_key().unwrap(),"value":value,"annotated":true}});
+    let week_month = types["Week"].intersection(&types["Month"]).unwrap();
+    assert!(contains(&week_month, stamp("2026-06-01")));
+    assert!(!contains(&week_month, stamp("2026-07-01")));
+    assert!(contains(&types["Day"], stamp("2024-02-29")));
+    assert!(!contains(&types["Hour"], stamp("2026-01-01T01:01:00Z")));
+    assert!(!contains(time, json!("2026-01-01")));
+    assert!(!contains(&types["String"], stamp("2026-01-01")));
+    assert!(contains(&types["Integer"], json!(0)));
+    assert!(!contains(&types["Integer"], json!(0.5)));
+    assert!(contains(&types["Number"].literal(&json!(0.1)).unwrap(), json!(0.1)));
+    let unit = &types["Unit"];
+    assert!(contains(unit, json!({"$typeql_fact":{"type":unit.wire_key().unwrap(),"value":"unit"}})));
+    for value in [Json::Null, json!(false), json!("unit"), json!(0), json!("")] {
+        assert!(!contains(unit, value));
+    }
+    let record = types["Number"].product(&types["String"]).named_product(&[
+        ("amount".into(), types["Number"].clone()),
+        ("currency".into(), types["String"].clone()),
+    ]).unwrap();
+    assert!(contains(&record, json!({"amount":0,"currency":"usd"})));
+    assert!(!contains(&record, json!([0,"usd"])));
+    assert!(!contains(&record, json!({"amount":0,"currency":"usd","extra":true})));
 }
 #[test]
 fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_distinct_cells() {

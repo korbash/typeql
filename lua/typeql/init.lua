@@ -37,10 +37,6 @@ end
 M.catalog = require('typeql.native').file_access(function(path,options)
   return require('typeql.runtime.declarations').catalog(options,path)
 end)
-function M.type_of(value)
-  return dimensions.type_of(value)
-end
-function M.is_subtype(candidate, expected) return dimensions.sets.subtype(candidate, expected) end
 function M.intersect_types(left, right) return dimensions.sets.intersection(left, right) end
 function M.defined(value) return dimensions.expression(value):defined() end
 function M.as_type(value, dimension) return dimensions.expression(value):as_type(dimension) end

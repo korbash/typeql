@@ -113,12 +113,15 @@ fn namespace_import_does_not_require_a_file_and_mutual_use_is_not_a_loading_cycl
 #[test]
 fn a_helper_uses_its_definition_file_scope_including_tail_returns() {
     let helper="local tq=require('typeql');tq.use('foreign');local function read(x) return x.a end;return {read=read,loc=function() return tq.file_namespace() end}";
-    let model=format!("{BASE}local foreign=tq.namespace('foreign');(Item).with_namespace(foreign):declare('a',tq.String);tq.use('demo');local helper=require('demo.helper');Item.with_namespace(ns).answer=helper.read(Item);local loc=helper.loc();Item.with_namespace(loc).saved=Item.with_namespace(ns).answer");
-    let report=Model::new(&[("demo/model.lua",&model),("demo/helper.lua",helper)]).rebuild();assert_eq!(report["errors"],json!([]));
+    let source=format!("{BASE}local foreign=tq.namespace('foreign');(Item).with_namespace(foreign):declare('a',tq.String);tq.use('demo');local helper=require('demo.helper');Item.with_namespace(ns).answer=helper.read(Item);local loc=helper.loc();Item.with_namespace(loc).saved=Item.with_namespace(ns).answer;Item.with_namespace(ns).caller=Item.a");
+    let model=Model::new(&[("demo/model.lua",&source),("demo/helper.lua",helper)]);
+    let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{report}");
     assert!(report["names"].as_array().unwrap().iter().any(|row|row[0]=="file:demo/helper"&&row[1].as_str().is_some_and(|key|key.split('\0').next()==Some("saved"))));
-    // The helper picks String from its source file, rather than caller Number.
-    let raw=format!("{BASE}local foreign=tq.namespace('foreign');(Item).with_namespace(foreign):declare('a',tq.String);tq.use('demo');local helper=require('demo.helper');assert(tq.is_subtype(tq.type_of(helper.read(Item)),tq.String));assert(tq.is_subtype(tq.type_of(Item.a),tq.Number))");
-    let output=Model::new(&[("demo/helper.lua",helper)]).raw(&raw);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    for (name, kind) in [("answer", "String"), ("caller", "Number")] {
+        let cell=named(&report,"demo",name);
+        let view=model.rpc("typeql/inspect",json!({"cell":cell}));
+        assert_eq!(view["result"]["type"]["Metric"]["result"],json!({"Base":{"Builtin":kind}}),"{name}");
+    }
 }
 #[test]
 fn dot_only_api_rejects_named_local_signature_brackets_and_metric_calls() {
@@ -296,7 +299,7 @@ fn saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports() {
 }
 #[test]
 fn saved_type_aliases_format_exact_nullable_and_shortest_union_covers() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension(tq.Number);ns.A=tq.String;ns.B=tq.Number;ns.C=tq.Time;ns.D=tq.Duration;ns.N=tq.type_of(nil)\nns.Good=tq.String|tq.Number|tq.Time\nlocal item=ns.Input.with_namespace(ns);item:declare('nullable',tq.String|tq.Number|tq.Time|nil)\nns.Input.with_namespace(ns):declare('narrow',tq.String|tq.Number)\nns.Input.with_namespace(ns):declare('all',tq.String|tq.Number|tq.Time|tq.Duration)\ntq.use('demo',{only={'A','B','C','D','N','Good'}})\nlocal nullable=item.nullable;local narrow=item.narrow;local all=item.all\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension(tq.Number);ns.A=tq.String;ns.B=tq.Number;ns.C=tq.Time;ns.D=tq.Duration;ns.N=tq.returns(nil).returns\nns.Good=tq.String|tq.Number|tq.Time\nlocal item=ns.Input.with_namespace(ns);item:declare('nullable',tq.String|tq.Number|tq.Time|nil)\nns.Input.with_namespace(ns):declare('narrow',tq.String|tq.Number)\nns.Input.with_namespace(ns):declare('all',tq.String|tq.Number|tq.Time|tq.Duration)\ntq.use('demo',{only={'A','B','C','D','N','Good'}})\nlocal nullable=item.nullable;local narrow=item.narrow;local all=item.all\nreturn true\n";
     let model=Model::new(&[("demo/model.lua",source)]);let first=model.rebuild();assert_eq!(first["errors"],json!([]));
     assert_eq!(hover_type(&model,"demo/model.lua",source,"item.nullable").0,"Good | N");
     assert_eq!(hover_type(&model,"demo/model.lua",source,"item.narrow").0,"A | B");
@@ -391,7 +394,7 @@ return true
 "#;
     let view = r#"local tq=require('typeql')
 local builtin=tq.Bool
-local subtype=tq.is_subtype
+local contract=tq.returns
 local effect=assert(io.open('inspection-executed','w'))
 effect:close()
 error('inspection must never execute this file')
@@ -401,8 +404,8 @@ error('inspection must never execute this file')
     let builtin = hover_type(&model, "view.lua", view, "tq.Bool");
     assert_eq!(builtin.0, "false | true");
     assert!(builtin.1.starts_with("**dimension:**"), "{}", builtin.1);
-    let (_, subtype) = hover_type(&model, "view.lua", view, "tq.is_subtype");
-    assert!(subtype.contains("is_subtype(candidate, expected)"), "{subtype}");
+    let (_, contract) = hover_type(&model, "view.lua", view, "tq.returns");
+    assert!(contract.contains("returns"), "{contract}");
     assert!(!model.0.join("inspection-executed").exists());
     let unchanged = model.rebuild();
     assert_eq!(unchanged["attempt"]["modules_executed"], 0);

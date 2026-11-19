@@ -3,6 +3,8 @@
 mod sql_execution;
 #[path="support/saved_lua_contracts.rs"]
 mod saved_lua_contracts;
+#[path="support/saved_types.rs"]
+mod saved_types;
 use serde_json::{json,Value};
 use std::{fs,path::PathBuf,process::{Command,Output}};
 struct Model(PathBuf);
@@ -1161,18 +1163,27 @@ fn model_code_cannot_read_inferred_types_or_semantic_proofs() {
     let typed = format!("{source} local measured=tq.type_of(Row.result);return Row");
     let model = Model::new(&[("demo/model.lua", &typed)]);
     let rejected = model.rebuild();
-    assert!(rejected["errors"].to_string().contains("computed types are available only when inspecting a built model"), "{rejected}");
+    assert!(rejected["errors"].to_string().contains("attempt to call a nil value (field 'type_of')"), "{rejected}");
     assert_eq!(rejected["attempt"]["barriers"], 0, "{rejected}");
 
     let proof = format!("{source} assert(tq.is_subtype(tq.Number,tq.Number));return Row");
     let rejected = model.save("demo/model.lua", &proof);
-    assert!(rejected["errors"].to_string().contains("semantic results are available only when inspecting a built model"), "{rejected}");
+    assert!(rejected["errors"].to_string().contains("attempt to call a nil value (field 'is_subtype')"), "{rejected}");
     assert_eq!(rejected["attempt"]["barriers"], 0, "{rejected}");
 
-    let current = model.save("demo/model.lua", &format!("{source} ns.NullType=tq.type_of(nil);return Row"));
+    let method = format!("{source} local measured=Row.result:returns();return Row");
+    let rejected = model.save("demo/model.lua", &method);
+    assert!(rejected["errors"].to_string().contains("no metric returns"), "{rejected}");
+    assert_eq!(rejected["attempt"]["barriers"], 0, "{rejected}");
+
+    let current = model.save("demo/model.lua", &format!("{source} ns.NullType=tq.returns(nil).returns;return Row"));
     assert_eq!(current["errors"], json!([]), "{current}");
     let result = model.rpc("typeql/inspect", json!({"cell":metric(&current,"core","result")}));
     assert_eq!(result["result"]["type"]["Metric"]["result"], json!({"Base":{"Builtin":"Number"}}), "{result}");
+    let null_type = current["names"].as_array().unwrap().iter()
+        .find(|row| row[0] == "core" && row[1] == "NullType").unwrap();
+    let inspected = model.rpc("typeql/inspect", json!({"cell":null_type[2]["cell"]}));
+    assert_eq!(inspected["result"]["type"]["Set"], json!({"Base":{"Builtin":"Null"}}), "{inspected}");
 }
 
 #[test]

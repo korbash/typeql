@@ -104,11 +104,6 @@ describe('Namespaces',function()
     domain:declare('amount',tq.Number)
     local rows=D.scope.candidates(nil,'compound_amount')
     expect.equal(#rows,1);expect.equal(rows[1].entry.kind,'metric')
-    expect.equal(tq.type_of(ns.Items.compound_amount),tq.Number)
-    expect.equal(tq.type_of(ns.Archive.compound_amount),tq.Number)
-    expect.equal(tq.type_of((ns.Items | ns.Archive).compound_amount),tq.Number)
-    expect.equal(tq.type_of(ns.Items.compound_amount*2),tq.Number)
-    expect.equal(tq.type_of((ns.Items | ns.Archive | ns.Other).compound_amount),tq.Number | nil)
   end)
   it('shares registration with export and reports the first binding on every replacement',function()
     local ns=tq.namespace('NamespaceReplacement')
@@ -152,18 +147,15 @@ describe('Namespaces',function()
     local amount=Row.amount
     expect.raises('duplicate export NamespaceReplacement.amount',function() Row.amount=amount end)
     Row.amount_alias=amount
-    expect.equal(tq.type_of(Row.amount_alias),tq.type_of(amount))
   end)
   it('refreshes file imports and receiver lookup after direct registration',function()
     local ns=tq.namespace('NamespaceLate')
     ns.Row=tq.dimension(tq.Number)
     local Row=tq.namespace('NamespaceLate').Row
-    expect.raises('no metric double',function() return tq.type_of(Row.with_namespace(ns).double) end)
-    expect.raises('no metric late_double',function() return tq.type_of(Row.late_double) end)
+    expect.raises('no metric double',function() return Row.with_namespace(ns).double end)
+    expect.raises('no metric late_double',function() return Row.late_double end)
     Row.with_namespace(ns):declare('amount',tq.Number)
     Row.with_namespace(ns).double=Row.late_amount*2
-    expect.truthy(S.equal(tq.type_of(Row.late_double),tq.Number))
-    expect.equal(tq.type_of(Row.with_namespace(ns).double),tq.Number)
     local exports=named(N.catalog(),'NamespaceLate').exports
     expect.contains(named(exports,'double').definition.path,'spec/namespaces_spec.lua')
     expect.truthy(named(exports,'double').definition.line>named(exports,'amount').definition.line)
@@ -180,16 +172,8 @@ describe('Namespaces',function()
     Row.with_namespace(core):declare('value',tq.String)
     report:include(tq.ns('NamespaceResolutionRaw'):only{'value'})
     Row.with_namespace(report).inherited=Row.with_namespace(raw).value
-    expect.truthy(S.equal(tq.type_of(Row.raw_value),tq.Number))
-    expect.truthy(S.equal(tq.type_of(Row.core_value),tq.String))
-    expect.truthy(S.equal(tq.type_of(Row.report_value),tq.Number))
-    expect.truthy(S.equal(tq.type_of(Row.report_inherited),tq.Number))
     -- A reexport does not acquire priority over another equal-domain candidate.
-    local close=require('typeql.runtime.declarations').error_scope()
-    local ok,message=pcall(function() return tq.type_of(Row.conflicting_value) end)
-    close()
-    expect.falsy(ok)
-    expect.contains(message,'ambiguous')
+    expect.raises('ambiguous',function() return Row.conflicting_value end)
     local diagnostics=require('typeql.native').request{operation='module_graph',method='diagnostics'}
     local conflict
     for _,diagnostic in ipairs(diagnostics) do

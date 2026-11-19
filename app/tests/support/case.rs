@@ -102,31 +102,51 @@ fn case_narrowing_keeps_the_receiver_domain_and_repairs_saved_names_without_cons
 }
 #[test]
 fn case_public_literals_order_defaults_and_retired_names() {
-    let model = Model::new(&[("demo/model.lua", "return true")]);
-    let source = r#"local tq=require('typeql');local S=require('typeql.dimensions.set');local E={equal=function(a,b) assert(S.equal(a,b)) end}
-local literals=tq.namespace('literal_cases');literals.Row=tq.dimension(tq.Number);literals.Row.with_namespace(literals):declare('seed',tq.Number);tq.use('literal_cases');local function literal(v) return literals.Row.seed:eq(0):choose(v,v) end
-local function same(value,want) E.equal(tq.type_of(value),tq.type_of(want)) end
-same(literal(0):case{{false,99},{true,false},{true,'wrong'},default='wrong'},false)
-same(literal(false):case{{false,99},{tq.False,0},{tq.True,1},default=2},0)
-same(literal('buy'):case{{'buy','site'},{'sell','user'}},'site')
-same(literal(0):case{{0,''},default='wrong'},'')
-same(literal(0):case{{true}},nil)
-same(literal(0):case{{false,1}},nil)
-same(literal(0):case{{false,1},default=nil},nil)
-same(literal(0):case{default=false},false)
+    let source = r#"local tq=require('typeql')
+local ns=tq.use('literals')
+ns.Row=tq.dimension(tq.Number)
+local Row=ns.Row.with_namespace(ns)
+Row:declare('seed',tq.Number)
+local out=Row.with_namespace(tq.namespace('case_out'))
+local function literal(v) return Row.seed:eq(0):choose(v,v) end
+out.ordered=literal(0):case{{false,99},{true,false},{true,'wrong'},default='wrong'}
+out.false_matching=literal(false):case{{false,99},{tq.False,0},{tq.True,1},default=2}
+out.text=literal('buy'):case{{'buy','site'},{'sell','user'}}
+out.zero_matching=literal(0):case{{0,''},default='wrong'}
+out.missing_result=literal(0):case{{true}}
+out.unmatched=literal(0):case{{false,1}}
+out.nil_default=literal(0):case{{false,1},default=nil}
+out.false_default=literal(0):case{default=false}
 assert(tq.case==nil)
-local ns=tq.namespace('api');ns.Row=tq.dimension(tq.Number);ns.Row.with_namespace(ns):declare('amount',tq.Number);tq.use('api',{only={'amount'}})
-local iface=ns.Row.amount:interface();for _,group in ipairs{'functions','common_functions'} do for _,method in ipairs(iface[group] or {}) do assert(method.name~='where' and method.name~='map') end end
-for _,name in ipairs{'where','map'} do local ok=pcall(function() return tq.type_of(ns.Row.amount[name]) end);assert(not ok,'retired '..name) end
-print('case literals pass')"#;
-    let output = model.raw(source);
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("case literals pass"));
+return out"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let valid = model.rebuild();
+    assert_eq!(valid["errors"], json!([]), "{valid}");
+    for (name, builtin, literal) in [
+        ("ordered", "Bool", Some(json!(false))),
+        ("false_matching", "Number", Some(json!(0))),
+        ("text", "String", Some(json!("site"))),
+        ("zero_matching", "String", Some(json!(""))),
+        ("missing_result", "Null", None),
+        ("unmatched", "Null", None),
+        ("nil_default", "Null", None),
+        ("false_default", "Bool", Some(json!(false))),
+    ] {
+        let cell = inspect(&model, &valid, name);
+        let dtype = &cell["result"]["type"]["Metric"]["result"];
+        if let Some(literal) = literal {
+            assert_eq!(dtype["Set"]["tag"], "literal", "{name}");
+            assert_eq!(dtype["Set"]["value"], literal, "{name}");
+            assert_eq!(dtype["Set"]["primitive"], json!({"Base":{"Builtin":builtin}}), "{name}");
+        } else {
+            assert_eq!(*dtype, json!({"Base":{"Builtin":builtin}}), "{name}");
+        }
+    }
+    for retired in ["where", "map"] {
+        let bad = source.replace("return out", &format!("out.bad=out.text.{retired};return out"));
+        let report = model.save("demo/model.lua", &bad);
+        assert!(report["errors"].to_string().contains(&format!("no metric {retired}")), "{report}");
+    }
 }
 
 #[test]

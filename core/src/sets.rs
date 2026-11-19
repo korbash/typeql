@@ -350,6 +350,47 @@ mod tests {
     use crate::semantic_plan::identity::BuiltinKind;
 
     #[test]
+    fn inclusion_distinguishes_nominal_carriers_and_product_roles() {
+        let nominal = |name: &str| Type::Base(crate::semantic_plan::identity::BaseIdentity::Declared(
+            crate::semantic_plan::identity::NominalDeclKey { namespace: "proofs".into(), name: name.into() }
+        ));
+        let (a, b, c) = (nominal("A"), nominal("B"), nominal("C"));
+        let ab = a.union(&b).unwrap();
+        let bc = b.union(&c).unwrap();
+        let ac = a.union(&c).unwrap();
+        let equal = |left: &Type, right: &Type| left.subtype(right).unwrap() && right.subtype(left).unwrap();
+        assert!(equal(&ab.intersection(&bc).unwrap(), &b));
+        assert!(equal(&a.union(&a).unwrap(), &a));
+        assert!(a.disjoint(&b).unwrap());
+        assert!(a.subtype(&ab).unwrap());
+        assert!(!Type::any().subtype(&ab.union(&c).unwrap()).unwrap());
+        assert!(a.product(&b).subtype(&ac.product(&bc)).unwrap());
+        assert!(!a.product(&b).subtype(&a).unwrap());
+        assert!(a.product(&b).disjoint(&b.product(&a)).unwrap());
+        assert!(equal(&ab.product(&c).intersection(&a.product(&c).negate()).unwrap(), &b.product(&c)));
+        assert!(a.intersection(&a.negate()).unwrap().is_empty().unwrap());
+        let boolean = Type::builtin(BuiltinKind::Bool);
+        let true_type = boolean.literal(&serde_json::json!(true)).unwrap();
+        let false_type = boolean.literal(&serde_json::json!(false)).unwrap();
+        assert!(equal(&true_type.union(&false_type).unwrap(), &boolean));
+        assert!(equal(&boolean.intersection(&true_type.negate()).unwrap(), &false_type));
+        let null = Type::builtin(BuiltinKind::Null);
+        let unit = Type::builtin(BuiltinKind::Unit);
+        assert!(!unit.subtype(&boolean.union(&null).unwrap()).unwrap());
+        let number = Type::builtin(BuiltinKind::Number);
+        let string = Type::builtin(BuiltinKind::String);
+        let named = |value: &Type| value.product(&string).named_product(&[
+            ("amount".into(),value.clone()),
+            ("currency".into(),string.clone()),
+        ]).unwrap();
+        let money = named(&number);
+        let partial = named(&number.union(&null).unwrap());
+        assert!(money.subtype(&partial).unwrap());
+        assert!(!partial.subtype(&money).unwrap());
+        assert!(equal(&partial.intersection(&money.negate()).unwrap(), &named(&null)));
+    }
+
+    #[test]
     fn product_shortcuts_match_semantic_subtyping() {
         let a = Type::builtin(BuiltinKind::String);
         let b = Type::builtin(BuiltinKind::Number);
