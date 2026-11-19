@@ -1,8 +1,8 @@
 //! Physical schema validation against an observed database catalog.
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
-pub fn primitive_type(value: &str) -> &'static str {
+fn primitive_type(value: &str) -> &'static str {
     let name = value.to_uppercase();
     if name.contains("BOOL") {
         "boolean"
@@ -33,35 +33,18 @@ fn text(value: &Value) -> String {
 fn array(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
-fn issue(
-    issues: &mut Vec<Value>,
-    code: &str,
-    path: &str,
-    expected: Option<Value>,
-    actual: Option<Value>,
-) {
-    let mut item = json!({"code":code, "path":path});
-    let mut message = format!("{code} at {path}");
-    if let Some(value) = expected {
-        message.push_str(&format!(": expected {}", text(&value)));
-        item["expected"] = value;
-    }
-    if let Some(value) = actual {
-        message.push_str(&format!(", observed {}", text(&value)));
-        item["actual"] = value;
-    }
-    item["message"] = json!(message);
-    issues.push(item);
+struct ObservedColumn {
+    kind: &'static str,
+    nullable: bool,
+    unique: bool,
 }
 
-pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
-    if request["method"] == "primitive_type" {
-        return Ok(json!(primitive_type(
-            request["value"].as_str().unwrap_or("STRING")
-        )));
+pub fn compare(expected: &Value, observed: &Value, schema: &str) -> Result<Vec<String>, crate::CoreError> {
+    if !(expected.is_object() || expected.is_array()) {
+        return Err("expected physical schema must be a table".into());
     }
     let mut tables = BTreeMap::new();
-    for (index, model) in array(&request["observed"]).enumerate() {
+    for (index, model) in array(observed).enumerate() {
         if !model.is_object() {
             return Err(format!("observed catalog model #{} must be a table", index + 1).into());
         }
@@ -74,10 +57,7 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             return Err(format!("observed catalog model #{} has no table name", index + 1).into());
         }
         if !name.contains('.') {
-            name = format!(
-                "{}.{name}",
-                request["options"]["schema"].as_str().unwrap_or("DEFAULT")
-            );
+            name = format!("{schema}.{name}");
         }
         name = name.to_uppercase();
         if tables.contains_key(&name) {
@@ -105,18 +85,23 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             if columns.contains_key(&physical) {
                 return Err(format!("duplicate observed column {name}.{physical}").into());
             }
-            columns.insert(physical.clone(),json!({"type":primitive_type(column["type"].as_str().or_else(||column["data_type"].as_str()).unwrap_or("STRING")),"nullable":column["nullable"]!=false,"unique":column["unique"]==true || grain.len()==1 && grain.contains(&physical)}));
+            let observed = ObservedColumn {
+                kind: primitive_type(column["type"].as_str().or_else(|| column["data_type"].as_str()).unwrap_or("STRING")),
+                nullable: column["nullable"] != false,
+                unique: column["unique"] == true || grain.len() == 1 && grain.contains(&physical),
+            };
+            columns.insert(physical, observed);
         }
         tables.insert(name, columns);
     }
     let mut issues = Vec::new();
-    for (index, source) in array(&request["expected"]).enumerate() {
+    for (index, source) in array(expected).enumerate() {
         let Some(name) = source["table"].as_str() else {
             return Err(format!("expected physical source #{} has no table", index + 1).into());
         };
         let name = name.to_uppercase();
         let Some(columns) = tables.get(&name) else {
-            issue(&mut issues, "missing_table", &name, None, None);
+            issues.push(format!("missing_table at {name}"));
             continue;
         };
         for (index, field) in array(&source["fields"]).enumerate() {
@@ -128,37 +113,19 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             }
             let path = format!("{name}.{column}");
             let Some(actual) = columns.get(&column) else {
-                issue(&mut issues, "missing_column", &path, None, None);
+                issues.push(format!("missing_column at {path}"));
                 continue;
             };
-            if !field["type"].is_null() && field["type"] != actual["type"] {
-                issue(
-                    &mut issues,
-                    "type_mismatch",
-                    &path,
-                    Some(field["type"].clone()),
-                    Some(actual["type"].clone()),
-                );
+            if !field["type"].is_null() && field["type"] != actual.kind {
+                issues.push(format!("type_mismatch at {path}: expected {}, observed {}", text(&field["type"]), actual.kind));
             }
-            if field["nullable"] == false && actual["nullable"] == true {
-                issue(
-                    &mut issues,
-                    "nullable_mismatch",
-                    &path,
-                    Some(json!(false)),
-                    Some(json!(true)),
-                );
+            if field["nullable"] == false && actual.nullable {
+                issues.push(format!("nullable_mismatch at {path}: expected false, observed true"));
             }
-            if field["unique"] == true && actual["unique"] != true {
-                issue(
-                    &mut issues,
-                    "unique_mismatch",
-                    &path,
-                    Some(json!(true)),
-                    Some(json!(false)),
-                );
+            if field["unique"] == true && !actual.unique {
+                issues.push(format!("unique_mismatch at {path}: expected true, observed false"));
             }
         }
     }
-    Ok(json!(issues))
+    Ok(issues)
 }

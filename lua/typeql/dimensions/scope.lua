@@ -37,16 +37,6 @@ function M.capture()
   return {path='<runtime>',line=1}
 end
 function M.distance() return nil end
-function M.candidates(context,wanted,types)
-  context=context or M.capture()
-  local rows=require('typeql.native').request{operation='module_graph',method='file_entries',scope={path=context.path},name=wanted,types=types~=nil}
-  local result={}
-  for _,row in ipairs(rows) do
-    local value=require('typeql.runtime.definitions').get_reference(row.reference)
-    result[#result+1]={value=value,entry={kind=row.kind,name=row.name,definition=row.definition}}
-  end
-  return result
-end
 function M.with(context,fn,...)
   local previous=override;override=context
   local result=table.pack(pcall(fn,...));override=previous

@@ -614,8 +614,6 @@ impl Graph {
             format!("{}:value", site.reference.as_str()),
             AddressValue::Handle(metric_facade),
         );
-        self.projections
-            .insert(facade, site.reference.as_str().into());
         Ok(())
     }
 }

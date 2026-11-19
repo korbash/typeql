@@ -6,30 +6,6 @@ use crate::semantic_plan::{
     Type,
 };
 impl Graph {
-    pub(crate) fn reference_view(&self, input: crate::storage::CellInput) -> Result<u64> {
-        match input {
-            crate::storage::CellInput::Name(key) => {
-                let view = self.name_view(&key)?;
-                crate::context::with(|c| {
-                    let mut descriptor = c.store.read_definition(view)?;
-                    descriptor["name_reference"] = json!(key);
-                    c.views.borrow_mut().insert(view, descriptor);
-                    Ok(view)
-                })
-            }
-            crate::storage::CellInput::Cell(cell) => self.cell_view(&cell, None),
-        }
-    }
-
-    pub(crate) fn name_view(&self, key: &crate::storage::CellNameKey) -> Result<u64> {
-        let cell = crate::context::with(|c| c.store.cell_name(&key.namespace,&key.storage_name()))?
-            .ok_or_else(|| CoreError::Invalid(format!("no namespace export {}.{}", key.namespace, key.name)))?
-            .cell;
-        self.cell_view(
-            &cell,
-            (!key.namespace.starts_with("@project/calls/")).then_some(key),
-        )
-    }
     pub(crate) fn type_view(&self, dtype: &Type) -> Result<u64> {
         let key = dtype.wire_key()?;
         Ok(crate::context::with(|c| {

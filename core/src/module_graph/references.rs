@@ -2,16 +2,6 @@
 use super::*;
 use crate::lua_boundary::{DimensionInput, SetOperator, SetSyntax};
 use crate::storage::CellInput;
-pub(crate) fn resolve(value: &Value) -> Result<Value> {
-    crate::context::with(|c| {
-        let mut graph = c.module_graph.borrow_mut();
-        let result = graph.resolve(value)?;
-        if let (Some(reference), Some(id)) = (value.as_str(), result.as_u64()) {
-            graph.projections.insert(id, reference.into());
-        }
-        Ok(result)
-    })
-}
 pub(crate) fn check_references(references: &[Value]) -> Result<()> {
     crate::context::with(|c| {
         let graph = c.module_graph.borrow();
@@ -212,7 +202,7 @@ impl Graph {
         }
     }
 
-    pub(super) fn resolve(&self, value: &Value) -> Result<Value> {
+    pub(crate) fn resolve(&self, value: &Value) -> Result<Value> {
         match value {
             Value::String(key) if key.starts_with("@typeql:") => {
                 let value = self.address_value(key)?;

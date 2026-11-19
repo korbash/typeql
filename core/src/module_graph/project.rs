@@ -112,7 +112,6 @@ impl Graph {
         self.register_builtins(declaration.builtins)?;
         self.values.insert(format!("{token}:native"), AddressValue::Handle(native));
         self.values.insert(token.clone(), AddressValue::Handle(facade));
-        self.projections.insert(facade, token);
         self.project = Some(project);
         Ok(())
     }
@@ -131,9 +130,8 @@ impl Graph {
         Ok(())
     }
     /// Read the ordinary selector without publishing an inspection cell or Scope.
-    pub(super) fn editor_candidates(&self, request:&Value)->Result<Value> {
-        let receiver=match request["receiver_cell"].as_str() {Some(cell)=>CellId(cell.into()),None=>self.reference_cell(&request["receiver"])?};
-        let decision=crate::context::with(|c|crate::dimension_display::select(&c.store,&receiver,&crate::dimension_display::scope_input(&request["scope"])?))?;
+    pub(crate) fn editor_candidates(&self, receiver: &CellId, scope: &crate::lua_boundary::DisplayScope) -> Result<Value> {
+        let decision=crate::context::with(|c|crate::dimension_display::select(&c.store,receiver,scope))?;
         let mut candidates=Vec::new();
         for (index,(key,cell)) in decision.candidates.iter().enumerate() {
             let binding=crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))?.into_iter().find(|binding|binding.cell==*cell).ok_or("missing editor candidate")?;
@@ -141,64 +139,35 @@ impl Graph {
             row["result_type"]=json!(decision.result_types.get(row["name"].as_str().unwrap_or("")));
             row["cell"]=json!(cell.0);
             row["reference"]=json!(self.cell_view(cell,Some(key))?);
-            row["binding"]=crate::read_model::binding_descriptor(key,cell,&row["name"],&binding.metadata,request["scope"]["path"].as_str());
+            row["binding"]=crate::read_model::binding_descriptor(key,cell,&row["name"],&binding.metadata,scope.path.as_deref());
             row["definition"]=binding.metadata["definition"].clone();row["doc"]=binding.metadata["doc"].clone();candidates.push(row);
         }
         Ok(json!({"response":{"value":decision.response},"candidates":candidates}))
     }
 
-    fn file_entry_rows(&self, path: &str, wanted: Option<&str>, types_only: bool) -> Result<Vec<(crate::storage::CellNameKey, String, CellName, crate::semantic_plan::values::StaticType)>> {
+    pub(crate) fn visible_types(&self, path: &str) -> Result<Vec<(String, crate::semantic_plan::Type, Value)>> {
         use crate::semantic_plan::values::StaticType;
         let scope = self.existing_scope_at(path)?.map(|(_, scope)| scope).unwrap_or_default();
-        let (names, _) = if types_only { self.object_scope_names(&scope)? } else { self.file_scope_names(&scope)? };
+        let (names, _) = self.object_scope_names(&scope)?;
         let mut visible = BTreeMap::<String, std::collections::BTreeSet<CellId>>::new();
         let mut options = Vec::new();
         for (key, name) in names {
-            if wanted.is_some_and(|wanted| wanted != name) {
-                continue;
-            }
             for binding in crate::context::with(|c| c.store.cell_candidates(&key.namespace, &key.storage_name()))? {
-                if types_only {
-                    visible.entry(name.clone()).or_default().insert(binding.cell.clone());
-                }
-                options.push((key.clone(), name.clone(), binding));
+                visible.entry(name.clone()).or_default().insert(binding.cell.clone());
+                options.push((name.clone(), binding));
             }
         }
         let mut entries = Vec::new();
-        for (key, name, binding) in options {
-            if types_only && visible.get(&name).is_some_and(|cells| cells.len() != 1) {
+        for (name, binding) in options {
+            if visible[&name].len() != 1 {
                 continue;
             }
             let result = crate::context::with(|c| c.store.cell_result_required(&binding.cell))?;
-            if matches!(result.r#type, StaticType::Set(_)) || !types_only && matches!(result.r#type, StaticType::Metric(_)) {
-                entries.push((key, name, binding, result.r#type));
+            if let StaticType::Set(dtype) = result.r#type {
+                entries.push((name, dtype, binding.metadata["definition"].clone()));
             }
         }
         Ok(entries)
-    }
-    pub(crate) fn visible_types(&self, path: &str) -> Result<Vec<(String, crate::semantic_plan::Type, Value)>> {
-        use crate::semantic_plan::values::StaticType;
-        Ok(self.file_entry_rows(path, None, true)?.into_iter().filter_map(|(_, name, binding, dtype)| match dtype {
-            StaticType::Set(dtype) => Some((name, dtype, binding.metadata["definition"].clone())),
-            _ => None,
-        }).collect())
-    }
-    pub(super) fn file_entries(&self, request: &Value) -> Result<Value> {
-        use crate::semantic_plan::values::StaticType;
-        let rows = self.file_entry_rows(request["scope"]["path"].as_str().unwrap_or(""), request["name"].as_str(), request["types"] == true)?;
-        Ok(json!(rows.into_iter().map(|(key, name, binding, dtype)| {
-            let kind = if matches!(dtype, StaticType::Set(_)) { "dimension" } else { "metric" };
-            Ok(json!({"reference":self.cell_view(&binding.cell,Some(&key))?,"name":name,"kind":kind,"definition":binding.metadata["definition"]}))
-        }).collect::<Result<Vec<_>>>()?))
-    }
-
-    pub(super) fn namespace_catalog(&self)->Result<Value> {
-        let mut spaces=Vec::new();
-        for (name,_) in crate::context::with(|c|c.store.cell_members(crate::storage::PROJECT_NAMESPACES))? {
-            let exports=crate::context::with(|c|c.store.cell_members(&name))?.into_iter().filter(|(name,_)|name!="*" && !name.starts_with("@include/")).map(|(member,binding)|json!({"name":member,"path":format!("namespaces.{name}.{member}"),"definition":binding.metadata["definition"]})).collect::<Vec<_>>();
-            spaces.push(json!({"name":name,"exports":exports}));
-        }
-        Ok(json!(spaces))
     }
     pub(crate) fn namespace_exports(
         &self, request: crate::lua_boundary::NamespaceExports,

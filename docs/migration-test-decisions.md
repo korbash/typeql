@@ -3589,3 +3589,95 @@ JSON используется в тех же 102 файлах core, где ос�
 operation/method: ушли `subtype`, `contains_literal`, `accessible`
 и `identity_reference` со стороны SDK. `accessible` сохраняют
 нативный каталог и Rust-проверка доступных проекций.
+
+### Удаление синхронного интерфейса и raw schema
+
+Удалены методы Lua `:interface()`, `:metrics()`, `:storage_fields()`,
+`:members()`, `:operations()`, `:descriptions()` и read-only
+`tq.source_of`. Удалены восстановление объектов из Definition в Lua,
+кэш проекций, `module_graph:{interface,reference_view,resolve,file_entries,namespace_catalog,editor_candidates}`,
+`storage:definition_get`, `sets:display_form`, `row_members`,
+`group_projection`, wire-операция `operations` и Lua-команда `fields`.
+Определения Lua-функций по-прежнему загружаются через module/callable metadata.
+Редактор вызывает сохранённый Rust selector напрямую. Синхронная ветка
+`set_source(query=true)` снята; символьный `set_source` остаётся.
+
+`typeql schema` читает сохранённые табличные представления
+`Contract::Representation` и канонический набор выбранных полей автора.
+Сохраняются имена столбцов после импорта, типы, nullable, уникальность,
+признак ignored и документация выбранного объявления. Конечные каталоги и
+контракты восстановления не дают отдельных строк таблиц. `schema-check`
+сопоставляет переданные Lua/JSON и JSON-файлы в Rust; удалены SDK-модуль
+`typeql.conformance` и wire `conformance:{primitive_type,compare}`.
+Схема описывает существующий физический контракт. Для частично применимой
+метрики сохранённый [`lookup-read`](../core/src/semantic_plan/saved/declarations.rs)
+хранит Cell объявления, и [реализация физического столбца](../core/src/semantic_plan/saved/implementation.rs)
+читает его результат.
+Например, допускающая null проекция `User.bot_only` с ненулевой декларацией
+на `Bot` всё ещё имеет исходный тип объявления в контракте физического
+столбца. Уточнение этого контракта вместе с SQL остаётся отдельной задачей.
+
+Проверку списка операций перенесли в
+`saved_builtin_inspection_is_read_only_and_callable_aliases_keep_code_metadata`.
+`saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_context`
+проверяет разные позиции имён одного Cell. Точные объединения, nullable
+и роли проверяют `saved_type_aliases_format_exact_nullable_and_shortest_union_covers`
+и `saved_product_roles_constants_and_nested_projection_types_are_exact`.
+`selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata`
+проверяет происхождение выбранной метрики. Lua-тесты проверяют построение,
+видимость, ошибки и ноль дополнительных обменов. Проверки data-transport
+сохраняют снимок, глубину, JSON-маркеры, rollback и ограничение кадра на
+действующем Arena transport. `schema_reads_only_saved_table_bindings_in_the_authors_view`
+проверяет ленивую пересборку и преобразованные колонки, а
+`schema_check_compares_supplied_lua_and_json_contracts` сохраняет сценарии
+соответствия и трёх диагностик прежнего `conformance_spec`.
+
+Совпадающий debug прошёл 22 целевых app-теста, включая schema, inspect,
+Explorer, обратные источники, `:top()` и границы транспорта. Все 82
+активных Lua-spec прошли, прежняя отсрочка шага 6 сохранена. Сохранены
+136 SQL-проверок в 16 группах. Core unit — 187 успешных и две прежние
+отсрочки; проверка semantic digest прошла.
+
+Из пяти editor golden удалено 1 589 completion-записей и 3 528
+упоминаний функций в hover. Остальные поля и все 6 626 позиций
+совпадают с исходными снимками. Число непустых hover/completion
+dimensions 336/1044, builtins 358/1234, reverse 194/611.
+Две completion-позиции возвращают пустой список после снятия
+единственного подходившего метода. Порог 1800 ms и минимумы покрытия
+сохранены. Текущий digest v24 —
+`f93976f566824a02efdc4734adef1b406290a0b51c27f69e7ebf8b941d4049f0`.
+
+Production Rust LOC 57 293 → 56 812, test Rust LOC 25 848 → 25 921,
+Lua SDK LOC 4 788 → 3 730, static ignore/skip 20 → 20. Файлов core
+с `serde_json` 102 → 101 после удаления raw каталога.
+В SDK 75 → 54 вызова `.request` с учётом трёх вызовов через pcall.
+Повторяемый подсчёт литеральных присваиваний operation/method даёт
+49 → 38; прежние 59 включали ручное разрешение обёрток.
+Среди снятых вызовов через обёртки — `sets:display_form` и
+`sets:storage`; снят и `row_members` без отдельного поля method.
+
+Gate 224 обнаружил преждевременную отправку Scope при первом вызове
+агрегата с таблицей аргументов. Ленивый `require('typeql.fields')`
+регистрировал чтение файла SDK и отправлял очередь деклараций до последнего
+`tq.use('out')` потребителя. Незавершённая область дала 33 временные
+ячейки, собранные до commit. После загрузки этого модуля до начала
+построения холодная сборка снова создаёт 87 ячеек вместо 120. Число
+записей (703), удалений (0) и четыре точных инкрементальных результата
+сохранились. Тест и семантика счётчиков сохранены.
+
+Остаток нативных путей:
+- `runtime/definitions.lua::begin_request` загружает `typeql.ast`,
+  который вызывает `arena:schema`; `metric.lua::new_metric` использует
+  `ast.prepare/prepare_source` и `metric_create`, включая активные
+  тесты черновиков и обновлений источников.
+- `ast.ref` и декодирование дочерних источников используют
+  `arena:get`, `catalog:{plan_get,source_node,metric_get}` и
+  `metric.from_engine/restore`. Запрос `catalog:metric_get` остаётся
+  также в Rust `read_model::describe` для нативного фасада.
+- `Role::Definition` остаётся для внутренних Rust-фасадов. Wire
+  `definition_put` обслуживает тест ошибки записи; прежние отложенные
+  storage fixtures ещё записывают тестовые Definition.
+- `namespace_exports` и `cell_identity` обслуживают отдельные проверки
+  происхождения экспорта и идентичности. Rust Explorer сохраняет
+  `sets:identity_reference`. Доказательство области фильтра по факту
+  и сохранённое пересечение dimension остаются за пределами этой порции.

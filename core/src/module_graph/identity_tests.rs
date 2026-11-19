@@ -146,8 +146,8 @@ fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<Va
     append_fixture(engine, proven_fixture(json!({"operation":"module_graph","method":"append","records":records})))
         .unwrap();
     ["a", "a:field", "b", "b:field"].into_iter().map(|reference| {
-        let id = engine.request(json!({"operation":"module_graph","method":"resolve","value":format!("@typeql:{reference}")})).unwrap();
-        let body = engine.request(json!({"operation":"storage","method":"definition_get","id":id})).unwrap();
+        let id = engine.with(|| crate::context::with(|c| c.module_graph.borrow().resolve(&json!(format!("@typeql:{reference}"))))).unwrap();
+        let body = engine.with(|| super::formulas::read(id.as_u64().unwrap())).unwrap();
         json!({"id":id,"cell":body["cell"],"key":body["key"]})
     }).collect()
 }

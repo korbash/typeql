@@ -1,31 +1,25 @@
--- Persistent SDK definitions, not a serializer for Lua runtime objects.
--- Formula/source/plan data stays in Rust; only facade metadata and IDs live here.
+-- Saved module exports and ordinary Lua callable metadata.
 local N=require('typeql.native')
 local J=require('typeql.json')
 local D=require('typeql.dimensions.core')
 local S=D.sets
 local E=require('typeql.metric')
-local T=require('typeql.types')
 local P=require('typeql.project')
 local NS=require('typeql.namespaces')
 local M={}
 local module_loader
 function M.set_environment(_,_,_,physical_loader) module_loader=physical_loader end
-local ids=setmetatable({}, {__mode='k'})
-local restored=setmetatable({}, {__mode='v'})
 local functions=setmetatable({}, {__mode='k'})
 local module_wrappers={}
 local named_functions=setmetatable({}, {__mode="k"})
 local executing_module
-function M.remember(value,id) ids[value]=id;restored[id]=value end
 local function traceback(err)
   if type(err)=='table' then err.message=debug.traceback(tostring(err),2);return err end
   return debug.traceback(tostring(err),2)
 end
 function M.begin_request()
   module_wrappers={}
-  restored=setmetatable({}, {__mode='v'})
-  P.begin_request();NS.begin_request();require('typeql.runtime.declarations').begin_request();E.begin_request();S.begin_request();T.begin_request();D.scope.begin_request();require('typeql.ast').begin_request()
+  P.begin_request();NS.begin_request();require('typeql.runtime.declarations').begin_request();E.begin_request();S.begin_request();D.scope.begin_request();require('typeql.ast').begin_request()
 end
 -- Weak facade metadata belongs to its live object (including CLI transport
 -- handles); command environments and registries must not retain those objects.
@@ -50,64 +44,9 @@ end
 local function clean(value)
   if value~=J.null then return value end
 end
-local function documentation(value)
-  value=clean(value)
-  return value and {description=clean(value.description)}
-end
 local function sorted(values)
   local keys={};for key in pairs(values) do keys[#keys+1]=key end
   table.sort(keys,function(a,b) return tostring(a)<tostring(b) end);return keys
-end
-local function key(value)
-  assert(type(value)=='string' or type(value)=='number','definition keys must be strings or numbers')
-  return type(value):sub(1,1)..':'..tostring(value)
-end
-local function unkey(value)
-  return value:sub(1,2)=='n:' and tonumber(value:sub(3)) or value:sub(3)
-end
-local function group(members,on_get,restore_value)
-  local changed,values={},{}
-  local array_length=0;while members["n:"..(array_length+1)] do array_length=array_length+1 end
-  local function lookup(name)
-    if changed[name] then return values[name] end
-    local id=members[key(name)]
-    local value
-    if id then if restore_value then value=restore_value(id) else value=M.get(id) end end
-    if value and on_get then on_get(name,value) end
-    return value
-  end
-  return setmetatable({}, {
-    __index=function(_,name) return lookup(name) end,
-    __pairs=function()
-      local names={};for name in pairs(members) do names[unkey(name)]=true end
-      for name in pairs(changed) do names[name]=values[name]~=nil or nil end
-      local name
-      return function()
-        while true do
-          name=next(names,name);if name==nil then return end
-          local value=lookup(name);if value~=nil then return name,value end
-        end
-      end
-    end,
-    __len=function() return array_length end,
-    __newindex=function(_,name,value) changed[name]=true;values[name]=value;if name==array_length+1 and value~=nil then array_length=array_length+1 end end,
-    __metatable='TypeQL registry',
-  })
-end
-local function same_type_shape(a,b)
-  a,b=S.state(a),S.state(b)
-  if a.key~=b.key or a.name~=b.name or a.alias_of or b.alias_of or a.canonical_of or b.canonical_of then return false end
-  for _,name in ipairs{'parent','left','right','primitive','value'} do if not rawequal(a[name],b[name]) then return false end end
-  for _,name in ipairs{'parts','fields'} do
-    local left,right=a[name] or {},b[name] or {}
-    if #left~=#right then return false end
-    for i,item in ipairs(left) do
-      if name=='fields' then
-        if item.name~=right[i].name or not rawequal(item.type,right[i].type) then return false end
-      elseif not rawequal(item,right[i]) then return false end
-    end
-  end
-  return true
 end
 local function callable_record(value,selector)
   local info=debug.getinfo(value,'Su')
@@ -121,150 +60,8 @@ local function callable_record(value,selector)
   functions[value]=spec
   return spec
 end
-function M.forget(value) local id=ids[value];if id then restored[id]=nil end end
-local function attach_reference(value,spec)
-  if not clean(spec.cell) or spec.kind=='Dimension' and not clean(spec.owner) then return end
-  local state=S.is(value) and S.state(value) or D.is_expr(value) and D.state(value) or E.is_metric(value) and E.state(value)
-  if state then
-    state.cell_reference=spec.cell
-    state.name_reference=clean(spec.name_reference) or state.name_reference
-  end
-end
--- Inspection entries can be passed back as symbolic references.
-function M.get_reference(id,seen,target)
-  seen=seen or {};if seen[id] and not target then return seen[id] end
-  local spec=N.request{operation='storage',method='definition_get',id=id}
-  -- Project owners are ordinary transport handles, already restored by M.get.
-  -- Reading them as deferred declarations would project every logical root again.
-  local value,project
-  local function get(id) return clean(id) and M.get_reference(id,seen) end
-  if spec.kind=='Dimension' and clean(spec.owner) and clean(spec.cell) then
-    value=target or S.symbol(spec.name,nil,clean(spec.definition));seen[id]=value
-    S.state(value).name_reference=clean(spec.name_reference)
-    project=M.get(spec.owner.project)
-    D.symbol_dimension(value,{project=project,type=value,representation=get(spec.owner.representation),
-      row_fields=spec.owner.row_fields,catalog={value},declared_fields=clean(spec.owner.declared_fields)})
-  elseif spec.kind=='Expression' and clean(spec.cell) then
-    project=M.get(spec.syntax.project)
-    value=D.symbol_expression(project);seen[id]=value
-    local state=D.state(value)
-    state.documentation=documentation(spec.syntax.documentation)
-    state.name_reference=clean(spec.name_reference)
-    for _,name in ipairs{'native_id','name','doc','definition','declaration','identity','inverse','formula','imported','result_local'} do rawset(state,name,(clean(spec.syntax[name]))) end
-  elseif spec.kind=='Metric' and clean(spec.cell) then
-    project=M.get(spec.project);value=D.symbol_expression(project);seen[id]=value
-  else return M.get(id) end
-  attach_reference(value,spec)
-  return value
-end
-function M.get(id,implementation,target)
-  local cached=restored[id]
-  if cached and not target then
-    return cached
-  end
-  local spec=N.request{operation='storage',method='definition_get',id=id,implementation=implementation==true}
-  local declarations=package.loaded['typeql.runtime.declarations']
-  local recorded=target or declarations and declarations.record(spec._record)
-  local function get(id) return clean(id) and M.get(id) end
-  local value
-  if spec.kind=='Error' then
-    value=D.failed_expression(spec.project~=0 and get(spec.project) or nil,clean(spec.definition),spec.message,recorded)
-    D.state(value).name_reference=clean(spec.name_reference)
-  elseif spec.kind=='Project' then
-    if recorded then P.resolve(recorded,spec.native_id);restored[id]=recorded;return recorded end
-    local existing=P.from_engine(spec.native_id)
-    if existing then restored[id]=existing;return existing end
-    value=P.restore(spec.native_id,spec);restored[id]=value
-    local ps=D.project_state(value)
-    ps.handles=setmetatable({}, {__mode='v'})
-  elseif spec.kind=='Dimension' then
-    local declared=recorded and D.stored_owner(recorded)
-    local canonical=S.from_key(spec.key)
-    value=S.restore(spec.key,{name=spec.named and spec.name or nil,definition=clean(spec.definition),description=clean(spec.description),alias=spec.alias,
-      isolate=clean(spec.shape)~=nil or clean(spec.owner)~=nil or D.stored_owner(S.from_key(spec.key))~=nil})
-    if recorded then S.bind_symbol(recorded,value);value=recorded end
-    restored[id]=value
-    local shape=clean(spec.shape)
-    if shape then
-      local state=S.state(value)
-      for _,name in ipairs{'parent','left','right','primitive'} do if clean(shape[name]) then state[name]=M.get(shape[name]) end end
-      if clean(shape.negated) then state.value=M.get(shape.negated) end
-      if clean(shape.parts) then state.parts={};for i,id in ipairs(shape.parts) do state.parts[i]=M.get(id) end end
-      if clean(shape.fields) then state.fields={};for i,field in ipairs(shape.fields) do state.fields[i]={name=field.name,type=M.get(field.dtype),path=clean(field.path)} end end
-    end
-    -- Stored shape preserves component aliases, but an identical unowned shape
-    -- must retain the canonical Lua handle already used by callers.
-    if not recorded and not spec.alias and not clean(spec.canonical) and not clean(spec.owner)
-      and not D.stored_owner(canonical) and same_type_shape(canonical,value) then
-      S.state(canonical).definition=S.state(value).definition
-      S.state(canonical).description=S.state(value).description
-      value=canonical;restored[id]=value
-    end
-    if clean(spec.canonical) then S.restore_canonical(value,M.get(spec.canonical))
-    elseif not spec.alias then S.restore_canonical(value) end
-    S.state(value).name_reference=clean(spec.name_reference)
-    S.state(value).filtered=spec.filtered;S.state(value).literal_variants=clean(spec.literal_variants)
-    local st=clean(spec.owner)
-    if st then
-      local owner={owned_source=clean(st.owned_source),contracts=declared and declared.contracts,definition=st.physical==true and clean(spec.definition) or nil}
-      for _,name in ipairs{'project','dtype','value','representation','left','right','element_type','scalar_type','declared_parent'} do owner[name=='dtype' and 'type' or name]=get(st[name]) end
-      for _,name in ipairs{'operation','literal_identity','view','group_result','row_fields','enumerated','physical'} do owner[name]=clean(st[name]) end
-      owner.masked_fields=clean(st.masked_fields);owner.imported_fields=clean(st.imported_fields);owner.declared_fields=clean(st.declared_fields)
-      local catalog=J.object();for i,id in ipairs(st.catalog) do catalog['n:'..i]=id end
-      owner.catalog=group(catalog)
-      local lifted=J.object();for name,id in pairs(st.lifted_fields) do lifted['s:'..name]=id end
-      owner.lifted_fields=group(lifted)
-      D.restore_owner(value,owner,id)
-    end
-    local meta=clean(spec.metadata)
-    if meta then
-      local contract=require('typeql.contract')
-      local function property(name)
-        local p=meta.properties[name]
-        return p and contract.new(M.get(p.source),name,declared and declared.contracts and declared.contracts[name] or contract.declare(M.get(p.returns),{unique=p.unique,unused=p.unused,doc=clean(p.doc)}))
-      end
-      local properties=setmetatable({}, {__index=function(_,name) return property(name) end,
-        __pairs=function(self)
-          local names={};for name in pairs(meta.properties) do names[name]=true end;for name in next,self do names[name]=true end
-          local name;return function() name=next(names,name);if name then return name,rawget(self,name) or property(name) end end
-        end})
-      T.restore_metadata(value,{name=meta.name,base=get(meta.base),parent=get(meta.parent),properties=properties})
-    end
-  elseif spec.kind=='Metric' then
-    get(spec.project)
-    value=E.from_engine(spec.native_id);restored[id]=value
-  elseif spec.kind=='Expression' then
-    local st=spec.syntax
-    local state={}
-    for _,name in ipairs{'project','dtype','source','domain'} do state[name=='dtype' and 'type' or name]=get(st[name]) end
-    state.value=clean(st.value) and E.from_engine(st.value) or nil
-    state.owned_source=clean(st.owned_source)
-    state.documentation=documentation(st.documentation)
-    state.name_reference=clean(spec.name_reference)
-    state.decl=get(st.decl);state.identity_owner=get(st.identity_owner);state.component=get(st.component);state.components={}
-    state.member_namespace=clean(st.member_namespace);state.namespace_receiver=get(st.namespace_receiver)
-    state.raw_call=clean(st.raw_call)
-    for i,id in ipairs(st.components) do state.components[i]=M.get(id) end
-    if clean(st.projection) then state.projection={};for name,id in pairs(st.projection) do state.projection[name]=M.get(id) end end
-    for _,name in ipairs{'native_id','name','internal','doc','definition','declaration','identity','inverse','formula','imported','result_local'} do state[name]=clean(st[name]) end
-    value=D.restore_expression(state,recorded);restored[id]=value
-  elseif spec.kind=='Literal' then value=clean(spec.value)
-  elseif spec.kind=='Fact' then
-    local dtype=M.get(spec.dtype)
-    value=D.recorded_fact(dtype,clean(spec.value),dtype==S.Unit and spec.value=='unit')
-  else error('unknown SDK definition kind '..tostring(spec.kind)) end
-  if type(value)=='table' then
-    ids[value]=id;restored[id]=value
-    attach_reference(value,spec)
-  end
-  return value
-end
 function M.function_info(value) return functions[value] end
 function M.callable_key(value) return named_functions[value] or functions[value] and functions[value].code end
-local function known_id(value)
-  return ids[value]
-end
-M.known_id=known_id
 function M.load(module,loader)
   return N.model_factory(function()
     (loader or require)(module)

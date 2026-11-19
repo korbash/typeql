@@ -6,12 +6,6 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
         "typeql.symbol",
         false,
         &[
-            "operations",
-            "metrics",
-            "storage_fields",
-            "members",
-            "interface",
-            "descriptions",
             "doc",
             "parameter",
             "as_type",
@@ -122,9 +116,6 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
         "typeql.record",
         false,
         &[
-            "metrics",
-            "members",
-            "descriptions",
             "count",
             "alias",
             "nest",
@@ -167,27 +158,8 @@ fn applicable(request: &Value) -> Result<Vec<&str>, crate::CoreError> {
     Ok(result)
 }
 pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
-    if request["groups"].is_null() && request["type_query"].is_object() {
-        let storage = crate::set_requests::evaluate(&request["type_query"])?["value"].clone();
-        let mut request = request.clone();
-        request["kind"] = storage["kind"].clone();
-        request["groups"] = storage["capabilities"].clone();
-        return evaluate(&request);
-    }
-    if request["method"] == "filtered_source_key" {
-        return Ok(json!(crate::sources::filtered_key(
-            request["base"].as_str().ok_or("missing source key")?,
-            request["predicate"]
-                .as_u64()
-                .ok_or("missing filter predicate")? as usize,
-        )?));
-    }
-    let groups = applicable(request)?;
-    if request["method"] != "interface" {
-        return Ok(json!(groups));
-    }
     let mut descriptors = BTreeMap::<String, Value>::new();
-    for group in groups {
+    for group in applicable(request)? {
         let (_, specific, names) = GROUPS.iter().find(|g| g.0 == group).unwrap();
         for name in *names {
             let entry = descriptors.entry((*name).into()).or_insert_with(|| {

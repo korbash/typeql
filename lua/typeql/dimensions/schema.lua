@@ -2,7 +2,6 @@
 -- lowering; the row engine is used only to build executable query plans.
 local core=require('typeql.dimensions.core')
 local S=core.sets
-local E=require('typeql.metric')
 local C=require('typeql.contract')
 local M={}
 function M.returns(...)

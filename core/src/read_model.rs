@@ -105,6 +105,13 @@ impl PublishedModel {
         let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
             store.clone(),
         )));
+        if request["kind"] == "schema" {
+            let errors = store.cell_errors(None)?;
+            if errors.as_array().is_some_and(|errors| !errors.is_empty()) {
+                return Err(errors.to_string().into());
+            }
+            return engine.with(|| inspect_schema(&store));
+        }
         if request["kind"] == "inspect_model" {
             let selector = serde_json::from_value(request["selector"].clone()).map_err(|error|CoreError::Invalid(error.to_string()))?;
             return engine.with(|| inspect_model(&store, &engine, selector));
@@ -225,6 +232,79 @@ fn inspect_model(store: &Store, engine: &crate::Engine, selector: InspectModel) 
     };
     let view = crate::dimension_display::project(store, engine, &cell, &scope)?;
     serde_json::to_value(view).map_err(|error| CoreError::Internal(error.to_string()))
+}
+
+fn inspect_schema(store: &Store) -> Result<Value, CoreError> {
+    use crate::{
+        semantic_plan::{
+            identity::BuiltinKind,
+            values::{StaticType, Value as OwnedValue},
+            Type,
+        },
+        storage::bindings::{columns, Contract},
+        type_presentation,
+    };
+    let null = Type::builtin(BuiltinKind::Null);
+    let mut tables = Vec::new();
+    let mut evaluator = crate::module_graph::cell_evaluator()?;
+    for (_, binding) in store.physical_bindings()? {
+        let Contract::Representation(rep) = binding.contract else {
+            continue;
+        };
+        let Some((database, table)) = rep.storage.table() else {
+            continue;
+        };
+        let StaticType::Set(domain) = store.cell_result_required(&rep.domain.cell(store)?)?.r#type else {
+            return Err("physical representation has no dimension type".into());
+        };
+        let selection = rep.selection.cell(store)?;
+        let formula = store.cell_formula(&selection)?.ok_or("missing physical selection")?;
+        let decision = evaluator.select_decision(
+            &formula,
+            |key| store.cell_selector_bindings(key),
+            |id| {
+                let formula = store.cell_formula(id)?.ok_or("missing physical selection input")?;
+                Ok((formula, store.cell_result_required(id)?))
+            },
+        )?;
+        let metrics = columns(store, &selection)?;
+        if metrics.len() != decision.names.len() {
+            return Err("physical selection is missing column bindings".into());
+        }
+        let mut fields = Vec::new();
+        for ((name, cell), (key, selected)) in metrics.into_iter().zip(decision.names) {
+            let binding = store
+                .cell_candidates(&key.namespace, &key.storage_name())?
+                .into_iter()
+                .find(|binding| binding.cell == cell && selected == cell)
+                .ok_or("missing selected physical column")?;
+            let result = store.cell_result_required(&cell)?;
+            let (OwnedValue::Metric(plan), StaticType::Metric(dtype)) = (result.value, result.r#type) else {
+                return Err("physical column must be a metric".into());
+            };
+            let data_type = crate::semantics::scalar(&dtype.result, &null, false)?.dtype;
+            let mut field = json!({
+                "name": name,
+                "column": name.to_uppercase(),
+                "kind": dtype.result.storage_kind()?,
+                "type": type_presentation::owned(&data_type, &[])?.name,
+                "returns": type_presentation::owned(&dtype.result, &[])?.name,
+                "nullable": plan.properties.nullable,
+                "unique": plan.unique,
+                "ignored": plan.properties.unused
+            });
+            if let Some(doc) = binding.metadata["doc"].as_str() {
+                field["doc"] = json!(doc);
+            }
+            fields.push(field);
+        }
+        let name = type_presentation::owned(&domain, &[])?.name.clone();
+        tables.push((table.to_owned(), database.to_owned(), name, fields));
+    }
+    tables.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
+    Ok(json!(tables.into_iter().map(|(table, schema, name, fields)| json!({
+        "table": table, "schema": schema, "name": name, "fields": fields
+    })).collect::<Vec<_>>()))
 }
 
 /// A projection of the current saved Name/Cell. No SDK object restoration,
@@ -485,11 +565,18 @@ fn read_expression(
     apply_binding(&mut descriptor,&binding);
     if matches!(object["kind"].as_str(),Some("Dimension"|"Expression")) {
         let qualification=&request["namespace_reference"]["qualification"];
-        let mut scope=json!({"path":path});
+        let mut scope=crate::lua_boundary::DisplayScope { path: Some(path.into()), ..Default::default() };
         if qualification.is_object() {
-            scope["namespace"]=if qualification["file_namespace"]==true {json!(file_namespace_reference(store,path,qualification))}else{qualification["namespace"].clone()};
+            scope.namespace=if qualification["file_namespace"]==true {Some(file_namespace_reference(store,path,qualification))}else{qualification["namespace"].as_str().map(str::to_owned)};
         }
-        let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver_cell":object["cell"],"receiver":id,"scope":scope}))?;
+        let selection=engine.with(|| crate::context::with(|c| {
+            let graph=c.module_graph.borrow();
+            let receiver=match object["cell"].as_str() {
+                Some(cell)=>crate::storage::CellId(cell.into()),
+                None=>graph.reference_cell(&json!(id))?,
+            };
+            graph.editor_candidates(&receiver,&scope)
+        }))?;
         let mut metrics=Vec::new();
         for name in selection["response"]["value"]["names"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let entry=&selection["response"]["value"]["entries"][name];

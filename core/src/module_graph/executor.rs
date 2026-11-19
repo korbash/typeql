@@ -37,9 +37,6 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
     crate::context::with(|c| {
         let mut graph = c.module_graph.borrow_mut();
         match request["method"].as_str().unwrap_or("") {
-            "editor_candidates" => graph.editor_candidates(request),
-            "file_entries" => graph.file_entries(request),
-            "namespace_catalog" => graph.namespace_catalog(),
             "names_begin" => {
                 c.store.cell_names_begin();
                 Ok(json!(true))
@@ -71,33 +68,13 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
                 
                 c.store.cell_errors(request["path"].as_str())
             }
-            "resolve" => {
-                
-                graph.resolve(&request["value"])
-            }
-            "interface" => {
-                
-                graph.member_interface(request)
-            }
             _ => Err("unknown module graph method".into()),
         }
     })
 }
 pub(crate) fn single(request: Value) -> Result<Value> {
     let request = crate::context::with(|c| c.module_graph.borrow().resolve(&request))?;
-    let mut result = crate::execute_operation(request.clone())?;
-    if request["operation"] == "storage" && request["method"] == "definition_get" {
-        if let Some(record) = crate::context::with(|c| {
-            c.module_graph
-                .borrow()
-                .projections
-                .get(&request["id"].as_u64().unwrap_or(0))
-                .cloned()
-        }) {
-            result["_record"] = json!(record);
-        }
-    }
-    Ok(result)
+    crate::execute_operation(request)
 }
 impl Graph {
     pub(crate) fn saved_cell_wave(&mut self)->Result<crate::storage::CellWave> {

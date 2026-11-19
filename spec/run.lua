@@ -51,7 +51,6 @@ require("spec.packaging_spec")
 require("spec.paths_spec")
 require("spec.lsp_sandbox_spec")
 
-require("spec.conformance_spec")
 
 local failures = 0
 local executed = 0

@@ -94,10 +94,7 @@ where
             return Err("implementation read is not a representation".into());
         };
         let members = columns(store, &source.selection.cell(store)?)?;
-        let table = match &source.storage {
-            Storage::Table { database, table } => Some(format!("{database}.{table}")),
-            Storage::Finite { .. } => None,
-        };
+        let table = source.storage.table().map(|(database, table)| format!("{database}.{table}"));
         let mut schema = members
             .iter()
             .map(|(name, cell)| self.physical_column(name.clone(), cell, None, table.as_deref()))

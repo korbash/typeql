@@ -23,7 +23,6 @@ pub(crate) struct Graph {
     project: Option<Project>,
     cells: BTreeMap<u64, CellId>,
     // Compiler references only; never persisted or included in cell identities.
-    projections: BTreeMap<u64, String>,
     named_types: BTreeMap<String, CellId>,
     type_facades: BTreeMap<String, u64>,
     expressions: BTreeMap<u64, formulas::Expression>,
@@ -86,4 +85,4 @@ mod tests;
 use cell_facades::*;
 pub(crate) use cell_facades::cell_evaluator;
 pub(crate) use executor::{execute, single};
-pub(crate) use references::{check_references, resolve};
+pub(crate) use references::check_references;

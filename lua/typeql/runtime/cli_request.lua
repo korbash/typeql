@@ -14,7 +14,6 @@ local function unpack_value(v)
  if type(v)=='table' and v.ref then return assert(objects[v.ref],'unknown object') end
  return v
 end
-local registry
 local tests={}
 local suite
 local session
@@ -36,12 +35,7 @@ local function execute(r)
  local active=command_session()
  local v=unpack_value(r.object)
  local args={};for i,a in ipairs(r.args or {}) do args[i]=unpack_value(a) end
- if r.op=='load' then
-  registry=active.project()
-  require('typeql.native').request{operation='module_graph',method='validate'}
-  return pack(registry)
- elseif r.op=='validate' then return require('typeql.native').request{operation='module_graph',method='validate'}
- elseif r.op=='module' then return pack(active.module(r.name))
+ if r.op=='module' then return pack(active.module(r.name))
  elseif r.op=='invoke' then
   local result=require('typeql.runtime.definitions').call(active.module(r.module)[r.name],table.unpack(args,1,#(r.args or {})))
   return pack(result)
@@ -53,13 +47,6 @@ local function execute(r)
  elseif r.op=='json' then return J.decode(J.encode(v))
  elseif r.op=='length' then return #v
  elseif r.op=='type' then return type(v)
- elseif r.op=='fields' then
-  local metric=require('typeql.metric');local sets=require('typeql.dimensions.set')
-  local fields=J.array();for _,entry in ipairs(v:storage_fields():entries()) do
-   local s=metric.state(entry.value)
-   fields[#fields+1]={name=entry.name,column=entry.name:upper(),type=sets.name(s.type),kind=sets.request('storage',s.type).kind,returns=sets.name(s.returns),nullable=s._engine_nullable==true,unique=s.unique==true,ignored=s.unused==true,doc=entry.description}
-  end
-  return fields
  elseif r.op=='spec_load' then
   active.module(r.module);local names=J.array();for i,t in ipairs(tests) do names[i]=t.name end;return names
  elseif r.op=='spec_run' then

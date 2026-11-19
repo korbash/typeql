@@ -2,13 +2,6 @@
 //! sources are ID links, expanded only when emitting a closed graph or response.
 use crate::catalog::Source;
 use serde_json::{json, Value};
-pub(crate) fn filtered_key(base: &str, predicate: usize) -> Result<String> {
-    let keys = crate::arena::keys(&[json!(predicate)])?;
-    Ok(format!(
-        "{base}:defined:{}",
-        keys[0].as_str().ok_or("invalid filter key")?
-    ))
-}
 use std::collections::{HashMap, HashSet};
 pub(crate) type Id = u64;
 type Result<T> = std::result::Result<T, crate::CoreError>;

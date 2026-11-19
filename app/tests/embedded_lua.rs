@@ -59,10 +59,10 @@ N.request{operation='diagnostics',enabled=true}
 local id=N.request{operation='allocate'}
 assert(N.request{operation='diagnostics'}.rust_allocations>0)
 local data={array=J.array(),object=J.object(),flag=false,nothing=J.null}
-assert(N.request{operation='storage',method='definition_put',id=id,definition={kind='Literal',value=data}}==id)
+id=N.request{operation='arena',method='put',node={tag='literal',value=data}}
 local caught=pcall(N.request,{operation='invalid-fixture-operation'})
 assert(not caught)
-local saved=N.request{operation='storage',method='definition_get',id=id}.value
+local saved=N.request{operation='arena',method='get',id=id}.value
 assert(J.encode(saved.array)=='[]' and J.encode(saved.object)=='{}')
 assert(saved.flag==false and saved.nothing==J.null)
 local cyclic={};cyclic.self=cyclic
@@ -174,9 +174,8 @@ for _,v in ipairs(invalid) do
  local ok,e=pcall(N.request,{operation='storage',method='identity',kind='bad',parts=v,distinct=false})
  assert(not ok and N.error_code(e)=='invalid-request',tostring(e))
 end
-local id=N.request{operation='allocate'}
-N.request{operation='storage',method='definition_put',id=id,definition={kind='Literal',value={a=J.array(),o=J.object(),n=J.null}}}
-local value=N.request{operation='storage',method='definition_get',id=id}.value
+local id=N.request{operation='arena',method='put',node={tag='literal',value={a=J.array(),o=J.object(),n=J.null}}}
+local value=N.request{operation='arena',method='get',id=id}.value
 assert(type(value.n)=='table' and #value.n==0 and next(value.n)==nil)
 for _ in pairs(value.n) do error('nonempty null') end
 for _ in ipairs(value.n) do error('nonempty null') end

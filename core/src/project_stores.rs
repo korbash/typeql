@@ -132,7 +132,7 @@ fn resolve(root: &Rc<CoreContext>, value: &Value) -> Result<Value> {
                 .symbol(name)
                 .ok_or_else(|| CoreError::Internal(format!("unknown project reference {name}")))?;
             let target = root.project_stores.context(root, address)?;
-            context::enter(target, || crate::module_graph::resolve(value))
+            context::enter(target.clone(), || target.module_graph.borrow().resolve(value))
         }
         Value::Array(values) => values
             .iter()
@@ -496,13 +496,6 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
             }
             return Ok(json!(true));
         }
-    }
-    if request["operation"] == "module_graph" && request["method"] == "resolve" {
-        if request["value"].get("$typeql_name").is_some() {
-            let target=root.project_stores.context(&root,root.project_stores.active.get())?;
-            return context::enter(target, || crate::module_graph::resolve(&request["value"]));
-        }
-        return resolve(&root,&request["value"]);
     }
     let request = resolve(&root, &request)?;
     let mut targets = BTreeSet::new();

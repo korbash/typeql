@@ -309,7 +309,6 @@ pub(crate) fn evaluate(engine: &mut TypeWire, request: &Value) -> Result<Value, 
             };
             json!({"type":key,"reference":if key==a{"left"}else if request["right"].is_string()&&key==b{"right"}else{"new"}})
         }
-        "display_form" => crate::type_presentation::evaluate(engine, request)?,
         "accessible" => json!(accessible(engine, a, null)?),
         "related" => {
             let direct = relation(engine, a, b)?;

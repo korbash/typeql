@@ -306,7 +306,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 json!(true)
             })
         }
-        "definition_get" => read(db, request["id"].as_u64().ok_or("missing definition ID")?),
         _ => Err("unknown SDK definition operation".into()),
     }
 }

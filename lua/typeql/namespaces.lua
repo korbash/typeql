@@ -136,8 +136,5 @@ function M.metadata(_,value)
   end
   return native.request{operation='module_graph',method='namespace_exports',value=declarations.reference(value)}
 end
-function M.catalog(value)
-  return require('typeql.native').request{operation='module_graph',method='namespace_catalog',project=declarations.reference(value or project())}
-end
 function M.semantic_id(value) return require('typeql.native').request{operation='module_graph',method='cell_identity',value=declarations.reference(value)} end
 return M

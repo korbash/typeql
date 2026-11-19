@@ -263,6 +263,10 @@ fn saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_
     let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.LongName=tq.dimension(tq.Number)\nns.ZZ=ns.LongName;ns.AA=ns.LongName;ns.Longer=ns.LongName\nns.LongName.with_namespace(ns):declare('AA',tq.Number)\nns.LongName.with_namespace(ns):declare('value',ns.LongName)\ntq.use('demo',{hide={'LongName'}})\nlocal item=ns.LongName\nlocal read=item.value\nreturn true\n";
     let model=Model::new(&[("demo/model.lua",source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]));
     assert_eq!(named(&report,"demo","LongName"),named(&report,"demo","AA"));
+    for (name, line) in [("LongName", 3), ("AA", 4)] {
+        let definitions = model.rpc("typeql/inspect", json!({"namespace":"demo","name":name}));
+        assert_eq!(definitions[0]["location"]["line"], line);
+    }
     assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.LongName").0,"AA");
     let (label,text)=hover_type(&model,"demo/model.lua",source,"item.value");assert_eq!(label,"AA");
     assert_eq!(text.split("**Domain:** ").nth(1).unwrap().lines().next().unwrap().split('`').filter(|s|*s=="AA").count(),2,"{text}");
@@ -404,6 +408,9 @@ error('inspection must never execute this file')
     let builtin = hover_type(&model, "view.lua", view, "tq.Bool");
     assert_eq!(builtin.0, "false | true");
     assert!(builtin.1.starts_with("**dimension:**"), "{}", builtin.1);
+    for retired in ["isin", "is_null", "is_not_null", "in_", "not_in", "interface", "metrics", "storage_fields", "members", "operations", "descriptions"] {
+        assert!(!builtin.1.contains(&format!("`{retired}()`")), "{}", builtin.1);
+    }
     let (_, contract) = hover_type(&model, "view.lua", view, "tq.returns");
     assert!(contract.contains("returns"), "{contract}");
     assert!(!model.0.join("inspection-executed").exists());

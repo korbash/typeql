@@ -24,22 +24,7 @@ local metatable = {
 }
 
 
-function M.is_project(value)
-  return type(value) == "table" and maybe_state(value) ~= nil
-end
-function M.restore(id,spec)
-  if restored[id] then return restored[id] end
-  assert(spec,'missing persisted project metadata '..tostring(id))
-  local object=setmetatable({},metatable)
-  put_state(object,{native_id=id,name=spec.name,dialect=spec.dialect})
-  restored[id]=object
-  return object
-end
 function M.from_engine(id) return restored[id] end
-function M.resolve(value,id)
-  get_state(value).native_id=id;restored[id]=value
-  require('typeql.dimensions.core').resolve_project(value,id)
-end
 local implicit
 function M.begin_request() restored=setmetatable({}, {__mode='v'});implicit=nil end
 

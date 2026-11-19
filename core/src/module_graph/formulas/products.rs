@@ -44,6 +44,6 @@ impl Graph {
         }
         let facade=self.cell_view(&cell,None)?;
         self.cells.insert(facade,cell);self.values.insert(site.reference.as_str().into(),AddressValue::Handle(facade));
-        self.projections.insert(facade,site.reference.as_str().into());Ok(())
+        Ok(())
     }
 }

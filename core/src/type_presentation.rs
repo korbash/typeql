@@ -348,22 +348,9 @@ pub(crate) fn evaluate(wire: &TypeWire, request: &Value) -> Result<Value, crate:
     let boolean = wire.dtype(request["bool"].as_str().ok_or("missing Boolean type")?)?;
     let names = decode_names(wire, &request["names"])?;
     let mut memo = HashMap::new();
-    let mut form = |key: &str| {
-        let dtype = wire.dtype(key)?;
-        serde_json::to_value(render(
-            &dtype, &aliases, &boolean, &names, &mut memo, false,
-        )?)
+    let dtype = wire.dtype(request["left"].as_str().ok_or("missing display type")?)?;
+    serde_json::to_value(render(&dtype, &aliases, &boolean, &names, &mut memo, false)?)
         .map_err(|e| crate::CoreError::Invalid(e.to_string()))
-    };
-    if let Some(types) = request["type_keys"].as_array() {
-        let mut forms = serde_json::Map::new();
-        for key in types {
-            let key = key.as_str().ok_or("invalid display type")?;
-            forms.insert(key.into(), form(key)?);
-        }
-        return Ok(Value::Object(forms));
-    }
-    form(request["left"].as_str().ok_or("missing display type")?)
 }
 
 #[cfg(test)]

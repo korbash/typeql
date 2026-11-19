@@ -46,7 +46,6 @@ impl Graph {
         let view = self.cell_view(&cell, None)?;
         self.cells.insert(view,cell.clone());
         self.values.insert(site.reference.clone(),AddressValue::Handle(view));
-        self.projections.insert(view,site.reference.clone());
         if site.raw_result && !matches!(crate::context::with(|c| c.store.cell_result_required(&cell))?.value, crate::semantic_plan::values::Value::Error(_)) {
             self.raw_projection(&site.reference)?;
         }

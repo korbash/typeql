@@ -87,10 +87,6 @@ impl Engine {
     pub fn notification_failed(&self, error: CoreError) {
         self.0.notification_failed(error);
     }
-    pub fn reference_view(&self, input: lua_boundary::CellInput) -> Result<u64, CoreError> {
-        let target = self.0.project_stores.active();
-        project_stores::with_graph(&self.0, target, |graph| graph.reference_view(input))
-    }
     pub fn cell_identity(&self, input: lua_boundary::DimensionInput) -> Result<lua_boundary::CellId, CoreError> {
         let target = project_stores::query_target(&self.0, Some(&input))?;
         project_stores::with_graph(&self.0, target, |graph| graph.projected_identity(input))
@@ -400,15 +396,11 @@ fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
         "sets" => set_requests::evaluate(request),
         "temporal" => temporal::evaluate(request),
         "expressions" => expressions::evaluate(request),
-        "conformance" => conformance::evaluate(request),
         "finite" => finite::evaluate(request),
         "metrics" => metrics::evaluate(request),
-        "operations" => operations::evaluate(request),
         "arena" => arena::evaluate(request),
         "catalog" => catalog::evaluate(request),
         "metric_create" => metric_create::evaluate(request),
-        "group_projection" => rows::project_group(request),
-        "row_members" => rows::members(request),
         "dependencies" => dependencies::evaluate(request),
         operation => Err(format!("unknown TypeQL core operation {operation}").into()),
     }

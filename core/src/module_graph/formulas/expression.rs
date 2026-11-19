@@ -1,6 +1,7 @@
 //! Expression restoration, formula results and symbolic arguments.
 use super::*;
 impl Graph {
+    #[cfg(test)]
     pub(in crate::module_graph) fn expression(&self, reference: &Value) -> Result<Expression> {
         let reference = serde_json::from_value(reference.clone())
             .map_err(|error| CoreError::Invalid(error.to_string()))?;
@@ -182,7 +183,6 @@ impl Graph {
         self.expressions.insert(facade, value);
         self.cells.insert(facade, cell);
         self.values.insert(site.reference.clone(), AddressValue::Handle(facade));
-        self.projections.insert(facade, site.reference.clone());
         Ok(())
     }
     pub(in crate::module_graph) fn complete_expression(&mut self, site: &crate::lua_boundary::ExpressionSite, name: &str, formula: CellFormula) -> Result<()> {
@@ -190,13 +190,12 @@ impl Graph {
         let view = self.cell_view(&cell, None)?;
         self.cells.insert(view, cell);
         self.values.insert(site.reference.clone(), AddressValue::Handle(view));
-        self.projections.insert(view, site.reference.clone());
         Ok(())
     }
     pub(in crate::module_graph) fn constructor_error(&mut self, site: &crate::lua_boundary::ExpressionSite, name: &str, cause: String) -> Result<()> {
         self.complete_expression(site, name, CellFormula { operation: "error".into(), inputs: vec![], literals: json!(cause) })
     }
-    pub(in crate::module_graph) fn reference_cell(&self,reference:&Value)->Result<CellId> {
+    pub(crate) fn reference_cell(&self,reference:&Value)->Result<CellId> {
         if reference.get("$typeql_set").is_some() || reference.get("$typeql_cell").is_some() {
             return self.type_reference_cell(reference);
         }

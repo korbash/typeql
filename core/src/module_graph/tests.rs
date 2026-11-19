@@ -71,7 +71,6 @@ fn rejected_records_without_project_keep_the_cause_and_clear_after_repair() {
 }
 #[test]
 fn saved_type_projection_reads_its_cell_without_publication() {
-    use crate::storage::{CellInput, CellNameKey};
     let mut owner = crate::Engine::memory().unwrap();
     owner.command("begin").unwrap();
     append_fixture(&owner, super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
@@ -80,18 +79,14 @@ fn saved_type_projection_reads_its_cell_without_publication() {
     ]}))).unwrap();
     owner.command("commit").unwrap();
 
-    let store = crate::storage::Store::reader(&owner.published().unwrap()).unwrap();
-    let reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(store.clone())));
+    let published = owner.published().unwrap();
+    let store = crate::storage::Store::reader(&published).unwrap();
     let before = store.stats();
-    let key = CellNameKey { domain: None, namespace: "fixture".into(), name: "Row".into() };
-    let cell = store.cell_name(&key.namespace, &key.name).unwrap().unwrap().cell;
-    let facade = reader.reference_view(CellInput::Name(key)).unwrap();
-    reader.with(|| {
-        let view = store.read_definition(facade).unwrap();
-        assert_eq!(view["cell"], cell.0);
-        assert_eq!(view["name"], "Row");
-        assert_eq!(view["definition"]["path"], "/virtual/cold-type.lua");
-    });
+    let view = published.query(&json!({"kind":"inspect_model","selector":{"namespace":"fixture","name":"Row"}})).unwrap();
+    let cell = store.cell_name("fixture", "Row").unwrap().unwrap().cell;
+    assert_eq!(view["dimension"]["cell"], cell.0);
+    assert_eq!(view["dimension"]["type"]["name"], "Row");
+    assert_eq!(view["dimension"]["type"]["definition"]["path"], "/virtual/cold-type.lua");
     assert_eq!(before, store.stats());
 }
 
@@ -108,9 +103,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
             {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","record_type":"record","null":"null","location":{"path":"/virtual/cell-model.lua","line":1}},
             {"kind":"field","ref":"@typeql:f","project":"@typeql:p","domain":"@typeql:d","name":"value","returns":"number","null":"null","location":{"path":"/virtual/cell-model.lua","line":2}}
         ]}))).unwrap();
-    let facade = engine
-        .request(json!({"operation":"module_graph","method":"resolve","value":"@typeql:d"}))
-        .unwrap();
+    let facade = engine.with(|| crate::context::with(|c| c.module_graph.borrow().resolve(&json!("@typeql:d")))).unwrap();
     let both=engine.with(||crate::context::with(|c| {
         let graph=c.module_graph.borrow();
         let domain=graph.reference_cell(&json!("@typeql:d"))?;
@@ -136,10 +129,10 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         Ok(json!({"cell":binding.cell,"result":c.store.cell_result_required(&binding.cell)?}))
     })).unwrap();
     let original=snapshot(&engine);
-    let dimension = engine
-        .request(json!({"operation":"storage","method":"definition_get","id":facade}))
-        .unwrap();
-    let row=engine.request(json!({"operation":"storage","method":"definition_get","id":dimension["owner"]["value"]})).unwrap();
+    let row = engine.with(|| {
+        let dimension = super::formulas::read(facade.as_u64().unwrap())?;
+        super::formulas::read(dimension["owner"]["value"].as_u64().unwrap())
+    }).unwrap();
     let row = engine
         .request(json!({"operation":"catalog","method":"metric_get","id":row["native_id"]}))
         .unwrap();

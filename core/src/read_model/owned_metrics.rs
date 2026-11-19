@@ -13,7 +13,8 @@ pub(super) fn owned_metric_packet(
 ) -> Result<Option<Value>, CoreError> {
     let completed = store.cell_result_required(cell)?;
     if !matches!(completed.value,OwnedValue::Metric(_) | OwnedValue::Error(_)) {return Ok(None);}
-    let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver_cell":cell.0,"scope":{"path":path}}))?;
+    let scope=crate::lua_boundary::DisplayScope { path: Some(path.into()), ..Default::default() };
+    let selection=engine.with(|| crate::context::with(|c| c.module_graph.borrow().editor_candidates(cell,&scope)))?;
     owned_metric_view(store, engine, types, &completed, name, binding, &selection)
 }
 fn owned_metric_view(store:&Store, engine:&crate::Engine, types:&TypePresentation, completed:&crate::semantic_plan::values::Completed, name:&str, binding:&Value, selection:&Value)->Result<Option<Value>,CoreError> {

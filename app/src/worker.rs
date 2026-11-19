@@ -746,6 +746,9 @@ impl Worker {
         if operation == "inspect_model" {
             return host.read_model(json!({"kind":"inspect_model","selector":request["selector"]}));
         }
+        if operation == "schema" {
+            return host.read_model(json!({"kind":"schema"}));
+        }
         if operation == "explorer" {
             let packet = host.read_model(json!({"kind":"explorer","args":request["args"]}))?;
             let result = packet.get("result").ok_or("Explorer requires a saved Name, Cell or returned dimension")?;

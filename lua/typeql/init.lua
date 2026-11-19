@@ -17,7 +17,6 @@ local M = {
   value = dimensions.value,
   is_dimension = dimensions.sets.is,
   is_metric = dimensions.is_expr,
-  source_of = dimensions.source_of,
   Any = dimensions.sets.any, Empty = dimensions.sets.empty,
 }
 

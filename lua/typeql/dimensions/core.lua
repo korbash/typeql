@@ -1,9 +1,6 @@
 -- Lua syntax and scope adapters. Declarations and plans share dimension handles.
 local sets = require('typeql.dimensions.set')
 local scope = require('typeql.dimensions.scope')
-local engine = require('typeql.metric')
-local refs = require('typeql.model_reference')
-local fields = require('typeql.fields')
 local temporal = require('typeql.dimensions.temporal')
 local M = {sets=sets,scope=scope}
 local builtin_types,builtin_keys
@@ -16,11 +13,8 @@ local function builtin_inputs()
 end
 
 local ds=setmetatable({}, {__mode='k'})
-local es=setmetatable({}, {__mode='k',__index=function(_,value) return engine.syntax(value) end,
-  __newindex=function(_,value,state) engine.attach_syntax(value,state) end})
+local es=setmetatable({}, {__mode='k'})
 local facts=setmetatable({}, {__mode='k'})
-local projects=setmetatable({}, {__mode='k'})
-local sources_by_plan=setmetatable({}, {__mode='k'})
 local expr_mt, decl_mt={},{}
 local qualified=setmetatable({}, {__mode="k"})
 function M.is_value(x) return type(x)=='table' and facts[x]~=nil end
@@ -30,101 +24,18 @@ function M.state(x) return assert(es[x] or ds[x],'expected a dimension or metric
 function M.stored_owner(x) return ds[x] end
 function M.qualified_namespace(x) return qualified[x] and qualified[x].namespace end
 function M.qualified_receiver(x) return qualified[x] and qualified[x].receiver end
-function M.symbol_dimension(value,state)
-  ds[value]=setmetatable(state,{__index=function(_,key)
-    if key=='value' then require('typeql.runtime.declarations').materialize(value);return ds[value].value end
-  end})
-end
+function M.symbol_dimension(value,state) ds[value]=state end
 function M.symbol_declaration(state)
   local value=setmetatable({},decl_mt)
-  rawset(es,value,setmetatable(state,{__index=function(_,key)
-    if key=='value' or key=='internal' or key=='native_id' then require('typeql.runtime.declarations').materialize(value);return es[value][key] end
-  end}))
-  local ps=M.project_state(state.project)
-  if rawget(state,'native_id') then ps.handles[state.native_id]=value end
-  return value
-end
-function M.symbol_expression(project,ref)
-  local value=setmetatable({},expr_mt)
-  local state=setmetatable({project=project},{__index=function(_,key)
-    if key~='value' and key~='native_id' and key~='internal' and key~='domain' and key~='source' and key~='decl' and key~='projection' and key~='identity_owner' and key~='component' and key~='owned_source' then return nil end
-    require('typeql.runtime.declarations').materialize(value)
-    local loaded=es[value] or ds[value]
-    return loaded[key]
-  end})
-  rawset(es,value,state);engine.symbol(value,project,state)
-  return value
-end
-function M.resolve_project(project,id)
-  if projects[project] then projects[project].id=id end
-end
-function M.failed_expression(project,definition,message,recorded)
-  local value=recorded or setmetatable({},expr_mt)
-  local state=setmetatable({project=project,definition=definition},{__index=function(_,key)
-    if key=='value' or key=='native_id' then error(message,2) end
-  end})
-  if ds[value] then ds[value]=state end
-  rawset(es,value,state);engine.symbol(value,project,state,message)
-  return value
-end
-function M.restore_owner(value,state,id)
-  rawset(es,value,nil);engine.detach(value)
-  ds[value]=state
-  if state.value then
-    local plan=engine.state(state.value).plan
-    if plan then
-      sources_by_plan[plan]=value
-      if id then require('typeql.ast').restore_target(value,plan) else require('typeql.ast').register_plan(plan,value) end
-      if plan.tag=='model' and not state.view then refs.restore(state.value,state.type or value) end
-    end
-  end
-end
-function M.restore_expression(state,recorded)
-  if recorded then
-    local pending=rawget(es,recorded)
-    if pending then state.literal_syntax=rawget(pending,'literal_syntax') end
-    if pending and pending.declaration then
-      state.domain=rawget(pending,'domain') or state.domain;state.source=rawget(pending,'source') or state.source;state.implementation=rawget(pending,'implementation')
-      state.definition=rawget(pending,'definition') or state.definition;state.doc=rawget(pending,'doc') or state.doc
-      state.type=rawget(pending,'type') or state.type
-    end
-    rawset(es,recorded,nil);engine.attach_syntax(recorded,state)
-    if state.native_id then M.project_state(state.project).handles[state.native_id]=recorded end
-    return recorded
-  end
-  if state.declaration then
-    local handles=M.project_state(state.project).handles
-    local existing=handles and rawget(handles,state.native_id)
-    if existing then
-      if rawget(es,existing) then rawset(es,existing,nil);engine.attach_syntax(existing,state) end
-      return existing
-    end
-  end
-  local value=setmetatable({},state.declaration and decl_mt or expr_mt)
   es[value]=state
-  if state.declaration then
-    local ps=M.project_state(state.project)
-    ps.handles=ps.handles or {};ps.handles[state.native_id]=value
-  end
   return value
 end
-function M.is_group_result(x) return ds[x] and ds[x].group_result==true or false end
+function M.symbol_expression(project)
+  local value=setmetatable({},expr_mt)
+  es[value]={project=project}
+  return value
+end
 function M.is(x) return sets.is(x) or M.is_expr(x) end
-function M.project_state(p)
-  local state=require('typeql.project').state(p)
-  if projects[p] and projects[p].state~=state then projects[p]=nil end
-  projects[p]=projects[p] or {state=state,id=state.native_id,handles={}}
-  return projects[p]
-end
-local backing,wrap,member
-local function unview(t) return ds[t] and ds[t].type or t end
-function M.unwrap(x)
-  local owned=ds[x] or es[x]
-  if owned and owned.owned_source then error('owned logical sources require explicit SQL bindings for native consumers',2) end
-  if sets.is(x) then return backing(x) end
-  if es[x] then return es[x].value end
-  return x
-end
 -- Values have no row domain until a declaration or a peer supplies one.
 function M.expression(value,project)
   if M.is(value) then return value end
@@ -132,44 +43,12 @@ function M.expression(value,project)
   if fact and fact.expression then return fact.expression end
   return require('typeql.runtime.declarations').literal(value,project)
 end
-local function source_of(x)
-  if sets.is(x) then return x end
-  return es[x] and es[x].source
-end
 local function owned(t)
   if ds[t] then return ds[t].project end
   local s=sets.state(t)
-  if ds[t] then return ds[t].project end
   local formula=rawget(s,'formula')
   if formula then return formula.left and owned(formula.left) or formula.right and owned(formula.right) end
   if s.parts then for _,v in ipairs(s.parts) do local p=owned(v); if p then return p end end end
-end
-M.source_of=source_of
-local function attach(t,p,row)
-  ds[t]={project=p,type=t,value=row}
-  if row and engine.state(row).plan then
-    local plan=engine.state(row).plan
-    sources_by_plan[plan]=t
-    require("typeql.ast").bind_target(t,plan)
-    require('typeql.native').request{operation='catalog',method='source',project=M.project_state(p).id,
-      type=sets.state(t).key,source={plan=plan.id,identity=plan.identity or '__fact'}}
-  end
-  return t
-end
-backing=function(t,p)
-  if not ds[t] then require('typeql.runtime.declarations').materialize(t) end
-  if ds[t] and ds[t].value then return ds[t].value end
-  if ds[t] and ds[t].operation then
-    local records=require("typeql.runtime.declarations")
-    local row=records.set_source(t,true)
-    ds[t].value=row;ds[t].enumerated=ds[t].operation~="product"
-    return row
-  end
-  p=p or owned(t); assert(p,'dimension has no physical or virtual source: '..tostring(t))
-  if not ds[t] then attach(t,p) end
-  local row=backing(require('typeql.runtime.declarations').adopt(p,t))
-  ds[t].value=row
-  return row
 end
 sets.on_operation=function(op,t,a,b)
   local p=owned(a) or owned(b)
@@ -186,36 +65,6 @@ function M.product(raw_fields)
   for i=2,#entries do binary=binary*entries[i].value end
   return sets.named_product(entries,binary)
 end
-M.backing=backing
-local function view(dtype,row,p,origin)
-  local t=sets.alias(dtype,sets.name(dtype))
-  ds[t]={type=dtype,value=row,project=p,view=true}
-  local inherited=ds[origin or dtype]
-  if inherited then
-    ds[t].declared_parent=inherited.declared_parent
-    ds[t].row_fields=inherited.row_fields
-    ds[t].lifted_fields=inherited.lifted_fields
-    ds[t].group_result=inherited.group_result
-    ds[t].masked_fields=inherited.masked_fields
-    ds[t].imported_fields=inherited.imported_fields
-    if inherited.catalog then M.catalog(t,inherited.catalog) end
-  end
-  return t
-end
-M.view=view
-wrap=function(raw,dtype,source,extra)
-  if not engine.is_metric(raw) then return raw end
-  if engine.state(raw).shape=='row' then
-    if not dtype or sets.equal(dtype,sets.any) then return require('typeql.dimensions.schema').inferred(raw) end
-    return view(dtype or engine.state(raw).type,raw,engine.state(raw).project)
-  end
-  local x=setmetatable({},expr_mt)
-  local s={value=raw,type=dtype or engine.state(raw).returns,
-    source=source or sources_by_plan[engine.state(raw).source],project=engine.state(raw).project}
-  for k,v in pairs(extra or {}) do s[k]=v end
-  es[x]=s; return x
-end
-M.wrap=wrap
 local fact_mt={__newindex=function() error('facts are immutable',2) end}
 fact_mt.__tostring=function(x) return rawequal(x,M.unit) and 'unit' or (sets.name(facts[x].type)..'('..tostring(facts[x].value)..')') end
 fact_mt.__eq=function(a,b)
@@ -260,16 +109,6 @@ end
 function methods:fact()
   return require('typeql.runtime.declarations').support('fact',self)
 end
-function methods:import(specification)
-  require("typeql.runtime.declarations").materialize(self)
-  assert(sets.is(self),'metric imports require a dimension')
-  return require('typeql.dimensions.schema').import(self,specification)
-end
-function M.catalog(t,catalog)
-  ds[t].catalog=catalog
-  return t
-end
-function methods:interface(context,options) return require('typeql.runtime.declarations').interface(self,context,options) end
 -- Normalize a metric's support, never its truthiness. Bool false is defined.
 function M.witness(value)
   if value==nil then return nil end
@@ -285,15 +124,6 @@ end
 methods.materialized_as=require('typeql.native').file_access(function(path,receiver,storage)
   return require('typeql.runtime.declarations').materialized_as(receiver,storage,path)
 end)
-local function read_fields(self,method)
-  local entries={}
-  for _,entry in ipairs(engine.invoke(M.unwrap(self),method):entries()) do
-    entries[#entries+1]={entry.name,require('typeql.runtime.declarations').member(self,entry.name),entry.description}
-  end
-  return fields.new(entries)
-end
-function methods:metrics() return read_fields(self,'metrics') end
-function methods:storage_fields() return read_fields(self,'storage_fields') end
 local publish=require('typeql.native').file_access(function(path,receiver,name,value)
   local q=qualified[receiver];local domain=q and q.receiver or receiver
   return require('typeql.runtime.declarations').publish_metric(domain,name,value,q and q.namespace,path)
@@ -313,7 +143,7 @@ function methods.with_namespace(receiver,namespace)
   qualified[q]={receiver=receiver,namespace=namespace};sets.share_reference(q,receiver);ds[q]=ds[receiver];return q
 end
 function M.publish(receiver,name,value) return publish(receiver,name,value) end
-member=function(receiver,key)
+local function member(receiver,key)
   assert(type(key)=='string','metric application uses receiver.name; receiver[metric] has been removed')
   if key=='with_namespace' then return function(ns) return methods.with_namespace(receiver,ns) end end
   local state=es[receiver]
@@ -348,130 +178,5 @@ for _,mt in ipairs{expr_mt,decl_mt} do
 end
 function M.pair(...) return require("typeql.runtime.declarations").product("pair",...) end
 function M.tuple(...) return require("typeql.runtime.declarations").product("tuple",...) end
--- Names are a presentation choice over the same semantic set. Prefer a visible
--- alias; otherwise expand compound dimensions without inventing new refinements.
--- Presentation preserves exact sets while finding short visible names for
--- whole types and for sub-unions (for example Good inside Good | Null).
-function M.presentation_inputs(context,roots)
-  context=context or scope.capture()
-  local aliases,seen=context._visible_aliases or {},{}
-  local prepared=context._visible_aliases~=nil
-  local type_keys,keys_seen=require('typeql.json').array(),{}
-  local function key(t)
-    if not sets.is(t) then return end
-    local s=sets.state(t)
-    if keys_seen[s.key] then return end
-    keys_seen[s.key]=true;type_keys[#type_keys+1]=s.key
-    for _,name in ipairs{'parent','left','right','primitive'} do key(s[name]) end
-    for _,part in ipairs(s.parts or {}) do key(part) end
-    for _,field in ipairs(s.fields or {}) do key(field.type) end
-  end
-  for _,t in ipairs(roots or {}) do key(t) end
-  local function add(value,name,rank)
-    if sets.is(value) and not M.is_group_result(value) then
-      aliases[#aliases+1]={value=unview(value),dimension=value,name=name,rank=rank}
-    end
-  end
-  local function walk(value,name,rank,depth)
-    if sets.is(value) then add(value,name,rank); return end
-    if not require('typeql.util').is_plain(value) or seen[value] or depth>3 then return end
-    seen[value]=true
-    for key,child in pairs(value) do if type(key)=='string' then walk(child,key,rank,depth+1) end end
-    -- A shared module may also be visible through a shallower lexical path.
-    -- Only ancestors are cycles; visiting one alias must not hide another.
-    seen[value]=nil
-  end
-  if not prepared then
-    for name,value in pairs(context.values or {}) do
-      -- Lua locals never name a type: a local bound to a named dimension
-      -- contributes that dimension's model name.
-      if sets.is(value) then name=sets.state(unview(value)).name or name end
-      walk(value,name,100,0)
-    end
-    for _,candidate in ipairs(scope.candidates(context,nil,type_keys)) do
-      add(candidate.value,candidate.entry.name,candidate.rank)
-    end
-    table.sort(aliases,function(a,b)
-      if a.rank~=b.rank then return a.rank>b.rank end
-      if #a.name~=#b.name then return #a.name<#b.name end
-      return a.name<b.name
-    end)
-    if context._display_names then context._visible_aliases=aliases end
-  end
-  local types,entries={},require('typeql.json').array()
-  for i,alias in ipairs(aliases) do
-    types[i]=alias.value
-    entries[i]={type=sets.state(alias.value).key,name=alias.name,rank=alias.rank}
-  end
-  types[#types+1]=sets.Bool
-  local names,seen=require('typeql.json').object(),{}
-  local function remember(t)
-    if not t then return end
-    local s=sets.state(t);if seen[s.key] then return end;seen[s.key]=true
-    if s.name then names[s.key]=s.name end
-    for _,key in ipairs{'parent','left','right','value'} do if sets.is(s[key]) then remember(s[key]) end end
-    for _,part in ipairs(s.parts or {}) do remember(part) end
-    for _,field in ipairs(s.fields or {}) do remember(field.type) end
-  end
-  for _,dtype in ipairs(roots or {}) do remember(dtype) end
-  return {types=types,aliases=entries,names=names,bool=sets.state(sets.Bool).key},aliases
-end
-function M.decode_display(form,aliases,packet)
-  local function decode(form)
-    local alias=form.alias_index and aliases[form.alias_index]
-    local out={dimension=alias and alias.dimension or sets.from_key(form.type,packet),name=form.name}
-    if form.named then out.named=true end
-    if form.tag then out.tag=form.tag end
-    if form.field_names then out.field_names=form.field_names end
-    if form.parts then out.parts={};for i,part in ipairs(form.parts) do out.parts[i]=decode(part) end end
-    return out
-  end
-  return decode(form)
-end
--- A graph/inspection context owns one alias inventory and one batch of forms.
--- Contexts are rebuilt at registry/generation boundaries; never cache by name.
-function M.prepare_display_forms(context,roots)
-  context._display_names={};context._display_forms={};context._visible_aliases=nil
-  local values,keys,seen={},require('typeql.json').array(),{}
-  local function visit(t)
-    if not t then return end
-    local shape=sets.state(t)
-    if seen[shape.key] then return end
-    seen[shape.key]=true;values[#values+1]=t;keys[#keys+1]=shape.key
-    for _,name in ipairs{'parent','left','right','value'} do if sets.is(shape[name]) then visit(shape[name]) end end
-    for _,part in ipairs(shape.parts or {}) do visit(part) end
-    for _,field in ipairs(shape.fields or {}) do visit(field.type) end
-  end
-  for _,t in ipairs(roots) do visit(t) end
-  local inputs,aliases=M.presentation_inputs(context,values)
-  for _,t in ipairs(values) do inputs.types[#inputs.types+1]=t end
-  inputs.type_keys=keys
-  local packet=sets.request('display_form',nil,nil,inputs)
-  for key,form in pairs(packet) do
-    context._display_forms[key]=M.decode_display(form,aliases,packet)
-    context._display_names[key]=form.name
-  end
-end
-function M.display_form(dtype, context)
-  context=context or scope.capture()
-  local forms=context._display_names and (context._display_forms or {})
-  local type_key=sets.state(dtype).key
-  if forms and forms[type_key] then return forms[type_key] end
-  local inputs,aliases=M.presentation_inputs(context,{dtype})
-  local packet=sets.request('display_form',dtype,nil,inputs)
-  local result=M.decode_display(packet,aliases,packet)
-  if forms then forms[type_key]=result;context._display_forms=forms end
-  return result
-end
-function M.display_type(dtype, context)
-  context=context or scope.capture()
-  local cache=context._display_names
-  local key=sets.state(dtype).key
-  if cache and cache[key] then return cache[key] end
-  local result=M.display_form(dtype,context).name
-  if cache then cache[key]=result end
-  return result
-end
-
 M.temporal=temporal
 return M

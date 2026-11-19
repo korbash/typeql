@@ -74,7 +74,6 @@ impl Graph {
                 }
                 self.cells.insert(facade, cell);
                 self.values.insert(record.site.reference.clone(), AddressValue::Handle(facade));
-                self.projections.insert(facade, record.site.reference.clone());
                 return Ok(());
             }
         }

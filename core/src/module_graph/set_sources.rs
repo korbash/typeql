@@ -169,7 +169,6 @@ impl Graph {
         self.values
             .insert(format!("{reference}:type"), AddressValue::Type(dtype));
         self.values.insert(format!("{reference}:row"), AddressValue::Handle(raw));
-        self.projections.insert(facade, reference.into());
         Ok(())
     }
 }

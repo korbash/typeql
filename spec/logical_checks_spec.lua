@@ -3,17 +3,24 @@ local expect=require('spec.native_support')
 local ns=tq.namespace('LogicalChecks')
 tq.use(ns)
 describe('Logical membership checks',function()
-  it('keeps retired membership names out of the Lua interface',function()
-    ns.Input=tq.dimension(tq.Number)
-    local Input=ns.Input
+  local function input(name)
+    ns[name]=tq.dimension(tq.Number)
+    local Input=ns[name]
     Input.with_namespace(ns):declare('value',tq.Number| nil)
+    return Input
+  end
+  it('constructs symbolic membership and keeps retired module names absent',function()
+    local Input=input('Input')
     Input.with_namespace(ns):declare('flag',tq.Bool| nil)
     expect.equal(tq.contains,nil)
-    local interface=Input.value:interface()
-    for _,list in ipairs{interface.functions,interface.common_functions} do
-      for _,item in ipairs(list) do
-        for _,old in ipairs{'isin','is_null','is_not_null','in_','not_in'} do expect.truthy(item.name~=old) end
-      end
-    end
+    local classification=Input.value:is(tq.Number):choose(Input.flag,false)
+    expect.truthy(tq.is_metric(classification))
+    Input.with_namespace(ns).classification=classification
+  end)
+  it('constructs the complement as a symbolic choice',function()
+    local Input=input('ComplementInput')
+    local complement=Input.value:is_not(tq.Number):choose(false,true)
+    expect.truthy(tq.is_metric(complement))
+    Input.with_namespace(ns).complement=complement
   end)
 end)

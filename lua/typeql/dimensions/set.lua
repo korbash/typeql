@@ -15,38 +15,14 @@ end
 local response_types = setmetatable({}, {__mode='k'})
 local methods, mt = {}, {}
 local function state(x)
-  if not states[x] then
-    local records=package.loaded['typeql.runtime.declarations']
-    if records and records.symbol(x) then records.materialize(x) end
-  end
   return assert(states[x], 'expected a dimension')
 end
 M.state = state
 function M.share_reference(value,original) states[value]=state(original) end
-function M.symbol(name,ref,definition)
+function M.symbol(name,definition)
   local value=setmetatable({},mt)
-  local shape={tag='atom',name=name,definition=definition,base_union=true}
-  states[value]=setmetatable(shape,{__index=function(_,key)
-    if key=='key' then
-      require('typeql.runtime.declarations').materialize(value)
-      return rawget(states[value],'key')
-    end
-  end})
+  states[value]={tag='atom',name=name,definition=definition,base_union=true}
   return value
-end
-function M.bind_symbol(value,loaded)
-  local shape={};for key,item in pairs(states[loaded]) do shape[key]=item end
-  if rawequal(shape.alias_of,value) then states[loaded].alias_of=nil;shape.alias_of=not rawequal(loaded,value) and loaded or nil end
-  shape.definition=states[value] and rawget(states[value],'definition') or shape.definition
-  states[value]=shape
-  setmetatable(value,mt)
-  if not shape.alias_of and not shape.canonical_of then cache[shape.key]=value end
-end
-function M.canonical(value) return cache[state(value).key] end
-function M.restore_canonical(value,canonical)
-  local s=state(value)
-  if canonical and not rawequal(canonical,value) then s.canonical_of=canonical
-  else s.canonical_of=nil;cache[s.key]=value end
 end
 function M.is(x) return type(x) == 'table' and states[x] ~= nil end
 local function caller_definition()
@@ -309,25 +285,6 @@ function M.alias(x,name,definition)
   s.name=name; s.definition=definition or s.definition; s.key=nil
   local y=node(s); state(y).key=state(x).key
   return y
-end
-function M.restore(key,spec)
-  local base=M.from_key(key)
-  if not spec.alias then
-    while state(base).alias_of do base=state(base).alias_of end
-    local s=state(base)
-    if not spec.isolate and (spec.name==nil or s.name==spec.name) then
-      -- An anonymous type facade supplies no new presentation. Retain the
-      -- canonical handle and its name/origin instead of publishing a nameless
-      -- copy over it. Explicit aliases and isolated shapes remain views.
-      if spec.name~=nil then s.definition=spec.definition;s.description=spec.description end
-      cache[key]=base;return base
-    end
-  end
-  local s={};for k,v in pairs(state(base)) do s[k]=v end
-  s.key=nil;s.alias_of=spec.alias and (s.alias_of or base) or nil
-  s.name=spec.name;s.definition=spec.definition;s.description=spec.description
-  local value=node(s);s.key=key
-  return value
 end
 function M.public_union(a,b)
   if a==nil then a=M.Null end

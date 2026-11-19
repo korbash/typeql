@@ -87,7 +87,6 @@ impl Graph {
         };
         self.cells.insert(view, cell);
         self.values.insert(reference.clone(), AddressValue::Handle(view));
-        self.projections.insert(view, reference);
         Ok(())
     }
 

@@ -120,18 +120,40 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
     Ok(json!(result))
 }
 
-fn schema(b: &mut Bridge, r: &Value) -> Result<Value> {
-    let tables = b.get(r, "tables")?;
-    let mut result = vec![];
-    for name in b.keys(&tables)? {
-        let t = b.get(&tables, name.as_str())?;
-        let storage = b.method(&t, "materialization", vec![])?;
-        let s = b.data(&storage)?;
-        let fields = b.request(json!({"op":"fields","object":t}))?;
-        result.push(json!({"name":name,"schema":s["database"],"table":s["table"],"fields":fields}));
+fn schema_check(w: &Workspace, args: &[String]) -> Result<Value> {
+    let mut expected = None;
+    let mut catalog = None;
+    let mut schema = "DEFAULT";
+    let mut i = 0;
+    while i < args.len() {
+        let option = &args[i];
+        let value = next(args, &mut i)?;
+        match option.as_str() {
+            "--expected" => expected = Some(value),
+            "--catalog" => catalog = Some(value),
+            "--schema" => schema = value,
+            _ => return Err(format!("unknown option: {option}")),
+        }
+        i += 1;
     }
-    result.sort_by_key(|v| v["table"].as_str().unwrap_or("").to_owned());
-    Ok(json!(result))
+    let read = |path: &str| {
+        if Path::new(path).extension().is_some_and(|s| s == "json") {
+            serde_json::from_slice(&fs::read(w.root.join(path)).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())
+        } else {
+            let mut bridge = Bridge::new(w)?;
+            let result = bridge.request(json!({"op":"file","path":path,"data_only":true}))?;
+            bridge.data(&result)
+        }
+    };
+    let expected = read(expected.ok_or("--expected required")?)?;
+    let catalog = read(catalog.ok_or("--catalog required")?)?;
+    let issues = typeql_core::conformance::compare(&expected, &catalog, schema)
+        .map_err(|error| error.to_string())?;
+    if !issues.is_empty() {
+        return Err(format!("physical schema does not conform:\n{}", issues.join("\n")));
+    }
+    Ok(json!("physical schema conforms to the TypeQL storage contract"))
 }
 fn specs(w: &Workspace, args: &[String]) -> Result<Value> {
     let modules = if args.is_empty() {
@@ -246,47 +268,13 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         specs(&w, args)?
     } else if command == "fixtures" {
         fixtures(&w, args.first().ok_or("fixtures requires MODULE")?)?
+    } else if command == "schema-check" {
+        schema_check(&w, args)?
+    } else if command == "schema" {
+        let model = crate::model_builder::ModelBuilder::shared(w)?;
+        model.execute_saved("schema", Value::Null, None, || false)?
     } else {
-        let mut b = Bridge::new(&w)?;
-        if command == "schema-check" {
-            let mut expected = None;
-            let mut catalog = None;
-            let mut schema = "DEFAULT".to_string();
-            let mut i = 0;
-            while i < args.len() {
-                let option = &args[i];
-                let value = next(args, &mut i)?;
-                match option.as_str() {
-                    "--expected" => expected = Some(value.to_owned()),
-                    "--catalog" => catalog = Some(value.to_owned()),
-                    "--schema" => schema = value.to_owned(),
-                    _ => return Err(format!("unknown option: {option}")),
-                }
-                i += 1;
-            }
-            let mut data = vec![];
-            for path in [
-                expected.ok_or("--expected required")?,
-                catalog.ok_or("--catalog required")?,
-            ] {
-                let v = if Path::new(&path).extension().is_some_and(|s| s == "json") {
-                    serde_json::from_slice(&fs::read(w.root.join(path)).map_err(|e| e.to_string())?)
-                        .map_err(|e| e.to_string())?
-                } else {
-                    b.request(json!({"op":"file","path":path,"data_only":true}))?
-                };
-                data.push(v);
-            }
-            data.push(json!({"schema":schema}));
-            b.invoke("typeql.conformance", "assert_matches", data)?;
-            json!("physical schema conforms to the TypeQL storage contract")
-        } else {
-            let r = b.request(json!({"op":"load"}))?;
-            match command {
-                "schema" => schema(&mut b, &r)?,
-                _ => return Err(format!("unknown command: {command}")),
-            }
-        }
+        return Err(format!("unknown command: {command}"));
     };
     if let Some(s) = result.as_str() {
         println!("{s}")

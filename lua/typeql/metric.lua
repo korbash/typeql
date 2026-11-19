@@ -1,5 +1,3 @@
-local fields_module = require("typeql.fields")
-local contract = require("typeql.contract")
 local model_reference = require("typeql.model_reference")
 local sets = require('typeql.dimensions.set')
 local types = require("typeql.types")
@@ -154,19 +152,9 @@ end
 function M.state(metric)
   return get_state(metric)
 end
-function M.symbol(value,project,syntax,failure)
-  return put_state(value,setmetatable({project=project,syntax=syntax},{__index=function(_,key)
-    if key=='syntax' then return nil end
-    if failure then error(failure,2) end
-    require('typeql.runtime.declarations').materialize(value)
-    return get_state(value)[key]
-  end}))
+function M.raw_reference(project)
+  return put_state(setmetatable({},metric_metatable),{project=project,symbolic=true})
 end
-function M.raw_reference(project) return M.symbol(setmetatable({},metric_metatable),project) end
-function M.adopt(value,id)
-  put_state(value,get_state(native_metric(id)));remember_metric(value,get_state(value))
-end
-function M.detach(value) put_state(value,nil) end
 function M.from_engine(id) return native_metric(id) end
 local function metric_links(ids)
   local changed,values={},{}
@@ -227,50 +215,10 @@ end
 
 -- Public expressions and query expressions are the same metric handle. Only
 -- lexical declaration information lives in the syntax view of its state.
-function M.syntax(value) local state=maybe_state(value);return state and state.syntax end
 function M.from_expression(expression)
   local objects=expression_metrics[require('typeql.ast').id(expression)]
   return assert(objects and next(objects),'missing metric for Rust grouping expression')
 end
-function M.attach_syntax(value, spec)
-  local state={}
-  if spec.value then for k,v in pairs(get_state(spec.value)) do state[k]=v end end
-  state.project=spec.project or state.project
-  if not state.returns then
-    local scalar=sets.scalar_result(spec.type)
-    state.type,state.returns,state._engine_nullable=scalar.type,scalar.returns,scalar.nullable
-  end
-  state.declared_returns=spec.type
-  local syntax={}
-  for k,v in pairs(spec) do if k~='value' and k~='type' and k~='project' and k~='source' then syntax[k]=v end end
-  state.syntax_source=spec.source
-  state.syntax=setmetatable({}, {__index=function(_,key)
-    if key=='value' then return value end
-    if key=='type' then return state.declared_returns or state.returns end
-    if key=='project' then return state.project end
-    if key=='source' then return state.syntax_source end
-    return syntax[key]
-  end,__newindex=function(_,key,item)
-    if key=='type' then state.declared_returns=item
-    elseif key=='source' then state.syntax_source=item
-    elseif key=='project' then state.project=item
-    elseif key=='value' then
-      for name,field in pairs(get_state(item)) do
-        if name~='syntax' and name~='declared_returns' and name~='syntax_source' then state[name]=field end
-      end
-      remember_metric(value,state)
-    else syntax[key]=item end
-  end,__pairs=function()
-    local out={value=value,type=state.declared_returns or state.returns,project=state.project,source=state.syntax_source}
-    for k,v in pairs(syntax) do out[k]=v end
-    return pairs(out)
-  end})
-  remember_metric(value,state)
-  return put_state(value,state)
-end
-
-
-
 function M.compatible_source(left, right)
   return same_source(get_state(left).source, get_state(right).source)
 end
@@ -303,96 +251,22 @@ local function clone(metric, changes)
 end
 
 
-local readers={}
-function M.invoke(value,name,...)
-  if readers[name] then return readers[name](value,...) end
-  local records=require('typeql.runtime.declarations')
-  return records.call(records.member(value,name),...)
-end
 function M.binary(operator,left,right)
   return require('typeql.runtime.declarations').binary(left,right,operator)
 end
 function M.negate(value) return require('typeql.runtime.declarations').unary(value,'-') end
 
-local function property_returns(parent_state, returns)
-  if sets.scalar_result(parent_state.returns).nullable then
-    return sets.union(returns,sets.Null)
-  end
-  return returns
-end
-
-
-local function semantic_property_value(parent, descriptor)
-  local parent_state = get_state(parent)
-  local descriptor_state = contract.state(descriptor)
-  local expression = {
-    tag = "property",
-    parent = parent_state.expression,
-    name = descriptor.name,
-    source_type = parent_state.type,
-  }
-  return new_metric {
-    project = parent_state.project,
-    shape = "scalar",
-    type = descriptor_state.type,
-    source = parent_state.source,
-    expression = expression,
-    formula = {
-      tag = "property",
-      parent = parent_state.formula or parent_state.expression,
-      name = descriptor.name,
-    },
-    parents = { parent },
-    name = descriptor_state.name,
-    doc = descriptor_state.doc,
-    returns = property_returns(parent_state, descriptor_state.returns),
-    unique = descriptor_state.unique == true,
-    unused = descriptor_state.unused == true,
-    unused_origins = descriptor_state.unused == true
-        and { require('typeql.dimensions.set').name(parent_state.type) .. "." .. descriptor_state.name }
-      or nil,
-  }
-end
-
-
-local function property_value(value,name,descriptor)
-  if descriptor==nil then return nil end
-  if contract.is_definition(descriptor) then return semantic_property_value(value,descriptor) end
-  if type(descriptor)=='function' then return descriptor(value) end
-  error('unsupported property descriptor for '..name,3)
-end
-
-
-local function property(value,name)
-  local descriptor=types.property(get_state(value).type,name)
-  return property_value(value,name,descriptor)
-end
-
-
-local function field(metric, name)
-  local state = get_state(metric)
-  if state.field_map ~= nil and state.field_map[name] ~= nil then
-    local value = state.field_map[name]
-    return value
-  end
-  if state.semantic_fields ~= nil and state.semantic_fields[name] ~= nil then
-    return state.semantic_fields[name]
-  end
-  return property(metric, name)
-end
-M.field=field
-
-
 metric_metatable = {
   __call = function(value,...) return require('typeql.runtime.declarations').call(value,...) end,
   __index = function(self,key)
-    return readers[key] or require('typeql.runtime.declarations').member(self,key)
+    return require('typeql.runtime.declarations').member(self,key)
   end,
   __newindex = function()
     error("TypeQL metrics are immutable; use assign/rename/drop", 2)
   end,
   __tostring = function(self)
     local state = get_state(self)
+    if state.symbolic then return '<symbolic metric>' end
     return (state.name or require('typeql.dimensions.set').name(state.type))
       .. "["
       .. source_key(state.source)
@@ -455,153 +329,5 @@ end
 function M.scalar_call(value, name, returns, arguments)
   return require('typeql.runtime.declarations').builtin(value,'call',arguments or {},{call=name,returns=returns})
 end
-
-local function metric_operations(metric)
-  local builtin=M.builtin_interface(metric)
-  local names={}
-  for _,items in ipairs{builtin.functions,builtin.common_functions} do for _,item in ipairs(items) do names[#names+1]=item.name end end
-  table.sort(names)
-  return names
-end
-
-
-local function metric_metrics(metric)
-  local state = get_state(metric)
-  local entries = {}
-  for _, value in ipairs(state.fields_ordered or {}) do
-    local value_state = get_state(value)
-    if not value_state.unused then
-      entries[#entries + 1] = {
-        value_state.name,
-        value,
-        value_state.doc,
-      }
-    end
-  end
-  return fields_module.new(entries)
-end
-
-
-local function metric_storage_fields(metric)
-  local state = get_state(metric)
-  local entries = {}
-  for _, value in ipairs(state.fields_ordered or {}) do
-    local value_state = get_state(value)
-    entries[#entries + 1] = {
-      value_state.name,
-      value,
-      value_state.doc,
-    }
-  end
-  return fields_module.new(entries)
-end
-
-
-local function metric_members(metric)
-  local state=get_state(metric)
-  local entries,seen={},{}
-  local J=require('typeql.json')
-  local members=require('typeql.native').request{operation='row_members',receiver=state.native_id}
-  for _,entry in ipairs(members) do
-    entries[#entries+1]={entry.name,native_metric(entry.metric),entry.description~=J.null and entry.description or nil}
-    seen[entry.name]=true
-  end
-  if state.shape == "scalar" then
-    for _, name in ipairs(types.property_names(state.type)) do
-      if not seen[name] then
-        local value = property(metric, name)
-        if M.is_metric(value) then
-          entries[#entries + 1] = { name, value, get_state(value).doc }
-          seen[name] = true
-        end
-      end
-    end
-  end
-  return fields_module.new(entries)
-end
-
-
-local function immutable_array(values, label)
-  return util.freeze(values, label)
-end
-
-
-function M.builtin_interface(metric,options)
-  local state=metric and get_state(metric) or {type=assert(options.type),shape='scalar'}
-  local packet={operation='operations',method='interface',shape=state.shape,type_query=sets.prepare('storage',state.type)}
-  for key,value in pairs(options or {}) do if key~='type' then packet[key]=value end end
-  local response=require('typeql.native').request(packet)
-  return M.interface_functions(response,metric)
-end
-function M.interface_functions(response,metric)
-  if not metric then return response end
-  for _,items in ipairs{response.functions,response.common_functions} do
-    for i,item in ipairs(items) do
-      item.binding=nil
-      if item.kind=='function' then
-        local name=item.name;item.call=function(...) return M.invoke(metric,name,...) end
-      elseif item.kind=='operator' then
-        local name=item.name
-        item.call=name=='unary -' and function() return M.negate(metric) end or function(other) return M.binary(name,metric,other) end
-      end
-      item.capabilities=immutable_array(item.capabilities,'TypeQL interface operation capabilities')
-      items[i]=util.freeze(item,'TypeQL interface function')
-    end
-  end
-  return response
-end
-
-
-local function metric_interface(metric)
-  local metric_entries = {}
-  for _, entry in ipairs(metric_members(metric):entries()) do
-    metric_entries[#metric_entries + 1] = util.freeze({
-      name = entry.name,
-      metric = entry.value,
-      description = entry.description,
-    }, "TypeQL interface metric")
-  end
-
-  local builtin=M.builtin_interface(metric)
-  local specific_functions,common_functions=builtin.functions,builtin.common_functions
-
-  return util.freeze({
-    metrics = immutable_array(metric_entries, "TypeQL interface metrics"),
-    functions = immutable_array(
-      specific_functions,
-      "TypeQL interface specific functions"
-    ),
-    common_functions = immutable_array(
-      common_functions,
-      "TypeQL interface common functions"
-    ),
-  }, "TypeQL metric interface")
-end
-
-
-local function metric_descriptions(metric)
-  local result = {}
-  local state = get_state(metric)
-  for _, value in ipairs(state.fields_ordered or {}) do
-    local value_state = get_state(value)
-    result[value_state.name] = value_state.doc
-  end
-  for name, value in pairs(state.semantic_fields or {}) do
-    result[name] = get_state(value).doc
-  end
-  if state.shape == "scalar" then
-    for _, name in ipairs(types.property_names(state.type)) do
-      local descriptor = types.property(state.type,name)
-      if contract.is_definition(descriptor) then
-        result[name] = descriptor.doc
-      end
-    end
-  end
-  return result
-end
-
-
-readers={operations=metric_operations,metrics=metric_metrics,storage_fields=metric_storage_fields,
-  members=metric_members,interface=metric_interface,descriptions=metric_descriptions}
 
 return M

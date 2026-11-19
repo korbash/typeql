@@ -2025,7 +2025,7 @@ impl Store {
                 Ok(json!(true))
             }
 
-            "definition_put" | "definitions_put" | "definition_get" => facade::evaluate(self, request),
+            "definition_put" | "definitions_put" => facade::evaluate(self, request),
             "audit" => self.audit(),
             "model_generation" => Ok(json!(self.model_generation()?)),
             "stats" => Ok(self.stats()),
@@ -2781,25 +2781,25 @@ mod tests {
         set_test_imports(&engine, file, &["first", "second"]);
         engine.command("commit").unwrap();
 
-        let lookup = |engine: &crate::Engine, name: &str, types: bool| {
-            engine.request(json!({"operation":"module_graph","method":"file_entries",
-                "scope":{"path":file},"name":name,"types":types})).unwrap()
+        let visible = |engine: &crate::Engine, name: &str| {
+            engine.with(|| engine.0.module_graph.borrow().visible_types(file)).unwrap()
+                .into_iter().filter(|(visible, _, _)| visible == name).count()
         };
         engine.command("begin").unwrap();
-        assert_eq!(lookup(&engine, "total", false).as_array().unwrap().len(), 2);
-        assert_eq!(lookup(&engine, "total", true), json!([]));
-        assert_eq!(lookup(&engine, "amount", true).as_array().unwrap().len(), 1);
+        assert_eq!(store.cell_name("second", "total").unwrap().unwrap().cell, second.cell);
+        assert_eq!(visible(&engine, "total"), 0);
+        assert_eq!(visible(&engine, "amount"), 1);
         assert_eq!(store.cell_name("first", "total").unwrap().unwrap().cell, first.cell);
         assert_eq!(store.cell_name("first", "amount").unwrap().unwrap().cell, first.cell);
         store.cell_bind("first", "discarded", &second).unwrap();
         store.cell_unbind("second", "total").unwrap();
-        assert_eq!(lookup(&engine, "total", true).as_array().unwrap().len(), 1);
+        assert_eq!(visible(&engine, "total"), 1);
         engine.command("abort").unwrap();
 
         engine.command("begin").unwrap();
         assert!(store.cell_candidates("first", "discarded").unwrap().is_empty());
-        assert_eq!(lookup(&engine, "total", false).as_array().unwrap().len(), 2);
-        assert_eq!(lookup(&engine, "total", true), json!([]));
+        assert_eq!(store.cell_name("second", "total").unwrap().unwrap().cell, second.cell);
+        assert_eq!(visible(&engine, "total"), 0);
         assert_eq!(store.cell_name("first", "amount").unwrap().unwrap().cell, first.cell);
         engine.command("commit").unwrap();
     }

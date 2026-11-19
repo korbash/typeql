@@ -74,54 +74,33 @@ describe('Rust core boundary',function()
     ok=pcall(native.request,{operation='metrics',method='source_key',left={callback=function() end}})
     expect.equal(ok,false)
   end)
-  it('snapshots definition packets before the caller mutates its Lua tables',function()
-    local id=native.request{operation='allocate'}
-    local definition={kind='Literal',value={nested={name='original'}}}
-    native.request{operation='storage',method='definition_put',id=id,definition=definition}
-    definition.value.nested.name='changed'
-    expect.equal(native.request{operation='storage',method='definition_get',id=id}.value.nested.name,'original')
+  it('snapshots formula packets before the caller mutates its Lua tables',function()
+    local node={tag='literal',value={nested={name='original'}}}
+    local id=native.request{operation='arena',method='put',node=node}
+    node.value.nested.name='changed'
+    expect.equal(native.request{operation='arena',method='get',id=id}.value.nested.name,'original')
   end)
 
   it('grows the Lua stack for deeply nested native input and output',function()
     local nested={leaf='preserved'}
     for _=1,80 do nested={child=nested} end
-    local id=native.request{operation='allocate'}
-    native.request{operation='storage',method='definition_put',id=id,definition={kind='Literal',value=nested}}
-    local restored=native.request{operation='storage',method='definition_get',id=id}.value
+    local id=native.request{operation='arena',method='put',node={tag='literal',value=nested}}
+    local restored=native.request{operation='arena',method='get',id=id}.value
     for _=1,80 do restored=restored.child end
     expect.equal(restored.leaf,'preserved')
   end)
-  it('restores distinct display names without changing a shared semantic type',function()
+  it('gives a type alias a distinct name without changing its semantic type',function()
     local S=require('typeql.dimensions.set')
     local nullable=S.union(S.Number,S.Null)
     local key=S.state(nullable).key
-    local named=S.restore(key,{name='NullableNumber',alias=false})
-    local anonymous=S.restore(key,{alias=false})
+    local named=S.alias(nullable,'NullableNumber')
+    local anonymous=nullable
     expect.equal(S.state(named).name,'NullableNumber')
     expect.equal(S.state(anonymous).name,nil)
     expect.equal(S.state(named).key,S.state(anonymous).key)
     expect.truthy(S.equal(named,anonymous))
   end)
 
-  local function trace(callback)
-    local original=native.request
-    local requests={}
-    native.request=function(request)
-      requests[#requests+1]={operation=request.operation,method=request.method,name=request.name}
-      return original(request)
-    end
-    local ok,value=pcall(callback)
-    native.request=original
-    if not ok then error(value) end
-    return value,requests
-  end
-  local function count(requests,operation,method)
-    local total=0
-    for _,request in ipairs(requests) do
-      if request.operation==operation and (not method or request.method==method) then total=total+1 end
-    end
-    return total
-  end
   it('sends one metric draft with parent IDs and lets Rust inherit state',function()
     local metric=require('typeql.metric')
     local parent=metric.build{type=tq.Number,name='HiddenDraft',nullable=true,unused=true,
@@ -206,19 +185,17 @@ describe('Rust core boundary',function()
     expect.equal(native.transport_totals().construction_barriers,before)
   end)
 
-  it('computes display forms in one Rust call with exact visible aliases',function()
-    local D=require('typeql.dimensions.core')
-    local S=D.sets
+  it('uses named literal unions as declared metric result dimensions',function()
+    local S=require('typeql.dimensions.set')
+    local ns=tq.file_namespace('literal_union')
     local a,b,c=S.literal('a',S.String),S.literal('b',S.String),S.literal('c',S.String)
-    local ns=tq.namespace('DisplayExport');ns.Pair=a|b
-    local Pair=ns.Pair
-    local result,requests=trace(function() return D.display_form(a|b|c,{values={Pair=Pair}}) end)
-    expect.equal(result.name,'"c" | Pair')
-    expect.equal(count(requests,'sets','display_form'),1)
-    expect.equal(count(requests,'sets','subtype'),0)
-    expect.equal(count(requests,'sets','equal'),0)
-    local result=D.display_form(a|c,{values={Wider=Pair}})
-    expect.equal(result.name,'"a" | "c"')
+    ns.Pair=a|b
+    ns.Input=tq.dimension()
+    local Input=ns.Input.with_namespace(ns)
+    Input:declare('expanded',ns.Pair|c)
+    Input:declare('distinct',a|c)
+    expect.truthy(tq.is_metric(Input.expanded))
+    expect.truthy(tq.is_metric(Input.distinct))
   end)
   -- 5.1 disposition: looks up catalogue data in Rust and preserves false values.
   -- Saved catalog SQL behavior is active in declarations_api; removed data-read,

@@ -92,7 +92,6 @@ impl Graph {
             location: location.clone(),
         };
         self.values.insert(token.clone(),AddressValue::Handle(facade));
-        self.projections.insert(facade,token.clone());
         self.cells.insert(facade,cell.clone());
         self.values.insert(format!("{token}:type"),AddressValue::Type(key.clone()));
         self.named_types.insert(key.clone(),cell.clone());

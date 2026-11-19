@@ -1302,10 +1302,6 @@ impl State {
             let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
             return engine.engine.finish_exported_call(request).map(|()| json!(true));
         }
-        if call["operation"] == "module_graph" && method == "reference_view" {
-            let input = serde_json::from_value(call["input"].clone()).map_err(|error| CoreError::Invalid(error.to_string()))?;
-            return engine.engine.reference_view(input).map(|view| json!(view));
-        }
         if call["operation"] == "module_graph" && method == "cell_identity" {
             let input = serde_json::from_value(call["value"].clone()).map_err(|error| CoreError::Invalid(error.to_string()))?;
             return engine.engine.cell_identity(input).map(|cell| json!(cell));
@@ -1699,9 +1695,8 @@ mod tests {
             };
             let script = root.join("fault.lua");
             std::fs::write(&script,r#"local N=require('typeql.native')
-local id=N.request{operation='allocate'}
-N.request{operation='storage',method='definition_put',id=id,definition={kind='Literal',value=7}}
-assert(N.request{operation='storage',method='definition_get',id=id}.value==7)
+local id=N.request{operation='arena',method='put',node={tag='literal',value=7}}
+assert(N.request{operation='arena',method='get',id=id}.value==7)
 local sequence=assert(io.open('fault-value-id','w'));sequence:write(id);sequence:close()
 local invalid=SYNCHRONOUS and {operation='storage',method='definition_put',id=id,definition={kind='InvalidFaultFixture'}} or {operation='module_graph',method='invalid-fault-fixture'}
 assert(pcall(SYNCHRONOUS and N.request or N.emit,invalid)==not SYNCHRONOUS,'only synchronous writes fail at the call')
@@ -1731,7 +1726,7 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
             client.command("begin");
             assert!(client.call(json!({"operation":"allocate"})).ok);
             let id: u64 = std::fs::read_to_string(root.join("fault-value-id")).unwrap().parse().unwrap();
-            assert!(!client.call(json!({"operation":"storage","method":"definition_get","id":id})).ok);
+            assert!(!client.call(json!({"operation":"arena","method":"get","id":id})).ok);
             client.command("commit");
             drop(client);
             drop(host);
@@ -1759,12 +1754,10 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         let (root, host) = fixture();
         let mut c = Client::new(&host);
         c.command("begin");
-        let id = c.call(json!({"operation":"allocate"})).value;
-        for n in 0..3 {
-            assert!(c.call(json!({"operation":"storage","method":"definition_put","id":id.as_u64().unwrap()+n,"definition":{"kind":"Literal","value":"x".repeat(6*1024*1024)}})).ok);
-        }
+        let large = c.call(json!({"operation":"arena","method":"put","node":{"tag":"literal","value":"x".repeat(6*1024*1024)}}));
+        assert!(large.ok);
         // A batch can exceed the frame bound even though each request and row fits.
-        let calls=(0..3).map(|n|json!({"operation":"storage","method":"definition_get","id":id.as_u64().unwrap()+n})).collect();
+        let calls = vec![json!({"operation":"arena","method":"get","id":large.value}); 3];
         c.input
             .get_ref()
             .set_read_timeout(Some(Duration::from_secs(3)))

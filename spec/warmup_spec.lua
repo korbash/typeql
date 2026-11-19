@@ -209,27 +209,22 @@ describe('Warmup caches',function()
     records.flush()
     expect.equal(native.transport_totals().synchronous_exchanges-before.synchronous_exchanges,0)
   end)
-  it('preserves scalar names, components and declaration identities in the display batch',function()
+  it('constructs compound exports and their named fields without a semantic read',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
     local ns=tq.namespace('WarmDisplay')
     ns.A=tq.dimension();ns.B=tq.dimension()
     local A,B=ns.A,ns.B
+    records.flush()
+    local before=native.transport_totals().synchronous_exchanges
     ns.Alias=A|B
-    local Alias=ns.Alias
-    local roots={A,B,Alias,Alias| nil,A*B,tq.product{one=A,two=B}}
-    local values={A=A,B=B,Alias=Alias,tq=tq}
-    local expected={}
-    for i,t in ipairs(roots) do expected[i]=D.display_form(t,{values=values}) end
-    local context={values=values}
-    D.prepare_display_forms(context,roots)
-    local function compare(actual,wanted)
-      expect.equal(actual.name,wanted.name);expect.equal(actual.tag,wanted.tag)
-      expect.equal(actual.named,wanted.named)
-      expect.truthy(rawequal(actual.dimension,wanted.dimension))
-      expect.equal(#(actual.parts or {}),#(wanted.parts or {}))
-      for i,part in ipairs(actual.parts or {}) do compare(part,wanted.parts[i]) end
-      for i,name in ipairs(actual.field_names or {}) do expect.equal(name,wanted.field_names[i]) end
-    end
-    for i,t in ipairs(roots) do compare(D.display_form(t,context),expected[i]) end
+    ns.Nullable=ns.Alias|nil
+    ns.Product=tq.product{one=A,two=B}
+    local product=ns.Product.with_namespace(ns)
+    product.first=product.one
+    product.second=product.two
+    records.flush()
+    expect.equal(native.transport_totals().synchronous_exchanges,before)
   end)
   it('reuses known Lua types and decodes new nodes after the owner map was collected',function()
     local a,b=S.base('WarmDecodeA'),S.base('WarmDecodeB')

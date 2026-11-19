@@ -9,7 +9,8 @@ impl Graph {
             name: crate::context::with(|c| c.store.canonical_file_path(path)),
         }
     }
-    pub(in crate::module_graph) fn display_scope(record: &Value) -> Result<DisplayScope> {
+    #[cfg(test)]
+    fn display_scope(record: &Value) -> Result<DisplayScope> {
         record.get("scope").filter(|scope| !scope.is_null())
             .map(|scope| serde_json::from_value(scope.clone()).map_err(|error| CoreError::Invalid(error.to_string())))
             .transpose().map(Option::unwrap_or_default)
@@ -48,22 +49,6 @@ impl Graph {
         let cell = complete(CellFormula { operation: "scope".into(), inputs: vec![], literals: json!(scope) })?;
         Ok((cell, scope))
     }
-    pub(super) fn selection_descriptors(&self,decision:&crate::semantic_plan::saved::Selection)->Result<Vec<Value>> {
-        let mut rows=Vec::new();
-        for (index,(key,cell)) in decision.candidates.iter().enumerate() {
-            let mut row=json!(decision.declarations[index]);
-            let candidates=crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))?;
-            let binding=candidates.into_iter().find(|binding|binding.cell==*cell).ok_or("selected binding disappeared during presentation")?;
-            let facade=self.cell_view(cell,Some(key))?;
-            let declaration=binding.metadata["facade"].as_u64().and_then(|facade|read(facade).ok())
-                .filter(|body|body["cell"]==cell.0 && body["syntax"]["declaration"]==true)
-                .and_then(|body|body["syntax"]["native_id"].as_u64());
-            row["name_key"]=json!(key);row["facade"]=json!(facade);row["declaration"]=json!(declaration);row["reference"]=json!(facade);
-            row["definition"]=binding.metadata["definition"].clone();row["doc"]=binding.metadata["doc"].clone();row["export_path"]=json!(format!("{}.{}",key.namespace,key.name));
-            rows.push(row);
-        }
-        Ok(rows)
-    }
     pub(in crate::module_graph) fn file_scope_names(&self,scope:&crate::scope::FileScope)->Result<(std::collections::BTreeSet<(crate::storage::CellNameKey,String)>,std::collections::BTreeSet<crate::storage::CellNameKey>)> {
         self.scope_inventory(scope,false)
     }
@@ -86,6 +71,7 @@ impl Graph {
             Ok((members,includes))
         })
     }
+    #[cfg(test)]
     pub(in crate::module_graph) fn lookup_decision(&self, record: &Value, receiver: &Expression, method: Option<&str>) -> Result<crate::semantic_plan::saved::Selection> {
         self.lookup_decision_for(record["name"].as_str(), &Self::display_scope(record)?, record["location"]["path"].as_str(), receiver, method)
     }

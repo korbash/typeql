@@ -291,6 +291,67 @@ fn d9_saved_inspection_is_the_display_path() {
 }
 
 #[test]
+fn schema_reads_only_saved_table_bindings_in_the_authors_view() {
+    let source = r#"local tq=require('typeql')
+local ns=tq.namespace('core')
+ns.Rows=tq.dimension(tq.Number)
+local Rows=ns.Rows.with_namespace(ns)
+tq.use(ns,{only={'id','amount','missing'},rename={amount='total'}})
+Rows:declare('id',tq.Number,{inverse=true})
+Rows:declare('secret',tq.String)
+Rows:declare('amount',tq.Number|nil,{doc='Recorded amount'})
+Rows:declare('missing',tq.returns(nil).returns)
+Rows.with_namespace(ns:only{'id'}):materialized_as{database='main',table='zeta'}
+ns.Rows:materialized_as{database='main',table='alpha'}
+tq.catalog{schema=ns.Rows.with_namespace(ns:only{'id'}),rows={{id=1}}}
+return true
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let schema = || {
+        let out = model.command(&["schema"]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let tables = schema();
+    let id = json!({"name":"id","column":"ID","kind":"number","type":"Number",
+        "returns":"Number","nullable":false,"unique":true,"ignored":false});
+    assert_eq!(tables, json!([
+        {"name":"Rows","schema":"main","table":"alpha","fields":[id.clone(),
+            {"name":"missing","column":"MISSING","kind":"null","type":"Null",
+                "returns":"Null","nullable":true,"unique":false,"ignored":false},
+            {"name":"total","column":"TOTAL","kind":"number","type":"Number",
+                "returns":"Null | Number","nullable":true,"unique":false,"ignored":false,"doc":"Recorded amount"}]},
+        {"name":"Rows","schema":"main","table":"zeta","fields":[id]}
+    ]));
+    fs::write(model.0.join("demo/model.lua"), source.replace("amount='total'", "amount='sum_value'")).unwrap();
+    assert_eq!(schema()[0]["fields"][2]["column"], "SUM_VALUE");
+}
+
+#[test]
+fn schema_check_compares_supplied_lua_and_json_contracts() {
+    let expected = r#"return {{table='ANALYTICS.EVENTS',fields={
+        {column='ID',type='number',nullable=false,unique=true},{column='USER_ID',type='string'}
+    }}}"#;
+    let catalog = json!([{"name":"events","grain":["ID"],"columns":[
+        {"name":"ID","data_type":"NUMBER(38, 0)","nullable":false},
+        {"name":"USER_ID","data_type":"VARCHAR","nullable":true}
+    ]}]);
+    let model = Model::new(&[("demo/model.lua", "return true"), ("expected.lua", expected)]);
+    let path = model.0.join("observed.json");
+    fs::write(&path, catalog.to_string()).unwrap();
+    let run = || model.command(&["schema-check", "--expected", "expected.lua", "--catalog", "observed.json", "--schema", "analytics"]);
+    let good = run();
+    assert!(good.status.success(), "{}", String::from_utf8_lossy(&good.stderr));
+    fs::write(&path, json!([{"name":"events","grain":["ID"],"fields":[{"name":"ID","type":"VARCHAR"}]}]).to_string()).unwrap();
+    let bad = run();
+    assert!(!bad.status.success());
+    let errors = String::from_utf8_lossy(&bad.stderr);
+    for issue in ["type_mismatch at ANALYTICS.EVENTS.ID", "nullable_mismatch at ANALYTICS.EVENTS.ID", "missing_column at ANALYTICS.EVENTS.USER_ID"] {
+        assert!(errors.contains(issue), "{errors}");
+    }
+}
+
+#[test]
 fn d9_invalid_saved_source_never_displays_its_previous_return() {
  let source=format!("{SETUP}Item:declare('a',tq.Number);return Item");
  let model=Model::new(&[("demo/model.lua",&source)]);assert_eq!(model.rebuild()["errors"],json!([]));let before=display(&model,"demo/model.lua");

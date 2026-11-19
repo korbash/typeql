@@ -267,6 +267,14 @@ pub(crate) enum Storage {
         rows: Vec<BTreeMap<String, PhysicalLiteral>>,
     },
 }
+impl Storage {
+    pub(crate) fn table(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Table { database, table } => Some((database, table)),
+            Self::Finite { .. } => None,
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Representation {
     pub domain: BindingCell,
@@ -320,6 +328,7 @@ pub(crate) fn columns(store: &Store, selection: &CellId) -> Result<Vec<(String, 
         _ => Err("physical contract has no selected metric view".into()),
     }
 }
+
 impl Store {
     pub(crate) fn physical_binding(&self, key: &str) -> Result<Option<PhysicalBinding>> {
         read!(self, tx, {

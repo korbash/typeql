@@ -1,5 +1,4 @@
 local tq=require('typeql')
-local D=require('typeql.dimensions.core')
 local N=require('typeql.namespaces')
 local expect=require('spec.native_support')
 local S=require('typeql.dimensions.set')
@@ -15,10 +14,6 @@ tq.use('NamespaceResolutionCore', {prefix='core_'})
 tq.use('NamespaceResolutionReport', {prefix='report_'})
 tq.use('NamespaceResolutionReport', {only={'value'},rename={value='conflicting_value'}})
 tq.use('NamespaceResolutionCore', {only={'value'},rename={value='conflicting_value'}})
-local function named(list,name)
-  for _,entry in ipairs(list) do if entry.name:match('^[^%z]+')==name then return entry end end
-  error('missing entry '..name)
-end
 describe('Namespaces',function()
   it('retains shared type origins and rejects repeated factory exports',function()
     local left,right=tq.namespace('NamespaceOriginLeft'),tq.namespace('NamespaceOriginRight')
@@ -26,19 +21,12 @@ describe('Namespaces',function()
     local function bind_right() right.Code=tq.String end
     local function build(reverse)
       if reverse then bind_right();bind_left() else bind_left();bind_right() end
-      local catalog=N.catalog()
-      local a=named(named(catalog,'NamespaceOriginLeft').exports,'Code')
-      local b=named(named(catalog,'NamespaceOriginRight').exports,'Code')
-      expect.truthy(a.definition.line~=b.definition.line)
       expect.equal(N.semantic_id(left.Code),N.semantic_id(right.Code))
       expect.equal(tq.namespace('NamespaceOriginLeft').Code,tq.String)
       expect.equal(tq.namespace('NamespaceOriginRight').Code,tq.String)
-      return a.definition,b.definition
     end
-    local a,b=build(false)
+    build(false)
     expect.raises('duplicate export NamespaceOriginRight.Code',function() build(true) end)
-    expect.contains(a.path,'spec/namespaces_spec.lua')
-    expect.contains(b.path,'spec/namespaces_spec.lua')
     right.OtherCode=right.Code
     expect.equal(N.semantic_id(right.OtherCode),N.semantic_id(right.Code))
   end)
@@ -50,7 +38,6 @@ describe('Namespaces',function()
     expect.truthy(rawequal(core,tq.namespace('NamespaceValidation')))
     expect.truthy(rawequal(core,tq.ns('NamespaceValidation')))
     expect.equal(core.absent,nil)
-    expect.equal(#named(N.catalog(),'NamespaceValidation').exports,0)
     for _,invalid in ipairs{false,1,{}} do
       expect.raises('non-empty string',function() tq.namespace(invalid) end)
     end
@@ -73,55 +60,40 @@ describe('Namespaces',function()
     expect.equal(core.absent,nil)
     local members={};for name,value in pairs(core) do members[name]=value end
     expect.equal(members.Number,tq.Number);expect.equal(members.Text,tq.String)
-    expect.equal(#named(N.catalog(),'NamespaceValidation').exports,2)
   end)
   it('publishes logical dimensions and metrics to the catalog and imports',function()
     local raw=tq.namespace('NamespaceFixtureRaw')
     local core=tq.namespace('NamespaceFixtureCore')
     sources.declare(raw)
     fixture.declare(raw,core)
-    local catalog=N.catalog()
-    local exports=named(catalog,'NamespaceFixtureCore').exports
     expect.truthy(tq.is_dimension(tq.namespace('NamespaceFixtureCore').Items))
     expect.truthy(tq.is_metric(raw.Items.with_namespace(core).double))
-    expect.equal(named(exports,'Items').path,'namespaces.NamespaceFixtureCore.Items')
     expect.equal(N.semantic_id(tq.namespace('NamespaceFixtureCore').Items),N.semantic_id(core.Items))
     expect.truthy(S.equal(core.Items,raw.Items | raw.Archive))
-    local selected=require('typeql.native').request{operation='module_graph',method='editor_candidates',receiver=require('typeql.runtime.declarations').reference(raw.Items),scope={path=D.scope.capture().path}}
-    local metric=named(selected.candidates,'fixture_double')
-    expect.equal(metric.doc,'Twice the amount.')
-    expect.contains(metric.definition.path,'spec/namespace_fixture.lua')
-    local exported=named(exports,'double')
-    expect.contains(exported.definition.path,'spec/namespace_fixture.lua')
-    local file=assert(io.open(exported.definition.path,'r'))
-    local lines={};for line in file:lines() do lines[#lines+1]=line end;file:close()
-    expect.contains(table.concat(lines,'\n',exported.definition.line-2,exported.definition.line),'.double=')
+    expect.truthy(tq.is_metric(raw.Items.fixture_double))
   end)
   it('publishes compound-domain metrics independently of a row owner',function()
     local ns=tq.namespace('NamespaceCompound')
     ns.Items=tq.dimension(tq.Number);ns.Archive=tq.dimension(tq.Number);ns.Other=tq.dimension(tq.Number)
     local domain=(ns.Items | ns.Archive).with_namespace(ns)
     domain:declare('amount',tq.Number)
-    local rows=D.scope.candidates(nil,'compound_amount')
-    expect.equal(#rows,1);expect.equal(rows[1].entry.kind,'metric')
+    expect.truthy(tq.is_metric(ns.Items.compound_amount))
+    expect.truthy(tq.is_metric(ns.Archive.compound_amount))
+    expect.raises('metric compound_amount is not applicable',function() return ns.Other.compound_amount end)
   end)
   it('shares registration with export and reports the first binding on every replacement',function()
     local ns=tq.namespace('NamespaceReplacement')
     local first_line=debug.getinfo(1,'l').currentline+1
     ns.Value=tq.Number
-    local first=named(named(N.catalog(),'NamespaceReplacement').exports,'Value').definition
-    expect.equal(first.line,first_line)
     local function duplicate(value)
       expect.raises('duplicate export NamespaceReplacement.Value',function() ns.Value=value end)
       expect.equal(ns.Value,tq.Number)
-      local current=named(named(N.catalog(),'NamespaceReplacement').exports,'Value').definition
-      expect.equal(current.path,first.path);expect.equal(current.line,first.line)
       local errors=require('typeql.native').request{operation='module_graph',method='diagnostics'}
       local found=false
       for _,diagnostic in ipairs(errors) do
         if diagnostic.message:find('duplicate export NamespaceReplacement.Value',1,true) then
           for _,place in ipairs(diagnostic.related or {}) do
-            if place.path==first.path and place.line==first.line then found=true end
+            if place.path:find('spec/namespaces_spec.lua',1,true) and place.line==first_line then found=true end
           end
         end
       end
@@ -156,9 +128,7 @@ describe('Namespaces',function()
     expect.raises('no metric late_double',function() return Row.late_double end)
     Row.with_namespace(ns):declare('amount',tq.Number)
     Row.with_namespace(ns).double=Row.late_amount*2
-    local exports=named(N.catalog(),'NamespaceLate').exports
-    expect.contains(named(exports,'double').definition.path,'spec/namespaces_spec.lua')
-    expect.truthy(named(exports,'double').definition.line>named(exports,'amount').definition.line)
+    expect.truthy(tq.is_metric(Row.late_double))
   end)
   it('requires explicit reexports and resolves equal-domain conflicts by renamed file imports',function()
     local raw=tq.namespace('NamespaceResolutionRaw')
