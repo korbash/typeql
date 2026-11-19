@@ -911,7 +911,8 @@ member/composition publication → шаг 6; physical SQL/reverse/bindings/finit
 | Решение | Тесты |
 |---|---|
 | переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `constructs durations without semantic barriers and reuses their syntax across projects` |
-| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `types row_number as an integer even on a nullable receiver and validates ordering`, `canonicalizes typed literals without confusing their carriers`, `retains temporal types through grouping and navigation`, `keeps shifted calendar dates compatible with compound lookup keys`, `uses DATE buckets when looking up stored calendar days`, `preserves refined columns through queries, enumeration and windows`, `projects component metrics through products and queries ambiguous paths`, `compiles finite set operations, self products and nested products` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `canonicalizes typed literals without confusing their carriers`, `retains temporal types through grouping and navigation`, `keeps shifted calendar dates compatible with compound lookup keys`, `uses DATE buckets when looking up stored calendar days`, `projects component metrics through products and queries ambiguous paths`, `compiles finite set operations, self products and nested products` |
+| включены в шаге 5 | `types row_number as an integer even on a nullable receiver and validates ordering`, `preserves refined columns through grouped queries and windows` |
 | оставить на месте; полный semantic audit не выполнен | `models refinements and overlapping calendar boundaries`, `tracks rounding, arithmetic, nullability and conversions`, `keeps scalar temporal formats, units and arguments` |
 | переписать/включить: step 5: duration constructor anchor and explicit as_type/literal saved calls remain unported | `checks temporal constructors and explicit casts` |
 
@@ -2858,3 +2859,34 @@ Lua-тесты использовали TMPDIR в app/target. Полный relea
 | Test Rust LOC | 23 876 | 23 876 |
 | Lua SDK LOC | 5 937 | 5 937 |
 | Статические ignore/skip | 106 | 78 |
+
+## Окна в сохранённых формулах шага 5
+
+| Старый тест или сценарий | Решение |
+|---|---|
+| `builtin_dimensions_spec`: `types row_number as an integer even on a nullable receiver and validates ordering` | Включён. `row_number` возвращает Integer даже для nullable-метрики. Проверяются именованные ключи, списки и одиночные метрики, обязательный `order_by`, `offset` только у `lag`, положительное целое смещение и источник обеих частей окна. Символьное построение обоих окон выполняется с нулём семантических барьеров. |
+| `builtin_dimensions_spec`: `preserves refined columns through queries, enumeration and windows` | Включён как `preserves refined columns through grouped queries and windows`. Исходный счётчик имеет Integer \| Null, публикация на населённых группах — Integer. Сохранены Hour, nullable `lag` и арифметика с ним. Перечисление перенесено на сохранённый display в `saved_group_and_cube_windows_order_population_keys`, который проверяет тип Day, колонки и nullable. |
+| `sql_fixtures`: `row_number`, `row_number_filtered`, `window_filter` | Точные строки выполняет `saved_row_windows_keep_grain_under_display_and_predicate_filters`. Повторяющийся видимый id сохранён у двух различных фактов с явными обратимыми ключами. Отфильтрованный id=2 сохраняет позицию 3. Предикат по `lag` пропускает две строки. Отдельно проверены nullable-значение, смещение 2 и тождественный SQL двух независимых моделей. |
+| `sql_fixtures`: `window`, `window_cube` | `saved_group_and_cube_windows_order_population_keys` выполняет точные значения `lag` на дневных группах и уровнях куба, созданных с явной привязкой. Snowflake SQL содержит `GROUPING` и `LAG`. Для куба проверяются роли, transport identity и строки каждого уровня через SQLite. |
+| `sql_fixtures`: `top`, `top_cube` | Открытый контракт. Историческое ожидание `Other = 15` включает 5 от строки с null-ссылкой и трактует строковый литерал `"Other"` как факт номинального `Sensor`. Нужен выбор контракта для категории, ключа группировки и null. |
+| Динамические SQL-эталоны `golden_spec` | Остаются `keeps relation stable through the public DSL`, `keeps union stable through the public DSL`, `keeps metric_relation stable through the public DSL`. Сохранены исходные файлы `spec/golden/*.sql`. |
+| Команда `typeql-check spec.sql_suite` | Остаётся отсрочка `step 5: direct fixture construction fails in import_sql_fixtures import with an unresolved native project reference; restore owned import/physical fixture construction`. Точные сценарии окон теперь выполняются через `declarations_api`. |
+
+Статических Lua-отсрочек шага 5 осталось 56. Исходный
+`spec/sql_fixtures.lua` по-прежнему содержит `join`, `same_table`, `pullback`,
+`shared_union`, `count`, `empty`, `flags`, `union`, `cube`, `nested_cube`,
+`previous_calendar_day`, `parameter` и заготовку списка `sensors` для сверки
+с соответствующей сохранённой приёмкой. Остальные статические ярлыки
+перечислены в инвентаре каждого набора.
+
+| `typeql-dev metrics` | Gate 200 | Окна |
+|---|---:|---:|
+| Production Rust LOC | 58 168 | 58 283 |
+| Test Rust LOC | 23 876 | 24 086 |
+| Lua SDK LOC | 5 937 | 5 937 |
+| Статические ignore/skip | 78 | 76 |
+
+Локально на соответствующем debug LSP прошли `cargo check --tests`,
+`declarations_api` (92 теста) и `spec/run.lua` (90 тестов, 60 пропусков).
+Пять сценариев окон выполнены через SQLite. Полный release/editor gate
+передан очереди интеграции.

@@ -446,7 +446,7 @@ pub(crate) fn operation(
     if name == "avg" && i.kind == "duration" {
         return Ok(Some(types.require("Duration")?.clone()));
     }
-    if matches!(name, "min" | "max" | "lag") {
+    if matches!(name, "min" | "max") {
         let null = raw.intersection(types.require("Null")?)?;
         let value = clean(input, types)?;
         return Ok(Some(value.union(&null)?));

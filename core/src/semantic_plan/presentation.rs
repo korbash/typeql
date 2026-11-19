@@ -267,7 +267,12 @@ where
                 Self::checked(formula, &receiver)?;
                 self.lookup(&function, &receiver, lookup)
             }
-            Expr::Node(node) => {
+            Expr::Node(mut node) => {
+                if let crate::formula::Expression::Window { meta, .. } = node.as_mut() {
+                    if let Some(population) = meta.source_type.take() {
+                        return self.window(owner, formula, population, Expr::Node(node));
+                    }
+                }
                 if let crate::formula::Expression::Call { name, arguments, .. } = node.as_ref() {
                     if (name.starts_with("tuple_left_") || name.starts_with("tuple_right_")) && arguments.len() == 1 {
                         if let Expr::Input(input) = &arguments[0] {
@@ -473,6 +478,36 @@ where
     }
     fn apply(&mut self, function: &CellId, receiver: &CellId) -> Result<usize> {
         self.apply_component(function, receiver, None)
+    }
+    fn window(
+        &mut self,
+        owner: &CellId,
+        formula: &CellFormula,
+        population: Source,
+        expression: ExpressionPlan,
+    ) -> Result<usize> {
+        use crate::formula::{Expression, Metadata};
+        let source = self.source(owner, formula, &population)?;
+        let identity = Expr::Node(Box::new(Expression::Field {
+            meta: Metadata::default(),
+            plan: population,
+            name: "__typeql_fact_identity".into(),
+        }));
+        // Compute the window on its own population, then use fact identity to
+        // carry its value through filters, aggregate consumers and composition.
+        let parent = self.expression(owner, formula, identity.clone())?;
+        let (key, value) = self.independent(|view| {
+            let key = view.expression(owner, formula, identity)?;
+            let value = view.expression(owner, formula, expression)?;
+            Ok((key, value))
+        })?;
+        self.allocate(Expression::MetricRelation {
+            meta: Metadata { name: Some("window".into()), ..Default::default() },
+            parent,
+            key,
+            value,
+            value_source: FormulaSource::Data(Box::new(source)),
+        })
     }
     fn lookup(&mut self, function: &CellId, receiver: &CellId, lookup: Lookup) -> Result<usize> {
         use crate::formula::{Expression, Metadata};

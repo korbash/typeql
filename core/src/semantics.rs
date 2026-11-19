@@ -357,9 +357,6 @@ pub(crate) fn evaluate(e: &mut TypeWire, r: &Value) -> Result<Value, crate::Core
                 .filter_map(Value::as_str)
                 .collect();
             let mut out = r["temporal_type"].as_str().map(str::to_owned);
-            if key=="lag" {
-                let result=clean(e,t,null)?;out=Some(e.combine("union",&result,null)?);
-            }
             match key {
                 "literal" => {
                     out = Some(if r["literal_null"] == true {
@@ -552,7 +549,7 @@ mod storage_tests {
 
 /// Public integer result rule shared by declaration and owned operation adapters.
 pub(crate) fn integer_operation(name:&str, precision:Option<f64>)->bool {
-    matches!(name,"floor"|"ceil"|"row_number") || name=="round" && precision.unwrap_or(0.)<=0.
+    matches!(name,"floor"|"ceil") || name=="round" && precision.unwrap_or(0.)<=0.
 }
 
 /// The named product rule used by set requests and owned value construction.

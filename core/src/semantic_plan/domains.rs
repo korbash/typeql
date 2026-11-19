@@ -359,6 +359,31 @@ fn contradictory(a: &ExpressionPlan, b: &ExpressionPlan) -> Result<bool> {
     Ok(false)
 }
 
+/// Group keys remain available at the group grain even when their original
+/// declaration was on the input facts. Use the same alias-insensitive formula
+/// identity as logical populations.
+pub(super) fn is_group_key(
+    mut source: &Source,
+    key: &ExpressionPlan,
+    fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+) -> Result<bool> {
+    while let Source::Filter { input, .. } = source {
+        source = input;
+    }
+    let Source::Group { dimensions, .. } = source else {
+        return Ok(false);
+    };
+    let mut keys = PopulationKeys { fetch, memo: BTreeMap::new() };
+    let key = crate::storage::canonical_key(&keys.expression(key.clone())?)?;
+    for dimension in dimensions {
+        let dimension = keys.expression(dimension.clone())?;
+        if crate::storage::canonical_key(&dimension)? == key {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Predicate fingerprints refer to the chosen argument and function, without
 /// the Name/Scope subscriptions that made the choice incremental. The keys
 /// used in this temporary Source are comparison tokens, never graph inputs.

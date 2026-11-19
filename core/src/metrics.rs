@@ -82,37 +82,6 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 .unwrap_or_default(),
             &request["key"]
         ))),
-        "window" => {
-            let ordering = request["ordering"]
-                .as_array()
-                .ok_or("missing window ordering")?;
-            if ordering.is_empty() {
-                return Err(format!("{name} requires order_by").into());
-            }
-            if name == "row_number" && !request["offset"].is_null() {
-                return Err("row_number does not accept offset".into());
-            }
-            let offset = if request["offset"].is_null() {
-                1.
-            } else {
-                request["offset"].as_f64().unwrap_or(0.)
-            };
-            if offset < 1. || offset.fract() != 0. {
-                return Err("lag offset must be a positive integer".into());
-            }
-            for (kind, values) in [
-                ("partition_by", &request["partition"]),
-                ("order_by", &request["ordering"]),
-            ] {
-                for value in values.as_array().into_iter().flatten() {
-                    if source(&value["source"]) != source(left) && value["group_dimension"] != true
-                    {
-                        return Err(format!("{name} {kind} must have the metric source").into());
-                    }
-                }
-            }
-            Ok(json!({"offset":(offset as u64),"number":name=="row_number"}))
-        }
 
         "visible" => Ok(json!(visible(request))),
 

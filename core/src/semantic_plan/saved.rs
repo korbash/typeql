@@ -25,6 +25,11 @@ mod metric_family;
 mod name_cycles;
 mod implementation;
 mod support;
+mod window;
+
+pub(crate) fn is_window_method(method: &str) -> bool {
+    matches!(method, "row_number" | "lag")
+}
 pub(crate) use selection::{SelectionCondition,Selection,NameBinding};
 pub(crate) struct Evaluator {
     owned_builtins: BTreeMap<String, Type>,
@@ -87,6 +92,7 @@ impl Evaluator {
             "call" if formula.literals["method"]=="parameter" => self.parameter(formula,&mut fetch),
             "call" if formula.literals["method"]=="at" => self.application_call(formula,&mut fetch),
             "call" if matches!(formula.literals["method"].as_str(), Some("asof" | "inverse")) => self.lookup_call(formula, &mut fetch),
+            "call" if formula.literals["method"].as_str().is_some_and(is_window_method) => self.window(formula, &mut fetch),
             "unary" | "call" => self.basic(formula,&mut fetch),
             "metric-family" => self.metric_family(formula,&mut fetch),
             "scope" | "lookup-read" | "set" | "set-expression" | "dimension" | "source-field" | "identity-field" | "identity-representation" | "literal" | "formula" | "namespace" | "code-export" | "composition" | "member" => self.declaration(formula, &mut fetch),

@@ -64,26 +64,6 @@ impl Graph {
                 let limit = entries.get("s:limit").and_then(LuaArgument::scalar).and_then(|value| value.datum().as_u64()).unwrap_or(10);
                 ("top", json!({"limit":limit}))
             }
-            "row_number" | "lag" => {
-                let entries = arguments.first().and_then(|argument| argument.entries());
-                let get = |key| entries.and_then(|entries| entries.get(key));
-                let flatten = |value: Option<&LuaArgument>| -> Result<Vec<Value>> {
-                    let mut values = Vec::new();
-                    if let Some(value) = value {
-                        if value.reference().is_some() { values.push(value); }
-                        else if let Some(entries) = value.entries() { values.extend(entries.values()); }
-                    }
-                    values.into_iter().map(|value| {
-                        let reference = value.reference().ok_or("ordering requires a metric")?;
-                        Ok(json!({"handle":self.expression_for(reference.clone())?.raw}))
-                    }).collect()
-                };
-                let partition = flatten(get("s:partition_by"))?;
-                let ordering = flatten(get("s:order_by"))?;
-                args.clear();
-                let offset = get("s:offset").and_then(LuaArgument::scalar).map(ScalarSyntax::datum);
-                ("window", json!({"window":name,"partition":partition,"ordering":ordering,"offset":offset}))
-            }
             _ => return Err(format!("unimplemented method {name}").into()),
         }};
         let public_args = arguments.iter().filter_map(|argument| {

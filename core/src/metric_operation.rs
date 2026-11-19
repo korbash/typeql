@@ -13,7 +13,6 @@ pub(crate) enum Operation {
     // Only the unported SDK membership/witness adapter uses this typed choice.
     #[serde(skip_deserializing)]
     Choose,
-    Window,
     Top,
 }
 impl Operation {
@@ -30,7 +29,6 @@ impl Operation {
             Self::NullCheck => "null_check",
             Self::Call => "call",
             Self::Choose => "choose",
-            Self::Window => "window",
             Self::Top => "top",
         }
     }
@@ -183,36 +181,6 @@ fn nullable(policy: &str, values: &[Operand]) -> Result<Value> {
         selected.clone().any(|(_, v)| v.nullable)
     }))
 }
-fn keys(values: &[Operand]) -> Result<Vec<Value>> {
-    crate::arena::keys(
-        &values
-            .iter()
-            .map(|v| json!(v.expression))
-            .collect::<Vec<_>>(),
-    )
-}
-fn group_dimension(m: &Operand, r: &Operand) -> Result<bool> {
-    let dimensions = crate::context::with(|c| {
-        let catalog = c.catalog.borrow();
-        let record = catalog.sources.get(r.source_id)?;
-        Ok::<_, crate::CoreError>(if record.data.tag == "group" {
-            record.data.dimensions.clone()
-        } else {
-            Vec::new()
-        })
-    })?;
-    let key = keys(std::slice::from_ref(m))?[0].clone();
-    for id in dimensions {
-        let node = crate::arena::node(id)?;
-        if crate::arena::keys(&[json!(id)])?[0] == key {
-            return Ok(true);
-        }
-        if node["tag"] == "top" && crate::arena::keys(&[node["value"].clone()])?[0] == key {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
 pub(crate) fn apply(
     operation: Operation,
     receiver: u64,
@@ -227,71 +195,18 @@ pub(crate) fn apply(
     let name = operation.name();
     scalar(&receiver, name)?;
     let mut parents = vec![receiver.clone()];
-    let mut returns = options["returns"]
+    let returns = options["returns"]
         .as_str()
         .map(|v| json!(v))
         .unwrap_or_else(|| json!(receiver.dtype));
-    let mut nullable_value = Value::Null;
     let refinements = json!({"true":[],"false":[]});
     let mut nodes = serde_json::Map::new();
     let source_id = receiver.source_id;
     let source_handle = receiver.source.clone();
     let group_refs = Value::Null;
-    let mut partition = Vec::new();
-    let mut ordering = Vec::new();
     match operation {
         Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
         Operation::Choose => unreachable!("SDK choice uses the typed kernel"),
-        Operation::Window => {
-            for a in options["partition"].as_array().into_iter().flatten() {
-                let m = argument(a, None, &receiver, s, false)?;
-                scalar(&m, "partition_by")?;
-                partition.push(m);
-            }
-            for a in options["ordering"].as_array().into_iter().flatten() {
-                let m = argument(a, None, &receiver, s, false)?;
-                scalar(&m, "order_by")?;
-                ordering.push(m);
-            }
-            if ordering.is_empty() {
-                return Err(format!(
-                    "{} requires order_by",
-                    options["window"].as_str().unwrap_or("operation")
-                )
-                .into());
-            }
-            if options["window"] == "row_number" && !options["offset"].is_null() {
-                return Err("row_number does not accept offset".into());
-            }
-            let offset = if options["offset"].is_null() {
-                1.
-            } else {
-                options["offset"].as_f64().unwrap_or(0.)
-            };
-            if offset < 1. || offset.fract() != 0. {
-                return Err("lag offset must be a positive integer".into());
-            }
-            for (kind, values) in [("partition_by", &partition), ("order_by", &ordering)] {
-                for m in values {
-                    if m.source_id != receiver.source_id && !group_dimension(m, &receiver)? {
-                        return Err(format!(
-                            "{} {kind} must have the metric source",
-                            options["window"].as_str().unwrap_or("operation")
-                        )
-                        .into());
-                    }
-                }
-            }
-            returns = if options["window"] == "row_number" {
-                builtin(s, "Number")?
-            } else {
-                json!(receiver.returns)
-            };
-            nullable_value = json!(options["window"] != "row_number");
-            nodes.insert("offset".into(), json!(offset as u64));
-            parents.extend(partition.clone());
-            parents.extend(ordering.clone());
-        }
         Operation::Top => {
             let by = argument(&args[0], None, &receiver, s, true)?;
             let other = argument(&args[1], Some(&json!(receiver.dtype)), &receiver, s, true)?;
@@ -305,7 +220,6 @@ pub(crate) fn apply(
             parents.extend([by, other]);
         }
     }
-    let offset = nodes.remove("offset");
     let limit = nodes.remove("limit");
 
     for key in ["expression", "formula"] {
@@ -314,9 +228,6 @@ pub(crate) fn apply(
         let node = match operation {
             Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
             Operation::Choose => unreachable!("SDK choice uses the typed kernel"),
-            Operation::Window => {
-                json!({"tag":"window","name":options["window"],"metric":value,"arguments":if options["window"]=="row_number"{vec![]}else{vec![json!({"tag":"literal","value":offset})]},"partition_by":partition.iter().map(|m|json!(m.expression)).collect::<Vec<_>>(),"order_by":ordering.iter().map(|m|json!(m.expression)).collect::<Vec<_>>()})
-            }
             Operation::Top => {
                 json!({"tag":"top","value":value,"by":ids[1],"other":ids[2],"limit":limit,"input_source":json!(receiver.source)})
             }
@@ -327,9 +238,7 @@ pub(crate) fn apply(
     let mut scalar_request = s.clone();
     scalar_request["method"] = json!("scalar_result");
     scalar_request["left"] = returns;
-    if nullable_value.is_null() {
-        nullable_value = nullable("any", &parents)?;
-    }
+    let nullable_value = nullable("any", &parents)?;
     let draft = crate::metric_create::Draft {
         source: source_handle.clone(),
         source_id: Some(source_id),

@@ -1007,7 +1007,11 @@ impl Compiler {
                 .source_plan(&source)
                 .ok_or("computed metric relation has no source plan")?;
             let (outer, inner) = self.levels(&entries)?;
-            let mut sql = if outer.is_empty() && inner.is_empty() {
+            let window = matches!(
+                self.expr(e.id(crate::formula::Field::Value)?)?,
+                Expression::Window { .. }
+            );
+            let mut sql = if window || outer.is_empty() && inner.is_empty() {
                 self.compile_entries(entries, source)?
             } else if inner.is_empty() {
                 self.flat(entries, plan, outer, false)?

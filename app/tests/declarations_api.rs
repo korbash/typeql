@@ -135,6 +135,7 @@ fn builtin_unit_accepts_receiver_publication() {
 include!("support/domain_selection.rs");
 include!("support/aggregate_rows.rs");
 include!("support/cubes.rs");
+include!("support/windows.rs");
 
 fn display(model:&Model,path:&str)->Value {
  model.rpc("typeql/explorer",json!({"args":["--explorer",json!({"method":"display","selector":{"path":model.0.join(path)}}).to_string()]}))

@@ -29,17 +29,33 @@ describe('Built-in dimensions and temporal precision',function()
     end
     expect.equal(tq.type_of(tq.hours(1)+tq.minutes(1)),tq.Minutes)
   end)
-  it.skip('types row_number as an integer even on a nullable receiver and validates ordering',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Event=p:dimension{name='NumberedEvent',metrics={
-      id=tq.returns(tq.Integer),at=tq.returns(tq.Time),maybe=tq.returns(tq.Time| nil),
-    }}
-    local position=Event.maybe:row_number{order_by={Event.at,Event.id}}
+  it('types row_number as an integer even on a nullable receiver and validates ordering',function()
+    local ns=tq.namespace('OwnedWindows')
+    ns.Event=tq.dimension(tq.Integer)
+    ns.Other=tq.dimension(tq.Integer)
+    local Event=ns.Event.with_namespace(ns)
+    local Other=ns.Other.with_namespace(ns)
+    Event:declare('id',tq.Integer)
+    Event:declare('at',tq.Time)
+    Event:declare('maybe',tq.Time | nil)
+    Other:declare('id',tq.Integer)
+    local native=require('typeql.native')
+    local before=native.transport_totals().construction_barriers
+    local position,previous=native.construction_scope(function()
+      return Event.maybe:row_number{order_by={first=Event.at,second=Event.id}},
+             Event.at:lag{order_by=Event.id,partition_by={Event.at},offset=2}
+    end)
+    expect.equal(native.transport_totals().construction_barriers,before)
     expect.truthy(S.equal(tq.type_of(position),tq.Integer))
+    expect.truthy(S.equal(tq.type_of(previous),tq.Time | nil))
+    expect.truthy(S.equal(tq.type_of(Event.maybe:lag{order_by=Event.id}),tq.Time | nil))
     expect.raises('requires order_by',function() return Event.id:row_number{} end)
     expect.raises('does not accept offset',function() return Event.id:row_number{order_by=Event.id,offset=2} end)
-    local Other=p:dimension{name='OtherRow',identity=tq.Integer}
     expect.raises('must have the metric source',function() return Event.id:row_number{order_by=Other.id} end)
+    expect.raises('must have the metric source',function() return Event.id:lag{order_by=Event.id,partition_by=Other.id} end)
+    for _,offset in ipairs{0,-1,1.5,'two',Event.id} do
+      expect.raises('lag offset must be a positive integer',function() return Event.id:lag{order_by=Event.id,offset=offset} end)
+    end
   end)
   it('models refinements and overlapping calendar boundaries',function()
     expect.truthy(tq.is_subtype(tq.Year,tq.Month))
@@ -197,20 +213,24 @@ describe('Built-in dimensions and temporal precision',function()
 
   -- Saved calendar asof SQL and exact day/hour rows run in declarations_api.
 
-  it.skip('preserves refined columns through queries, enumeration and windows',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p,Event,declarations=fixture()
+  it('preserves refined columns through grouped queries and windows',function()
+    local schema=tq.namespace('OwnedGroupedWindows')
+    schema.Event=tq.dimension(tq.Integer)
+    local Event=schema.Event.with_namespace(schema)
+    Event:declare('at',tq.Time)
     local hour=Event.at:to_hour()
     local count=Event:count{by=hour}
-    local report=tq.result('Hourly totals',{hour=count._1,total=count})
+    local Rows=tq.defined(count)
+    local report=Rows.with_namespace(tq.file_namespace('hourly_totals'))
+    report.hour=Rows:fact()
+    report.total=count
     expect.truthy(S.equal(tq.type_of(report.hour),tq.Hour))
-    expect.truthy(S.equal(tq.type_of(report.total),tq.Integer|nil))
-    for _,entry in pairs(report:metrics()) do
-      expect.truthy(S.equal(tq.type_of(entry.value),entry.name=='hour' and tq.Hour or (tq.Integer|nil)))
-    end
+    expect.truthy(S.equal(tq.type_of(count),tq.Integer | nil))
+    expect.truthy(S.equal(tq.type_of(report.total),tq.Integer))
     local previous=report.total:lag{order_by=report.hour}
-    expect.truthy(S.equal(tq.type_of(previous),tq.Integer| nil))
-    expect.truthy(S.equal(tq.type_of(report.total-previous),tq.Integer| nil))
-    expect.truthy(S.equal(tq.type_of(count:at(hour)),tq.Integer|nil))
+    expect.truthy(S.equal(tq.type_of(previous),tq.Integer | nil))
+    expect.truthy(S.equal(tq.type_of(report.total-previous),tq.Integer | nil))
+    expect.truthy(S.equal(tq.type_of(count:row_number{order_by=hour}),tq.Integer))
   end)
 
   it.skip('projects component metrics through products and queries ambiguous paths',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()

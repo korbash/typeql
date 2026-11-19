@@ -218,8 +218,11 @@ impl Evaluator {
                 result = result.without_null(self.owned_builtins.require("Null")?)?;
             }
         }
-        // Aggregation remains total on its key domain, including empty groups.
-        let mut dynamic = resolved.dynamic_population(false);
+        // Aggregates already account for empty observations in their result.
+        // A non-null value at the grain of populated groups (such as a row
+        // number) can still be absent when applied to a key outside those rows.
+        let keyed_group = matches!(&resolved, Source::Group { dimensions, .. } if !dimensions.is_empty());
+        let mut dynamic = resolved.dynamic_population(false) || keyed_group && !plan.properties.nullable;
         if dynamic && matches!(&receiver.value, Value::Set { .. }) {
             let (receiver_formula, _) = fetch(receiver_id)?;
             if let (Some(domain), Some(receiver)) = (
