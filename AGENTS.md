@@ -50,9 +50,11 @@ Key rules:
   returns the namespace for explicit access to non-metric objects. Options affect
   only metrics, not object names/access. Separate tq.import and Lua map are absent.
   Export/default alone does not import metrics. Mutual imports do not execute files.
-- Same-name metric domains within a namespace must be provably disjoint or strictly
-  nested. Equal domains duplicate the key; overlapping incomparable or unproved
-  compatible domains are registration errors, even without readers.
+- For same-name metrics in a namespace, proven inclusion in both directions means
+  a duplicate key. Inclusion proved in exactly one direction permits both metrics
+  without a witness of strictness. Proven disjointness also permits both.
+  Incomparable overlapping domains and unproved compatibility are distinct
+  registration errors, even without readers.
 - Metric application uses only `x.name`; `x[metric]` and `metric(x)` are absent.
   Select full coverage before partial applicability, then the most specific domain.
   Ambiguity is an error; there is no per-fact dispatch, import-order priority or
