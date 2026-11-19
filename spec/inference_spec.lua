@@ -127,57 +127,55 @@ describe('Automatic formula nullability', function()
     expect.truthy(check(tq.type_of(Row.side:case{{'buy','site'},default=nil}),nil))
     expect.truthy(check(tq.type_of(Row.side:case{{'buy',nil},{'sell','user'},default=nil}),nil))
   end)
-  it.skip('keeps inferred literal types in derived fields and reverse bindings',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
-    local p = tq.project()
-    local status = p:dimension { name = 'LiteralStatus', one_of = { 'open', 'closed' } }
-    local item = p:dimension { name = 'LiteralItem', identity = tq.String,
-      metrics = { status = tq.returns(status) } }
-    local raw = p:derive { name = 'LiteralStorage', metrics = {
-      id = item.id, payload = item.status,
-    } }:materialized_as { database = 'demo', table = 'items' }
-    local fixed = raw.id:literal('open')
-    expect.truthy(tq.is_subtype(tq.type_of(fixed), status))
-    expect.raises('incompatible type for id', function()
-      item:from(raw, function(input) return { id = input.id:literal(7), status = input.id:literal('open') } end)
-    end)
-    local rows = raw:assign { status = fixed }
-    expect.truthy(tq.is_subtype(tq.type_of(rows.status), status))
-    item:from(raw, function(input) return input:assign { status = input.id:literal('open') } end)
-    expect.contains(p:compile_sql(item), "'open'")
-    expect.equal(tq.type_of(raw.id:literal(nil)), tq.type_of(nil))
+  it('keeps exact literal types in explicit decoder fields',function()
+    local ns=tq.file_namespace('literal_decoder_type')
+    local open,closed=tq.type_of('open'),tq.type_of('closed')
+    ns.Item=tq.dimension(tq.String)
+    local Item=ns.Item.with_namespace(ns)
+    Item:declare('id',tq.String,{inverse=true})
+    Item:declare('status',open|closed)
+    local source=Item.with_namespace(ns:only{'id'}):materialized_as{database='fixture',table='raw_items'}
+    Item:from(source,function(read)
+      local raw=read.with_namespace(source.columns)
+      local out=read.with_namespace(tq.file_namespace('fixed_status_decoder'))
+      out.id=raw.id
+      out.status=raw.id:case{{'first','closed'},default='open'}
+      return out
+    end,{identity='id'})
+    expect.equal(tq.type_of(Item.status),open|closed)
+    local compiled=tq.compile(Item)
+    expect.contains(compiled.sql,"'closed'")
+    expect.contains(compiled.sql,"'open'")
+    expect.falsy(compiled.sql:find('"STATUS"',1,true))
   end)
 
-  it.skip('infers nominal participants through membership guards without casts',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
-    local p = tq.project()
-    local person = p:dimension { name = 'GuardPerson', identity = tq.String,
-      metrics = { label = tq.returns(tq.String) } }
-    local machine = p:dimension { name = 'GuardMachine', one_of = { 'machine' } }
-    local participant = p:dimension { name = 'GuardParticipant', one_of = { person, machine } }
-    local rows = p:dimension { name = 'ParticipantRows', metrics = {
-      actor = tq.returns(participant), flag = tq.returns(tq.Bool),
-    } }
-    expect.equal(tq.type_of(rows.flag:choose(rows.actor, rows.actor:literal('machine', machine))), participant)
-    local people = rows:filter(rows.actor:is(person))
-    expect.truthy(tq.is_subtype(tq.type_of(people.actor), person))
-    expect.equal(tq.type_of(people.actor.label), tq.String)
-    expect.equal(tq.type_of(rows.actor:is(machine):choose(rows.actor, nil)), machine | nil)
-    expect.equal(tq.type_of(rows:filter(rows.actor:is(machine):coalesce(false):not_()).actor), person)
-    expect.equal(tq.type_of(rows:filter(rows.actor:is(person)).actor.label), tq.String)
+  it('narrows nominal participants through case membership without casts',function()
+    local ns=tq.file_namespace('nominal_participants')
+    ns.Person=tq.dimension(tq.String)
+    ns.Machine=tq.dimension(tq.String)
+    ns.Row=tq.dimension(tq.Number)
+    local Person,Machine=ns.Person,ns.Machine
+    local Row=ns.Row.with_namespace(ns)
+    Row:declare('actor',Person|Machine)
+    local person=Row.actor:case{{Person,Row.actor},default=nil}
+    local machine=Row.actor:case{{Machine,Row.actor},default=nil}
+    expect.equal(tq.type_of(person),Person|nil)
+    expect.equal(tq.type_of(machine),Machine|nil)
+    expect.equal(tq.type_of(Row.actor),Person|Machine)
   end)
 
-  it.skip('narrows closed codes through equality filters combined with decoder hints',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
-    local p = tq.project()
-    local codes = p:dimension { name = 'ClosedCodes', one_of = { 'open', 'closed' } }
-    local rows = p:dimension { name = 'CodedRows', metrics = {
-      status = tq.returns(codes), detail = tq.returns(tq.String | nil),
-    } }
-    local selected = rows:filter(rows.status:eq('open')
-      :semantic_subtype(rows.detail, tq.String, {preserve_null=false}))
-    expect.equal(tq.type_of(selected.status), tq.type_of(rows.status:literal('open')))
-    expect.equal(tq.type_of(rows.status), codes)
+  it('narrows one result branch of a closed code without changing the declaration',function()
+    local ns=tq.file_namespace('closed_code_guard')
+    local open,closed=tq.type_of('open'),tq.type_of('closed')
+    ns.Row=tq.dimension(tq.Number)
+    local Row=ns.Row.with_namespace(ns)
+    Row:declare('code',open|closed)
+    local selected=Row.code:case{{'open',Row.code},default=nil}
+    expect.equal(tq.type_of(selected),open|nil)
+    expect.equal(tq.type_of(Row.code),open|closed)
   end)
 
-  it.skip('preserves explicit nominal targets and their optional properties',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
+  it.skip('preserves explicit nominal targets and their optional properties',"step 5: nominal casts and nested optional reference navigation need the saved typed-literal and cast path", function()
     local p = tq.project()
     local code = p:dimension { name = 'SourceCode', identity = tq.String }
     local mechanic = p:dimension { name = 'RewardCode', identity = tq.String, metrics = { bonus = tq.returns(tq.Number | nil) } }

@@ -2953,3 +2953,117 @@ return out
 (94 теста) и `spec/run.lua` (91 тест, 60 пропусков). CLI `sql --json` и
 Explorer возвращают одинаковые SQL и параметры. Проверка диалекта использует
 Snowflake AST, выполнение строк использует SQLite.
+
+## Структурные Lua-проверки после gate 204
+
+Снято 24 статических отсрочки шага 5. Девятнадцать сценариев переписаны,
+пять объединены с активными проверками.
+Три исторических SQL-эталона и команда `typeql-check spec.sql_suite` остаются
+отложенными. Их файлы и данные сохранены.
+
+| Файл и прежняя проверка | Активное покрытие |
+|---|---|
+| `builtin_dimensions_spec`: constructs durations without semantic barriers and reuses their syntax across projects | `constructs one duration without a barrier and reuses it across domains`: общий литерал, независимые области, симметричное сложение, Hour и Minutes после построения, ноль барьеров. |
+| `builtin_dimensions_spec`: keeps shifted calendar dates compatible with compound lookup keys | Включён. Именованный ключ day/category, три сдвига с точным Day, DATEADD и CAST AS DATE в SQL. Почасовой сдвиг остаётся Hour и не понижается до DATE. |
+| `builtin_dimensions_spec`: projects component metrics through products and queries ambiguous paths | Объединён с `disambiguates same-type roles in named cross joins` и `projects logical dimension products without physical bindings`. Сохранены обе именованные/позиционные проекции, вложенный путь и приоритет именованной компоненты. Неявный поиск произвольной метрики компоненты заменён явным role.metric. |
+| `dimensions_spec`: infers finite classification values through formulas, projections and unions | `keeps finite classification results across disjoint facts and named output fields`: точные литералы для CASE/CHOOSE/COALESCE, Null в неполной ветви, отдельный String fallback и явный CASE над различными областями. `f2_named_operation_branches_narrow_exact_fields_and_keep_the_wide_union_nullable` проверяет области, а `saved_finite_case_cells_supply_the_coalesce_result` исполняет опубликованный CASE → COALESCE для двух фактов с различными значениями. |
+| `dimensions_spec`: infers filtered subsets and preserves them through row views and unions | `keeps filtered populations across renamed output views and unions`: фильтры остаются в SQL объединения, namespace view показывает только twice, выражение и второй предикат применяются. Доказательства включения и различия точных областей проверяют `d5_exact_filters_prove_equal_disjoint_nested_and_crossing_domains` и `d7_exact_filter_coverage_wins_before_specificity_and_ignores_unused_imports`. |
+| `dimensions_spec`: keeps names of private filtered branches when inferring union types | `keeps named filtered branches separately addressable in their union`: два именованных объекта с предикатами по разным сторонам границы, отдельные ветви CASE над одним сохранённым источником. Старый механизм локальных алиасов представления снят. |
+| `dimensions_spec`: keeps declarations independent and null-absorbing | `keeps independent declarations and prevents null inverse keys`: независимые свойства, точный nullable тип, диагностируемый nullable inverse, литералы false/0/пустая строка. Null pullback — `infers optional explicitly declared keys through relation navigation` и `d9_binding_runtime_keeps_relation_references_direct_and_nullable_rows_present`. |
+| `dimensions_spec`: selects an explicit physical source and recovers projections automatically | Автовывод снят. `h_explicit_binding_compiles_the_saved_dimension_on_request` и `h_author_scope_fixes_physical_names_and_exact_only_survives_new_properties` проверяют выбранную таблицу, переименованные физические столбцы и явный decoder. |
+| `dimensions_spec`: requires a manual inverse when stored formulas lose information | `uses an explicit decoder for a stored normalization`: обязательный builder, сырые USER_ID/NORMALIZED и отсутствие повторного LOWER при чтении сохранённой колонки. |
+| `dimensions_spec`: recovers a reference through an invertible non-identity metric | `recovers a nullable reference through a separately declared inverse key`: email отдельно от ключа id, nullable buyer, inverse(nil) и LEFT JOIN по сохранённым email. |
+| `dimensions_spec`: uses IS NOT NULL for membership and preserves false | `uses IS NOT NULL for defined membership regardless of boolean value`. Фактические строки false/null/true проверяет `h_dimension_examples_use_explicit_bindings_and_return_dimensions` в confirmed и membership. |
+| `dimensions_spec`: compiles the complete modular example including inverse joins and null-free groups | Объединён с `h_dimension_examples_use_explicit_bindings_and_return_dimensions`, который исполняет все семь сохранённых запросов, включая sales, bots и inverse. |
+| `dimensions_spec`: exposes one syntax and keeps row-engine constructors internal | Объединён с `does not expose removed constructors or a compatibility entry point`, `d10_removed_map_and_anonymous_declaration_paths_are_rejected` и `records arithmetic without synchronous exchanges`. |
+| `import_spec`: reuses externally declared formulas and documentation in namespace views | `reuses the same published formula through a renamed namespace view`: исходный видимый LOWER, преобразованный алиас, Bool-формула на общей области, прежнее имя недоступно. Документация и Name provenance проверяются в `expression_export_comments_are_authoritative_in_saved_inspection` и `selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata`. |
+| `import_spec`: keeps equivalent identity aliases usable as a row membership filter | `keeps equivalent fact aliases usable in membership filters`: два alias одного факта, объявленный String id, физический SQL WHERE. |
+| `import_spec`: supports declaration imports, literal metadata, and validates import bundles | Удалены опции import у старых конструкторов и формы p:derive/p:values. Сохранённые scope/view и ошибки проверяют `d3_use_options_only_transform_metrics_and_include_is_explicit`, `d9_namespace_changes_refresh_columns_without_reexecuting_the_saved_reader`, `h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings` и `requires explicit reexports and resolves equal-domain conflicts by renamed file imports`. |
+| `inference_spec`: keeps inferred literal types in derived fields and reverse bindings | `keeps exact literal types in explicit decoder fields`: конечный тип status, вывод обеих ветвей в decoder, физический источник содержит только id. Неверный decoder type проверяет `h_requires_explicit_builder_inverse_and_a_qualified_complete_decoder`. |
+| `inference_spec`: infers nominal participants through membership guards without casts | `narrows nominal participants through case membership without casts`: два номинальных подмножества в одном поле, nullable на неполном CASE, широкий тип исходного поля. |
+| `inference_spec`: narrows closed codes through equality filters combined with decoder hints | `narrows one result branch of a closed code without changing the declaration`: CASE по одному точному литералу, вывод open \| Null и неизменный контракт open \| closed. Удалена подсказка semantic_subtype. |
+| `money_spec`: keeps the fact domain through assigned and renamed view metrics | `keeps the fact domain through published, renamed, and hidden view metrics`: исходный Number, независимый String, renamed Number, partial nullable над union и исключение hidden имени. |
+| `named_product_spec`: projects arbitrary arity and nested fields through physical recovery and nullable unions | `projects arbitrary arity and nested fields through an explicit decoder`: плоские физические колонки, трёхэлементный payload, вложенная price, nullable projection и ARRAY_CONSTRUCT в SQL. |
+| `named_product_spec`: projects inherited metrics and disambiguates same-type roles in named cross joins | `disambiguates same-type roles in named cross joins`: роли buyer/seller с одним типом, явные проекции email, конфликт источников tuple, структурная компонента при совпадающем имени и CROSS JOIN с отдельными алиасами. |
+| `namespaces_spec`: projects callable namespace queries and compiles union sources | `uses a namespace callable to compile explicitly classified union facts`: две базы и явный CASE, возвращаемый dimension и SQL UNION. Сохранённые метаданные и вызов после перезапуска покрывает `f1_saved_namespace_callable_reopens_and_tracks_ordinary_code`; старый inspection_registry не используется. |
+| `set_union_spec`: returns a dimension and keeps its facts after hiding the visible ID | `retains the explicit identity and its parameter when the display hides ID`: overlap и параметр объявленного ключа сохраняются при скрытом id. `hidden_union_identity_still_uses_its_parameter_and_preserves_equal_labels` исполняет SQL: одна строка пересечения удаляется, два различных факта с одним label остаются. |
+
+Приёмка в §4.2 приведена в соответствие с активными сценариями:
+
+- B.1 — `one_of_twenty_saved_modules_executes_and_rebuilds_only_users`.
+- C.6 — `c6_physical_binding_changes_sql_but_creates_no_logical_cells` и
+  `changing_physical_storage_creates_zero_logical_cells_and_ordinary_names_own_gc`.
+- D.9 — `d9_binding_runtime_keeps_relation_references_direct_and_nullable_rows_present`,
+  `h_named_handle_survives_module_reopen_and_storage_edits_leave_logical_cells_identical`
+  и `d9_sql_rejects_ambiguous_visible_columns`.
+- F.1 — `f1_symbolic_set_alias_rebuilds_return_and_publication_without_consumer_lua`
+  и `f1_ordinary_require_values_and_code_reexecute_the_dependent_module`.
+- F.2 — `f2_named_operation_branches_narrow_exact_fields_and_keep_the_wide_union_nullable`,
+  `model_code_cannot_read_inferred_types_or_semantic_proofs` и
+  `construction_barriers.lua` на публичных примерах.
+- F.3–4 — `saved_syntax_reaches_graph_users_and_editor_queries_with_the_current_span`.
+  Независимый модуль доступен, повреждённое объявление и его потребители
+  недоступны до ремонта. Старая ревизия не служит текущим ответом.
+- H.1–5 — явные builder, key, view, полнота, типы, циклы, выбор источника,
+  composite identity и приоритет архива покрыты в H-таблице порции 5.1.
+  H.6–7 сохраняют статус 5.1 до отдельной сверки агрегированного представления
+  и полного остатка прежних reverse-fixtures.
+
+Исправление CASE оставляет пересечение доказанной области ветви и исходного
+типа, когда результат ветви имеет ту же ячейку, что и receiver. Значения
+других метрик по-прежнему используют свои типы. Сохранённый вывод условий
+читает также литеральные ячейки, на которые ссылаются ветви CASE. Ранее
+публикация CASE → COALESCE завершалась ошибкой `inference input has no metric result`.
+Сохранённые результаты получают
+семантическую версию 19. Запись добавлена с прежним digest, файлы
+`spec/golden/` не изменены.
+
+Точные следующие пробелы. `sdk_literal` пропускает явный `ScalarSyntax.dtype`:
+публикация `tq.value(tq.Time,'2026-06-01')` отображается как String и SQL
+строка без temporal cast. В `basic_literal` явный Time, переданный в сравнение
+как дата, отклоняется из-за физического Lua-носителя String. Тесты
+`canonicalizes typed literals without confusing their carriers` и
+`checks temporal constructors and explicit casts` остаются отложенными.
+Сценарий номинальной цели с `:as_type` также сохранён. Открыты
+старые арена и тёплые native facade проверки,
+вычисление и выполнение остальных legacy SQL fixtures. Native
+Arena/Catalog/Sources/Definition, `schema` и `--warmup` в этой порции
+не менялись.
+
+В `compile_facts` для bound dimension ранее выбиралась ветка анонимного
+результата. Она формировала один общий ключ группы для всех строк. В тесте
+пересекающегося union это приводило к ложному конфликту двух разных id.
+План с явно заданным fact domain использует декодированный id. Проверка
+исполняет SQL с `identity_salt=7` и сохраняет обе строки с label=5.
+
+Остаётся 32 статические Lua-отсрочки шага 5: builtin_dimensions 2, compiler 7,
+dimensions 2, golden 1, import 1, inference 1, money 1, namespaces 1,
+rust_core 5, warmup 11. Отдельно остаются три динамических golden и
+одна команда SQL. Lua-раннер выполняет 110 тестов, 36 пропущены вместе с
+одним тестом шага 6. Активные SQL-фикстуры dimensions и builtins проходят
+все 16 проверок на актуальном debug-бинарнике.
+
+| `typeql-dev metrics` | Gate 204 | Этот перенос |
+|---|---:|---:|
+| Production Rust LOC | 58 242 | 58 251 |
+| Test Rust LOC | 24 393 | 24 473 |
+| Lua SDK LOC | 5 937 | 5 937 |
+| Статические ignore/skip | 76 | 52 |
+
+Отдельный воспроизводимый случай частично применимой метрики: в
+`f2_named_operation_branches_narrow_exact_fields_and_keep_the_wide_union_nullable`
+`wide = Operation.with_namespace(ns)`, `Operation = tq.one_of{Incoming,Outgoing}`,
+и `left` объявлена только на Incoming. Перед `return out` добавить
+`local label=wide.left:case{{10,'cv'}}` и
+`out.classification=label:coalesce('lite')`. Это допустимая обычная публикация:
+`wide.left` имеет тип Number | Null, и CASE даёт две строки cv/lite
+с исходными данными теста. На актуальном evaluator сохранённый `rebuild`
+возвращает `inference input has no scalar result`, даже с включённой поддержкой
+литеральных ячеек. Сценарий отдельный от исправленного CASE → COALESCE на
+исходной базовой метрике.
+
+Итог на совпадающем debug-бинарнике: `cargo check --tests`,
+96 тестов `declarations_api`, один тест `saved_syntax`,
+`golden_outputs_match_the_explicit_semantics_version`, полная Lua-проверка и
+16 seeded SQL-проверок прошли. Первая попытка `saved_syntax` выбрала старый
+release-бинарник. Повтор с `TYPEQL_TEST_LSP_BINARY` прошёл.

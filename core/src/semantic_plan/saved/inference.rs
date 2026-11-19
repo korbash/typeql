@@ -45,16 +45,17 @@ impl Provider {
         self.cells.insert(id.clone(), index);
         let (formula, value) = fetch(&id)?;
         value.validate_inputs(&formula)?;
-        let (plan, dtype) = match (value.value, value.r#type) {
-            (Value::Metric(plan), StaticType::Metric(dtype)) => (plan, dtype),
+        let (expression, dtype) = match (value.value, value.r#type) {
+            (Value::Metric(plan), StaticType::Metric(dtype)) => (plan.formula, dtype.result),
+            (Value::Literal { expression }, StaticType::Literal(dtype)) => (expression, dtype),
             _ => {
                 return Err(crate::CoreError::Internal(
-                    "inference input has no metric result".into(),
+                    "inference input has no scalar result".into(),
                 ))
             }
         };
-        self.types.insert(index, dtype.result);
-        self.populate(index, plan.formula, fetch)?;
+        self.types.insert(index, dtype);
+        self.populate(index, expression, fetch)?;
         Ok(index)
     }
     fn expression(

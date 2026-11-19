@@ -70,7 +70,9 @@ impl Compiler {
                 .and_then(|column| column.expression).ok_or("cube has no structural fact expression")?;
             entries.push(Entry { name: FACT.into(), expression });
             self.compile_cube_rows(entries, p.result_source.clone().ok_or("cube has no grouping source")?)?
-        } else if p.tag == "result" {
+        } else if p.tag == "result" && p.fact_domain.is_none() {
+            // Bound dimensions have an explicit nominal domain and decoded
+            // identity. Only anonymous result populations use grouping keys.
             let source = p.result_source.clone().ok_or("result plan has no source")?;
             let mut entries = selected
                 .iter()

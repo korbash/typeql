@@ -1,7 +1,6 @@
 local expect=require('spec.support')
 local tq=require('typeql')
 local S=require('typeql.dimensions.set')
-tq.use('OwnedTemporalScalar')
 tq.use('OwnedTemporalConversions')
 
 local function fixture()
@@ -15,19 +14,32 @@ local function fixture()
 end
 
 describe('Built-in dimensions and temporal precision',function()
-  it.skip('constructs durations without semantic barriers and reuses their syntax across projects',"step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection",function()
+  it('constructs one duration without a barrier and reuses it across domains',function()
     local native=require('typeql.native')
     local before=native.transport_totals().construction_barriers
-    local duration=native.construction_scope(function() return tq.hours(1) end)
+    local first,second,sum=native.construction_scope(function()
+      local shift=tq.hours(1)
+      local result={}
+      for i=1,2 do
+        local ns=tq.file_namespace('hour_receiver_'..i)
+        local Event=tq.dimension(tq.Number)
+        ns.Event=Event
+        local row=Event.with_namespace(ns)
+        row:declare('at',tq.Hour)
+        row.left=shift+row.at
+        row.right=row.at+shift
+        result[i]=row
+      end
+      local duration=tq.Unit.with_namespace(tq.file_namespace('duration_result'))
+      duration.elapsed=shift+tq.minutes(1)
+      return result[1],result[2],duration
+    end)
     expect.equal(native.transport_totals().construction_barriers,before)
-    for i=1,2 do
-      local p=tq.project()
-      local Event=p:dimension('DurationEvent',tq.Integer)
-      p:metric(Event,'at',tq.Hour)
-      expect.equal(tq.type_of(duration+Event.at),tq.Hour)
-      expect.equal(tq.type_of(Event.at+duration),tq.Hour)
+    for _,row in ipairs{first,second} do
+      expect.truthy(S.equal(tq.type_of(row.left),tq.Hour))
+      expect.truthy(S.equal(tq.type_of(row.right),tq.Hour))
     end
-    expect.equal(tq.type_of(tq.hours(1)+tq.minutes(1)),tq.Minutes)
+    expect.truthy(S.equal(tq.type_of(sum.elapsed),tq.Minutes))
   end)
   it('types row_number as an integer even on a nullable receiver and validates ordering',function()
     local ns=tq.namespace('OwnedWindows')
@@ -93,7 +105,7 @@ describe('Built-in dimensions and temporal precision',function()
     expect.falsy(require('typeql.dimensions.core').check_literal(tq.Integer,0.5))
   end)
 
-  it.skip('canonicalizes typed literals without confusing their carriers',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
+  it.skip('canonicalizes typed literals without confusing their carriers',"step 5: explicit tq.value Time degrades to String in saved literal publication; a typed comparison operand also rejects its carrier",function()
     local p=tq.project()
     local dates=p:values('Dates',tq.Time,{'2026-06-01','2026-06-01T00:00:00.000Z'})
     local numbers=p:values('Numbers',tq.Number,table.pack(nil,1,nil,1.0,2,nil))
@@ -121,7 +133,7 @@ describe('Built-in dimensions and temporal precision',function()
     ns.Event.with_namespace(ns):declare('day_shift',tq.Days)
     ns.Event.with_namespace(ns):declare('month_shift',tq.Months)
     ns.Event.with_namespace(ns):declare('year_shift',tq.Years)
-    local Event=ns.Event
+    local Event=ns.Event.with_namespace(ns)
     local event_time=Event.at
     local hour=event_time:to_hour()
     expect.truthy(S.equal(tq.type_of(hour),tq.Hour))
@@ -174,7 +186,7 @@ describe('Built-in dimensions and temporal precision',function()
     expect.raises('unsupported date difference unit',function()return Row.date_at:diff(Row.date_at,'fortnight')end)
   end)
 
-  it.skip('checks temporal constructors and explicit casts',"step 5: duration constructor anchor and explicit as_type/literal saved calls remain unported",function()
+  it.skip('checks temporal constructors and explicit casts',"step 5: saved as_type and literal still lack the constructor and type-rejection path",function()
     local p,Event,declarations=fixture()
     local event_time=Event.at
     local hour=event_time:to_hour()
@@ -207,24 +219,35 @@ describe('Built-in dimensions and temporal precision',function()
     expect.truthy(S.equal((tq.Hour*tq.Bool)&(tq.Day*tq.Bool),tq.Day*tq.Bool))
   end)
 
-  it.skip('keeps shifted calendar dates compatible with compound lookup keys',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Event=p:dimension{name='DatedEvent',metrics={
-      day=tq.returns(tq.Day),category=tq.returns(tq.String),value=tq.returns(tq.Number),
-    }}
-    Event:from(Event:materialized_as{database='test',table='dated_events'})
+  it('keeps shifted calendar dates compatible with compound lookup keys',function()
+    local schema=tq.file_namespace('calendar_lookup')
+    schema.Event=tq.dimension(tq.Number)
+    local Event=schema.Event.with_namespace(schema)
+    Event:declare('id',tq.Number,{inverse=true})
+    Event:declare('day',tq.Day)
+    Event:declare('category',tq.String)
+    Event:declare('amount',tq.Number)
+    require('spec.saved_support').bind(Event,{'id','day','category','amount'},'calendar_events')
     local key=tq.tuple{day=Event.day,category=Event.category}
-    local total=Event.value:sum{by=key}
-    for _,shift in ipairs{Event.day-tq.days(1),tq.days(1)+Event.day,Event.day+tq.months(1)} do
-      expect.truthy(S.equal(tq.type_of(shift),tq.Day))
-      local found=total:at(tq.tuple{day=shift,category=Event.category})
-      local sql=tq.compile_sql(tq.result('Shifted date lookup',{{'value',found}}))
-      expect.contains(sql,'CAST(DATEADD(')
-      expect.contains(sql,'AS DATE)')
-    end
-    local hour=Event.day+tq.hours(1)
-    expect.truthy(S.equal(tq.type_of(hour),tq.Hour))
-    expect.falsy(tq.compile_sql(tq.result('Hourly shift',{{'value',hour}})):find('AS DATE)',1,true))
+    local total=Event.amount:sum{by=key}
+    local out=Event.with_namespace(tq.file_namespace('shifted_amount'))
+    local previous=Event.day-tq.days(1)
+    local next_day=tq.days(1)+Event.day
+    local next_month=Event.day+tq.months(1)
+    out.previous=total:at(tq.tuple{day=previous,category=Event.category})
+    out.next_day=total:at(tq.tuple{day=next_day,category=Event.category})
+    out.next_month=total:at(tq.tuple{day=next_month,category=Event.category})
+    expect.truthy(S.equal(tq.type_of(previous),tq.Day))
+    expect.truthy(S.equal(tq.type_of(next_day),tq.Day))
+    expect.truthy(S.equal(tq.type_of(next_month),tq.Day))
+    local sql=tq.compile_sql(out)
+    expect.contains(sql,'CAST(DATEADD(')
+    expect.contains(sql,'AS DATE)')
+    expect.contains(sql,'GROUP BY')
+    local hour=Event.with_namespace(tq.file_namespace('hour_shift'))
+    hour.shifted=Event.day+tq.hours(1)
+    expect.truthy(S.equal(tq.type_of(hour.shifted),tq.Hour))
+    expect.falsy(tq.compile_sql(hour):find('AS DATE)',1,true))
   end)
 
   -- Saved calendar asof SQL and exact day/hour rows run in declarations_api.
@@ -249,27 +272,6 @@ describe('Built-in dimensions and temporal precision',function()
     expect.truthy(S.equal(tq.type_of(count:row_number{order_by=hour}),tq.Integer))
   end)
 
-  it.skip('projects component metrics through products and queries ambiguous paths',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local A=p:dimension('ProductA',tq.String)
-    local B=p:dimension('ProductB',tq.String)
-    local aid=p:metric(A,'id',tq.String,{inverse=true})
-    local bid=p:metric(B,'id',tq.String,{inverse=true})
-    local email=p:metric(A,'email',tq.String)
-    local total=p:metric(B,'total',tq.Number)
-    local product=A*B
-    expect.truthy(S.equal(tq.type_of(product.email),tq.String))
-    expect.truthy(S.equal(tq.type_of(product.total),tq.Number))
-    expect.raises('ambiguous metric id',function() return product.id end)
-    expect.truthy(S.equal(tq.type_of(product.left.id),tq.String))
-    local nested=(A*B)*p:values('Flags',tq.Bool,{true,false})
-    expect.truthy(S.equal(tq.type_of(nested.email),tq.String))
-    local entries={}
-    for _,entry in ipairs(product:interface().metrics) do entries[entry.name]=entry end
-    expect.equal(entries.email.projection[1],'left')
-    expect.equal(entries.total.projection[1],'right')
-    expect.truthy(entries.id.error)
-  end)
 
   -- 5.1 disposition: compiles finite set operations, self products and nested products.
   -- Saved catalog SQL behavior is active in declarations_api; removed data-read,

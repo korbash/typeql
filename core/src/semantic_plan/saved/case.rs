@@ -47,9 +47,15 @@ impl Evaluator {
                     }
                 }
                 if same_domain || matches!(resolved, Source::Unit) {
+                    let result = match narrowed {
+                        Some(narrowed) if value.cell == receiver.cell => {
+                            dtype.result.intersection(narrowed)?
+                        }
+                        _ => dtype.result.clone(),
+                    };
                     return Ok((
                         Expr::Input(value.cell.clone()),
-                        dtype.result.clone(),
+                        result,
                     ));
                 }
                 let applied = self.application_narrowed(

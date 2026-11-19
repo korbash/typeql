@@ -5,6 +5,7 @@ local S=D.sets
 local projection_ns=tq.namespace('OwnedProjectionValues')
 tq.use(projection_ns)
 tq.use("LogicalProductMethods")
+tq.use('JoinRoleInputs')
 
 describe('Named Cartesian products',function()
   it('projects logical dimension products without physical bindings',function()
@@ -88,55 +89,77 @@ describe('Named Cartesian products',function()
     expect.raises('identifier',function() tq.product{['a,b']=tq.Number,c=tq.String} end)
   end)
 
-  it.skip('projects arbitrary arity and nested fields through physical recovery and nullable unions',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
+  it('projects arbitrary arity and nested fields through an explicit decoder',function()
+    local ns=tq.file_namespace('product_recovery')
+    ns.Row=tq.dimension(tq.Number)
+    ns.Storage=tq.dimension(tq.Number)
+    local Row=ns.Row.with_namespace(ns)
+    local Stored=ns.Storage.with_namespace(ns)
     local price=tq.product{amount=tq.Number,currency=tq.String}
-    local record=tq.product{active=tq.Bool,id=tq.String,price=price}
-    local A=p:dimension{name='NamedRows',metrics={payload=tq.returns(record),optional=tq.returns(price| nil)}}
-    local storage=p:table('NamedRows',{active=A.payload.active,id=A.payload.id,
-      amount=A.payload.price.amount,currency=A.payload.price.currency,
-      optional_amount=A.optional.amount,optional_currency=A.optional.currency})
-    A:from(storage)
-    expect.equal(tq.type_of(A.payload.price.amount),tq.Number)
-    expect.truthy(S.equal(tq.type_of(A.optional.amount),tq.Number| nil))
-    expect.raises('no metric',function() return A.payload.left end)
-    local changed=A:assign{payload=tq.tuple{price=tq.tuple{currency=A.payload.price.currency,amount=A.payload.price.amount*2},
-      id=A.payload.id,active=A.payload.active}}
-    expect.equal(tq.type_of(changed.payload),record)
-    expect.contains(tq.compile_sql(changed.payload.price.amount),'ARRAY_CONSTRUCT')
-    local doc=require('typeql.inspection').describe(A.payload,{scope={values={}}})
-    expect.truthy(doc.components.price)
-    expect.equal(doc.types[1].fieldNames[3],'price')
-    expect.equal(doc.structure.children[1].field,'active')
-    expect.contains(doc.typeLabel,'price:')
-    expect.contains(require('typeql.inspection').describe(changed.payload).formula.code,'amount = ')
-    expect.contains(require('typeql.inspection').describe(A.payload.price.amount).formula.code,'.price.amount')
+    local record=tq.product{enabled=tq.Bool,label=tq.String,price=price}
+    Row:declare('id',tq.Number,{inverse=true})
+    Row:declare('payload',record)
+    Row:declare('optional',price|nil)
+    Stored:declare('id',tq.Number,{inverse=true})
+    Stored:declare('enabled',tq.Bool)
+    Stored:declare('label',tq.String)
+    Stored:declare('amount',tq.Number)
+    Stored:declare('currency',tq.String)
+    Stored:declare('optional_currency',tq.String|nil)
+    local source=Stored:materialized_as{database='fixture',table='flat_products'}
+    Row:from(source,function(read)
+      local raw=read.with_namespace(source.columns)
+      local out=read.with_namespace(tq.file_namespace('decoded_product'))
+      out.id=raw.id
+      out.payload=tq.tuple{enabled=raw.enabled,label=raw.label,price=tq.tuple{amount=raw.amount,currency=raw.currency}}
+      out.optional=raw.optional_currency:is_not():choose(tq.tuple{amount=raw.amount,currency=raw.optional_currency:coalesce('usd')},nil)
+      return out
+    end,{identity='id'})
+    local out=Row.with_namespace(tq.file_namespace('display_product'))
+    out.amount=Row.payload.price.amount*2
+    out.optional_amount=Row.optional.amount
+    out.enabled=Row.payload.enabled
+    out.label=Row.payload.label
+    expect.equal(tq.type_of(Row.payload),record)
+    expect.equal(tq.type_of(out.amount),tq.Number)
+    expect.equal(tq.type_of(out.optional_amount),tq.Number|nil)
+    expect.raises('no metric',function() return Row.payload.left end)
+    local sql=tq.compile_sql(out)
+    expect.contains(sql,'ARRAY_CONSTRUCT(')
+    expect.contains(sql,'"OPTIONAL_CURRENCY"')
+    expect.contains(sql,'"flat_products"')
   end)
 
-  it.skip('projects inherited metrics and disambiguates same-type roles in named cross joins',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Users=p:dimension{name='NamedUsers',metrics={id=tq.returns(tq.String),email=tq.returns(tq.String)}}
-    Users:from(p:table('NamedUsers',{id=Users.id,email=Users.email}))
-    local Flags=p:values('NamedFlags',tq.Bool,{false,true})
-    local grid=tq.product{buyer=Users,seller=Users,enabled=Flags}
-    expect.equal(tq.type_of(grid.buyer.email),tq.String)
-    expect.equal(tq.type_of(grid.seller.id),tq.String)
-    expect.equal(tq.type_of(grid.enabled),tq.type_of(Flags))
-    expect.raises('ambiguous metric email',function() return grid.email end)
-    expect.contains(tq.compile_sql(tq.result('Roles',{{'buyer',grid.buyer.id},{'seller',grid.seller.id},{'flag',grid.enabled}})),'CROSS JOIN')
-    local unique=tq.product{user=Users,enabled=Flags}
-    expect.equal(tq.type_of(unique.email),tq.String)
-    local entries={}
-    for _,entry in ipairs(unique:interface().metrics) do entries[entry.name]=entry end
-    expect.equal(entries.email.projection[1],'user')
-    expect.truthy(entries.user)
-    expect.falsy(entries.left)
-    local collision=tq.product{email=Users,enabled=Flags}
-    local count=0
-    for _,entry in ipairs(collision:interface().metrics) do
-      if entry.name=='email' then count=count+1;expect.equal(tq.type_of(entry.metric),Users) end
-    end
-    expect.equal(count,1)
-    expect.raises('same source',function() tq.tuple{user=Users.id,flag=Flags.value} end)
+  it('disambiguates same-type roles in named cross joins',function()
+    local ns=tq.namespace('JoinRoleInputs')
+    ns.User=tq.dimension(tq.String)
+    ns.Flag=tq.dimension(tq.Bool)
+    local User=ns.User.with_namespace(ns)
+    local Flag=ns.Flag.with_namespace(ns)
+    User:declare('id',tq.String,{inverse=true})
+    User:declare('email',tq.String)
+    Flag:declare('id',tq.Bool,{inverse=true})
+    local saved=require('spec.saved_support')
+    saved.bind(User,{'id','email'},'join_users')
+    saved.bind(Flag,{'id'},'join_flags',{{id=false},{id=true}})
+    local grid=tq.product{buyer=ns.User,seller=ns.User,enabled=ns.Flag}
+    local Buyer,Seller=grid.buyer,grid.seller
+    local out=grid.with_namespace(tq.file_namespace('joined_roles'))
+    out.buyer_email=Buyer.email
+    out.seller_email=Seller.email
+    out.enabled_value=grid.enabled.id
+    expect.equal(tq.type_of(Buyer),ns.User)
+    expect.equal(tq.type_of(Seller),ns.User)
+    expect.equal(tq.type_of(grid.enabled),ns.Flag)
+    expect.equal(tq.type_of(out.buyer_email),tq.String)
+    expect.equal(tq.type_of(out.seller_email),tq.String)
+    expect.raises('not applicable',function() return grid.email end)
+    local collision=tq.product{email=ns.User,enabled=ns.Flag}
+    expect.equal(tq.type_of(collision.email),ns.User)
+    expect.raises('same source',function() return tq.tuple{user=User.id,flag=Flag.id} end)
+    local compiled=tq.compile(out)
+    expect.contains(compiled.sql,'CROSS JOIN')
+    expect.contains(compiled.sql,'AS "buyer_email"')
+    expect.contains(compiled.sql,'AS "seller_email"')
   end)
 end)

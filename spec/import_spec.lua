@@ -5,41 +5,43 @@ describe('Explicit metric imports',function()
   -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
   -- p:values or inferred-from-rows constructors are not a second public API.
 
-  it.skip('reuses externally declared formulas and documentation in namespace views',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local User=p:dimension{name='ImportExternalUser',identity=tq.String}
-    User:from(p:table('ImportExternalUsers',{id=User.id}))
-    local label=p:metric(User,'label',tq.String,{doc='Public label.',formula=function(u)return u.id:literal('label')end})
-    local view=User:import{'id','label'}
-    local D=require('typeql.dimensions.core')
-    expect.equal(D.state(view.label).decl,label)
-    expect.equal(D.state(label).doc,'Public label.')
-    expect.falsy(D.state(label).result_local)
-    expect.equal(require('typeql.namespaces').semantic_id(view.label),require('typeql.namespaces').semantic_id(User.label))
-    local Bot=p:dimension{name='ImportExternalBot',identity=tq.String}
-    local Actor=p:dimension{name='ImportExternalActor',one_of={User,Bot}}
-    local is_bot=p:metric(Actor,'is_bot',tq.Bool,{formula=function(actor)return actor:is(Bot)end})
-    local narrow=User:import{'is_bot'}
-    expect.truthy(D.sets.equal(D.state(D.state(narrow.is_bot).decl).domain,User))
-    expect.falsy(rawequal(D.state(narrow.is_bot).decl,is_bot))
-    expect.falsy(D.state(D.state(narrow.is_bot).decl).result_local)
-    expect.truthy(D.state(D.state(narrow.is_bot).decl).formula)
-    expect.truthy(User.is_bot)
+  it('reuses the same published formula through a renamed namespace view',function()
+    local ns=tq.file_namespace('imported_formulas')
+    ns.User=tq.dimension(tq.String)
+    ns.Bot=tq.dimension(tq.String)
+    local User=ns.User.with_namespace(ns)
+    User:declare('id',tq.String,{inverse=true})
+    require('spec.saved_support').bind(User,{'id'},'external_users')
+    local provider=tq.file_namespace('label_provider')
+    User.with_namespace(provider).label=User.id:lower()
+    local Bot=ns.Bot.with_namespace(ns)
+    Bot:declare('id',tq.String,{inverse=true})
+    require('spec.saved_support').bind(Bot,{'id'},'external_bots')
+    local actor=tq.one_of{ns.User,ns.Bot}
+    actor.with_namespace(provider).is_bot=actor:fact():is(ns.Bot)
+    local imported=User.with_namespace(provider:only{'label','is_bot'}:rename{label='labelled'})
+    expect.equal(tq.type_of(imported.labelled),tq.String)
+    expect.truthy(tq.is_subtype(tq.type_of(imported.is_bot),tq.Bool))
+    expect.raises('no metric label',function() return imported.label end)
+    local sql=tq.compile_sql(imported)
+    expect.contains(sql,'LOWER(')
+    expect.contains(sql,'AS "labelled"')
   end)
-  it.skip('keeps equivalent identity aliases usable as a row membership filter',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local User=p:dimension{name='ImportUser',identity=tq.String}
-    local rows=p:table('ImportUsers',{id=User.id})
-    User:from(rows)
-    local public=User:alias{user=User:fact(),user_id=User:fact()}:import{'id','user','user_id'}
-    expect.equal(tq.type_of(public.id),tq.String)
-    expect.equal(tq.type_of(public.user),User)
-    expect.truthy(tq.compile_sql(User:filter(User:fact():is(public))))
-    local other=p:dimension{name='TwoIdentities',metrics={
-      first=tq.returns(tq.String,{unique=true}),second=tq.returns(tq.String,{unique=true}),
-    }}
-    -- Membership checks facts of the dimension, without choosing a physical
-    -- unique field. Physical lookup by scalar IDs belongs to step 5.
+  it('keeps equivalent fact aliases usable in membership filters',function()
+    local ns=tq.file_namespace('membership_aliases')
+    ns.User=tq.dimension(tq.String)
+    local User=ns.User.with_namespace(ns)
+    User:declare('id',tq.String,{inverse=true})
+    require('spec.saved_support').bind(User,{'id'},'membership_alias_users',{{id='a'},{id='b'}})
+    local aliases=tq.file_namespace('fact_aliases')
+    local out=User.with_namespace(aliases)
+    out.user=User:fact()
+    out.user_id=out.user
+    local filtered=User:filter(out.user:is(out.user_id)).with_namespace(ns:only{'id'})
+    expect.equal(tq.type_of(out.user),ns.User)
+    expect.equal(tq.type_of(out.user_id),ns.User)
+    expect.equal(tq.type_of(User.id),tq.String)
+    expect.contains(tq.compile_sql(filtered),'WHERE')
   end)
   it.skip('limits access and inspection without changing union membership or source metrics',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local f=require('spec.import_sql_fixtures')()
@@ -64,31 +66,5 @@ describe('Explicit metric imports',function()
     local sql=tq.compile_sql(f.public)
     expect.falsy(sql:find('BACKEND',1,true))
     expect.truthy(f.renamed.double_amount)
-  end)
-  it.skip('supports declaration imports, literal metadata, and validates import bundles',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local A=p:dimension{name='NamedImportA',identity=tq.String,metrics={label=tq.returns(tq.String),secret=tq.returns(tq.String)}}
-    local B=p:dimension{name='NamedImportB',identity=tq.String,metrics={label=tq.returns(tq.String),secret=tq.returns(tq.String)}}
-    local union=p:dimension{name='NamedImportUnion',one_of={A,B},import={'id','label'}}
-    expect.truthy(A:is_subset(union))
-    expect.truthy(union.label)
-    local public=A:import{'id','label'}
-    expect.truthy(require('typeql.dimensions.set').equal(tq.type_of(public),tq.type_of(A)))
-    expect.truthy(public.label)
-    expect.raises('not imported',function() return public.secret end)
-    expect.truthy(A.secret)
-    expect.raises('not imported',function() return union.secret end)
-    p:metric(A,'late_metric',tq.Number)
-    expect.raises('not imported',function() return union.late_metric end)
-    local derived=p:derive{name='DerivedImport',metrics={label=A.label,secret=A.secret},import={'label'}}
-    expect.truthy(derived.label)
-    expect.raises('not imported',function() return derived.secret end)
-    local literal=p:dimension{name='LiteralImport',one_of={{id='x',label='X',secret='hidden'}},import={'id','label'}}
-    expect.truthy(literal.label)
-    expect.raises('not imported',function() return literal.secret end)
-    expect.raises('no metric',function() tq.one_of({A,B},{import={'typo'}}) end)
-    expect.raises('array',function() tq.one_of({A,B},{import={label=true}}) end)
-    local cyclic={};cyclic[1]=cyclic
-    expect.raises('cyclic',function() tq.one_of({A,B},{import=cyclic}) end)
   end)
 end)

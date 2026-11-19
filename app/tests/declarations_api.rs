@@ -628,6 +628,86 @@ fn h_named_handle_survives_module_reopen_and_storage_edits_leave_logical_cells_i
 }
 
 #[test]
+fn saved_finite_case_cells_supply_the_coalesce_result() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.namespace('case_inputs')
+ns.Row=tq.dimension(tq.Number)
+local Row=ns.Row.with_namespace(ns)
+Row:declare('id',tq.Number,{inverse=true})
+local source=tq.catalog{schema=Row,rows={{id=0},{id=1}}}
+local decoded=tq.file_namespace('decoded')
+Row:from(source,function(read)
+  local raw=read.with_namespace(source.columns)
+  local out=read.with_namespace(decoded)
+  out.id=raw.id
+  return out
+end,{identity='id'})
+local out=Row.with_namespace(tq.file_namespace('classified'))
+local label=Row.id:case{{0,'cv'}}
+out.id=Row.id
+out.tech=label:coalesce('lite')
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(report["attempt"]["barriers"], 0);
+    let shown = display(&model, "demo/model.lua");
+    let column = shown["columns"].as_array().unwrap().iter()
+        .find(|column| column["name"] == "tech").unwrap();
+    assert_eq!(column["nullable"], false, "{column}");
+    let sql = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({"tables":[],"queries":[{
+        "name":"finite case fallback",
+        "sql":sql["sql"],"parameters":sql["parameters"],
+        "expected":[{"id":0,"tech":"cv"},{"id":1,"tech":"lite"}]
+    }]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn hidden_union_identity_still_uses_its_parameter_and_preserves_equal_labels() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.namespace('union_members')
+ns.Row=tq.dimension(tq.Number)
+local Row=ns.Row.with_namespace(ns)
+Row:declare('id',tq.Number,{inverse=true})
+Row:declare('label',tq.Number)
+local source=tq.catalog{schema=Row,rows={{id=1,label=5},{id=2,label=5}}}
+local decoded=tq.file_namespace('decoder')
+Row:from(source,function(read)
+  local raw=read.with_namespace(source.columns)
+  local out=read.with_namespace(decoded)
+  out.id=raw.id+tq.Number:parameter('identity_salt','Offset applied to fact IDs')
+  out.label=raw.label
+  return out
+end,{identity='id'})
+local low=Row:filter(Row.id:lte(8))
+local high=Row:filter(Row.id:gte(8))
+return tq.one_of{low,high}.with_namespace(ns:only{'label'})
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let query = aggregate_sql(&model, "demo/model.lua");
+    assert_eq!(query["parameters"].as_array().unwrap().len(), 1, "{query}");
+    assert_eq!(query["parameters"][0]["name"], "identity_salt");
+    let fixture = json!({
+        "tables": [],
+        "bindings": {"identity_salt": 7},
+        "queries": [{
+            "name": "deduplicate one fact present in both branches without merging equal labels",
+            "sql": query["sql"],
+            "parameters": query["parameters"],
+            "expected": [{"label":5},{"label":5}]
+        }]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
 fn h_named_sources_use_explicit_union_case_and_keep_equal_external_ids_distinct() {
  let model=Model::new(&[("demo/model.lua",r#"local tq=require('typeql')
 local ns=tq.namespace('core');ns.Event=tq.dimension(tq.String);local Event=ns.Event
