@@ -1,4 +1,3 @@
-local metric = require("typeql.metric")
 local util = require("typeql.util")
 local declarations=require('typeql.runtime.declarations')
 
@@ -6,14 +5,9 @@ local M = {}
 
 local put_state, get_state, maybe_state = util.new_state_store("TypeQL Project")
 
-local methods = {}
 local restored=setmetatable({}, {__mode='v'})
 local metatable = {
   __index = function(self, key)
-    local method = methods[key]
-    if method ~= nil then
-      return method
-    end
     local state = get_state(self)
     if key == "name" or key == "dialect" then
       return state[key]
@@ -67,27 +61,6 @@ function M.implicit()
   return implicit
 end
 
-
-
-function methods:compile_sql(value)
-  value=require("typeql.dimensions.core").unwrap(value)
-  return require("typeql.compiler").compile(value, {
-    dialect = get_state(self).dialect,
-  })
-end
-
-
-function methods:compile(value)
-  value=require("typeql.dimensions.core").unwrap(value)
-  return require("typeql.compiler").query(value, {
-    dialect = get_state(self).dialect,
-  })
-end
-
-
-function methods:parameters(value)
-  return require("typeql.compiler").parameters(require("typeql.dimensions.core").unwrap(value))
-end
 
 
 function M.state(project)

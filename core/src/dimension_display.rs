@@ -103,7 +103,7 @@ pub(crate) fn compile(store:&Store,engine:&Engine,request:&Value)->Result<Value>
     let display=read(store,engine,request).map_err(|error|CoreError::Invalid(format!("SQL: {error}")))?;
     compile_projection(store,display)
 }
-pub(crate) fn compile_projection(store: &Store, display: Projection) -> Result<Value> {
+fn compile_projection(store: &Store, display: Projection) -> Result<Value> {
     let columns = display.columns.iter().map(|column| (column.name.clone(), column.cell.clone())).collect();
     let graph = crate::semantic_plan::presentation::dimension(store, &display.dimension.cell, columns)?;
     let mut compiled = crate::sql::compile_graph(graph)?;

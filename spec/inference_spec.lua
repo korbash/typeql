@@ -144,10 +144,6 @@ describe('Automatic formula nullability', function()
       return out
     end,{identity='id'})
     expect.equal(tq.type_of(Item.status),open|closed)
-    local compiled=tq.compile(Item)
-    expect.contains(compiled.sql,"'closed'")
-    expect.contains(compiled.sql,"'open'")
-    expect.falsy(compiled.sql:find('"STATUS"',1,true))
   end)
 
   it('narrows nominal participants through case membership without casts',function()

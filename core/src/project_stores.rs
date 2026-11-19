@@ -415,21 +415,6 @@ pub(crate) fn namespace_exports(
     with_graph(root, target, |graph| graph.namespace_exports(request))
 }
 
-pub(crate) fn compile_dimension(root: &Rc<CoreContext>, request: crate::lua_boundary::CompileDimension) -> Result<Value> {
-    use crate::lua_boundary::PhysicalInput;
-
-    let mut targets = BTreeSet::new();
-    dimension_stores(&root.project_stores, &request.value, &mut targets);
-    match &request.scope.source {
-        Some(PhysicalInput::Address(token)) => targets.extend(root.project_stores.symbol(token)),
-        _ => {}
-    }
-    if targets.len() > 1 { return Err("value belongs to another store".into()); }
-    let target = targets.pop_first().unwrap_or_else(|| root.project_stores.active());
-    let context = root.project_stores.context(root, target)?;
-    context::enter(context, || crate::module_graph::compile_dimension(request))
-}
-
 pub(crate) fn dispatch(request: Value) -> Result<Value> {
     if request["operation"] == "module_graph"
         && matches!(

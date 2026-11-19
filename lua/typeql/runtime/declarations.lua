@@ -460,12 +460,6 @@ local function qualified_scope(value,project,path)
   end
   return context
 end
-function M.compile(dimension)
-  local D=require('typeql.dimensions.core')
-  local owner=D.stored_owner(dimension) or (D.is_expr(dimension) and D.state(dimension))
-  local project=owner and owner.project or require('typeql.project').implicit()
-  return N.request{operation='compile',method='dimension',value=M.reference(dimension),scope=qualified_scope(dimension,project)}
-end
 function M.materialized_as(dimension,storage,path)
   local D=require('typeql.dimensions.core')
   assert(D.sets.is(dimension),'materialized_as expects a dimension')

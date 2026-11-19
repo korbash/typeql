@@ -62,30 +62,30 @@ fn separate_project_runtime() {
     )
     .unwrap();
     fs::write(project.join("lua/acme/model.lua"),r#"local tq = require('typeql')
-local p = tq.project { name = 'acme' }
-local Item = p:dimension {name='Item', identity=tq.String,
-  metrics={label=tq.returns(tq.String)}}
-local Items = p:table('items', { id=Item.id, label=Item.label })
-Item:from(Items)
-p:export { inventory = { Item=Item } }
-return function() return {project=p,base={Item=Item},dimensions={},tables={},metrics={},queries={}} end
+local inventory=tq.namespace('inventory')
+inventory.Item=tq.dimension(tq.String)
+local Item=inventory.Item.with_namespace(inventory)
+Item:declare('id',tq.String,{inverse=true})
+Item:declare('label',tq.String)
+local items=Item:materialized_as{database='inventory',table='items'}
+local decoder=tq.file_namespace('decode')
+Item:from(items,function(read)
+  local raw=read.with_namespace(items.columns)
+  local out=read.with_namespace(decoder)
+  out.id=raw.id
+  out.label=raw.label
+  return out
+end,{identity='id'})
+require('consumer')
+return Item
 "#).unwrap();
     let source =
-        "local m = require('acme.model')()\nlocal value = m.base.Item.label\nreturn value\n";
+        "local tq = require('typeql')\nlocal inventory = tq.use('inventory')\nlocal value = inventory.Item.label\nreturn tq.Unit\n";
     fs::write(project.join("consumer.lua"), source).unwrap();
-    fs::write(
-        project.join("check.lua"),
-        r#"local tq=require('typeql')
-local model=require('acme.model')()
-local sql=tq.compile_sql(tq.result('Items',{id=model.base.Item.id,label=model.base.Item.label}))
-assert(sql:find('items',1,true))
-print('separate project SQL OK')
-"#,
-    )
-    .unwrap();
     let mut cli = Process(
         command(&binary, &project, &path)
-            .args(["--run", "check.lua"])
+            .arg("sql")
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
     );
@@ -93,6 +93,9 @@ print('separate project SQL OK')
     loop {
         if let Some(status) = cli.0.try_wait().unwrap() {
             assert!(status.success());
+            let mut sql = String::new();
+            cli.0.stdout.take().unwrap().read_to_string(&mut sql).unwrap();
+            assert!(sql.contains("\"inventory\".\"items\""), "{sql}");
             break;
         }
         assert!(Instant::now() < deadline, "CLI timeout");
@@ -162,7 +165,7 @@ print('separate project SQL OK')
     );
     send(
         &mut lsp.0,
-        json!({"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":document},"position":{"line":1,"character":28}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":document},"position":{"line":2,"character":31}}}),
     );
     let hover = response(2);
     assert!(!hover["result"].is_null(), "{hover}");
@@ -224,7 +227,7 @@ print('separate project SQL OK')
             .as_array()
             .unwrap()
             .iter()
-            .any(|row| row["name"] == "base.Item"),
+            .any(|row| row["name"] == "inventory.Item"),
         "{catalog}"
     );
     let files: Vec<String> = client
@@ -238,6 +241,6 @@ print('separate project SQL OK')
     assert!(files.iter().any(|p| p == "lua/acme/model.lua"));
     assert!(files
         .iter()
-        .all(|p| p == "consumer.lua" || p == "check.lua" || p == "lua/acme/model.lua"));
+        .all(|p| p == "consumer.lua" || p == "lua/acme/model.lua"));
     println!("Separate project CLI + LSP + Rust HTTP passed with runtime-only PATH");
 }

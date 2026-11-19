@@ -560,6 +560,45 @@ fn bag(rows: &[Json], dates: bool) -> BTreeMap<String, usize> {
     }
     result
 }
+fn check_shape(query: &Json, sql: &str) {
+    let name = &query["name"];
+    let shape = &query["shape"];
+    for property in ["contains", "excludes"] {
+        for fragment in shape[property].as_array().into_iter().flatten() {
+            let fragment = fragment.as_str().expect("SQL fragment must be text");
+            assert_eq!(sql.contains(fragment), property == "contains", "{name}: {property} {fragment:?}\n{sql}");
+        }
+    }
+    if let Some(fields) = shape["fields"].as_object() {
+        for (pointer, expected) in fields {
+            assert_eq!(query.pointer(pointer), Some(expected), "{name}: {pointer}");
+        }
+    }
+    if let Some(names) = shape["columns"].as_array() {
+        let actual: Vec<_> = list(&query["inspection"]["columns"]).iter().map(|col| col["name"].clone()).collect();
+        assert_eq!(&actual, names, "{name}: visible columns");
+    }
+    if let Some(names) = shape["parameter_names"].as_array() {
+        let actual: Vec<_> = list(&query["parameters"]).iter().map(|param| param["name"].clone()).collect();
+        assert_eq!(&actual, names, "{name}: SQL parameters");
+    }
+    if let Some(text) = shape["dimension_type_contains"].as_str() {
+        assert!(query["inspection"]["dimension"]["type"]["name"].as_str().unwrap().contains(text), "{name}: dimension type");
+    }
+    if let Some(columns) = shape["column_types"].as_object() {
+        for (column, expected) in columns {
+            let actual = list(&query["inspection"]["columns"]).iter()
+                .find(|col| col["name"] == *column).expect("expected visible column");
+            if let Some(dtype) = expected.get("type") {
+                assert_eq!(&actual["type"]["name"], dtype, "{name}: type of {column}");
+            }
+            if let Some(nullable) = expected.get("nullable") {
+                assert_eq!(&actual["nullable"], nullable, "{name}: nullability of {column}");
+            }
+        }
+    }
+}
+
 pub fn check(group: &Json, dates: bool) -> usize {
     let db = Connection::open_in_memory().unwrap();
     register(&db);
@@ -622,9 +661,28 @@ pub fn check(group: &Json, dates: bool) -> usize {
             .unwrap();
         }
     }
-    for q in list(&group["queries"]) {
+    let queries = list(&group["queries"]);
+    for q in queries {
+        if let Some(expected) = q["expected_compile_error"].as_str() {
+            let error = q["compile_error"].as_str().expect("expected saved SQL compilation to fail");
+            assert!(error.contains(expected), "{}: {error}", q["name"]);
+            continue;
+        }
+        let compiled = q["sql"].as_str().expect("missing fixture SQL");
+        if q["shape"].is_object() {
+            check_shape(q, compiled);
+            if let Some(other) = q["shape"]["different_cube_schema"].as_str() {
+                let other = queries.iter().find(|query| query["name"] == other).expect("missing comparison cube");
+                let first = q["grouping"]["cube"]["schema"].as_str().expect("missing cube schema");
+                let second = other["grouping"]["cube"]["schema"].as_str().expect("missing comparison cube schema");
+                assert_ne!(first, second);
+            }
+            if q.get("expected").is_none() && q.get("expected_error").is_none() {
+                continue;
+            }
+        }
         let sql = translate(
-            q["sql"].as_str().unwrap(),
+            compiled,
             &q["parameters"],
             &group["bindings"],
         );

@@ -1,6 +1,5 @@
 local dimensions = require("typeql.dimensions.core")
 local schema = require("typeql.dimensions.schema")
-local metric = require("typeql.metric")
 local M = {
   namespace = require("typeql.namespaces").namespace,
   ns = require("typeql.namespaces").ns,
@@ -43,14 +42,8 @@ function M.type_of(value)
 end
 function M.is_subtype(candidate, expected) return dimensions.sets.subtype(candidate, expected) end
 function M.intersect_types(left, right) return dimensions.sets.intersection(left, right) end
-function M.is_group_key(value)
-  return dimensions.is_expr(value) and metric.is_group_key(dimensions.unwrap(value))
-end
 function M.defined(value) return dimensions.expression(value):defined() end
 function M.as_type(value, dimension) return dimensions.expression(value):as_type(dimension) end
 function M.literal(anchor, value, dimension) return anchor:literal(value, dimension) end
 
-function M.compile_sql(value) return require('typeql.runtime.declarations').compile(value).sql end
-function M.compile(value) return require('typeql.runtime.declarations').compile(value) end
-function M.parameters(value) return require('typeql.runtime.declarations').compile(value).parameters end
 return require('typeql.util').freeze(M,'TypeQL API',true)

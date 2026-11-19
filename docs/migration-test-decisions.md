@@ -3490,3 +3490,51 @@ Explorer и сохраняет рёбра A → A∪B → Any. Сохранён�
 Test Rust LOC после переноса 25 072. Digest v23 сохранён.
 Совпадающий debug прошёл все 203 теста core с четырьмя прежними пропусками
 и все 12 тестов D.9.
+
+### Удаление синхронной SQL-компиляции из Lua
+
+SQL для сохранённых dimension строят CLI, Explorer и `typeql-check` из
+типизированного плана и выбранных bindings. Удалены `tq.compile`,
+`tq.compile_sql`, `tq.parameters`, `typeql.compiler` и четыре запроса
+`compile`: без метода, `dimension`, `quote` и `qualified`.
+Удалены `typeql.graph`, синхронный `tq.is_group_key` и его запросы
+`expressions:key`, `metrics:group_dimension`; вместе с ними сняты
+неиспользуемые `expressions:row_formula`, `grouping` и `sets:group_branches`.
+Типизированные ключи, куб и рейтинг категорий по `SUM(by)` продолжают работать
+в сохранённом планировщике.
+
+| Прежние проверки | Куда перенесены |
+|---|---|
+| `dimension_sql_fixtures`, SQL-проверка примеров из `examples/dimensions/verify.lua` | `typeql-check spec.dimension_sql_fixtures`: те же 16 запросов, таблицы, строки и независимые ожидания. `h_builtin_examples_catalogs_and_typed_sql_keep_original_expected_rows` читает те же данные без текстовой подмены Lua. Типы временных операций, пересечений и литералов проверяют `builtin_dimensions_spec` и сохранённая инспекция. |
+| `core_spec` и `named_product_spec` | `spec.compile_sql_fixtures`: базовые колонки, вложенный агрегат, выбранный binding и его ошибка, nullable поля декодера, отдельные роли CROSS JOIN и ошибка непривязанного продукта. |
+| `compiler_spec` и `unit_cube_spec` | `subtotals`, `partial`, `full`, `ordinary_total`: SQL и flags, разные схемы полного и частичного кубов, nullable оси и метрики, CubeLevel и Unit. Ошибка аргумента cube остаётся в Lua. |
+| `import_spec`, `dimensions_spec`, `namespaces_spec` | Сохранённые представления с rename/only, ветви union, фильтры, навигация по inverse, явная классификация и callable. |
+| `builtin_dimensions_spec`, `constants_spec`, `inference_spec` | Сохранённые SQL для литерала DateTime, календарных сдвигов, кортежей с константами и точных литералов декодера. Семантические проверки в Lua сохранены. |
+| `rust_core_spec`, `warmup_spec`, `set_union_spec` | Точные колонки и nullability CASE/Defined, `_runtime` как данные, GROUP BY, Snowflake quoting, явное восстановление, аргументы преобразований, `:identity_salt` через настоящее binding и SQLite. Проверки построения остаются в Lua. |
+| Raw Rust SQL-запросы | Пустой куб с шестью агрегатами исполняется из сохранённой модели. Arena closure и защита SQL lowering от циклической формулы проверяются напрямую в Rust. FALSE и NULL исполняются в сохранённом CASE. |
+
+`ast` и `model_reference` ещё нужны нативным фасадам:
+`runtime/definitions.lua::begin_request` запускает `arena:schema`;
+`metric.lua::new_metric` вызывает `ast.prepare` / `ast.prepare_source`
+перед `metric_create`; `metric.from_engine` восстанавливает plan и
+логическую базу, `metric.lua::ensure_metric` разрешает ожидаемый тип.
+`dimensions/core.lua` использует `refs.restore` при восстановлении и
+`refs.type_of` при поиске идентичности физической строки. Raw capture и
+restore остаются для следующей порции нативных входов.
+
+В editor golden удалены только completion-записи `compile` (116),
+`compile_sql` (116), `parameters` (121) и `is_group_key` (115).
+Обновлён текущий digest v24 —
+`7df5dc66b227c9f7068518c6303708d9ec0efd3cae5919a2b6d0b75207def8e9`.
+
+Production Rust LOC 57 470 → 57 305, test Rust LOC 25 196 → 25 212,
+Lua SDK LOC 5 086 → 4 928. Ignore/skip 20. JSON используется в тех же
+102 файлах core через остающиеся обработчики. В SDK 87 → 78 вызовов
+`.request`, 71 → 63 уникальных пар operation/method.
+
+Сохранённые SQL-наборы: 82 проверки в 13 группах, 16 запросов примеров
+в двух группах, 38 дополнительных проверок из бывших Lua-тестов в одной
+группе. Из последних 33 сравнивают исполненные строки, две проверяют
+ошибки компиляции, три проверяют форму плана и инспекцию.
+111 Lua-spec и одна прежняя отсрочка шага 6. Шесть Lua-тестов с
+перенесёнными проверками полностью сняты с регистрации Lua.

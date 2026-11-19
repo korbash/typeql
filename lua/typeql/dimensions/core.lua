@@ -144,23 +144,6 @@ function M.expression(value,project)
   if fact and fact.expression then return fact.expression end
   return require('typeql.runtime.declarations').literal(value,project)
 end
- -- A grouping's semantic domain depends only on its keys. Its populated rows
--- and null-key filtering belong to execution, not to set identity.
-local function grouping(source)
-  local builtin_types,builtins=builtin_inputs()
-  local semantics,preferred=sets.prepare('scalar_result',sets.Unit,nil,{types=builtin_types,builtins=builtins})
-  local result=require('typeql.native').request{operation='grouping',source=source and require('typeql.ast').describe_source(source),semantics=semantics}
-  local branches=sets.decode(result.branches,preferred)
-  local domain=sets.decode(result.domain,preferred)
-  if branches==require('typeql.json').null then return nil end
-  for _,branch in ipairs(branches) do
-    branch.type=sets.from_key(branch.type)
-    for i,key in ipairs(branch.keys) do branch.keys[i]=sets.from_key(key) end
-  end
-  return branches,sets.from_key(domain.type)
-end
-M.group_info=grouping
-function M.group_branches(source) local branches=grouping(source);return branches end
 local function source_of(x)
   if sets.is(x) then return x end
   return es[x] and es[x].source
@@ -583,6 +566,5 @@ function M.display_type(dtype, context)
   return result
 end
 
-function M.compile(value) return require('typeql.runtime.declarations').compile(value).sql end
 M.temporal=temporal
 return M

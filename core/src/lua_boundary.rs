@@ -809,12 +809,6 @@ pub enum PhysicalInput {
     Address(String),
 }
 
-#[derive(Debug, Deserialize)]
-pub struct CompileDimension {
-    pub(crate) value: DimensionInput,
-    pub(crate) scope: DisplayScope,
-}
-
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct DisplayScope {
     #[serde(skip_serializing_if = "Option::is_none")]

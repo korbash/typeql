@@ -1,8 +1,6 @@
 -- Independent expected rows for the executable SDK examples.
 local json = require('typeql.json')
-local tq = require('typeql')
 local null = json.null
-arg = {'--check'}
 local function table_fixture(name, columns, rows)
   local fields = {}
   for _, column in ipairs(columns) do fields[#fields + 1] = {name=column,kind='any'} end
@@ -15,21 +13,17 @@ local function table_fixture(name, columns, rows)
   return {database='DEFAULT',name=name,fields=fields,rows=records}
 end
 local dimension_columns={profiles={'id','email','registered'},confirmed={'id','confirmed'},sales={'email','revenue','deals'},bots={'name'},narrowed={'id','name','upper_name'},inverse={'deal','email'},membership={'id','present','email_is_null'}}
-local function queries(example, expected)
+local function queries(namespace, view, expected, columns)
   local result = {}
-  local returned=dofile(example)
-  local source=example=='examples/dimensions/main.lua' and tq.namespace('dimension_queries') or tq.namespace('builtin_queries')
   local names={};for name in pairs(expected) do names[#names+1]=name end;table.sort(names)
   for _,name in ipairs(names) do
-    local query=example=='examples/dimensions/main.lua' and source[name].with_namespace(tq.namespace('dimension_query.'..name)) or source[name].with_namespace(tq.namespace('builtin_query.'..name))
-    assert(query, 'missing query: '..name)
     local rows=expected[name]
-    if example=='examples/dimensions/main.lua' then
+    if columns then
       local mapped={}
-      for _,row in ipairs(rows) do local record={};for index,column in ipairs(dimension_columns[name]) do record[column]=row[index] end;mapped[#mapped+1]=record end
+      for _,row in ipairs(rows) do local record={};for index,column in ipairs(columns[name]) do record[column]=row[index] end;mapped[#mapped+1]=record end
       rows=mapped
     end
-    result[#result+1] = {name=name,sql=tq.compile_sql(query),parameters=json.array(),expected=rows}
+    result[#result+1] = {selector=namespace..'.'..name,view=view..'.'..name,expected=rows}
   end
   return result
 end
@@ -43,13 +37,13 @@ local dimensions = {normalize_dates=false,tables={
   table_fixture('Deals', {'deal_id','buyer_id','amount'}, {
     {101,1,10},{102,1,10},{103,2,30},{104,null,40},{105,4,5},{106,999,50},{107,3,0},
   }),
-},queries=queries('examples/dimensions/main.lua', {
+},queries=queries('dimension_queries','dimension_query', {
   profiles={{1,'a@example.org','2026-01-01'},{2,null,null},{3,'','2026-01-02'},{4,'a@example.org','2026-01-03'}},
   confirmed={{1,false},{2,true},{4,false}}, sales={{'a@example.org',25,3},{'',0,1}},
   bots={{'Automated agent'}},narrowed={{2,'Automated agent','ROBOT'}},
   inverse={{101,'a@example.org'},{102,'a@example.org'},{103,null},{104,null},{105,'a@example.org'},{106,null},{107,''}},
   membership={{1,true,false},{2,true,true},{3,false,false},{4,true,false}},
-})}
+}, dimension_columns)}
 local expected = {
   countries={}, shared={}, outside={}, grid={}, self_product={}, nested={},
   values={
@@ -83,5 +77,5 @@ local builtins = {normalize_dates=false,tables={table_fixture('Events', {'id','l
   {1,' alice ',10.5,false,'2026-01-31T23:45:30Z',3600,null},
   {2,'Bob',7.25,true,'2026-02-01T02:15:00+03:00',7200,'2026-02-01T02:15:00+03:00'},
   {3,'',2,null,'2026-06-01T00:00:00Z',0,'2026-06-01T00:00:00Z'},
-})},queries=queries('examples/dimensions/builtins.lua',expected)}
-print(json.encode({dimensions=dimensions,builtins=builtins}))
+})},queries=queries('builtin_queries','builtin_query',expected)}
+return {project='spec/compile_models',groups={dimensions=dimensions,builtins=builtins}}

@@ -651,10 +651,11 @@ mod tests {
     #[test]
     fn compile_closes_persistent_formulas_without_lua_nodes() {
         let literal = put(json!({"tag":"literal","value":7}));
-        let result=dispatch(json!({"operation":"compile","graph":{
+        let graph=capture(&json!({
             "arena":true,"version":1,"plans":[{"id":771,"tag":"values","name":"seed","schema":[{"name":"seed","kind":"number"}],"rows":[{"seed":1}]}],
             "entries":[{"name":"answer","expression":literal}],"source":{"tag":"plan","id":771}
-        }})).unwrap();
+        })).unwrap();
+        let result = crate::sql::compile_graph(serde_json::from_value(graph).unwrap()).unwrap();
         assert!(result["sql"].as_str().unwrap().contains("7 AS \"answer\""));
     }
     #[test]
@@ -693,7 +694,7 @@ mod tests {
             assert!(graph["expressions"]["nodes"]
                 .get(input.to_string())
                 .is_some());
-            assert!(crate::sql::compile(graph).unwrap()["sql"]
+            assert!(crate::sql::compile_graph(serde_json::from_value(graph).unwrap()).unwrap()["sql"]
                 .as_str()
                 .unwrap()
                 .contains("renamed"));

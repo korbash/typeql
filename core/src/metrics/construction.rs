@@ -57,12 +57,6 @@ pub(crate) fn group_keys(
     }
     Ok(names)
 }
-pub(crate) fn group_dimension(source: &Value, dimensions: &[Value], key: &Value) -> bool {
-    source["tag"] == "group"
-        && dimensions
-            .iter()
-            .any(|v| &v["key"] == key || &v["inner_key"] == key)
-}
 #[derive(PartialEq)]
 pub(crate) enum Alignment {
     Source,

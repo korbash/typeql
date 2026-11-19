@@ -308,36 +308,29 @@ return out
 
 #[test]
 fn empty_sql_cube_total_preserves_the_fact_and_has_null_observations() {
-    let nodes = [
-        ("1", json!({"tag":"field","plan":1,"name":"key"})),
-        ("2", json!({"tag":"field","plan":1,"name":"amount"})),
-        ("3", json!({"tag":"cube","value":1})),
-        ("4", json!({"tag":"null_check","value":1,"negated":true})),
-    ];
-    let mut nodes: serde_json::Map<String, Value> =
-        nodes.into_iter().map(|(k, v)| (k.into(), v)).collect();
-    let mut entries = vec![json!({"name":"key","expression":3})];
-    for (index, name) in ["sum", "count", "uniq", "avg", "min", "max"]
-        .into_iter()
-        .enumerate()
-    {
-        let id = index + 5;
-        nodes.insert(
-            id.to_string(),
-            json!({"tag":"aggregate","name":name,"metric":2,"dimensions":[3],"dimension_filter":4}),
-        );
-        entries.push(json!({"name":name,"expression":id}));
-    }
-    let graph = json!({"version":1,"expressions":{"next":11,"nodes":nodes},"entries":entries,"export_grouping":true,
-        "source":{"tag":"plan","id":1},"plans":[{"id":1,"tag":"values","name":"source",
-            "schema":[{"name":"key","kind":"string"},{"name":"amount","kind":"number"}],"rows":[{"amount":100}]}]});
-    let result = typeql_core::Engine::memory()
-        .unwrap()
-        .request(json!({"operation":"compile","graph":graph}))
-        .unwrap();
-    let fixture = json!({"tables":[],"queries":[{"name":"empty cube total","sql":result["sql"],
+    let query = r#"
+local tq=require('typeql')
+local schema=require('demo.observations')
+local rows=schema.Observation.with_namespace(schema)
+local output=tq.file_namespace('totals')
+local by={key=rows.note:cube()}
+local options={by=by}
+local cube=tq.cube{namespace=output,by=by,metrics={
+  sum=rows.amount:sum(options),count=rows.amount:count(options),uniq=rows.amount:uniq(options),
+  avg=rows.amount:avg(options),min=rows.amount:min(options),max=rows.amount:max(options),
+}}
+return cube.with_namespace(output)
+"#;
+    let model = Model::new(&[("demo/observations.lua", AGGREGATE_SOURCE), ("demo/model.lua", query)]);
+    assert_eq!(model.rebuild()["errors"], json!([]));
+    let result = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({"tables":[{"database":"main","name":"observations",
+        "fields":[{"name":"id","kind":"number"},{"name":"note","kind":"string"},{"name":"amount","kind":"number"},
+            {"name":"group","kind":"number"},{"name":"flag","kind":"boolean"},{"name":"day","kind":"date"}],
+        "rows":[{"id":1,"note":null,"amount":100}]}],
+        "queries":[{"name":"empty cube total","sql":result["sql"],
         "parameters":result["parameters"],"expected":[{"key":null,"sum":null,"count":null,"uniq":null,
-        "avg":null,"min":null,"max":null,"__typeql_grouping_1":1}]}]});
+        "avg":null,"min":null,"max":null,"level":"[]","__typeql_axis_1":null,"__typeql_grouping_1":1}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 

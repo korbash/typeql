@@ -74,15 +74,6 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 values.into_iter().any(|v| v)
             }))
         }
-        "group_dimension" => Ok(json!(group_dimension(
-            left,
-            request["dimensions"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
-            &request["key"]
-        ))),
-
         "source_key" => Ok(json!(source(left))),
         "same_source" => Ok(json!(same_source(left, right))),
         "ensure_source" => {

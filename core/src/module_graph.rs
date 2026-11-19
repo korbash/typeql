@@ -10,7 +10,6 @@ type Result<T> = std::result::Result<T, CoreError>;
 mod arithmetic;
 mod builtins;
 mod bindings;
-pub(crate) use bindings::compile as compile_dimension;
 mod formula_inputs;
 mod formulas;
 #[cfg(test)]

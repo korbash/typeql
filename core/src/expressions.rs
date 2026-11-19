@@ -529,8 +529,6 @@ pub fn evaluate(request: &Value) -> Result<Value> {
     for (index, root) in roots.iter().enumerate() {
         let id = root.as_u64().ok_or("invalid expression root")? as usize;
         values.push(match request["method"].as_str().unwrap_or("") {
-            "key" => json!(formulas.key(id)?),
-            "row_formula" => json!(formulas.row_formula(id, &mut HashSet::new())?),
             "semantic_id" => {
                 let metadata = request["entries"]
                     .as_array()

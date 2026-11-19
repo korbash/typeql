@@ -1302,10 +1302,6 @@ impl State {
             let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
             return engine.engine.finish_exported_call(request).map(|()| json!(true));
         }
-        if call["operation"] == "compile" && method == "dimension" {
-            let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
-            return engine.engine.compile_dimension(request);
-        }
         if call["operation"] == "module_graph" && method == "reference_view" {
             let input = serde_json::from_value(call["input"].clone()).map_err(|error| CoreError::Invalid(error.to_string()))?;
             return engine.engine.reference_view(input).map(|view| json!(view));

@@ -1046,17 +1046,36 @@ item:from(source,function(read) local raw=read.with_namespace(source.columns);lo
 
 #[test]
 fn h_builtin_examples_catalogs_and_typed_sql_keep_original_expected_rows() {
- let sdk=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();let source=fs::read_to_string(sdk.join("examples/dimensions/builtins.lua")).unwrap();
- let schema=fs::read_to_string(sdk.join("examples/dimensions/builtin_schema.lua")).unwrap();let model=Model::new(&[("examples/dimensions/builtins.lua",&source),("examples/dimensions/builtin_schema.lua",&schema),("demo/model.lua","return require('examples.dimensions.builtins')")]);let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{}",report["errors"]);
- // Reuse every original seeded row and expected value; fixture generation here
- // reads literals only and does not replay any model or its namespace aliases.
- let fixture_source=fs::read_to_string(sdk.join("spec/dimension_sql_fixtures.lua")).unwrap();let start=fixture_source.find("local function queries(").unwrap();let end=fixture_source[start..].find("local dimensions = ").unwrap()+start;
- let literal_script=format!("{}local function queries(example,expected) local result={{}};for name,rows in pairs(expected) do result[#result+1]={{name=name,expected=rows}} end;return result end\n{}",&fixture_source[..start],&fixture_source[end..]);let output=model.raw(&literal_script);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));let fixtures:Value=serde_json::from_slice(&output.stdout).unwrap();let mut fixture=fixtures["builtins"].clone();
- for query in fixture["queries"].as_array_mut().unwrap() {
-  let name=query["name"].as_str().unwrap();let named=report["names"].as_array().unwrap().iter().find(|row|row[0]=="builtin_queries"&&row[1]==name).unwrap();
-  let compiled=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"saved":{"cell":named[2]["cell"],"namespace":"builtin_queries","name":name}},"scope":{"path":model.0.join("examples/dimensions/builtins.lua"),"namespace":format!("builtin_query.{name}")}}).to_string()]}));assert!(compiled["sql"].is_string(),"{name}: {compiled}");query["sql"]=compiled["sql"].clone();query["parameters"]=json!([]);
- }
- assert_eq!(sql_execution::check(&fixture,false),9);
+    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let source = fs::read_to_string(sdk.join("examples/dimensions/builtins.lua")).unwrap();
+    let schema = fs::read_to_string(sdk.join("examples/dimensions/builtin_schema.lua")).unwrap();
+    let model = Model::new(&[
+        ("examples/dimensions/builtins.lua", &source),
+        ("examples/dimensions/builtin_schema.lua", &schema),
+        ("demo/model.lua", "return require('examples.dimensions.builtins')"),
+    ]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
+    let output = model.raw(
+        "local json=require('typeql.json');print(json.encode(require('spec.dimension_sql_fixtures').groups.builtins))",
+    );
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let mut fixture: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for query in fixture["queries"].as_array_mut().unwrap() {
+        let (namespace, name) = query["selector"].as_str().unwrap().rsplit_once('.').unwrap();
+        let named = report["names"].as_array().unwrap().iter()
+            .find(|row| row[0] == namespace && row[1] == name).unwrap();
+        let packet = json!({
+            "selector":{"saved":{"cell":named[2]["cell"],"namespace":namespace,"name":name}},
+            "scope":{"path":model.0.join("examples/dimensions/builtins.lua"),"namespace":query["view"]}
+        });
+        let compiled = model.rpc("typeql/explorer", json!({"args":["--compile",packet.to_string()]}));
+        assert!(compiled["sql"].is_string(), "{name}: {compiled}");
+        query["name"] = json!(name);
+        query["sql"] = compiled["sql"].clone();
+        query["parameters"] = compiled["parameters"].clone();
+    }
+    assert_eq!(sql_execution::check(&fixture, false), 9);
 }
 
 #[test]

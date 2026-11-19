@@ -288,68 +288,6 @@ fn exported(
     visit(engine, value, &mut seen, &mut result)?;
     Ok(result)
 }
-fn without_null(engine: &mut TypeWire, t: &str, null: &str) -> Result<String, crate::CoreError> {
-    let node = engine.node(t)?;
-    if node.tag == "union" {
-        let mut result = "0".to_owned();
-        for child in &node.parts {
-            let part = without_null(engine, child, null)?;
-            result = engine.combine("union", &result, &part)?;
-        }
-        Ok(result)
-    } else if engine.subtype(t, null)? {
-        Ok("0".into())
-    } else {
-        nonnull(engine, t, null)
-    }
-}
-fn group_branches(engine: &mut TypeWire, request: &Value) -> Result<Value, crate::CoreError> {
-    let sources = request["sources"]
-        .as_array()
-        .ok_or("missing grouping sources")?;
-    let mut at = request["source"].as_u64().unwrap_or(0) as usize;
-    let mut visited = HashSet::new();
-    loop {
-        if at == 0 {
-            return Ok(Value::Null);
-        }
-        if !visited.insert(at) {
-            return Err("cyclic grouping source".into());
-        }
-        let source = sources.get(at - 1).ok_or("unknown grouping source")?;
-        if source["tag"] == "project" || source["tag"] == "filter" {
-            at = source["input"].as_u64().unwrap_or(0) as usize;
-            continue;
-        }
-        if source["tag"] != "group" {
-            return Ok(Value::Null);
-        }
-        break;
-    }
-    let mut keys = Vec::new();
-    let mut seen = HashSet::new();
-    for key in sources[at - 1]["dimensions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        let identity = key["id"].as_str().unwrap_or("");
-        if !seen.insert(identity) {
-            continue;
-        }
-        keys.push(without_null(
-            engine,
-            key["type"].as_str().unwrap_or("0"),
-            request["null"].as_str().unwrap_or(""),
-        )?);
-    }
-    let mut keys_iter = keys.iter();
-    let mut dtype = keys_iter.next().cloned().unwrap_or_else(|| request["unit"].as_str().unwrap_or("0").into());
-    for axis in keys_iter {
-        dtype = crate::set_ops::product(engine, &dtype, axis)?;
-    }
-    Ok(json!([{"type":dtype,"keys":keys,"flags":{}}]))
-}
 pub(crate) fn evaluate(engine: &mut TypeWire, request: &Value) -> Result<Value, crate::CoreError> {
     let a = request["left"].as_str().unwrap_or("0");
     let b = request["right"].as_str().unwrap_or("0");
@@ -408,7 +346,6 @@ pub(crate) fn evaluate(engine: &mut TypeWire, request: &Value) -> Result<Value, 
             }
             json!({"relation":result,"access":access})
         }
-        "group_branches" => group_branches(engine, request)?,
         "storage" | "scalar_result"
         | "refine_metrics" | "merge_metric" | "finite_values" | "literal" | "fact_equal" | "operation_type" | "binary_type" | "named_path"
         | "component" | "defined_type" | "aligned_type"

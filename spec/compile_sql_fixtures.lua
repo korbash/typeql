@@ -1,0 +1,150 @@
+-- SQL shape checks previously made from Lua, with independent SQLite rows.
+local null = require('typeql.json').null
+local namespace = 'sql.compile_contracts'
+local function seed(name, columns, rows)
+  local fields = {}
+  for _, column in ipairs(columns) do fields[#fields+1] = {name=column,kind='any'} end
+  return {database='fixture',name=name,fields=fields,rows=rows}
+end
+local function query(name, view, expected, shape, options)
+  return {selector=namespace..'.'..name,view=namespace..'.'..view,view_options=options,
+    expected=expected,shape=shape}
+end
+local function failure(name, view, message)
+  return {selector=namespace..'.'..name,view=namespace..'.'..view,expected_compile_error=message}
+end
+local roles = {}
+for _, buyer in ipairs{'a@example.org','b@example.org'} do
+  for _, seller in ipairs{'a@example.org','b@example.org'} do
+    for _, enabled in ipairs{false,true} do
+      roles[#roles+1] = {buyer_email=buyer,seller_email=seller,enabled_value=enabled}
+    end
+  end
+end
+local day, tomorrow = '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z'
+
+return {
+  project='spec/compile_models',
+  groups={compile_contracts={
+    normalize_dates=false,
+    bindings={identity_salt=7},
+    tables={
+      seed('ordinary_names',{'id','name','kind','property'},{{id='x',name='ordinary',kind=2,property=false}}),
+      seed('summary_source',{'id'},{{id='a'},{id='b'}}),
+      seed('selected_source',{'id'},{{id='visible'}}),
+      seed('cube_readings',{'id','day','country','sensor','amount'},{
+        {id=1,day=day,country='DE',sensor='x',amount=5},
+        {id=2,day=day,country='FR',sensor='x',amount=7},
+        {id=3,day=tomorrow,country='FR',sensor='y',amount=9},
+        {id=4,day=tomorrow,sensor='y'},
+      }),
+      seed('flat_products',{'id','enabled','label','amount','currency','optional_currency'},{
+        {id=1,enabled=false,label='a',amount=3,currency='usd'},
+        {id=2,enabled=true,label='b',amount=5,currency='eur',optional_currency='usd'},
+      }),
+      seed('join_users',{'id','email'},{{id='a',email='a@example.org'},{id='b',email='b@example.org'}}),
+      seed('external_users',{'id'},{{id='HELLO'}}),
+      seed('external_bots',{'id'},{{id='BOT'}}),
+      seed('confirmed_users',{'id','confirmed'},{{id=1,confirmed=false},{id=2,confirmed=true},{id=3}}),
+      seed('normalized_users',{'user_id','normalized'},{{user_id=1,normalized='alice@example.org'}}),
+      seed('users_by_email',{'id','email'},{{id=1,email='alice@example.org'}}),
+      seed('deals_by_email',{'deal_id','buyer_email'},{
+        {deal_id=1,buyer_email='alice@example.org'},{deal_id=2,buyer_email='unknown@example.org'},{deal_id=3},
+      }),
+      seed('calendar_events',{'id','day','category','amount'},{
+        {id=1,day=day,category='A',amount=5},{id=2,day=tomorrow,category='A',amount=7},
+        {id=3,day='2026-02-01T00:00:00Z',category='A',amount=11},{id=4,day=day,category='B',amount=1},
+      }),
+      seed('constant_table',{'id','optional'},{{id=1,optional=7},{id=2}}),
+      seed('raw_items',{'id'},{{id='first'},{id='other'}}),
+      seed('runtime_named_storage',{'id','_runtime'},{{id='row',_runtime=3}}),
+      seed('reverse_builder',{'public_id','amount_cents'},{{public_id='row',amount_cents=425}}),
+    },
+    queries={
+      query('ordinary','ordinary_names',{{id='x',name='ordinary',kind=2,property=false}},{
+        contains={'"PROPERTY"'},column_types={name={type='String'},kind={type='Number'},property={type='false | true'}},
+      }),
+      query('summary','summary_display',{{count=2}},{contains={'COUNT('}}),
+      query('selected','selected_source',{{id='visible'}},{contains={'"ID"'},excludes={'"HIDDEN"'}},{{only={'id'}}}),
+      failure('hidden','hidden_read','metric hidden has no explicitly selected physical binding'),
+      query('subtotals','all_sites',{{sensors=2,repeat_sensors=1}},{contains={'CUBE(','GROUPING(','IS NULL','COUNT(1)'}}),
+      query('product','display_product',{
+        {amount=6,optional_amount=null,enabled=false,label='a'},{amount=10,optional_amount=5,enabled=true,label='b'},
+      },{contains={'ARRAY_CONSTRUCT(','"OPTIONAL_CURRENCY"','"flat_products"'}}),
+      query('roles','joined_roles',roles,{contains={'CROSS JOIN','AS "buyer_email"','AS "seller_email"'}}),
+      failure('unbound','unbound','no explicitly selected physical implementation'),
+      query('renamed','label_provider',{{labelled='hello',is_bot=false}},{contains={'LOWER(','AS "labelled"'}},
+        {{only={'label','is_bot'}},{rename={label='labelled'}}}),
+      query('aliases','membership_aliases',{{id='a'},{id='b'}},{contains={'WHERE'}},{{only={'id'}}}),
+      query('classification','classification_outputs',{{tech='cv'},{tech='cv'},{tech='lite'}},{contains={"'cv'","'lite'",'UNION'}}),
+      query('coalesced','classification_fallback',{{tech='cv'},{tech='lite'}},{contains={'COALESCE('}}),
+      query('subset','subset_output',{{twice=30}},{contains={'WHERE',' > 10',' * 2'},columns={'twice'}},
+        {{only={'double'}},{rename={double='twice'}}}),
+      query('selected_union','subset_deals',{{id=1},{id=2}},{contains={'WHERE'}},{{only={'id'}}}),
+      query('partitions','named_subset_outputs',{{double=10},{double=30}},{contains={' < 10',' >= 10','UNION'}}),
+      query('navigation','actor_detail',{{title=null},{title='Interactive'},{title=null}},{
+        contains={'__typeql_fact_identity','LEFT JOIN'},columns={'title'},
+      }),
+      query('finite_actor','finite_bot_kind',{{kind='interactive'},{kind='worker'}},{contains={'AS "kind"'}},{{rename={bot_type='kind'}}}),
+      query('present','confirmed_users',{{id=1},{id=2}},{contains={'IS NOT NULL'},excludes={'= TRUE'}},{{only={'id'}}}),
+      query('normalized','normalized_user',{{id=1,email='alice@example.org'}},{
+        contains={'"USER_ID"','"NORMALIZED"'},excludes={'LOWER('},
+      }),
+      query('inverse','buyer_email_output',{{buyer=1},{buyer=null},{buyer=null}},{contains={'LEFT JOIN','"BUYER_EMAIL"','"EMAIL"'}}),
+      query('temporal_literal','typed_literals',{{stamp='2026-06-01T00:00:00Z',equal=true}},{
+        contains={"TO_TIMESTAMP_TZ('2026-06-01T00:00:00Z')"},
+      }),
+      query('calendar','shifted_amount',{
+        {previous=null,next_day=7,next_month=11},{previous=5,next_day=null,next_month=null},
+        {previous=null,next_day=null,next_month=null},{previous=null,next_day=null,next_month=null},
+      },{contains={'CAST(DATEADD(','AS DATE)','GROUP BY'}}),
+      query('shifted_hour','hour_shift',{
+        {shifted='2026-01-01T01:00:00Z'},{shifted='2026-01-02T01:00:00Z'},
+        {shifted='2026-02-01T01:00:00Z'},{shifted='2026-01-01T01:00:00Z'},
+      },{excludes={'AS DATE)'}}),
+      query('constants','constant_fields',{
+        {zero=0,flag=false,note='',price='[7,"usd"]',fixed='[0,"usd"]'},
+        {zero=0,flag=false,note='',price='[null,"usd"]',fixed='[0,"usd"]'},
+      },{contains={'"constant_table"','ARRAY_CONSTRUCT('},excludes={'JOIN','WHERE'}}),
+      query('decoder','literal_decoder_type',{{id='first',status='closed'},{id='other',status='open'}},{
+        contains={"'closed'","'open'"},excludes={'"STATUS"'},
+      }),
+      query('callable','callable_union_output',{{amount=5},{amount=2}},{contains={'UNION','CASE'},columns={'amount'}}),
+      query('runtime','runtime_column',{{id='row',_runtime=3}},{contains={'"_RUNTIME"','AS "_runtime"'}}),
+      query('borrowed','classification',{{kind='positive',label='builder'}},{contains={'CASE'}}),
+      query('grouped','grouped_amount',{{total=5}},{contains={'GROUP BY'}}),
+      query('cases','case_output',{{flag=false,absent=null,amount=5,certain=5}},{
+        contains={'FALSE','NULL','CASE'},excludes={'JOIN'},
+        column_types={flag={type='false'},absent={nullable=true},amount={nullable=true},certain={nullable=false}},
+      }),
+      query('defined','optional_source',{{optional='present'}},{
+        contains={'IS NOT NULL'},columns={'optional'},column_types={optional={type='String',nullable=false}},
+      },{{only={'optional'}}}),
+      query('id_display','parameterized_facts',{{label=5},{label=5}},{columns={'label'}},{{only={'label'}}}),
+      query('id_count','hidden_id_count',{{total=2}},{
+        contains={':identity_salt'},parameter_names={'identity_salt'},
+      }),
+      query('reverse_builder','reverse_builder_item',{{id='row',amount=4.25}},{
+        contains={'"fixture"."reverse_builder"','"PUBLIC_ID"',' / 100'},fields={['/dialect']='snowflake'},
+      }),
+      query('conversion','converted_outputs',nil,{
+        contains={'1000','YYYY-MM-DD','999.99','needle','hour','UTC'},
+        columns={'elapsed','epoch','has_text','hour','numeric','parsed','rounded','year_number','zone'},
+      }),
+      query('partial','partial',nil,{
+        excludes={'AS "__typeql_grouping_2"'},
+        dimension_type_contains='CubeRow',
+        fields={['/grouping/cube/axes/0/role']='country',['/grouping/cube/axes/0/grouping']='__typeql_grouping_1',
+          ['/grouping/cube/axes/1/role']='day'},
+        column_types={country={nullable=true},day={nullable=false},level={type='CubeLevel',nullable=false},amount={nullable=true}},
+      }),
+      query('full','full',nil,{
+        different_cube_schema='partial',contains={'ARRAY_CONSTRUCT_COMPACT('},
+        fields={['/grouping/cube/axes/1/grouping']='__typeql_grouping_2'},
+      }),
+      query('ordinary_total','ordinary_total',{{observations=3}},{
+        excludes={'GROUPING('},fields={['/inspection/dimension/type/name']='Unit'},
+      }),
+    },
+  }},
+}

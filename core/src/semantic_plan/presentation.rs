@@ -95,13 +95,6 @@ pub(crate) fn dimension(store:&crate::storage::Store,cell:&CellId,columns:Vec<(S
     };
     Ok(crate::sql::Graph{version:1,expressions:view.expressions,plans:view.plans,entries,source,row_plan:None,export_grouping:false,grouping,dialect:"snowflake".into()})
 }
-pub(crate) fn metric(store:&crate::storage::Store,cell:&CellId)->Result<crate::sql::Graph> {
-    let mut view=View{fetch:|id:&CellId|->Result<(CellFormula,Completed)> {Ok((store.cell_formula(id)?.ok_or("missing SQL input formula")?,store.cell_result_required(id)?))},binding:|_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),native:None,needs_owned_population:false,pullbacks:vec![]};
-    let (formula,value)=view.load(cell)?;
-    let Value::Metric(plan)=value.value else{return Err("SQL entry is not a metric".into())};
-    let source=view.source(cell,&formula,&plan.source)?;let expression=view.cell(cell)?;
-    Ok(crate::sql::Graph{version:1,expressions:view.expressions,plans:view.plans,entries:vec![crate::sql::Entry{name:"value".into(),expression}],source,row_plan:None,export_grouping:false,grouping:None,dialect:"snowflake".into()})
-}
 /// Same owned AST traversal, allocating only transport views of immutable data.
 /// A cube or ranked category population keeps the entire view cell-backed.
 pub(crate) fn native(

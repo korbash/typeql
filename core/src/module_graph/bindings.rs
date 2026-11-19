@@ -322,30 +322,3 @@ impl Graph {
         self.physical_publish(&key, &target, Contract::Recovery(recovery))
     }
 }
-pub(crate) fn compile(request: crate::lua_boundary::CompileDimension) -> Result<Value> {
-    let context = crate::context::current();
-    let (cell, scope) = {
-        let graph = context.module_graph.borrow();
-        let cell = match graph.returned_reference(request.value)? {
-            CellInput::Name(key) => context.store.cell_name(&key.namespace, &key.storage_name())?.ok_or("unknown dimension Name")?.cell,
-            CellInput::Cell(cell) => cell,
-        };
-        let mut scope = request.scope;
-        if let Some(source) = scope.source.clone() {
-            scope.namespace = Some(format!("@project/source-columns/{}", graph.physical_binding_key(source)?));
-        }
-        (cell, scope)
-    };
-    let engine = crate::Engine(context.clone());
-    if matches!(
-        context.store.cell_result_required(&cell)?.r#type,
-        crate::semantic_plan::values::StaticType::Metric(_)
-    ) {
-        return crate::sql::compile_graph(crate::semantic_plan::presentation::metric(
-            &context.store,
-            &cell,
-        )?);
-    }
-    let display = crate::dimension_display::project(&context.store, &engine, &cell, &scope)?;
-    crate::dimension_display::compile_projection(&context.store, display)
-}

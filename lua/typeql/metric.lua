@@ -286,17 +286,6 @@ function M.unit_source()
 end
 
 
-local expression_keys=setmetatable({}, {__mode='k'})
-local function expression_key(expression)
-  if expression==nil then return 'nil' end
-  if expression_keys[expression] then return expression_keys[expression] end
-  local graph=require('typeql.graph').snapshot(nil,{expressions={expression},shallow_plans=true,skip_grouping=true})
-  local result=require('typeql.native').request{operation='expressions',method='key',graph=graph}
-  expression_keys[expression]=result.values[1]
-  return result.values[1]
-end
-
-
 local function clone(metric, changes)
   local original = get_state(metric)
   local state = {}
@@ -467,18 +456,6 @@ function M.scalar_call(value, name, returns, arguments)
   return require('typeql.runtime.declarations').builtin(value,'call',arguments or {},{call=name,returns=returns})
 end
 
-local function metric_is_group_dimension(value, group_source)
-  local dimensions=require('typeql.json').array()
-  for _,dimension in ipairs(group_source and group_source.dimensions or {}) do
-    local expression=get_state(dimension).expression
-    dimensions[#dimensions+1]={key=expression_key(expression),inner_key=expression.tag=='top' and expression_key(expression.value) or nil}
-  end
-  return require('typeql.native').request{operation='metrics',method='group_dimension',left=source_descriptor(group_source),dimensions=dimensions,
-    key=expression_key(get_state(value).expression)}
-end
-
-
-function M.is_group_key(value) return metric_is_group_dimension(value,get_state(value).source) end
 local function metric_operations(metric)
   local builtin=M.builtin_interface(metric)
   local names={}

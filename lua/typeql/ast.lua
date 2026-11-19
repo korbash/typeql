@@ -106,23 +106,9 @@ local function source_entry(source,active,memo)
   source_descriptions[source]=entry;memo[source]=entry
   return entry
 end
-local function expanded(entry)
-  if entry.canonical then return native.request{operation='catalog',method='source_get',id=entry.canonical} end
-  local out={};for k,v in pairs(entry.data) do out[k]=v end
-  if entry.input then out.input=expanded(entry.input) end
-  for _,name in ipairs(source_lists) do
-    if #entry[name]>0 then out[name]=json.array();for i,child in ipairs(entry[name]) do out[name][i]=expanded(child) end end
-  end
-  return out
-end
 function M.source_revision(source)
   if canonical_sources[source] then return 0 end
   return source and source_entry(source,{},{}).handle._revision or 0
-end
-function M.describe_source(source)
-  local id=canonical_sources[source]
-  if id then return native.request{operation='catalog',method='source_get',id=id} end
-  return expanded(source_entry(source,{},{}))
 end
 function M.prepare_source(source,force,batch)
   local id=canonical_sources[source]

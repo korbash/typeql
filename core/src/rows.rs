@@ -190,68 +190,6 @@ pub(crate) fn view(request: &Value) -> Result<Value> {
     )
 }
 
-fn grouping_request(source: &Value, semantics: &Value) -> Result<Value> {
-    fn add(source: &Value, sources: &mut Vec<Value>, plans: &mut HashSet<u64>) -> Result<usize> {
-        if source.is_null() {
-            return Ok(0);
-        }
-        let mut source = source.clone();
-        if source["tag"] == "plan" {
-            let id = source["id"].as_u64().ok_or("missing grouping plan")?;
-            if !plans.insert(id) {
-                return Err("cyclic grouping source".into());
-            }
-            source = crate::context::with(|c| c.catalog.borrow().plans.get(&id))?
-                .ok_or_else(|| "unknown grouping plan".to_owned())
-                .map_err(crate::CoreError::Invalid)
-                .and_then(|p| {
-                    serde_json::to_value(p).map_err(|e| crate::CoreError::Invalid(e.to_string()))
-                })?;
-            if let Some(input) = source["input"].as_u64() {
-                source["input"] = json!({"tag":"plan","id":input});
-            }
-        }
-        let id = sources.len() + 1;
-        sources.push(json!({"tag":source["tag"]}));
-        if !source["input"].is_null() {
-            sources[id - 1]["input"] = json!(add(&source["input"], sources, plans)?);
-        }
-        let mut dimensions = Vec::new();
-        for (index, expression) in source["dimensions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            let handle = source["dimension_metrics"][index]
-                .as_u64()
-                .ok_or("missing grouping metric handle")?;
-            let m = crate::catalog::metric_data(handle)?;
-            dimensions.push(json!({"id":crate::arena::keys(std::slice::from_ref(expression))?[0],"type":m.returns}));
-        }
-        sources[id - 1]["dimensions"] = json!(dimensions);
-        Ok(id)
-    }
-    let mut sources = Vec::new();
-    let root = add(source, &mut sources, &mut HashSet::new())?;
-    let mut request = semantics.clone();
-    request["method"] = json!("group_branches");
-    request["source"] = json!(root);
-    request["sources"] = json!(sources);
-    request["unit"] = semantics["builtins"]["Unit"].clone();
-    Ok(request)
-}
-pub(crate) fn grouping(request: &Value) -> Result<Value> {
-    crate::set_requests::evaluate(&request["semantics"])?;
-    let branches = crate::set_requests::evaluate(&grouping_request(
-        &request["source"],
-        &request["semantics"],
-    )?)?;
-    let domain = branches["value"][0]["type"].as_str().unwrap_or("0");
-    let domain =
-        crate::set_requests::evaluate(&json!({"method":"union","left":domain,"right":"0"}))?;
-    Ok(json!({"branches":branches,"domain":domain}))
-}
 #[derive(serde::Deserialize)]
 struct GroupProjection {
     receiver: u64,

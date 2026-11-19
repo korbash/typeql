@@ -77,8 +77,10 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
             let selector = query["selector"]
                 .as_str()
                 .ok_or_else(|| format!("{group_name}: query requires a selector"))?;
-            if !query["expected"].is_array() && !query["expected_error"].is_string() {
-                return Err(format!("{selector}: query requires expected rows or a SQL error"));
+            if !query["expected"].is_array() && !query["expected_error"].is_string()
+                && !query["expected_compile_error"].is_string() && !query["shape"].is_object()
+            {
+                return Err(format!("{selector}: query requires expected rows, SQL shape or an error"));
             }
             let (namespace, name) = selector
                 .rsplit_once('.')
@@ -91,15 +93,24 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
             let scope = query["view"].as_str().unwrap_or(selector);
             let packet = json!({
                 "selector":{"saved":{"namespace":namespace,"name":name,"cell":cell}},
-                "scope":{"path":path,"namespace":scope}
+                "scope":{"path":path,"namespace":scope,"views":query["view_options"]}
             }).to_string();
             let compiled = model
-                .execute_saved("explorer", json!({"args":["--compile",packet]}), None, || false)
-                .map_err(|error| format!("fixture query {selector}: {error}"))?;
+                .execute_saved("explorer", json!({"args":["--compile",packet]}), None, || false);
             let mut query = query.clone();
             query["name"] = json!(name);
-            query["sql"] = compiled["sql"].clone();
-            query["parameters"] = compiled["parameters"].clone();
+            if query["expected_compile_error"].is_string() {
+                query["compile_error"] = compiled.err().map_or(Value::Null, Value::String);
+            } else {
+                let compiled = compiled.map_err(|error| format!("fixture query {selector}: {error}"))?;
+                query["sql"] = compiled["sql"].clone();
+                query["parameters"] = compiled["parameters"].clone();
+                if query["shape"].is_object() {
+                    query["inspection"] = compiled["inspection"].clone();
+                    query["grouping"] = compiled["grouping"].clone();
+                    query["dialect"] = compiled["dialect"].clone();
+                }
+            }
             compiled_queries.push(query);
         }
         let mut group = group.clone();

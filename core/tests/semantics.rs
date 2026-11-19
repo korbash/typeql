@@ -42,17 +42,6 @@ fn product_projection_is_access_not_set_inclusion() {
     assert_eq!(access[1]["type"], a);
 }
 #[test]
-fn sql_compilation_accepts_closed_graph_without_lua() {
-    let result = request(json!({"operation":"compile","graph":{
-        "version":1,"dialect":"snowflake","plans":[{"id":1,"tag":"values","name":"Anchor","schema":[{"name":"id","kind":"number"}],"rows":[{"id":1}]}],"source":{"tag":"values","id":1},
-        "expressions":{"nodes":{"1":{"tag":"literal","kind":"boolean","value":false},"2":{"tag":"literal","kind":"null","value":null}},"next":3},
-        "entries":[{"name":"flag","expression":1},{"name":"absent","expression":2}]
-    }}));
-    let sql = result["sql"].as_str().unwrap();
-    assert!(sql.contains("FALSE"));
-    assert!(sql.contains("NULL"));
-}
-#[test]
 fn set_refinement_preserves_null_only_when_requested() {
     let a = nominal("A");
     let child = declaration("refinement", json!({"name":"Child","module":"test","parent":a}));
@@ -134,8 +123,3 @@ fn rebase_preserves_a_renamed_projection_by_formula_identity() {
     assert_eq!(result["expressions"]["nodes"][id.to_string()]["plan"], 2);
 }
 
-#[test]
-fn sql_rejects_cyclic_expression_graphs() {
-    let error=dispatch(json!({"operation":"compile","graph":{"version":1,"dialect":"snowflake","plans":[{"id":1,"tag":"values","name":"Anchor","schema":[{"name":"id","kind":"number"}],"rows":[{"id":1}]}],"source":{"id":1,"tag":"plan"},"expressions":{"nodes":{"1":{"tag":"unary","operator":"NOT","operand":1}},"next":2},"entries":[{"name":"value","expression":1}]}})).unwrap_err();
-    assert!(error.contains("cyclic"));
-}

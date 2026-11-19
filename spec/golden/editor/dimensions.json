@@ -282,18 +282,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -344,12 +332,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -416,12 +398,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -912,18 +888,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -974,12 +938,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -1046,12 +1004,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -1776,18 +1728,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -1838,12 +1778,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -1910,12 +1844,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -2457,18 +2385,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -2519,12 +2435,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -2591,12 +2501,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -3359,18 +3263,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -3421,12 +3313,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -3493,12 +3379,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -4380,18 +4260,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -4442,12 +4310,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -4514,12 +4376,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -6022,18 +5878,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -6084,12 +5928,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -6156,12 +5994,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -7075,18 +6907,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -7137,12 +6957,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -7209,12 +7023,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -8140,18 +7948,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -8202,12 +7998,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -8274,12 +8064,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -9205,18 +8989,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -9267,12 +9039,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -9339,12 +9105,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -10278,18 +10038,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -10340,12 +10088,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -10412,12 +10154,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -11343,18 +11079,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -11405,12 +11129,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -11477,12 +11195,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -12711,18 +12423,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -12773,12 +12473,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -12845,12 +12539,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -14462,18 +14150,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -14524,12 +14200,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -14596,12 +14266,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -18309,18 +17973,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -18371,12 +18023,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -18443,12 +18089,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -19864,18 +19504,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -19926,12 +19554,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -19998,12 +19620,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -20529,18 +20145,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -20591,12 +20195,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -20663,12 +20261,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -22170,18 +21762,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -22232,12 +21812,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -22304,12 +21878,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -30915,18 +30483,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -30977,12 +30533,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -31049,12 +30599,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -36537,18 +36081,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -36599,12 +36131,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -36671,12 +36197,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -39631,18 +39151,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -39693,12 +39201,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -39765,12 +39267,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -42076,18 +41572,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -42138,12 +41622,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -42210,12 +41688,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -43071,18 +42543,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -43133,12 +42593,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -43205,12 +42659,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -43770,18 +43218,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -43832,12 +43268,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -43904,12 +43334,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -46470,18 +45894,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -46532,12 +45944,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -46604,12 +46010,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -46998,18 +46398,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -47060,12 +46448,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -47132,12 +46514,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -47550,18 +46926,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -47612,12 +46976,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -47684,12 +47042,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -49950,18 +49302,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -50012,12 +49352,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -50084,12 +49418,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -50786,18 +50114,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -50848,12 +50164,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -50920,12 +50230,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -53544,18 +52848,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -53606,12 +52898,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -53678,12 +52964,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",
@@ -57682,18 +56962,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "compile",
-            "sortText": "1_compile"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "compile_sql",
-            "sortText": "1_compile_sql"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "cube",
             "sortText": "1_cube"
           },
@@ -57744,12 +57012,6 @@
             "kind": 3,
             "label": "intersect_types",
             "sortText": "1_intersect_types"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "is_group_key",
-            "sortText": "1_is_group_key"
           },
           {
             "detail": "Lua function",
@@ -57816,12 +57078,6 @@
             "kind": 3,
             "label": "pair",
             "sortText": "1_pair"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "parameters",
-            "sortText": "1_parameters"
           },
           {
             "detail": "Lua function",

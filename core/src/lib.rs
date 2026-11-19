@@ -76,9 +76,6 @@ impl Engine {
     pub fn module_callable(&self, key: &lua_boundary::CallableKey) -> Result<Option<lua_boundary::CallableCode>, CoreError> {
         self.0.store.module_callable(key)
     }
-    pub fn compile_dimension(&self, request: lua_boundary::CompileDimension) -> Result<Value, CoreError> {
-        project_stores::compile_dimension(&self.0, request)
-    }
     pub fn name_facts(&self, batch: lua_boundary::DeclarationBatch, notification: bool) -> Result<(), CoreError> {
         let result = project_stores::name_facts(&self.0, batch);
         if let Err(error) = &result {
@@ -400,19 +397,6 @@ fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
         }),
         "diagnostics" => diagnostics::evaluate(request),
         "allocate" => Ok(serde_json::json!(allocate()?)),
-        "compile" => match request["method"].as_str() {
-            Some("quote") => Ok(Value::String(sql::quote(
-                request["value"]
-                    .as_str()
-                    .ok_or("SQL identifier must be a string")?,
-            ))),
-            Some("qualified") => Ok(Value::String(sql::qualified(
-                request["value"]
-                    .as_str()
-                    .ok_or("SQL identifier must be a string")?,
-            ))),
-            _ => sql::compile(request["graph"].clone()),
-        },
         "sets" => set_requests::evaluate(request),
         "temporal" => temporal::evaluate(request),
         "expressions" => expressions::evaluate(request),
@@ -423,7 +407,6 @@ fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
         "arena" => arena::evaluate(request),
         "catalog" => catalog::evaluate(request),
         "metric_create" => metric_create::evaluate(request),
-        "grouping" => rows::grouping(request),
         "group_projection" => rows::project_group(request),
         "row_members" => rows::members(request),
         "dependencies" => dependencies::evaluate(request),

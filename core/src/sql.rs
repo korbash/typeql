@@ -1152,11 +1152,19 @@ impl Compiler {
     }
 }
 
-pub fn compile(value: Value) -> Result<Value> {
-    let graph: Graph = serde_json::from_value(value)
-        .map_err(|e| crate::CoreError::Invalid(format!("invalid TypeQL graph: {e}")))?;
-    compile_graph(graph)
+#[cfg(test)]
+#[test]
+fn sql_rejects_cyclic_expression_graphs() {
+    let graph = serde_json::from_value(json!({
+        "version":1,"source":{"tag":"plan","id":1},"plans":[
+            {"id":1,"tag":"values","name":"Anchor","schema":[{"name":"id","kind":"number"}],"rows":[{"id":1}]}
+        ],
+        "expressions":{"nodes":{"1":{"tag":"unary","operator":"NOT","operand":1}},"next":2},
+        "entries":[{"name":"value","expression":1}]
+    })).unwrap();
+    assert!(compile_graph(graph).unwrap_err().to_string().contains("cyclic"));
 }
+
 pub(crate) fn compile_graph(graph:Graph) -> Result<Value> {
     let mut compiler = Compiler::new(graph)?;
     let sql = if let Some(plan) = compiler.graph.row_plan {

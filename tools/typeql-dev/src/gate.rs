@@ -254,7 +254,10 @@ fn owner_running(root: &Path) -> Result<bool> {
 }
 fn stop_owners_with(sdk: &Path, mut stop: impl FnMut(&Path) -> Result<()>) -> Result<()> {
     let mut errors = Vec::new();
-    for root in [sdk.to_path_buf(), sdk.join("examples"), sdk.join("spec/sql_models")] {
+    for root in [
+        sdk.to_path_buf(), sdk.join("examples"), sdk.join("spec/sql_models"),
+        sdk.join("spec/compile_models"),
+    ] {
         if !owner_running(&root)? {
             continue;
         }
@@ -496,8 +499,12 @@ mod owner_cleanup_tests {
     #[test]
     fn stops_fixture_owners_and_accepts_already_stopped_roots() {
         let root = fixture();
-        let paths = [root.clone(), root.join("examples"), root.join("spec/sql_models")];
+        let paths = [
+            root.clone(), root.join("examples"), root.join("spec/sql_models"),
+            root.join("spec/compile_models"),
+        ];
         fs::create_dir_all(paths[2].join(".typeql")).unwrap();
+        fs::create_dir_all(paths[3].join(".typeql")).unwrap();
         let mut locks = paths.iter().map(|path| Some(hold(path))).collect::<Vec<_>>();
         let mut calls = Vec::new();
         stop_owners_with(&root, |path| {
