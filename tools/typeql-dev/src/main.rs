@@ -96,29 +96,31 @@ fn walk(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
 }
 fn sql_and_lua(sdk: &Path) -> Result<()> {
     cargo(sdk, "app", "test", &["--example", "sql_check"])?;
-    for args in [
-        &["spec/run.lua"][..],
-        &["spec/construction_barriers.lua", "examples.project"],
-        &["spec/construction_barriers.lua", "examples.dimensions.schema"],
-        &["spec/construction_barriers.lua", "examples.dimensions.main"],
+    cargo(
+        sdk,
+        "app",
+        "test",
         &[
-            "spec/construction_barriers.lua",
-            "examples.dimensions.builtins",
+            "--lib",
+            "lua_worker::sdk_specs::sdk_specs",
+            "--",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
         ],
-        &["spec/construction_barriers.lua", "examples.reverse_sources"],
-        &["spec/construction_barriers.lua", "spec.cube_support"],
+    )?;
+    for manifest in [
+        "spec.dimension_sql_fixtures",
+        "spec.sql_suite",
+        "spec.compile_sql_fixtures",
     ] {
-        run(Command::new(sdk.join(server("release")))
-            .current_dir(sdk)
-            .arg("--run")
-            .args(args)
-            .env("TYPEQL_STORE_FILE", ":memory:"))?;
-    }
-    for manifest in ["spec.dimension_sql_fixtures", "spec.sql_suite", "spec.compile_sql_fixtures"] {
-        run(Command::new(sdk.join(format!("bin/typeql-check{}", env::consts::EXE_SUFFIX)))
-            .current_dir(sdk)
-            .env("TYPEQL_STORE_FILE", ":memory:")
-            .arg(manifest))?;
+        run(
+            Command::new(sdk.join(format!("bin/typeql-check{}", env::consts::EXE_SUFFIX)))
+                .current_dir(sdk)
+                .env("TYPEQL_STORE_FILE", ":memory:")
+                .arg(manifest),
+        )?;
     }
     Ok(())
 }

@@ -6,11 +6,6 @@ local records=J.array()
 local seed_builtins=true
 local builtins
 local unbound=setmetatable({}, {__mode='k'})
-local error_scopes={}
-function M.error_scope()
-  local references=J.array();error_scopes[#error_scopes+1]=references
-  return function() assert(error_scopes[#error_scopes]==references);table.remove(error_scopes);return references end
-end
 local symbols=setmetatable({}, {__mode='k'})
 local member_receivers=setmetatable({}, {__mode='k'})
 local function remember(value,ref) symbols[value]=ref end
@@ -26,8 +21,6 @@ local function location(value)
   return {path=value.path,line=value.line}
 end
 local function append(record)
-  local references=error_scopes[#error_scopes]
-  if record.ref and references then references[#references+1]=record.ref end
   records[#records+1]=record
   if #records>=64 then M.flush() end
 end

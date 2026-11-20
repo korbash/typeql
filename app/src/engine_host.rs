@@ -61,6 +61,8 @@ enum Message {
         Answer<(), RequestFailure>,
     ),
     Stats(Answer<Value>),
+    #[cfg(test)]
+    CheckSpecReferences(u64, Vec<String>, Answer<(), CoreError>),
     EnvironmentNames(Answer<BTreeSet<String>>),
     Stop,
 }
@@ -210,6 +212,15 @@ impl Host {
                             Some(Message::Refresh(workspace, snapshot, answer)) => {
                                 state.refreshes.push_back((workspace, snapshot, answer))
                             }
+                            #[cfg(test)]
+                            Some(Message::CheckSpecReferences(session, references, answer)) => {
+                                let result = state.sessions.get(&session)
+                                    .and_then(|session| session.engine)
+                                    .and_then(|engine| state.engines.get(&engine))
+                                    .ok_or_else(|| CoreError::Internal("spec engine disconnected".into()))
+                                    .and_then(|engine| engine.engine.check_references(&references));
+                                let _ = answer.send(result);
+                            }
                             Some(Message::Stats(answer)) => {
                                 let mut stats=state.stats();stats["saved_script_reserved"]=json!(state.sessions.values().any(Session::saved_script));
                                 let _ = answer.send(Ok(stats));
@@ -297,6 +308,20 @@ impl Host {
             .send(Message::RebuildFinish(success, pending, send))
             .map_err(|e| e.to_string())?;
         receive.recv().map_err(|e| e.to_string())?
+    }
+    #[cfg(test)]
+    pub(crate) fn check_spec_references(
+        &self,
+        session: u64,
+        references: Vec<String>,
+    ) -> Result<(), CoreError> {
+        let (send, receive) = mpsc::channel();
+        self.sender
+            .send(Message::CheckSpecReferences(session, references, send))
+            .map_err(|error| CoreError::Internal(error.to_string()))?;
+        receive
+            .recv()
+            .map_err(|error| CoreError::Internal(error.to_string()))?
     }
     pub fn connect(&self) -> Result<Endpoint, String> {
         self.connect_cancellable(|| false)

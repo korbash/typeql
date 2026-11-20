@@ -17,7 +17,6 @@ M.file_use=native.file_use
 M.file_context=native.file_context
 M.file_access=native.file_access
 M.construction_scope=native.construction_scope
-M.transport_totals=native.transport_totals
 function M.emit(request)
   local success,message,code=native.emit(request)
   if not success then error(failure(message,code),2) end

@@ -474,17 +474,6 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
             })?,
         )?;
         let channel = transport.clone();
-        module.set(
-            "transport_totals",
-            lua.create_function(move |lua, ()| {
-                to_lua(
-                    lua,
-                    &serde_json::to_value(&channel.borrow().totals)
-                        .map_err(mlua::Error::external)?,
-                )
-            })?,
-        )?;
-        let channel = transport.clone();
         let heap = exhausted.clone();
         let building = construction;
         module.set(
@@ -630,6 +619,34 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
             exhausted,
         })
     }
+    fn run_script(&self, arguments: &[String]) -> Result<i32, String> {
+        let script = arguments
+            .get(1)
+            .ok_or("usage: typeql --run SCRIPT [ARGS]")?;
+        let script = std::path::absolute(script).map_err(|e| e.to_string())?;
+        // Invocation context comes from Rust's explicit entrypoint, never from
+        // a failing expression's source location or Lua debug inspection.
+        self.transport
+            .borrow_mut()
+            .script_context(crate::platform::normalized(&script));
+        let args = self.lua.create_table().map_err(|e| e.to_string())?;
+        for (i, arg) in arguments[1..].iter().enumerate() {
+            args.set(i + 1, arg.clone()).map_err(|e| e.to_string())?;
+        }
+        self.lua
+            .globals()
+            .set("arg", args)
+            .map_err(|e| e.to_string())?;
+        let library = std::env::var("TYPEQL_LIBRARY_ROOT").map_err(|e| e.to_string())?;
+        let path = Path::new(&library).join("lua/typeql/runtime/run.lua");
+        self.lua
+            .load(std::fs::read(&path).map_err(|e| e.to_string())?)
+            .set_name(format!("@{}", crate::platform::normalized(&path)))
+            .exec()
+            .map_err(|e| e.to_string())?;
+        Ok(0)
+    }
+
     fn evaluate(&self, message: Value) -> Value {
         let start = Instant::now();
         let before = self.transport.borrow().totals.clone();
@@ -680,32 +697,8 @@ pub fn check_files(files: &[String]) -> Result<i32, String> {
 pub fn run(arguments: &[String]) -> Result<i32, String> {
     let channel = Rc::new(RefCell::new(Transport::open().map_err(|e| e.to_string())?));
     if arguments.first().is_some_and(|s| s == "--run") {
-        let script = arguments
-            .get(1)
-            .ok_or("usage: typeql --run SCRIPT [ARGS]")?;
-        let script = std::path::absolute(script).map_err(|e| e.to_string())?;
-        // Invocation context comes from Rust's explicit entrypoint, never from
-        // a failing expression's source location or Lua debug inspection.
-        channel
-            .borrow_mut()
-            .script_context(crate::platform::normalized(&script));
-        let vm = Vm::new(channel, false).map_err(|e| e.to_string())?;
-        let args = vm.lua.create_table().map_err(|e| e.to_string())?;
-        for (i, arg) in arguments[1..].iter().enumerate() {
-            args.set(i + 1, arg.clone()).map_err(|e| e.to_string())?;
-        }
-        vm.lua
-            .globals()
-            .set("arg", args)
-            .map_err(|e| e.to_string())?;
-        let library = std::env::var("TYPEQL_LIBRARY_ROOT").map_err(|e| e.to_string())?;
-        let path = Path::new(&library).join("lua/typeql/runtime/run.lua");
-        vm.lua
-            .load(std::fs::read(&path).map_err(|e| e.to_string())?)
-            .set_name(format!("@{}", crate::platform::normalized(&path)))
-            .exec()
-            .map_err(|e| e.to_string())?;
-        return Ok(0);
+        let vm = Vm::new(channel, false).map_err(|error| error.to_string())?;
+        return vm.run_script(arguments);
     }
     let mut input = BufReader::new(std::io::stdin());
     let mut output = std::io::stdout();
@@ -715,6 +708,9 @@ pub fn run(arguments: &[String]) -> Result<i32, String> {
     }
     Ok(0)
 }
+
+#[cfg(test)]
+mod sdk_specs;
 
 #[cfg(test)]
 mod fixture_manifest_tests {

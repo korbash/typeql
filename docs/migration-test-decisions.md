@@ -4317,3 +4317,25 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 - namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue uses the saved declaration domain cell.
 - saved_metric_links_distinguish_domains_and_never_fall_back_after_removal uses exact serialized domain cell IDs for the two locators.
 - uses the embedded worker contract checks ABI 10 for the tagged Lua name-key representation.
+
+- records arithmetic without synchronous exchanges — Rust checks the same transport delta around the Lua callback.
+- records borrowed methods and grouped formulas without construction barriers — Rust checks the same transport delta around the Lua callback.
+- keeps the row source and false and null in ordered symbolic cases — Rust checks the same transport delta around the Lua callback.
+- shows the narrowed optional metric for its defined facts — Rust checks the same transport delta around the Lua callback.
+- constructs one duration without a barrier and reuses it across domains — Rust checks the same transport delta around the Lua callback.
+- constructs nullable windows without barriers and validates ordering — Rust checks the same transport delta around the Lua callback.
+- constructs top category labels without semantic barriers — Rust checks the same transport delta around the Lua callback.
+- records physical representations and one explicit decoder call without barriers — Rust checks the same transport delta around the Lua callback.
+- records conversion arguments without construction barriers — Rust checks the same transport delta around the Lua callback.
+- records set operators and product projections without synchronous exchanges — Rust checks the same transport delta around the Lua callback.
+- records nested formula operators and dotted reads in one notification — Rust checks the same transport delta around the Lua callback.
+- constructs public declarations and namespace exports without synchronous exchanges — Rust checks the same transport delta around the Lua callback.
+- constructs exact parent dimensions without synchronous exchanges — Rust checks the same transport delta around the Lua callback.
+- constructs compound exports and their named fields without a semantic read — Rust checks the same transport delta around the Lua callback.
+- matches construction errors only inside the asserted callback — Rust checks captured references from the innermost assertion and preserves nested failure matching.
+- examples.project — the construction barrier assertion runs in a fresh Rust test process for this Lua fixture.
+- examples.dimensions.schema — the construction barrier assertion runs in a fresh Rust test process for this Lua fixture.
+- examples.dimensions.main — the construction barrier assertion runs in a fresh Rust test process for this Lua fixture.
+- examples.dimensions.builtins — the construction barrier assertion runs in a fresh Rust test process for this Lua fixture.
+- examples.reverse_sources — the construction barrier assertion runs in a fresh Rust test process for this Lua fixture.
+- spec.cube_support — the construction barrier assertion runs in a fresh Rust test process for this Lua fixture.

@@ -71,27 +71,11 @@ end
 
 
 function M.raises(fragment, callback)
-  local records=package.loaded['typeql.runtime.declarations']
-  local close=records and records.error_scope()
-  local ok, failure = pcall(callback)
-  local references=close and close() or require('typeql.json').array()
-  if ok then
-    -- Semantic construction errors are node diagnostics. The assertion is an
-    -- explicit barrier so the same error contract covers both delivery times.
-    ok, failure = pcall(require('typeql.native').request,{operation='module_graph',method='check',references=references})
-  end
-  if ok then
-    error("expected callback to fail", 2)
-  end
-  if fragment ~= nil and not tostring(failure):find(fragment, 1, true) then
-    error(
-      "expected error containing "
-        .. string.format("%q", fragment)
-        .. ", got "
-        .. tostring(failure),
-      2
-    )
-  end
+  return assert(_G.typeql_spec_raises, "run the SDK specs through the Rust test runner")(fragment, callback)
+end
+
+function M.transport(expected, callback)
+  return assert(_G.typeql_spec_transport, "run the SDK specs through the Rust test runner")(expected, callback)
 end
 
 

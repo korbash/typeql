@@ -1021,7 +1021,6 @@ pub enum StorageRequest {
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GraphRequest {
     Append(DeclarationBatch),
-    Check { references: Vec<String> },
 }
 
 #[derive(Serialize)]
@@ -1095,9 +1094,6 @@ impl crate::Engine {
             },
             LuaRequest::ModuleGraph(request) => match request {
                 GraphRequest::Append(batch) => self.name_facts(batch, false).map(acknowledge),
-                GraphRequest::Check { references } => {
-                    self.check_references(&references).map(acknowledge)
-                }
             },
         }
     }

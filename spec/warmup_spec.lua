@@ -32,23 +32,23 @@ describe('Warmup caches',function()
     local Item=dimension.with_namespace(ns)
     Item:declare('id',tq.String,{inverse=true})
     Item:declare('amount',tq.Number)
-    local before=native.transport_totals().construction_barriers
     local calls=0
-    native.construction_scope(function()
-      local view=dimension.with_namespace(tq.file_namespace('physical_columns'))
-      view.public_id=Item.id
-      view.amount_cents=Item.amount*100
-      local source=view:materialized_as{database='fixture',table='reverse_builder'}
-      Item:from({source=source},function(reads)
-        calls=calls+1
-        local raw=reads.source.with_namespace(source.columns)
-        local out=reads.source.with_namespace(tq.file_namespace('reverse_builder_output'))
-        out.id=raw.public_id
-        out.amount=raw.amount_cents/100
-        return out
-      end,{identity='id'})
+    expect.transport({barriers=0},function()
+      native.construction_scope(function()
+        local view=dimension.with_namespace(tq.file_namespace('physical_columns'))
+        view.public_id=Item.id
+        view.amount_cents=Item.amount*100
+        local source=view:materialized_as{database='fixture',table='reverse_builder'}
+        Item:from({source=source},function(reads)
+          calls=calls+1
+          local raw=reads.source.with_namespace(source.columns)
+          local out=reads.source.with_namespace(tq.file_namespace('reverse_builder_output'))
+          out.id=raw.public_id
+          out.amount=raw.amount_cents/100
+          return out
+        end,{identity='id'})
+      end)
     end)
-    expect.equal(native.transport_totals().construction_barriers,before)
     expect.equal(calls,1)
   end)
   it('records conversion arguments without construction barriers',function()
@@ -63,21 +63,21 @@ describe('Warmup caches',function()
     Row:declare('clock',tq.TimeOfDay)
     Row:declare('year',tq.Year)
     require('spec.saved_support').bind(Row,{'id','amount','text','stamp','clock','year'},'converted_inputs')
-    local before=native.transport_totals().construction_barriers
-    local converted=native.construction_scope(function()
-      local out=Row.with_namespace(tq.file_namespace('converted_outputs'))
-      out.rounded=Row.amount:round(2)
-      out.epoch=Row.amount:to_datetime{unit='millisecond'}
-      out.parsed=Row.text:to_datetime{format='YYYY-MM-DD'}
-      out.numeric=Row.text:to_number('999.99')
-      out.has_text=Row.text:contains('needle')
-      out.elapsed=Row.stamp:diff(Row.stamp,{unit='hour'})
-      out.zone=Row.stamp:to_timezone('UTC')
-      out.hour=Row.clock:to_hour()
-      out.year_number=Row.year:to_number()
-      return out
+    expect.transport({barriers=0},function()
+      local converted=native.construction_scope(function()
+        local out=Row.with_namespace(tq.file_namespace('converted_outputs'))
+        out.rounded=Row.amount:round(2)
+        out.epoch=Row.amount:to_datetime{unit='millisecond'}
+        out.parsed=Row.text:to_datetime{format='YYYY-MM-DD'}
+        out.numeric=Row.text:to_number('999.99')
+        out.has_text=Row.text:contains('needle')
+        out.elapsed=Row.stamp:diff(Row.stamp,{unit='hour'})
+        out.zone=Row.stamp:to_timezone('UTC')
+        out.hour=Row.clock:to_hour()
+        out.year_number=Row.year:to_number()
+        return out
+      end)
     end)
-    expect.equal(native.transport_totals().construction_barriers,before)
   end)
   it('publishes callable metadata without capturing Lua upvalue values',function()
     local definitions=require('typeql.runtime.definitions')
@@ -109,24 +109,21 @@ describe('Warmup caches',function()
   -- p:values or inferred-from-rows constructors are not a second public API.
 
   it('records set operators and product projections without synchronous exchanges',function()
-    local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')
     records.flush()
-    local before=native.transport_totals()
-    local ns=tq.namespace('WarmSetSyntax')
-    ns.A=tq.dimension(tq.Number)
-    ns.B=tq.dimension(tq.Number)
-    local A,B=ns.A,ns.B
-    ns.Population=A|B
-    local Population=ns.Population.with_namespace(ns)
-    Population:declare('optional',tq.String| nil)
-    Population:declare('pair',tq.product{number=tq.Number,text=tq.String})
-    local product=A*B
-    local first=product.left
-    records.flush()
-    local after=native.transport_totals()
-    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
-    expect.equal(after.notifications-before.notifications,1)
+    expect.transport({exchanges=0,notifications=1},function()
+      local ns=tq.namespace('WarmSetSyntax')
+      ns.A=tq.dimension(tq.Number)
+      ns.B=tq.dimension(tq.Number)
+      local A,B=ns.A,ns.B
+      ns.Population=A|B
+      local Population=ns.Population.with_namespace(ns)
+      Population:declare('optional',tq.String| nil)
+      Population:declare('pair',tq.product{number=tq.Number,text=tq.String})
+      local product=A*B
+      local first=product.left
+      records.flush()
+    end)
   end)
   it('records nested formula operators and dotted reads in one notification',function()
     local native=require('typeql.native')
@@ -137,16 +134,14 @@ describe('Warmup caches',function()
     local Row=dimension.with_namespace(ns)
     Row:declare('amount',tq.Number)
     records.flush()
-    local before=native.transport_totals()
-    local applied=native.construction_scope(function()
-      Row.calculation=-(Row.amount*2+1)
-      local selected=Row.calculation
-      records.flush()
-      return selected
+    expect.transport({exchanges=0,notifications=1},function()
+      local applied=native.construction_scope(function()
+        Row.calculation=-(Row.amount*2+1)
+        local selected=Row.calculation
+        records.flush()
+        return selected
+      end)
     end)
-    local after=native.transport_totals()
-    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
-    expect.equal(after.notifications-before.notifications,1)
   end)
   it('executes repeated constructor calls without hiding duplicate exports',function()
     local ns=tq.namespace('RepeatedConstructor')
@@ -160,56 +155,45 @@ describe('Warmup caches',function()
     expect.truthy(tq.is_dimension(ns.Other))
   end)
   it('constructs public declarations and namespace exports without synchronous exchanges',function()
-    local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')
     records.flush()
-    local before=native.transport_totals()
-    local ns=tq.namespace('TransportDeclarations')
-    for i=1,100 do
-      ns['Row'..i]=tq.dimension(tq.Number)
-      local row=ns['Row'..i].with_namespace(ns)
-      row:declare('amount',tq.Number)
-      row:declare('label',tq.String)
-    end
-    records.flush()
-    local after=native.transport_totals()
-    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
-    expect.equal(after.notifications-before.notifications,7) -- 402 records, batches of 64.
-    local methods={}
-    for name,counts in pairs(after.methods) do
-      local previous=before.methods[name] or {0,0}
-      if counts[1]~=previous[1] then methods[name]={counts[1]-previous[1],counts[2]-previous[2]} end
-    end
-    print('declaration transport: '..require('typeql.json').encode(methods))
+    expect.transport({exchanges=0,notifications=7},function()
+      local ns=tq.namespace('TransportDeclarations')
+      for i=1,100 do
+        ns['Row'..i]=tq.dimension(tq.Number)
+        local row=ns['Row'..i].with_namespace(ns)
+        row:declare('amount',tq.Number)
+        row:declare('label',tq.String)
+      end
+      records.flush()
+    end)
   end)
   it('constructs exact parent dimensions without synchronous exchanges',function()
-    local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')
     records.flush()
-    local before=native.transport_totals()
-    local ns=tq.namespace('WarmParent')
-    ns.Parent=tq.dimension(tq.String)
-    ns.Child=tq.dimension(tq.String,{parent=ns.Parent})
-    ns.Child.with_namespace(ns):declare('enabled',tq.Bool)
-    records.flush()
-    expect.equal(native.transport_totals().synchronous_exchanges-before.synchronous_exchanges,0)
+    expect.transport({exchanges=0},function()
+      local ns=tq.namespace('WarmParent')
+      ns.Parent=tq.dimension(tq.String)
+      ns.Child=tq.dimension(tq.String,{parent=ns.Parent})
+      ns.Child.with_namespace(ns):declare('enabled',tq.Bool)
+      records.flush()
+    end)
   end)
   it('constructs compound exports and their named fields without a semantic read',function()
-    local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')
     local ns=tq.namespace('WarmDisplay')
     ns.A=tq.dimension();ns.B=tq.dimension()
     local A,B=ns.A,ns.B
     records.flush()
-    local before=native.transport_totals().synchronous_exchanges
-    ns.Alias=A|B
-    ns.Nullable=ns.Alias|nil
-    ns.Product=tq.product{one=A,two=B}
-    local product=ns.Product.with_namespace(ns)
-    product.first=product.one
-    product.second=product.two
-    records.flush()
-    expect.equal(native.transport_totals().synchronous_exchanges,before)
+    expect.transport({exchanges=0},function()
+      ns.Alias=A|B
+      ns.Nullable=ns.Alias|nil
+      ns.Product=tq.product{one=A,two=B}
+      local product=ns.Product.with_namespace(ns)
+      product.first=product.one
+      product.second=product.two
+      records.flush()
+    end)
   end)
 
 

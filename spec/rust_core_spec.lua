@@ -60,25 +60,25 @@ describe('Rust core boundary',function()
     Item:declare('id',tq.Number,{inverse=true})
     Item:declare('amount',tq.Number)
     require('spec.saved_support').bind(Item,{'id','amount'},'formula_items',{{id=1,amount=5}})
-    local before=native.transport_totals().construction_barriers
-    local output,grouped,classified,built=native.construction_scope(function()
-      local amount=Item.amount
-      local gt=amount.gt
-      local condition=gt(amount,0)
-      local choose=condition.choose
-      local classified=choose(condition,'positive','other')
-      local sum=amount.sum
-      local total=sum(amount,{by=Item.id})
-      local out=Item.with_namespace(tq.file_namespace('classification'))
-      out.kind=classified
-      local literal=Item.id.literal
-      local built=literal(Item.id,'builder')
-      out.label=built
-      local grouped=tq.defined(total).with_namespace(tq.file_namespace('grouped_amount'))
-      grouped.total=total
-      return out,grouped,classified,built
+    expect.transport({barriers=0},function()
+      local output,grouped,classified,built=native.construction_scope(function()
+        local amount=Item.amount
+        local gt=amount.gt
+        local condition=gt(amount,0)
+        local choose=condition.choose
+        local classified=choose(condition,'positive','other')
+        local sum=amount.sum
+        local total=sum(amount,{by=Item.id})
+        local out=Item.with_namespace(tq.file_namespace('classification'))
+        out.kind=classified
+        local literal=Item.id.literal
+        local built=literal(Item.id,'builder')
+        out.label=built
+        local grouped=tq.defined(total).with_namespace(tq.file_namespace('grouped_amount'))
+        grouped.total=total
+        return out,grouped,classified,built
+      end)
     end)
-    expect.equal(native.transport_totals().construction_barriers,before)
   end)
   it('keeps the row source and false and null in ordered symbolic cases',function()
     local ns=tq.file_namespace('case_rows')
@@ -87,16 +87,16 @@ describe('Rust core boundary',function()
     Row:declare('id',tq.Number,{inverse=true})
     Row:declare('amount',tq.Number)
     require('spec.saved_support').bind(Row,{'id','amount'},'case_rows',{{id=1,amount=5}})
-    local before=native.transport_totals().construction_barriers
-    local out=native.construction_scope(function()
-      local result=Row.with_namespace(tq.file_namespace('case_output'))
-      result.flag=Row:case{{true,false},default=true}
-      result.absent=Row:case{{true,nil},default=1}
-      result.amount=Row:case{{false,0},{Row.amount:gt(0),Row.amount},default=nil}
-      result.certain=Row:case{{true,Row.amount},default=0}
-      return result
+    expect.transport({barriers=0},function()
+      local out=native.construction_scope(function()
+        local result=Row.with_namespace(tq.file_namespace('case_output'))
+        result.flag=Row:case{{true,false},default=true}
+        result.absent=Row:case{{true,nil},default=1}
+        result.amount=Row:case{{false,0},{Row.amount:gt(0),Row.amount},default=nil}
+        result.certain=Row:case{{true,Row.amount},default=0}
+        return result
+      end)
     end)
-    expect.equal(native.transport_totals().construction_barriers,before)
     expect.raises('case condition must be a set or Bool metric',function() return Row:case{{Row.amount,'invalid'}} end)
   end)
   it('shows the narrowed optional metric for its defined facts',function()
@@ -106,11 +106,11 @@ describe('Rust core boundary',function()
     Item:declare('id',tq.Number,{inverse=true})
     Item:declare('optional',tq.String|nil)
     require('spec.saved_support').bind(Item,{'id','optional'},'optional_items',{{id=1,optional='present'},{id=2}})
-    local before=native.transport_totals().construction_barriers
-    local selected=native.construction_scope(function()
-      return tq.defined(Item.optional).with_namespace(schema:only{'optional'})
+    expect.transport({barriers=0},function()
+      local selected=native.construction_scope(function()
+        return tq.defined(Item.optional).with_namespace(schema:only{'optional'})
+      end)
     end)
-    expect.equal(native.transport_totals().construction_barriers,before)
   end)
 
   it('uses named literal unions as declared metric result dimensions',function()

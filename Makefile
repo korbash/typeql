@@ -12,7 +12,7 @@ responsiveness-check:
 check:
 	cargo run --manifest-path tools/typeql-dev/Cargo.toml -- check
 test: build
-	bin/typeql --run spec/run.lua
+	cargo test --manifest-path app/Cargo.toml --lib lua_worker::sdk_specs::sdk_specs -- --exact --ignored --nocapture --test-threads=1
 web-build:
 	npm --prefix web ci
 	npm --prefix web run build
@@ -20,7 +20,6 @@ web:
 	bin/typeql --web
 web-check: zed-check
 	cargo test --manifest-path app/Cargo.toml
-	cargo build --manifest-path app/Cargo.toml --example explorer_fixture
 	npm --prefix web test
 	npm --prefix web run build
 	npm --prefix web run test:e2e

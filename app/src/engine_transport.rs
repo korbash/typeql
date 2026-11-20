@@ -8,16 +8,16 @@ use typeql_protocol::{
 };
 #[derive(Clone, Default, serde::Serialize)]
 pub struct Totals {
-    synchronous_exchanges: u64,
-    construction_barriers: u64,
-    construction_methods: std::collections::BTreeMap<String, u64>,
-    notifications: u64,
+    pub(crate) synchronous_exchanges: u64,
+    pub(crate) construction_barriers: u64,
+    pub(crate) construction_methods: std::collections::BTreeMap<String, u64>,
+    pub(crate) notifications: u64,
     calls: u64,
     sent_bytes: u64,
     received_bytes: u64,
     host_ns: u64,
     exchange_ns: u64,
-    methods: std::collections::BTreeMap<String, (u64, u64)>,
+    pub(crate) methods: std::collections::BTreeMap<String, (u64, u64)>,
 }
 impl Totals {
     pub fn since(&self, before: &Self) -> Self {
@@ -140,7 +140,6 @@ impl Transport {
             .write(true)
             .open(std::env::var("TYPEQL_ENGINE_PIPE").map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
-        let output = file.try_clone().map_err(|e| e.to_string())?;
         let session = std::env::var("TYPEQL_ENGINE_SESSION")
             .map_err(|e| e.to_string())?
             .parse()
@@ -149,6 +148,10 @@ impl Transport {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
+        Self::connected(file, session, engine)
+    }
+    pub(crate) fn connected(file: File, session: u64, engine: u64) -> Result<Self, CoreError> {
+        let output = file.try_clone().map_err(|e| e.to_string())?;
         let mut transport = Self {
             binding_generation: 0,
             node_sequence: 0,
@@ -275,8 +278,8 @@ impl Transport {
 }
 fn construction_query(call: &Value) -> bool {
     match call["operation"].as_str().unwrap_or("") {
-        "storage" | "transport" | "diagnostics" => false,
-        "module_graph" => matches!(call["method"].as_str(), Some("check" | "diagnostics")),
+        "storage" | "transport" => false,
+        "module_graph" => call["method"] != "append",
         _ => true,
     }
 }

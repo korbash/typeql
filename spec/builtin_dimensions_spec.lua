@@ -5,22 +5,22 @@ tq.use('OwnedTemporalConversions')
 describe('Built-in dimensions and temporal precision',function()
   it('constructs one duration without a barrier and reuses it across domains',function()
     local native=require('typeql.native')
-    local before=native.transport_totals().construction_barriers
-    native.construction_scope(function()
-      local shift=tq.hours(1)
-      for i=1,2 do
-        local ns=tq.file_namespace('hour_receiver_'..i)
-        local Event=tq.dimension(tq.Number)
-        ns.Event=Event
-        local row=Event.with_namespace(ns)
-        row:declare('at',tq.Hour)
-        row.left=shift+row.at
-        row.right=row.at+shift
-      end
-      local duration=tq.Unit.with_namespace(tq.file_namespace('duration_result'))
-      duration.elapsed=shift+tq.minutes(1)
+    expect.transport({barriers=0},function()
+      native.construction_scope(function()
+        local shift=tq.hours(1)
+        for i=1,2 do
+          local ns=tq.file_namespace('hour_receiver_'..i)
+          local Event=tq.dimension(tq.Number)
+          ns.Event=Event
+          local row=Event.with_namespace(ns)
+          row:declare('at',tq.Hour)
+          row.left=shift+row.at
+          row.right=row.at+shift
+        end
+        local duration=tq.Unit.with_namespace(tq.file_namespace('duration_result'))
+        duration.elapsed=shift+tq.minutes(1)
+      end)
     end)
-    expect.equal(native.transport_totals().construction_barriers,before)
   end)
   it('constructs nullable windows without barriers and validates ordering',function()
     local ns=tq.namespace('OwnedWindows')
@@ -32,12 +32,12 @@ describe('Built-in dimensions and temporal precision',function()
     Event:declare('at',tq.Time)
     Other:declare('id',tq.Integer)
     local native=require('typeql.native')
-    local before=native.transport_totals().construction_barriers
-    native.construction_scope(function()
-      return Event.maybe:row_number{order_by={first=Event.at,second=Event.id}},
-             Event.at:lag{order_by=Event.id,partition_by={Event.at},offset=2}
+    expect.transport({barriers=0},function()
+      native.construction_scope(function()
+        return Event.maybe:row_number{order_by={first=Event.at,second=Event.id}},
+               Event.at:lag{order_by=Event.id,partition_by={Event.at},offset=2}
+      end)
     end)
-    expect.equal(native.transport_totals().construction_barriers,before)
     expect.raises('requires order_by',function() return Event.id:row_number{} end)
     expect.raises('does not accept offset',function() return Event.id:row_number{order_by=Event.id,offset=2} end)
     expect.raises('must have the metric source',function() return Event.id:row_number{order_by=Other.id} end)
@@ -53,12 +53,12 @@ describe('Built-in dimensions and temporal precision',function()
     Reading:declare('category',tq.String | nil)
     Reading:declare('score',tq.Number | nil)
     local native=require('typeql.native')
-    local before=native.transport_totals().construction_barriers
-    native.construction_scope(function()
-      return Reading.category:top{by=Reading.score,other='Other'},
-             Reading.category:top{by=Reading.score,limit=2}
+    expect.transport({barriers=0},function()
+      native.construction_scope(function()
+        return Reading.category:top{by=Reading.score,other='Other'},
+               Reading.category:top{by=Reading.score,limit=2}
+      end)
     end)
-    expect.equal(native.transport_totals().construction_barriers,before)
   end)
   it('validates calendar literal boundaries',function()
     expect.raises('invalid literal',function() return tq.value(tq.Day,'2026-02-30') end)
