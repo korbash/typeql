@@ -4297,3 +4297,6 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 | `embedded_runtime_preserves_data_debug_and_pure_lua_without_external_tools` | Счётчик аллокаций проверяет `binary_allocator_records_semantic_requests` в Rust. Остальные проверки IPC остаются. |
 | `explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces` | Ошибка сборки проверяется публичным `check` на сохранённом файле. |
 | `transport_rejects_lossy_lua_values_and_preserves_json_markers` | Дополнительные поля проверяются на действующих пакетах отправки объявлений и чтения версий файлов. |
+| `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls` | Проверяет синтаксис Lua и точную диагностику отклонённого вызова в отчёте Rust. |
+| `shares registration with export and reports the first binding on every replacement` | Lua проверяет сохранение первого значения, Rust сверяет исходное место объявления. |
+| `requires explicit reexports and resolves equal-domain conflicts by renamed file imports` | Lua проверяет выдачу ошибки, Rust сверяет имена и места обоих участников. |

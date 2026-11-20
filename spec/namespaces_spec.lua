@@ -71,23 +71,12 @@ describe('Namespaces',function()
     expect.truthy(tq.is_metric(ns.Archive.compound_amount))
     expect.raises('metric compound_amount is not applicable',function() return ns.Other.compound_amount end)
   end)
-  it('shares registration with export and reports the first binding on every replacement',function()
+  it('shares registration with export and preserves the original binding',function()
     local ns=tq.namespace('NamespaceReplacement')
-    local first_line=debug.getinfo(1,'l').currentline+1
     ns.Value=tq.Number
     local function duplicate(value)
       expect.raises('duplicate export NamespaceReplacement.Value',function() ns.Value=value end)
       expect.truthy(tq.is_dimension(ns.Value))
-      local errors=require('typeql.native').request{operation='module_graph',method='diagnostics'}
-      local found=false
-      for _,diagnostic in ipairs(errors) do
-        if diagnostic.message:find('duplicate export NamespaceReplacement.Value',1,true) then
-          for _,place in ipairs(diagnostic.related or {}) do
-            if place.path:find('spec/namespaces_spec.lua',1,true) and place.line==first_line then found=true end
-          end
-        end
-      end
-      expect.truthy(found,'replacement must retain the first declaration location')
     end
     local memoized=tq.Number
     local function factory(key) ns[key]=memoized end
@@ -126,26 +115,11 @@ describe('Namespaces',function()
     local report=tq.namespace('NamespaceResolutionReport')
     raw.Row=tq.dimension(tq.Number)
     local Row=raw.Row
-    local first_line=debug.getinfo(1,'l').currentline+1
     Row.with_namespace(raw):declare('value',tq.Number)
-    local second_line=debug.getinfo(1,'l').currentline+1
     Row.with_namespace(core):declare('value',tq.String)
     report:include(tq.ns('NamespaceResolutionRaw'):only{'value'})
     Row.with_namespace(report).inherited=Row.with_namespace(raw).value
     -- A reexport does not acquire priority over another equal-domain candidate.
     expect.raises('ambiguous',function() return Row.conflicting_value end)
-    local diagnostics=require('typeql.native').request{operation='module_graph',method='diagnostics'}
-    local conflict
-    for _,diagnostic in ipairs(diagnostics) do
-      if diagnostic.message=='ambiguous metric conflicting_value' then conflict=diagnostic end
-    end
-    expect.truthy(conflict)
-    local origins={}
-    for _,place in ipairs(conflict.related) do origins[place.name]=place end
-    local first=origins['NamespaceResolutionRaw.value']
-    local second=origins['NamespaceResolutionCore.value']
-    expect.truthy(first);expect.truthy(second)
-    expect.contains(first.path,'spec/namespaces_spec.lua');expect.equal(first.line,first_line)
-    expect.contains(second.path,'spec/namespaces_spec.lua');expect.equal(second.line,second_line)
   end)
 end)

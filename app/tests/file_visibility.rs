@@ -335,13 +335,74 @@ fn a_helper_uses_its_definition_file_scope_including_tail_returns() {
 }
 #[test]
 fn dot_only_api_rejects_named_local_signature_brackets_and_metric_calls() {
-    let model = Model::new(&[]);
-    let source=format!("{BASE}tq.use('demo');local ok=pcall(function() return Item[Item.a] end);assert(not ok);ok=pcall(function() return tq.metric(Item,'named',tq.Number) end);assert(not ok);local bad=Item.a(Item);local errors=require('typeql.native').request{{operation='module_graph',method='diagnostics'}};assert(#errors>0 and errors[1].message:find('call',1,true));assert(tq.project==nil)");
-    let output = model.raw(&source);
+    let source=format!("{BASE}tq.use('demo');local ok=pcall(function() return Item[Item.a] end);assert(not ok);ok=pcall(function() return tq.metric(Item,'named',tq.Number) end);assert(not ok);local bad=Item.a(Item);assert(tq.project==nil);return true");
+    let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
+    assert_eq!(report["attempt"]["status"], "success", "{report}");
     assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        report["errors"].as_array().unwrap().iter().any(|error| {
+            error["message"] == "metric call has been removed; apply metrics through receiver.name"
+        }),
+        "{report}"
+    );
+}
+
+#[test]
+fn saved_namespace_diagnostics_preserve_the_declaration_locations() {
+    let source = r#"local tq=require('typeql')
+local raw=tq.namespace('raw')
+local core=tq.namespace('core')
+local report=tq.namespace('report')
+raw.Value=tq.Number
+raw.Value=tq.String
+raw.Row=tq.dimension(tq.Number)
+local Row=raw.Row
+Row.with_namespace(raw):declare('value',tq.Number)
+Row.with_namespace(core):declare('value',tq.String)
+report:include(raw:only{'value'})
+tq.use(report,{only={'value'},rename={value='conflicting_value'}})
+tq.use(core,{only={'value'},rename={value='conflicting_value'}})
+local bad=Row.conflicting_value
+return true
+"#;
+    let report = Model::new(&[("demo/model.lua", source)]).rebuild();
+    let errors = report["errors"].as_array().unwrap();
+    let actual = |message: &str| {
+        errors
+            .iter()
+            .find(|error| error["message"] == message)
+            .unwrap_or_else(|| panic!("missing {message}: {report}"))["related"]
+            .as_array()
+            .unwrap()
+    };
+    let line_of =
+        |declaration: &str| source.lines().position(|line| line == declaration).unwrap() + 1;
+    let check = |locations: &[Value], name: Option<&str>, declaration: &str| {
+        assert!(
+            locations.iter().any(|place| {
+                name.is_none_or(|name| place["name"] == name)
+                    && place["line"] == line_of(declaration)
+                    && place["path"]
+                        .as_str()
+                        .is_some_and(|path| path.ends_with("/demo/model.lua"))
+            }),
+            "{name:?} {declaration}: {locations:?}"
+        );
+    };
+    check(
+        actual("duplicate export raw.Value"),
+        None,
+        "raw.Value=tq.Number",
+    );
+    let conflict = actual("ambiguous metric conflicting_value");
+    check(
+        conflict,
+        Some("raw.value"),
+        "Row.with_namespace(raw):declare('value',tq.Number)",
+    );
+    check(
+        conflict,
+        Some("core.value"),
+        "Row.with_namespace(core):declare('value',tq.String)",
     );
 }
 
