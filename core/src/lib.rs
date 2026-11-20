@@ -411,7 +411,8 @@ impl Engine {
         })
     }
 
-    pub fn declaration_diagnostics(
+    #[cfg(test)]
+    pub(crate) fn declaration_diagnostics(
         &self,
         path: Option<&str>,
     ) -> Result<Vec<CellDiagnostic>, CoreError> {
@@ -420,7 +421,8 @@ impl Engine {
         })
     }
 
-    pub fn validate_declarations(&self) -> Result<(), CoreError> {
+    #[cfg(test)]
+    pub(crate) fn validate_declarations(&self) -> Result<(), CoreError> {
         self.attempt("module_graph:validate", || {
             let diagnostics = self.0.store.cell_errors(None)?;
             if diagnostics.is_empty() {

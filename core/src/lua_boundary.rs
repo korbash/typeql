@@ -916,7 +916,6 @@ pub struct NamespaceCallable {
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LuaRequest {
-    Diagnostics { enabled: Option<bool> },
     Storage(StorageRequest),
     ModuleGraph(GraphRequest),
 }
@@ -975,7 +974,5 @@ pub enum StorageRequest {
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GraphRequest {
     Append(DeclarationBatch),
-    Diagnostics { path: Option<String> },
-    Validate {},
     Check { references: Vec<String> },
 }

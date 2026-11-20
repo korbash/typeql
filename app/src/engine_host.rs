@@ -1447,7 +1447,6 @@ fn wire_value(value: impl serde::Serialize) -> Result<Value, CoreError> {
 
 fn execute_lua(engine: &Engine, request: LuaRequest) -> Result<Value, CoreError> {
     match request {
-        LuaRequest::Diagnostics { enabled } => wire_value(engine.engine_diagnostics(enabled)?),
         LuaRequest::Storage(request) => match request {
             StorageRequest::File {
                 path,
@@ -1495,10 +1494,6 @@ fn execute_lua(engine: &Engine, request: LuaRequest) -> Result<Value, CoreError>
         },
         LuaRequest::ModuleGraph(request) => match request {
             GraphRequest::Append(batch) => engine.name_facts(batch, false).map(acknowledge),
-            GraphRequest::Diagnostics { path } => {
-                wire_value(engine.declaration_diagnostics(path.as_deref())?)
-            }
-            GraphRequest::Validate {} => engine.validate_declarations().map(acknowledge),
             GraphRequest::Check { references } => {
                 engine.check_references(&references).map(acknowledge)
             }

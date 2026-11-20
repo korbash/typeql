@@ -152,7 +152,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `callable_source_uses_parsed_method_parameters_and_preserves_comments`, `saved_namespace_short_alias_uses_the_same_literal_address`, `rejects_strings_and_resolves_member_calls`, `resolves_declarations_assign_fields_and_visible_bindings`, `constructor_hovers_read_the_completed_declaration`, `resolves_metric_fields_in_model_builders`, `resolves_model_names_but_ignores_ordinary_strings`, `ordinary_record_keys_do_not_resolve_as_lua_variables`, `module_probes_include_branches_without_claiming_uncalled_function_bodies`, `completion_does_not_treat_concatenation_or_varargs_as_member_access`, `completion_keeps_valid_receivers_and_source_intact`, `completes_empty_and_partial_fields_from_the_ast`, `rejects_comments_and_all_lua_string_forms`, `converts_lsp_utf16_positions_without_losing_the_identifier_range`, `navigation_symbols_and_highlighting_do_not_need_a_model` |
+| оставить на месте; полный semantic audit не выполнен | `saved_namespace_short_alias_uses_the_same_literal_address`, `rejects_strings_and_resolves_member_calls`, `resolves_declarations_assign_fields_and_visible_bindings`, `constructor_hovers_read_the_completed_declaration`, `resolves_metric_fields_in_model_builders`, `resolves_model_names_but_ignores_ordinary_strings`, `ordinary_record_keys_do_not_resolve_as_lua_variables`, `completion_does_not_treat_concatenation_or_varargs_as_member_access`, `completion_keeps_valid_receivers_and_source_intact`, `completes_empty_and_partial_fields_from_the_ast`, `rejects_comments_and_all_lua_string_forms`, `converts_lsp_utf16_positions_without_losing_the_identifier_range`, `navigation_symbols_and_highlighting_do_not_need_a_model` |
 | разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `keeps_bindings_inside_their_lexical_scope` |
 | переписать/включить: isolated timing check: make responsiveness-check | `large_document_tokens_are_linear_in_lines_and_keep_utf16_columns` |
 
@@ -218,7 +218,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `saved_name_documentation_refreshes_without_executing_modules`, `saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings`, `completed_reply_wins_at_the_deadline_and_cancellation_is_explicit`, `progress_is_rate_limited_and_keeps_the_final_count`, `restricted_background_model_times_out_and_the_queue_can_continue`, `saved_failure_before_late_import_keeps_original_cause_and_repairs`, `repaired_disk_module_is_not_poisoned_by_previous_wave_failure`, `ready_declarations_and_dependency_edits_invalidate_presentations`, `cancellation_kills_only_the_request_and_preserves_the_saved_engine`, `reuses_transport_and_module_functions_without_rebuilding_model`, `consumer_edits_and_unrelated_lua_changes_do_not_rebuild_the_saved_model`, `modules_loaded_before_the_model_keep_their_dependency_in_the_registry`, `cached_hover_rejects_a_lock_changed_without_the_manifest`, `reuses_project_and_invalidates_disk_dependencies_even_at_the_same_length`, `a_saved_constructor_binding_is_read_without_executing_modules`, `change_propagation_one_module`, `module_change_runs_the_project_factory_with_cached_imports`, `unchanged_module_constructors_reuse_saved_cell_outputs`, `a_failed_generation_is_not_retained_after_the_dependency_is_repaired` |
+| оставить на месте; полный semantic audit не выполнен | `saved_name_documentation_refreshes_without_executing_modules`, `saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings`, `completed_reply_wins_at_the_deadline_and_cancellation_is_explicit`, `restricted_background_model_times_out_and_the_queue_can_continue`, `saved_failure_before_late_import_keeps_original_cause_and_repairs`, `repaired_disk_module_is_not_poisoned_by_previous_wave_failure`, `ready_declarations_and_dependency_edits_invalidate_presentations`, `cancellation_kills_only_the_request_and_preserves_the_saved_engine`, `reuses_transport_and_module_functions_without_rebuilding_model`, `consumer_edits_and_unrelated_lua_changes_do_not_rebuild_the_saved_model`, `modules_loaded_before_the_model_keep_their_dependency_in_the_registry`, `cached_hover_rejects_a_lock_changed_without_the_manifest`, `reuses_project_and_invalidates_disk_dependencies_even_at_the_same_length`, `a_saved_constructor_binding_is_read_without_executing_modules`, `change_propagation_one_module`, `module_change_runs_the_project_factory_with_cached_imports`, `unchanged_module_constructors_reuse_saved_cell_outputs`, `a_failed_generation_is_not_retained_after_the_dependency_is_repaired` |
 | переписать/включить: step 5: derived presentation fixture requires row-field which has no saved evaluator | `saved_editor_roles_and_derived_provenance_use_declarations` |
 | разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `explorer_snapshot_matches_the_lua_publication_and_the_catalog_golden`, `opening_and_closing_saved_builders_preserves_the_graph_and_captured_scopes` |
 | переписать/включить: step 2: changed byte input leaves the field String instead of Number; restore byte-read module scheduling through users | `saved_user_byte_reads_invalidate_after_function_metadata_scans` |
@@ -479,13 +479,12 @@ examples/editor и physical-зависимые fixtures остаются в оч
 | Решение | Тесты |
 |---|---|
 | оставить на месте; полный semantic audit не выполнен | `identical_metric_keeps_canonical_target_with_redundant_literal_in_inspection` |
-| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `canonical_snapshot_keeps_applications_of_partial_metrics` |
 
 ### `core/src/explorer/mod.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `views_are_complete_reconstructible_and_do_not_write_semantic_rows`, `selected_document_is_graph_root_instead_of_its_parent_context`, `provenance_reads_typed_arena_and_bounds_cycles` |
+| удалён вместе с проверками старого графа | `provenance_reads_typed_arena_and_bounds_cycles` |
 
 ### `core/src/explorer/model.rs`
 
@@ -503,7 +502,6 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `graph_index_ignores_unrelated_projects_and_storage_primitive_names`, `bitset_lattice_crosses_word_boundaries_and_retains_only_immediate_edges` |
 
 ### `core/src/metric_create.rs`
 
@@ -552,7 +550,6 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `script_modules_own_independent_project_errors_and_end_with_the_command` |
 
 ### `core/src/read_model.rs`
 
@@ -814,7 +811,6 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| перенесён в тест алгоритма Explorer без запроса `sets:lattice` | `lattice_reduces_transitive_edges` |
 | перенесён в `d9_same_name_metrics_on_disjoint_domains_preserve_bindings_and_nullability` | `matrix_keeps_same_name_declarations_and_null_for_inapplicability` |
 | оставить на месте; полный semantic audit не выполнен | `hidden_specific_declaration_cannot_shadow_visible_general_declaration`, `product_projection_is_access_not_set_inclusion`, `sql_compilation_accepts_closed_graph_without_lua`, `set_refinement_preserves_null_only_when_requested`, `literal_identity_normalizes_float_integers_without_rounding_large_integers`, `finite_lookups_preserve_false_and_validate_exact_integer_uniqueness`, `pullback_transforms_only_the_selected_domain_fields`, `unary_empty_results_never_reference_an_absent_right_operand`, `canonical_scalar_results_preserve_null_without_nominal_declarations`, `rebase_preserves_a_renamed_projection_by_formula_identity`, `sql_rejects_cyclic_expression_graphs` |
 
@@ -4267,3 +4263,37 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 | `strict editor dimensions` | Снимок без встроенного fact() и с актуальными объявлениями и позициями. |
 | `strict editor builtins` | Снимок без встроенного fact() и с актуальными объявлениями и позициями. |
 | `strict editor reverse` | Снимок без встроенного fact() и с актуальными объявлениями и позициями. |
+
+## Проверки, удалённые в `63694da`
+
+| Тест | Решение |
+|---|---|
+| `callable_source_uses_parsed_method_parameters_and_preserves_comments` | Удалён вместе с AST-извлечением сигнатуры. Строгие снимки редактора проверяют описания SDK и переходы на начало объявления. |
+| `module_probes_include_branches_without_claiming_uncalled_function_bodies` | Удалён вместе с пробным выполнением модулей для редактора. |
+| `progress_is_rate_limited_and_keeps_the_final_count` | Удалён вместе с отдельным ограничителем частоты уведомлений Worker. |
+| `canonical_snapshot_keeps_applications_of_partial_metrics` | Восстановлен на сохранённом документе Explorer. Проверяет направление стрелки, nullable и partial. |
+| `graph_index_does_not_treat_storage_primitive_names_as_type_edges` | Удалён вместе с тестовым графом, строившимся из внутренних идентификаторов типов. |
+| `lattice_reduces_transitive_edges` | Удалён вместе с тестовой решёткой внутренних идентификаторов типов. |
+| `bitset_lattice_crosses_word_boundaries_and_retains_only_immediate_edges` | Удалён вместе с реализацией решётки на битовых масках. |
+| `views_are_complete_reconstructible_and_do_not_write_semantic_rows` | Удалён вместе с прежней регистрацией каталога. Открытие сохранённого имени проверяет `saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings`. |
+| `selected_document_is_graph_root_instead_of_its_parent_context` | Восстановлен на сохранённом документе Explorer. |
+| `script_modules_own_independent_project_errors_and_end_with_the_command` | Заменён на `script_module_owns_errors_until_the_command_ends` в `core/src/context.rs`. |
+| `Explorer responses are complete and reconstructible without a view session` | Удалён вместе с replay прежнего каталога. Актуальный ответ по сохранённому имени проверяет `HTTP saved Explorer opens the chosen declaration without physical bindings`. |
+
+## Удаление тестового Explorer API
+
+| Проверка | Решение |
+|---|---|
+| `web/server/explorer-focus.test.ts` | Переведён на `reopen_restores_declaration_focus_and_falls_back_when_removed` через сохранённый документ. |
+| `web/server/type-resolution.test.ts` | Видимые алиасы и отключённые файлы проверяет `type_resolution_keeps_enabled_aliases_and_rejects_disabled_declarations`. Остальные сценарии подставляли каталог типов целиком. |
+| `web/server/namespace-resolution.test.ts` | Удалены тесты тестового каталога алиасов. Сохранённые имена и алиасы проверяет `HTTP saved Explorer opens the chosen declaration without physical bindings`. |
+| `web/server/namespace-tree.test.ts` | Удалены тестовые подсчёты изменения видимости всего каталога. Список доступных метрик проверяется Rust-тестами областей и HTTP completion. |
+| `web/server/graph-scope.test.ts` | Удалены тесты предпросмотра глобального каталога. Границы сохраняемых представлений проверяет `bounds_wide_presentations_deterministically_and_preserves_root`. |
+| `web/server/locator.test.ts` | Удалён сценарий с прежним locator и resource. HTTP-тест сохранённых имён проверяет отказ для старых locator. |
+| `web/e2e/benchmark.ts` | Удалён замер снятого маршрута запроса по строковому имени. |
+| `runs a saved file query and displays the returned rows` | Браузер компилирует SQL сохранённого файла настоящим сервером и отправляет execute. Ответ хранилища подставлен, проверяется значение в `.result-card`. |
+| `knowing_the_http_port_does_not_grant_workspace_access` | Проверка доступа использует действующие session и code/files. |
+| `cube_types_keep_named_roles_and_distinguish_levels_from_their_keys` | Убрана проверка тестовой операции проекции по списку осей. Публичная `Rows.level` и SQL `GROUPING` проверяются прежним тестом. |
+| `embedded_runtime_preserves_data_debug_and_pure_lua_without_external_tools` | Счётчик аллокаций проверяет `binary_allocator_records_semantic_requests` в Rust. Остальные проверки IPC остаются. |
+| `explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces` | Ошибка сборки проверяется публичным `check` на сохранённом файле. |
+| `transport_rejects_lossy_lua_values_and_preserves_json_markers` | Дополнительные поля проверяются на действующих пакетах отправки объявлений и чтения версий файлов. |

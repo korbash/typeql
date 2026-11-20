@@ -55,14 +55,12 @@ local N,J=require('typeql.native'),require('typeql.json')
 local ran=false
 local nested,nested_error=pcall(N.command,function() ran=true end)
 assert(not nested and not ran and N.error_code(nested_error)=='invalid-request')
-N.request{operation='diagnostics',enabled=true}
 local path=debug.getinfo(1,'S').source:sub(2)
 local output={kind='Container',value={id=1,entries=J.array{{{String='flag'},{kind='Scalar',value=false}}}}}
 local saved=N.request{operation='storage',method='module_save',name='transport_fixture',path=path,
   output=output,callables=J.object(),requires=J.array(),conservative=J.array()}
 assert(saved.value.entries[1][2].value==false)
 N.request{operation='storage',method='stats'}
-assert(N.request{operation='diagnostics'}.rust_allocations>0)
 local caught=pcall(N.request,{operation='invalid-fixture-operation'})
 assert(not caught)
 assert(N.request{operation='storage',method='module_callable',key={module='transport_fixture',selector='absent'}}==J.null)
@@ -116,12 +114,28 @@ io.write('script-errors-ready\n')
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, b"script-errors-ready\n");
-    let failed=fixture.run("local tq=require('typeql');local ns=tq.namespace('first');ns.Row=tq.dimension(tq.Number);ns.Row.with_namespace(ns):declare('text',tq.String);tq.use(ns);local value=ns.Row.text.missing;require('typeql.native').request{operation='module_graph',method='validate'}");
-    assert!(!failed.status.success());
+    fs::write(
+        fixture.0.join("project.lua"),
+        "local tq=require('typeql');local ns=tq.namespace('first');ns.Row=tq.dimension(tq.Number);ns.Row.with_namespace(ns):declare('text',tq.String);tq.use(ns);local value=ns.Row.text.missing;return true",
+    )
+    .unwrap();
+    let failed = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
+        .current_dir(&fixture.0)
+        .args(["check"])
+        .env("TYPEQL_SELECTED_LAUNCHER", "test")
+        .env_remove("TYPEQL_ROOT")
+        .env_remove("TYPEQL_STORE_FILE")
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
     assert!(
-        String::from_utf8_lossy(&failed.stderr).contains("no metric missing"),
-        "{}",
-        String::from_utf8_lossy(&failed.stderr)
+        report["errors"].as_array().unwrap().iter().any(|error| {
+            error["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("no metric missing"))
+        }),
+        "{report}"
     );
 }
 #[test]
@@ -198,20 +212,18 @@ for _,v in ipairs(invalid) do
 end
 for _,request in ipairs({
  {operation='storage',method='module_get',name='transport_probe',path=path,extra='unexpected'},
- {operation='diagnostics',extra='unexpected'},
- {operation='module_graph',method='validate',extra='unexpected'},
+ {operation='storage',method='input_versions',extra='unexpected'},
+ {operation='module_graph',method='append',records=J.array(),extra='unexpected'},
  {operation='storage',method='module_callable',key={module='missing',selector='absent',extra='unexpected'}},
 }) do
  local ok,e=pcall(N.request,request)
  assert(not ok and N.error_code(e)=='invalid-request' and tostring(e):find('unknown field',1,true),tostring(e))
 end
-local value={a=N.request{operation='module_graph',method='diagnostics',path=path},
- o=N.request{operation='diagnostics'}.requests,
- n=N.request{operation='storage',method='module_callable',key={module='missing',selector='absent'}}}
-assert(type(value.n)=='table' and #value.n==0 and next(value.n)==nil)
-for _ in pairs(value.n) do error('nonempty null') end
-for _ in ipairs(value.n) do error('nonempty null') end
-assert(value.n==J.null and J.encode(value.a)=='[]' and J.encode(value.o)=='{}')
+local missing=N.request{operation='storage',method='module_callable',key={module='missing',selector='absent'}}
+assert(type(missing)=='table' and #missing==0 and next(missing)==nil)
+for _ in pairs(missing) do error('nonempty null') end
+for _ in ipairs(missing) do error('nonempty null') end
+assert(missing==J.null and J.encode(J.array())=='[]' and J.encode(J.object())=='{}')
 "#);
     assert!(
         output.status.success(),
