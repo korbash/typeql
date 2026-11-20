@@ -948,8 +948,8 @@ impl State {
         self.rebuild_failed |= finish_error.is_some();
         saved.engine.saved_names_end();
         self.name_scopes.clear();
-        let committed = success && !self.rebuild_failed;
-        let attempted = saved.engine.storage_stats()?;
+        let attempted = saved.engine.storage_stats();
+        let committed = success && !self.rebuild_failed && attempted.is_ok();
         let command = if committed {
             Transaction::Commit
         } else {
@@ -962,11 +962,11 @@ impl State {
         if result.is_err() {
             let _ = saved.engine.command(Transaction::Abort);
         }
+        let attempted = attempted?;
         result?;
         let storage = if committed {
-            let stats = saved.engine.storage_stats()?;
             *self.published.write().unwrap() = Some(saved.engine.published()?);
-            stats
+            saved.engine.storage_stats()?
         } else {
             attempted
         };

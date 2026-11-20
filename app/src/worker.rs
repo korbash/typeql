@@ -344,10 +344,26 @@ fn module_result(response: &Value) -> Result<Option<String>, RequestFailure> {
         .as_str()
         .unwrap_or("Module calculation failed");
     match response["code"].as_str() {
-        Some("resource-limit") => Err(message.into()),
         Some("input-conflict") => Err(RequestFailure::new(FailureReason::InputsChanged, message)),
-        _ => Ok(Some(message.into())),
+        None | Some("invalid-request") => Ok(Some(message.into())),
+        Some(_) => Err(message.into()),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn module_failures_preserve_the_boundary_between_diagnostics_and_build_errors() {
+    for code in ["storage", "internal", "resource-limit"] {
+        let message = format!("{code} error");
+        let failure = module_result(&json!({"ok":false,"code":code,"error":message})).unwrap_err();
+        assert_eq!(failure.reason, FailureReason::Internal);
+        assert_eq!(failure.message, message);
+    }
+    let diagnostic =
+        module_result(&json!({"ok":false,"code":"invalid-request","error":"bad expression"}));
+    assert_eq!(diagnostic.unwrap().as_deref(), Some("bad expression"));
+    let stale = module_result(&json!({"ok":false,"code":"input-conflict","error":"files changed"}));
+    assert_eq!(stale.unwrap_err().reason, FailureReason::InputsChanged);
 }
 
 fn log_module_failure(workspace: &Workspace, module: &ModulePath, reason: &str) {
