@@ -14,11 +14,9 @@ pub(crate) struct Declaration {
     #[serde(skip)]
     pub(crate) canonical: bool,
 }
-#[derive(Serialize)]
 pub(crate) struct Candidate {
     pub(crate) id: usize,
     pub(crate) path: Vec<String>,
-    pub(crate) aliases: Vec<usize>,
 }
 fn selected_candidates(
     declarations: &[Declaration], receiver: &Domain, wanted: Option<&str>,
@@ -26,15 +24,16 @@ fn selected_candidates(
 ) -> Result<(Vec<Candidate>, bool), crate::CoreError> {
     // Alias identity is structural; independent equal-domain declarations compete.
     let mut unique: Vec<&Declaration> = Vec::new();
-    let mut aliases: BTreeMap<usize,Vec<usize>> = BTreeMap::new();
     let mut ordered=declarations.iter().filter(|d|wanted.is_none_or(|name|d.name==name)).collect::<Vec<_>>();
     // Only identical aliases prefer the original object; independent declarations
     // receive no namespace or origin priority.
     ordered.sort_by_key(|declaration|!declaration.canonical);
     for declaration in ordered {
-        if let Some(first)=unique.iter().find(|first| !declaration.semantic_id.is_empty() && first.semantic_id==declaration.semantic_id) {
-            aliases.entry(first.id).or_default().push(declaration.id);
-        } else {unique.push(declaration);}
+        if declaration.semantic_id.is_empty()
+            || !unique.iter().any(|first| first.semantic_id == declaration.semantic_id)
+        {
+            unique.push(declaration);
+        }
     }
     let mut applicable=Vec::new();
     for declaration in unique {
@@ -45,8 +44,7 @@ fn selected_candidates(
     }
     let full=applicable.iter().any(|(_,full)|*full);
     if full {applicable.retain(|(_,full)|*full);}
-    let candidate = |d: &Declaration| Candidate { id: d.id, path: Vec::new(),
-        aliases: aliases.get(&d.id).cloned().unwrap_or_default() };
+    let candidate = |d: &Declaration| Candidate { id: d.id, path: Vec::new() };
     let mut best=Vec::new();
     for (declaration,_) in &applicable {
         let mut most_specific=true;
@@ -73,23 +71,20 @@ pub(crate) struct RankRequest<'a> {
     pub(crate) name: Option<&'a str>,
 }
 
-#[derive(Serialize)]
 pub(crate) struct RankedEntry {
     pub(crate) best: Vec<Candidate>,
     pub(crate) full: bool,
     pub(crate) result: Option<Type>,
 }
 
-#[derive(Serialize)]
-#[serde(untagged)]
 pub(crate) enum Ranking {
     Lookup(Vec<Candidate>),
-    Entries { names: Vec<String>, entries: BTreeMap<String, RankedEntry> },
+    Entries(BTreeMap<String, RankedEntry>),
 }
 
 impl Ranking {
     pub(crate) fn entries(&self) -> Option<&BTreeMap<String, RankedEntry>> {
-        match self { Self::Entries { entries, .. } => Some(entries), _ => None }
+        match self { Self::Entries(entries) => Some(entries), _ => None }
     }
 }
 
@@ -122,6 +117,6 @@ pub(crate) fn resolve_exact(
         }
         entries.insert(name.clone(), entry);
     }
-    Ok(Ranking::Entries { names: names.into_iter().collect(), entries })
+    Ok(Ranking::Entries(entries))
 }
 

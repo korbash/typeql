@@ -110,7 +110,7 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
     })).unwrap();
 }
 
-fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<Value> {
+fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<(crate::storage::CellId, Option<crate::semantic_plan::Type>)> {
     let mut records = vec![
         json!({"kind":"project","ref":"@typeql:p","model":true}),
     ];
@@ -134,8 +134,11 @@ fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<Va
         ["a", "a:field", "b", "b:field"].into_iter().map(|address| {
             let cell = reference(&graph, &json!(format!("@typeql:{address}"))).unwrap();
             let dtype = context.store.cell_result_required(&cell).unwrap().r#type;
-            let key = match dtype { crate::semantic_plan::values::StaticType::Set(dtype) => Some(dtype.wire_key().unwrap()), _ => None };
-            json!({"cell":cell.0,"key":key})
+            let dtype = match dtype {
+                crate::semantic_plan::values::StaticType::Set(dtype) => Some(dtype),
+                _ => None,
+            };
+            (cell, dtype)
         }).collect()
     }))
 }
@@ -145,13 +148,13 @@ fn independent_runs_and_positions_preserve_cell_identity() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     let before = declarations(&mut engine, 1, false);
-    assert_ne!(before[0]["cell"], before[2]["cell"]);
-    assert_ne!(before[0]["key"], before[2]["key"]);
+    assert_ne!(before[0].0, before[2].0);
+    assert_ne!(before[0].1, before[2].1);
     engine.with(|| {
         crate::context::with(|c| {
             for (namespace, index) in [("models.a", 0), ("models.b", 2)] {
                 let binding = c.store.cell_name(namespace, "Status").unwrap().unwrap();
-                assert_eq!(binding.cell.0, before[index]["cell"].as_str().unwrap());
+                assert_eq!(binding.cell.0, before[index].0.0);
                 assert_eq!(binding.metadata["definition"]["line"], 1,"the original publication retains its diagnostic position");
             }
         })
@@ -161,16 +164,16 @@ fn independent_runs_and_positions_preserve_cell_identity() {
     other.command("begin").unwrap();
     let fresh = declarations(&mut other, 100, true);
     for (old, new) in before.iter().zip(fresh) {
-        assert_eq!(old["cell"], new["cell"]);
+        assert_eq!(old, &new);
     }
     for (namespace,index) in [("models.a",0),("models.b",2)] {
         let name_reference=json!({"$typeql_name":{"namespace":namespace,"name":"Status"}});
 
         engine.with(||crate::context::with(|c| {
             let actual=c.store.cell_name(namespace,"Status").unwrap().unwrap();
-            assert_eq!(actual.cell.0,before[index]["cell"]);
+            assert_eq!(actual.cell,before[index].0);
             let graph=c.module_graph.borrow();let input=reference(&graph,&name_reference).unwrap();
-            assert_ne!(input.0,before[index]["cell"].as_str().unwrap());
+            assert_ne!(input.0,before[index].0.0);
             assert!(matches!(c.store.cell_formula(&input).unwrap().unwrap().operation, Operation::NamedValue { .. }));
         }));
     }

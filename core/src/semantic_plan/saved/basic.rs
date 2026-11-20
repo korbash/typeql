@@ -85,11 +85,11 @@ impl Evaluator {
     ) -> Result<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey, CellId>>
     {
         let Scalar { kind, value } = literal.scalar().ok_or("unsupported TypeQL literal type ")?;
-        let (kind, value) = (*kind, serde_json::Value::from(value.clone()));
+        let (kind, json) = (*kind, serde_json::Value::from(value.clone()));
         let plan = super::super::literal(
 
             kind,
-            &value,
+            &json,
             expected,
             &self.owned_builtins,
             false,
@@ -98,7 +98,7 @@ impl Evaluator {
         let inference_type = if matches!(kind, LiteralKind::Null) {
             carrier.clone()
         } else {
-            carrier.literal(&value)?
+            carrier.datum_literal(value)?
         };
         let arg = Argument::Literal(plan.plan);
         Ok(kernel::Input {
@@ -118,7 +118,7 @@ impl Evaluator {
             },
             guards: kernel::Guards::default(),
             target: None,
-            literal_value: value,
+            literal_value: json,
         })
     }
     pub(super) fn basic(

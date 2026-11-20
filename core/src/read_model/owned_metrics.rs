@@ -2,7 +2,7 @@
 //! expression reconstruction, physical binding, publication, or reader writes.
 use super::*;
 use crate::storage::cell_operation::{AccessScope, Argument, Datum, Interface, Member, Method, Operation, Scalar};
-use crate::semantic_plan::values::{StaticType, Value as OwnedValue};
+use crate::semantic_plan::{saved::Selection, values::{StaticType, Value as OwnedValue}};
 pub(super) fn owned_metric_packet(
     store: &Store,
     engine: &crate::Engine,
@@ -28,10 +28,10 @@ pub(super) fn owned_cell_packet(
     } else {
         reference_name
     };
-    let selection=engine.with(|| crate::context::with(|c| c.module_graph.borrow().editor_candidates(cell,scope)))?;
-    owned_metric_view(store, engine, types, &completed, name, binding, &selection)
+    let selection = engine.with(|| crate::dimension_display::select(store, cell, scope))?;
+    owned_metric_view(store, engine, types, &completed, name, binding, &selection, scope.path.as_deref())
 }
-fn owned_metric_view(store:&Store, engine:&crate::Engine, types:&TypePresentation, completed:&crate::semantic_plan::values::Completed, name:&str, binding:&Value, selection:&Value)->Result<Option<Value>,CoreError> {
+fn owned_metric_view(store:&Store, engine:&crate::Engine, types:&TypePresentation, completed:&crate::semantic_plan::values::Completed, name:&str, binding:&Value, selection:&Selection, path:Option<&str>)->Result<Option<Value>,CoreError> {
     if let OwnedValue::Error(cause) = &completed.value {
         return Err(cause.clone().into());
     }
@@ -51,43 +51,62 @@ fn owned_metric_view(store:&Store, engine:&crate::Engine, types:&TypePresentatio
         groups: &groups, shape, storage: &storage, dimension: kind == "dimension", temporal: None,
     }.describe();
     let mut metrics = Vec::new();
-    for name in selection["response"]["value"]["names"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
-        let entry = &selection["response"]["value"]["entries"][name];
-        let best = entry["best"]
-            .as_array()
-            .ok_or("missing completion candidates")?;
-        if best.len()>1 {return Err(format!("ambiguous metric {name}: {}",selection["candidates"]).into());}
-        if best.is_empty() {
-            continue;
-        }
-        let Some(candidate) = selection["candidates"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|candidate| candidate["id"] == best[0]["id"])
-        else {
-            continue;
+    for (name, entry) in selection.response.entries().into_iter().flatten() {
+        let candidate = match entry.best.as_slice() {
+            [] => continue,
+            [candidate] => candidate,
+            _ => return Err(ambiguity_message(store, selection, name, path)?.into()),
         };
-        let Some(cell) = candidate["cell"].as_str() else {
-            continue;
-        };
-        let completed = store.cell_result_required(&crate::storage::CellId(cell.into()))?;
-        let StaticType::Metric(dtype) = &completed.r#type else {
-            continue;
-        };
-        let result = if candidate["result_type"].is_object() || candidate["result_type"].is_string() {types.owned(engine,store,&serde_json::from_value(candidate["result_type"].clone()).map_err(|e|CoreError::Invalid(e.to_string()))?)?}else{types.owned(engine,store,&dtype.result)?};
-        metrics.push(json!({"name":name,"typeLabel":result["name"],"definition":candidate["definition"],"description":candidate["doc"],"binding":candidate["binding"],"applicability":if entry["full"]==true{"full"}else{"partial"}}));
+        let (key, cell) = &selection.candidates[candidate.id - 1];
+        let metadata = candidate_metadata(store, key, cell)?;
+        let completed = store.cell_result_required(cell)?;
+        let StaticType::Metric(dtype) = &completed.r#type else { continue };
+        let result_type = entry.result.as_ref().unwrap_or(&dtype.result);
+        let result = types.owned(engine, store, result_type)?;
+        let binding = binding_descriptor(key, cell, &json!(name), &metadata, path);
+        metrics.push(json!({"name":name,"typeLabel":result["name"],"definition":metadata["definition"],"description":metadata["doc"],"binding":binding,"applicability":if entry.full{"full"}else{"partial"}}));
     }
     let mut descriptor = json!({"kind":kind,"name":name,"type":result,"domain":domain,"invertible":invertible,"metrics":metrics,"functions":interface["functions"],"commonFunctions":interface["common_functions"]});
     apply_binding(&mut descriptor, binding);
     Ok(Some(
         json!({"descriptor":descriptor,"revision":store.read_revision()}),
     ))
+}
+
+fn candidate_metadata(
+    store: &Store,
+    key: &crate::storage::CellNameKey,
+    cell: &crate::storage::CellId,
+) -> Result<Value, CoreError> {
+    store.cell_candidates(&key.namespace, &key.storage_name())?
+        .into_iter()
+        .find(|candidate| candidate.cell == *cell)
+        .map(|candidate| candidate.metadata)
+        .ok_or_else(|| "missing editor candidate".into())
+}
+
+fn ambiguity_message(
+    store: &Store,
+    selection: &Selection,
+    name: &str,
+    path: Option<&str>,
+) -> Result<String, CoreError> {
+    let entries = selection.response.entries();
+    let candidates = selection.candidates.iter().zip(&selection.declarations)
+        .map(|((key, cell), declaration)| {
+            let metadata = candidate_metadata(store, key, cell)?;
+            let mut row = json!(declaration);
+            let result = entries.and_then(|entries| entries.get(&declaration.name))
+                .and_then(|entry| entry.result.as_ref());
+            row["result_type"] = json!(result);
+            row["cell"] = json!(cell.0);
+            row["binding"] = binding_descriptor(key, cell, &row["name"], &metadata, path);
+            row["definition"] = metadata["definition"].clone();
+            row["doc"] = metadata["doc"].clone();
+            Ok(row)
+        })
+        .collect::<Result<Vec<_>, CoreError>>()?;
+    Ok(format!("ambiguous metric {name}: {}", json!(candidates)))
 }
 
 /// The saved evaluator is also the AST reader: request-local formulas use the
@@ -226,16 +245,8 @@ pub(super) fn read_reference(store:&Store,engine:&crate::Engine,types:&TypePrese
     let mut reader=Reader{store,evaluator:engine.with(crate::module_graph::cell_evaluator)?,views:Default::default(),path};
     let (current,binding)=reader.reference(reference,0)?;
     let decision=reader.select(current.clone(),None,&reference["qualification"])?;
-    let mut candidates=Vec::new();
-    for (index,(key,cell)) in decision.candidates.iter().enumerate() {
-        let candidate=store.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().find(|candidate|candidate.cell==*cell).ok_or("missing AST candidate")?;
-        let mut row=json!(decision.declarations[index]);row["cell"]=json!(cell.0);
-        row["result_type"]=json!(decision.result_types.get(row["name"].as_str().unwrap_or("")));
-        row["binding"]=binding_descriptor(key,cell,&row["name"],&candidate.metadata,Some(path));
-        row["definition"]=candidate.metadata["definition"].clone();row["doc"]=candidate.metadata["doc"].clone();candidates.push(row);
-    }
     let completed=reader.fetch(&current)?.1;
-    owned_metric_view(store,engine,types,&completed,name,&binding,&json!({"response":{"value":decision.response},"candidates":candidates}))?.ok_or_else(||CoreError::Internal("saved AST has no metric view".into()))
+    owned_metric_view(store,engine,types,&completed,name,&binding,&decision,Some(path))?.ok_or_else(||CoreError::Internal("saved AST has no metric view".into()))
 }
 pub(super) fn read_chain(store:&Store,engine:&crate::Engine,types:&TypePresentation,root:&crate::storage::CellId,members:&[Value],path:&str,qualification:&Value)->Result<Value,CoreError> {
     read_reference(store,engine,types,&json!({"cell":root.0,"members":members,"qualification":qualification}),path,members.last().and_then(Value::as_str).unwrap_or(""))

@@ -19,8 +19,8 @@ impl SelectionCondition {
 }
 /// Transient selector output shared by execution, native presentation and LSP.
 /// The response/descriptor rows are not persisted or used as an origin index.
-pub(crate) struct Selection {pub formula:CellFormula,pub names:Vec<(CellNameKey,CellId)>,pub response:Ranking,pub result_types:std::collections::BTreeMap<String,Type>,pub declarations:Vec<Declaration>,pub candidates:Vec<(CellNameKey,CellId)>}
-impl Selection {pub(super) fn empty(formula:CellFormula)->Self {Self{formula,names:vec![],response:Ranking::Lookup(vec![]),declarations:vec![],candidates:vec![],result_types:Default::default()}}}
+pub(crate) struct Selection {pub formula:CellFormula,pub names:Vec<(CellNameKey,CellId)>,pub response:Ranking,pub declarations:Vec<Declaration>,pub candidates:Vec<(CellNameKey,CellId)>}
+impl Selection {pub(super) fn empty(formula:CellFormula)->Self {Self{formula,names:vec![],response:Ranking::Lookup(vec![]),declarations:vec![],candidates:vec![]}}}
 #[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub(crate) struct NameBinding {pub name:String,pub cell:CellId,pub source:Option<CellNameKey>}
 impl From<(String,CellId)> for NameBinding {fn from((name,cell):(String,CellId))->Self {Self{name,cell,source:None}}}
@@ -266,12 +266,10 @@ impl Evaluator {
             RankRequest {mode, receiver_type: dtype, null: &null, name: wanted},
             &declarations, &exact_receiver, &exact_domains,
         )?;
-        let mut result_types = std::collections::BTreeMap::new();
         let mut selections = Vec::new();
         match &response {
-            Ranking::Entries { entries, .. } => {
+            Ranking::Entries(entries) => {
                 for (name, entry) in entries {
-                    if let Some(dtype) = &entry.result { result_types.insert(name.clone(), dtype.clone()); }
                     if mode == RankMode::Interface {
                         for candidate in &entry.best { selections.push((name.as_str(), candidate)); }
                     }
@@ -330,6 +328,6 @@ impl Evaluator {
             let index=candidate.id - 1;
             Ok((keys[index].clone(),cells[index].clone()))
         }).collect::<Result<Vec<_>>>()?;
-        Ok(Selection{formula:result,names:bindings,response,result_types,declarations,candidates:keys.into_iter().zip(cells).collect()})
+        Ok(Selection{formula:result,names:bindings,response,declarations,candidates:keys.into_iter().zip(cells).collect()})
     }
 }

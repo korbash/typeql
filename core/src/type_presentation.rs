@@ -1,6 +1,5 @@
 //! Exact type presentation over an explicit inventory of visible aliases.
 use crate::semantic_plan::{identity::BuiltinKind, Type};
-use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -11,48 +10,34 @@ pub(crate) struct Alias {
     pub(crate) name: String,
     pub(crate) index: usize,
 }
-#[derive(Clone, Serialize)]
 pub(crate) struct Form {
-    #[serde(rename = "type", serialize_with = "wire_type")]
-    dtype: Type,
     pub(crate) name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) alias_index: Option<usize>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    named: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     tag: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     parts: Option<Vec<Rc<Form>>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    field_names: Option<Vec<String>>,
 }
 impl Form {
-    fn leaf(dtype: &Type, name: String) -> Self {
+    fn leaf(name: String) -> Self {
         Self {
-            dtype: dtype.clone(),
             name,
             alias_index: None,
-            named: false,
             tag: None,
             parts: None,
-            field_names: None,
         }
     }
     fn alias(alias: &Alias) -> Self {
-        let mut form = Self::leaf(&alias.dtype, alias.name.clone());
-        form.named = true;
+        let mut form = Self::leaf(alias.name.clone());
         form.alias_index = Some(alias.index);
         form
     }
-    fn joined(dtype: &Type, tag: &str, mut parts: Vec<Rc<Form>>) -> Self {
+    fn joined(tag: &str, mut parts: Vec<Rc<Form>>) -> Self {
         parts.sort_by(|a, b| a.name.cmp(&b.name));
         let name = parts
             .iter()
             .map(|p| p.name.as_str())
             .collect::<Vec<_>>()
             .join(if tag == "union" { " | " } else { " & " });
-        let mut form = Self::leaf(dtype, name);
+        let mut form = Self::leaf(name);
         form.tag = Some(tag.into());
         form.parts = Some(parts);
         form
@@ -62,7 +47,6 @@ fn equal(a: &Type, b: &Type) -> Result<bool, crate::CoreError> {
     Ok(a == b || a.subtype(b)? && b.subtype(a)?)
 }
 fn cover(
-    dtype: &Type,
     remaining: Vec<bool>,
     choices: &[(Vec<usize>, Rc<Form>)],
     memo: &mut HashMap<Vec<bool>, Vec<Rc<Form>>>,
@@ -83,8 +67,8 @@ fn cover(
             next[*i] = false;
         }
         let mut candidate = vec![form.clone()];
-        candidate.extend(cover(dtype, next, choices, memo));
-        let name = Form::joined(dtype, "union", candidate.clone()).name;
+        candidate.extend(cover(next, choices, memo));
+        let name = Form::joined("union", candidate.clone()).name;
         if best
             .as_ref()
             .is_none_or(|(v, n)| (candidate.len(), name.len(), &name) < (v.len(), n.len(), n))
@@ -132,11 +116,11 @@ fn render_uncached(
     }
     let n = dtype.node();
     if equal(dtype, boolean)? {
-        return Ok(Form::leaf(dtype, "false | true".into()));
+        return Ok(Form::leaf("false | true".into()));
     }
     match n.tag.as_str() {
-        "cube-level" => Ok(Form::leaf(dtype, "CubeLevel".into())),
-        "refinement" if n.predicate == "cube-roles" => Ok(Form::leaf(dtype, "CubeLevel".into())),
+        "cube-level" => Ok(Form::leaf("CubeLevel".into())),
+        "refinement" if n.predicate == "cube-roles" => Ok(Form::leaf("CubeLevel".into())),
         "cube" => {
             let mut labels = Vec::new();
             for (axis, optional) in n.fields.iter().zip(n.schema.bytes()) {
@@ -148,7 +132,7 @@ fn render_uncached(
                     if optional == b'1' { "?" } else { "" }
                 ));
             }
-            Ok(Form::leaf(dtype, format!("CubeRow({})", labels.join(", "))))
+            Ok(Form::leaf(format!("CubeRow({})", labels.join(", "))))
         }
         "union" => {
             let mut choices = Vec::new();
@@ -175,10 +159,8 @@ fn render_uncached(
                 }
             }
             Ok(Form::joined(
-                dtype,
                 "union",
                 cover(
-                    dtype,
                     vec![true; n.parts.len()],
                     &choices,
                     &mut HashMap::new(),
@@ -191,24 +173,21 @@ fn render_uncached(
                 .iter()
                 .map(|p| render(p, aliases, boolean, names, memo, declared_names))
                 .collect::<Result<_, _>>()?;
-            Ok(Form::joined(dtype, "intersection", parts))
+            Ok(Form::joined("intersection", parts))
         }
         "product" => {
-            let mut form = Form::leaf(dtype, String::new());
+            let mut form = Form::leaf(String::new());
             form.tag = Some("product".into());
             if !n.fields.is_empty() {
                 let mut parts = Vec::new();
                 let mut labels = Vec::new();
-                let mut field_names = Vec::new();
                 for field in &n.fields {
                     let part = render(&field.dtype, aliases, boolean, names, memo, declared_names)?;
                     labels.push(format!("{}: {}", field.name, part.name));
-                    field_names.push(field.name.clone());
                     parts.push(part);
                 }
                 form.name = format!("{{ {} }}", labels.join(", "));
                 form.parts = Some(parts);
-                form.field_names = Some(field_names);
             } else {
                 let left = render(&n.left, aliases, boolean, names, memo, declared_names)?;
                 let right = render(&n.right, aliases, boolean, names, memo, declared_names)?;
@@ -226,13 +205,12 @@ fn render_uncached(
         }
         "not" => {
             let part = render(&n.parent, aliases, boolean, names, memo, declared_names)?;
-            let mut form = Form::leaf(dtype, format!("~({})", part.name));
+            let mut form = Form::leaf(format!("~({})", part.name));
             form.tag = Some("not".into());
             form.parts = Some(vec![part]);
             Ok(form)
         }
         _ => Ok(Form::leaf(
-            dtype,
             if let Some(name) = names.get(dtype) {
                 name.clone()
             } else if !n.name.is_empty() {
@@ -248,10 +226,6 @@ fn render_uncached(
             },
         )),
     }
-}
-
-fn wire_type<S: serde::Serializer>(dtype: &Type, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(&dtype.wire_key().map_err(serde::ser::Error::custom)?)
 }
 
 fn default_name(dtype: &Type) -> Result<String, crate::CoreError> {
@@ -276,9 +250,9 @@ fn default_name(dtype: &Type) -> Result<String, crate::CoreError> {
             ("calendar", Some(1.)) => "Months".into(),
             ("calendar", Some(3.)) => "Quarters".into(),
             ("calendar", Some(12.)) => "Years".into(),
-            _ => dtype.wire_key()?,
+            _ => crate::explorer::type_ids::encode(dtype)?,
         },
-        _ => dtype.wire_key()?,
+        _ => crate::explorer::type_ids::encode(dtype)?,
     })
 }
 

@@ -1,6 +1,5 @@
 //! UTC validation and temporal operator typing.
-use crate::{semantic_plan::{dates::Unit, Type}, storage::cell_operation::Method};
-use serde_json::Value;
+use crate::{semantic_plan::{dates::Unit, Type}, storage::cell_operation::{Datum, Method}};
 
 const INSTANTS: &[&str] = &[
     "Year", "Quarter", "Month", "Week", "Day", "Hour", "Minute", "Second", "Time",
@@ -86,7 +85,7 @@ fn nullable(
         Ok(t.clone())
     }
 }
-pub(crate) fn duration_value(dtype: &Type, value: &Value) -> Result<f64, crate::CoreError> {
+pub(crate) fn duration_value(dtype: &Type, value: &Datum) -> Result<f64, crate::CoreError> {
     let count = value
         .as_f64()
         .filter(|v| v.is_finite() && v.fract() == 0.)
@@ -307,7 +306,7 @@ pub(crate) fn is_temporal(t: &Type, types: &Types) -> Result<bool, crate::CoreEr
 /// Existing literal validation shared with typed membership adapters.
 pub(crate) fn accepts_literal(
     t: &Type,
-    value: &Value,
+    value: &Datum,
     types: &Types,
 ) -> Result<Option<bool>, crate::CoreError> {
     let Some(i) = info(t, types)? else {
@@ -319,7 +318,7 @@ pub(crate) fn accepts_literal(
         Kind::Duration => "duration",
         Kind::Calendar => "calendar",
     }.into();
-    Ok(Some(crate::sets::accepts(&n, value)))
+    Ok(Some(crate::sets::accepts(&n, value.as_f64(), value.as_str())))
 }
 
 /// Existing temporal operation typing shared by the transport and owned kernels.

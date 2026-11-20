@@ -377,13 +377,12 @@ fn open_saved(store:&Store, engine:&crate::Engine, packet:Value)->Result<Value,C
             })
         }).collect::<Result<Vec<_>, CoreError>>()?;
     }
-    let mut projected=json!({"method":"open","document":doc,"objectUrl":address.url()});
-    for key in ["options","documentUrl"] {if let Some(value)=packet.get(key) {projected[key]=value.clone();}}
     let version=store.read_revision().to_string();
     *engine.0.explorer.borrow_mut()=crate::explorer::State::for_revision(version.clone());
-    // This is presentation, not the construction transport: revision strings
-    // and formula literals must never be promoted as scratch semantic type keys.
-    let mut opened=crate::explorer::evaluate(&projected)?;
+    let mut opened = crate::explorer::open(
+        doc, None, &address.url(), None, packet["documentUrl"].as_str().map(str::to_owned),
+        packet.get("options"),
+    )?;
     opened["document"]["generation"]=json!(version);
     Ok(opened)
 }
@@ -601,7 +600,7 @@ impl TypePresentation {
     fn describe_type(&self, dtype: &crate::semantic_plan::Type, fallback: &Value) -> Result<Value, CoreError> {
         let form = crate::type_presentation::owned(dtype, &self.aliases)?;
         let definition = form.alias_index.and_then(|index| self.definitions.get(index - 1)).unwrap_or(fallback);
-        Ok(json!({"key":dtype.wire_key()?,"name":form.name,"definition":definition}))
+        Ok(json!({"key":crate::explorer::type_ids::encode(dtype)?,"name":form.name,"definition":definition}))
     }
 }
 

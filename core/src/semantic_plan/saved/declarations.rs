@@ -97,12 +97,12 @@ impl Evaluator {
                         let node = recipe.clone().try_map_refs(|index, _| match index {
                             Some(index) => set_type(&input(index)?.1),
                             None => Ok(Type::Absent),
-                        })?.map_payload(|tag| tag.tag().into(), serde_json::Value::from);
+                        })?;
                         match recipe.tag {
-                            SetKind::Literal => node.primitive.literal(&node.value)?,
+                            SetKind::Literal => node.primitive.datum_literal(&node.value)?,
                             SetKind::Union => node.parts.iter().try_fold(Type::empty(), |a, b| a.union(b))?,
                             SetKind::Intersection => node.parts.iter().try_fold(Type::any(), |a, b| a.intersection(b))?,
-                            _ => Type::from(node),
+                            _ => Type::from(node.map_payload(|tag| tag.tag().into(), serde_json::Value::from)),
                         }
                     }
                 };
@@ -159,22 +159,22 @@ impl Evaluator {
             Namespace(name) => Completed::new(Value::Namespace(name.clone()), StaticType::Namespace),
             Literal(value) => {
                 let dtype = set_type(&input(0)?.1)?;
-                let value = serde_json::Value::from(value.clone());
-                if !crate::membership::accepts(&dtype, &value, &self.owned_builtins)? { return Err("literal does not belong to the declared dimension".into()); }
-                let expression = if value.is_null() { Expr::Node(Box::new(Expression::Null { meta: Metadata::default() })) }
-                    else { Expr::Node(Box::new(Expression::Literal { meta: Metadata::default(), value })) };
+                if !crate::membership::accepts(&dtype, value, &self.owned_builtins)? { return Err("literal does not belong to the declared dimension".into()); }
+                let expression = if matches!(value, cell_operation::Datum::Null) { Expr::Node(Box::new(Expression::Null { meta: Metadata::default() })) }
+                    else { Expr::Node(Box::new(Expression::Literal { meta: Metadata::default(), value: value.clone().into() })) };
                 Completed::new(Value::Literal { expression }, StaticType::Literal(dtype))
             }
             TypedLiteral { value, singleton, duration } => {
                 let declared = set_type(&input(0)?.1)?;
-                let raw = serde_json::Value::from(value.clone());
+                let duration_value;
                 let value = if *duration {
-                    serde_json::json!(crate::temporal::duration_value(&declared, &raw)?)
+                    duration_value = cell_operation::Datum::Number(crate::temporal::duration_value(&declared, value)?);
+                    &duration_value
                 } else {
-                    raw
+                    value
                 };
-                let (exact, value) = crate::membership::typed_literal(&declared, &value, &self.owned_builtins)?;
-                let expression = if value.is_null() {
+                let (exact, value) = crate::membership::typed_literal(&declared, value, &self.owned_builtins)?;
+                let expression = if matches!(value, cell_operation::Datum::Null) {
                     Expr::Node(Box::new(Expression::Null { meta: Metadata::default() }))
                 } else {
                     let literal = |value| Expr::Node(Box::new(Expression::Literal { meta: Metadata::default(), value }));
@@ -183,10 +183,10 @@ impl Evaluator {
                             let date = value.as_str().and_then(|value| value.get(..10)).ok_or("invalid UTC date")?;
                             Expr::call("cast_date", vec![literal(serde_json::json!(date))])
                         } else {
-                            Expr::call("to_timestamp", vec![literal(value)])
+                            Expr::call("to_timestamp", vec![literal(value.into())])
                         }
                     } else {
-                        literal(value)
+                        literal(value.into())
                     }
                 };
                 let dtype = if exact.tag() != "literal" || *singleton {

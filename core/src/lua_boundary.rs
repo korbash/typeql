@@ -434,7 +434,6 @@ impl ScalarSyntax {
     pub(crate) fn null() -> Self {
         Self { kind: ScalarKind::Nil, value: None, dtype: None, duration_unit: None }
     }
-    pub(crate) fn datum(&self) -> serde_json::Value { serde_json::json!(self.value) }
 }
 
 #[derive(Debug, Deserialize)]

@@ -1,7 +1,7 @@
 //! Owned static types. No cell/native handles occur in a type's normal form:
 //! changing a formula while retaining its type therefore retains type_hash.
 use super::identity::{BaseIdentity, BuiltinKind, NominalDeclKey};
-use crate::sets::Node;
+use crate::{sets::Node, storage::cell_operation::Datum};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,9 +83,6 @@ impl Type {
             "{:x}",
             Sha256::digest(crate::storage::canonical_key(self)?)
         ))
-    }
-    pub(crate) fn wire_key(&self) -> Result<String> {
-        crate::sets::TypeWire::encode(self)
     }
 }
 
@@ -202,25 +199,26 @@ impl Type {
     }
 
     pub(crate) fn literal(&self, value: &serde_json::Value) -> Result<Self> {
-        use serde_json::Value;
+        self.datum_literal(&Datum::from(value.clone()))
+    }
+
+    pub(crate) fn datum_literal(&self, value: &Datum) -> Result<Self> {
         let value = match value {
-            Value::String(_) | Value::Bool(_) | Value::Null => value.clone(),
-            Value::Number(n) if n.is_i64() || n.is_u64() => value.clone(),
-            Value::Number(n) => {
-                let v = n.as_f64().ok_or("invalid numeric literal")?;
-                if v.fract() == 0. && v >= i64::MIN as f64 && v < i64::MAX as f64 {
-                    Value::from(v as i64)
-                } else {
-                    value.clone()
-                }
+            Datum::Number(v) if !v.is_finite() => return Err("literal values must be finite".into()),
+            Datum::Number(v) if v.fract() == 0. && *v >= i64::MIN as f64 && *v < i64::MAX as f64 => {
+                Datum::Integer(*v as i64)
             }
-            _ if value["nonfinite"] == true => return Err("literal values must be finite".into()),
+            Datum::String(_) | Datum::Boolean(_) | Datum::Null
+            | Datum::Integer(_) | Datum::Unsigned(_) | Datum::Number(_) => value.clone(),
+            Datum::Record(record) if record.get("nonfinite") == Some(&Datum::Boolean(true)) => {
+                return Err("literal values must be finite".into());
+            }
             _ => return Err("unsupported fact literal".into()),
         };
         let mut node = Self::syntax("literal");
         node.primitive = self.clone();
         node.base_union = true;
-        node.value = value;
+        node.value = value.into();
         Ok(node.into())
     }
 
@@ -621,7 +619,7 @@ fn possible(term: Term<'_>) -> Result<bool> {
             return Ok(false);
         }
         for dtype in &positive {
-            if !crate::sets::accepts(&dtype.node(), &literal.value) {
+            if !crate::sets::accepts(&dtype.node(), literal.value.as_f64(), literal.value.as_str()) {
                 return Ok(false);
             }
         }
@@ -630,7 +628,7 @@ fn possible(term: Term<'_>) -> Result<bool> {
             if node.tag == "refinement"
                 && dtype.carrier() == atom
                 && (!node.predicate.is_empty() || !node.temporal.is_empty())
-                && crate::sets::accepts(&node, &literal.value)
+                && crate::sets::accepts(&node, literal.value.as_f64(), literal.value.as_str())
             {
                 return Ok(false);
             }

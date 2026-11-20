@@ -16,9 +16,6 @@ fn lua_catalog_registration_is_retired() {
             .contains("unknown TypeQL core operation catalog"),
         "{error}"
     );
-    assert!(engine
-        .with(|| crate::sets::with_wire(|sets| Ok(sets.node("retired-registration").is_err())))
-        .unwrap());
     engine.command("abort").unwrap();
 }
 

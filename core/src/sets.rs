@@ -1,8 +1,6 @@
-//! Set descriptors and their encoding for Rust read-side presentation.
-use crate::semantic_plan::Type;
+//! Set descriptors and refinement predicates.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub(crate) struct Node<T = String, V = Value, K = String> {
@@ -145,120 +143,17 @@ impl<T: Default> Node<T> {
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
-/// SDK presentation metadata travels with the returned type. It does not
-/// participate in type equality, name resolution, or model storage.
-#[derive(Default, Deserialize, Serialize)]
-struct Display {
-    name: String,
-    storage: String,
-}
-
-#[derive(Default)]
-pub(crate) struct TypeWire;
-
-pub(crate) fn with_wire<T>(f: impl FnOnce(&mut TypeWire) -> Result<T>) -> Result<T> {
-    f(&mut TypeWire)
-}
-
-impl TypeWire {
-    pub(crate) fn dtype(&self, key: &str) -> Result<Type> {
-        Ok(Self::decode(key)?.0)
-    }
-
-    fn decode(key: &str) -> Result<(Type, Display)> {
-        use crate::semantic_plan::identity::{unhex, BaseIdentity};
-        let display = Display::default();
-        match key {
-            "0" => Ok((Type::empty(), display)),
-            "1" => Ok((Type::any(), display)),
-            "" => Ok((Type::Absent, display)),
-            _ if key.starts_with("base:") => {
-                Ok((Type::Base(BaseIdentity::from_key(key)?), display))
-            }
-            _ => {
-                let packed = key
-                    .strip_prefix("set:")
-                    .ok_or_else(|| format!("unknown set reference {key}"))?;
-                let bytes = unhex(packed)?;
-                rmp_serde::from_slice(&bytes).map_err(|error| {
-                    crate::CoreError::Invalid(format!("invalid set reference: {error}"))
-                })
-            }
-        }
-    }
-
-    pub(crate) fn encode(dtype: &Type) -> Result<String> {
-        Self::present(dtype, "", "")
-    }
-
-    pub(crate) fn present(dtype: &Type, name: &str, storage: &str) -> Result<String> {
-        use crate::semantic_plan::identity::hex;
-        if name.is_empty() && storage.is_empty() {
-            match dtype {
-                Type::Absent => return Ok(String::new()),
-                Type::Base(identity) => return identity.key(),
-                _ if dtype.tag() == "empty" => return Ok("0".into()),
-                _ if dtype.tag() == "any" => return Ok("1".into()),
-                _ => {}
-            }
-        }
-        Ok(format!(
-            "set:{}",
-            hex(&rmp_serde::to_vec(&(
-                dtype,
-                Display {
-                    name: name.into(),
-                    storage: storage.into()
-                },
-            ))
-            .map_err(|e| crate::CoreError::Internal(e.to_string()))?)
-        ))
-    }
-
-    pub(crate) fn node(&self, key: &str) -> Result<Rc<Node>> {
-        let (dtype, display) = Self::decode(key)?;
-        if dtype == Type::Absent {
-            return Err("missing set reference".into());
-        }
-        let mut node = dtype
-            .node()
-            .into_owned()
-            .try_map_refs(|child, _| match child {
-                Type::Storage(tag) => Ok(tag),
-                child => Self::encode(&child),
-            })?;
-        node.key = key.into();
-        if !display.name.is_empty() {
-            node.name = display.name;
-        }
-        if !display.storage.is_empty() {
-            node.storage = display.storage;
-        }
-        Ok(Rc::new(node))
-    }
-
-    pub(crate) fn subtype(&self, a: &str, b: &str) -> Result<bool> {
-        self.dtype(a)?.subtype(&self.dtype(b)?)
-    }
-
-    pub(crate) fn disjoint(&self, a: &str, b: &str) -> Result<bool> {
-        self.dtype(a)?.disjoint(&self.dtype(b)?)
-    }
-}
-
-pub(crate) fn accepts<T>(n: &Node<T>, value: &Value) -> bool {
+pub(crate) fn accepts<T>(n: &Node<T>, number: Option<f64>, text: Option<&str>) -> bool {
     if n.predicate == "integer" {
-        return value
-            .as_f64()
+        return number
             .is_some_and(|v| v.is_finite() && v.fract() == 0.);
     }
     if n.temporal == "duration" || n.temporal == "calendar" {
-        return value
-            .as_f64()
+        return number
             .is_some_and(|v| v.is_finite() && n.step.is_none_or(|step| v % step == 0.));
     }
     if n.temporal == "instant" {
-        let Some(value) = value.as_str() else {
+        let Some(value) = text else {
             return false;
         };
         let Some(p) = crate::temporal::timestamp_parts(value) else {
@@ -308,8 +203,7 @@ pub(crate) fn accepts<T>(n: &Node<T>, value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::semantic_plan::identity::BuiltinKind;
+    use crate::semantic_plan::{identity::BuiltinKind, Type};
 
     #[test]
     fn inclusion_distinguishes_nominal_carriers_and_product_roles() {

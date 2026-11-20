@@ -136,7 +136,7 @@ impl Graph {
                 }
             }
             for (name, dtype) in &types {
-                let value = row.get(name).map_or(Value::Null, PhysicalLiteral::json);
+                let value = row.get(name).map(cell_operation::Datum::from).unwrap_or_default();
                 let accepts = self.with_builtin_types(|builtins| crate::membership::accepts(dtype, &value, builtins))?;
                 if !accepts {
                     return Err(format!("catalog value does not belong to column {name}").into());

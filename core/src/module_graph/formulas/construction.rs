@@ -22,7 +22,7 @@ impl Graph {
             });
         }
         let dtype = if singleton && carrier != "Null" {
-            dtype.literal(&value.clone().into())?
+            dtype.datum_literal(&value)?
         } else {
             dtype
         };

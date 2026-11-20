@@ -99,21 +99,6 @@ impl Graph {
         ))?;
         Ok(())
     }
-    /// Read the ordinary selector without publishing an inspection cell or Scope.
-    pub(crate) fn editor_candidates(&self, receiver: &CellId, scope: &crate::lua_boundary::DisplayScope) -> Result<Value> {
-        let decision=crate::context::with(|c|crate::dimension_display::select(&c.store,receiver,scope))?;
-        let mut candidates=Vec::new();
-        for (index,(key,cell)) in decision.candidates.iter().enumerate() {
-            let binding=crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))?.into_iter().find(|binding|binding.cell==*cell).ok_or("missing editor candidate")?;
-            let mut row=json!(decision.declarations[index]);
-            row["result_type"]=json!(decision.result_types.get(row["name"].as_str().unwrap_or("")));
-            row["cell"]=json!(cell.0);
-            row["binding"]=crate::read_model::binding_descriptor(key,cell,&row["name"],&binding.metadata,scope.path.as_deref());
-            row["definition"]=binding.metadata["definition"].clone();row["doc"]=binding.metadata["doc"].clone();candidates.push(row);
-        }
-        Ok(json!({"response":{"value":decision.response},"candidates":candidates}))
-    }
-
     pub(crate) fn visible_types(&self, path: &str) -> Result<Vec<(String, crate::semantic_plan::Type, Value)>> {
         use crate::semantic_plan::values::StaticType;
         let scope = self.existing_scope_at(path)?.map(|(_, scope)| scope).unwrap_or_default();

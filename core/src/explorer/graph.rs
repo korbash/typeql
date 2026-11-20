@@ -1,7 +1,7 @@
 //! Reconciliation uses declared addresses, carrier/literal identity and explicit
 //! snapshot references. Names alone never identify a local expression.
 use super::model::*;
-use crate::sets::TypeWire;
+use crate::semantic_plan::Type;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -1005,142 +1005,114 @@ mod tests {
     }
 }
 
-fn equal(engine: &TypeWire, a: &str, b: &str) -> Result<bool, crate::CoreError> {
-    Ok(engine.subtype(a, b)? && engine.subtype(b, a)?)
+fn equal(a: &Type, b: &Type) -> Result<bool, crate::CoreError> {
+    Ok(a.subtype(b)? && b.subtype(a)?)
+}
+
+#[derive(Default)]
+pub(super) struct Topology {
+    pub(super) nodes: Vec<(Type, String)>,
+    pub(super) mapping: HashMap<Type, String>,
 }
 
 // Canonicalize equal aliases and close set structure before drawing graph cards.
 pub(super) fn graph_nodes(
-    engine: &TypeWire,
-    roots: &[String],
-    paths: &HashMap<String, String>,
-) -> Result<Value, crate::CoreError> {
-    let mut nodes = Vec::<Value>::new();
-    let mut mapping = serde_json::Map::new();
-    // Probe only this graph's closure. An engine may contain several projects
-    // or prior editor requests; unrelated nominal types must not grow the index.
+    roots: &[Type],
+    paths: &HashMap<Type, String>,
+) -> Result<Topology, crate::CoreError> {
+    let mut topology = Topology::default();
     let mut atoms = Vec::new();
     let mut pending = roots.to_vec();
     let mut visited = HashSet::new();
-    while let Some(key) = pending.pop() {
-        if !visited.insert(key.clone()) {
+    while let Some(dtype) = pending.pop() {
+        if matches!(dtype, Type::Absent | Type::Storage(_)) || !visited.insert(dtype.clone()) {
             continue;
         }
-        let node = engine.node(&key)?;
+        let node = dtype.node();
         if node.tag == "atom" {
-            atoms.push(key);
+            atoms.push(dtype.clone());
         }
-        if engine.node(&node.primitive).is_ok() {
-            pending.push(node.primitive.clone());
-        }
-        pending.extend(
-            [node.parent.clone(), node.left.clone(), node.right.clone()]
-                .into_iter()
-                .filter(|s| !s.is_empty()),
-        );
-        pending.extend(node.parts.clone());
-        pending.extend(node.fields.clone().into_iter().map(|f| f.dtype));
+        pending.extend([&node.primitive, &node.parent, &node.left, &node.right].into_iter().cloned());
+        pending.extend(node.parts.iter().cloned());
+        pending.extend(node.fields.iter().map(|field| field.dtype.clone()));
     }
-    atoms.sort();
-    let mut buckets: HashMap<Option<String>, Vec<usize>> = HashMap::new();
+    let mut buckets: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
     fn add(
-        engine: &TypeWire,
-        original: &str,
-        paths: &HashMap<String, String>,
-        nodes: &mut Vec<Value>,
-        mapping: &mut serde_json::Map<String, Value>,
-        atoms: &[String],
-        buckets: &mut HashMap<Option<String>, Vec<usize>>,
+        original: &Type,
+        paths: &HashMap<Type, String>,
+        topology: &mut Topology,
+        atoms: &[Type],
+        buckets: &mut HashMap<Option<usize>, Vec<usize>>,
     ) -> Result<(), crate::CoreError> {
+        let Topology { nodes, mapping } = topology;
         if mapping.contains_key(original) {
             return Ok(());
         }
-        let mut t = original.to_owned();
-        while !paths.contains_key(&t) && engine.node(&t)?.tag == "union" {
+        let mut dtype = original.clone();
+        while !paths.contains_key(&dtype) && dtype.tag() == "union" {
             let mut equivalent = None;
-            for part in engine.node(&t)?.parts.clone() {
-                if equal(engine, &t, &part)? {
-                    equivalent = Some(part);
+            for part in &dtype.node().parts {
+                if equal(&dtype, part)? {
+                    equivalent = Some(part.clone());
                     break;
                 }
             }
             if let Some(part) = equivalent {
-                t = part;
+                dtype = part;
             } else {
                 break;
             }
         }
-        if let Some(id) = mapping.get(&t).cloned() {
-            mapping.insert(original.into(), id);
+        if let Some(id) = mapping.get(&dtype).cloned() {
+            mapping.insert(original.clone(), id);
             return Ok(());
         }
         let mut discriminator = None;
-        for atom in atoms {
-            if !engine.disjoint(&t, atom)? {
-                discriminator = Some(atom.clone());
+        for (index, atom) in atoms.iter().enumerate() {
+            if !dtype.disjoint(atom)? {
+                discriminator = Some(index);
                 break;
             }
         }
         for index in buckets.get(&discriminator).into_iter().flatten() {
-            let node = &nodes[*index];
-            if equal(engine, &t, node["type"].as_str().unwrap())? {
-                mapping.insert(original.into(), node["id"].clone());
-                mapping.insert(t, node["id"].clone());
+            let (candidate, id) = &nodes[*index];
+            if equal(&dtype, candidate)? {
+                mapping.insert(original.clone(), id.clone());
+                mapping.insert(dtype, id.clone());
                 return Ok(());
             }
         }
-        let id = paths.get(&t).cloned()
+        let id = paths.get(&dtype).cloned()
             .unwrap_or_else(|| format!("type:{}", nodes.len() + 1));
-        mapping.insert(original.into(), json!(id));
-        mapping.insert(t.clone(), json!(id));
+        mapping.insert(original.clone(), id.clone());
+        mapping.insert(dtype.clone(), id.clone());
         buckets.entry(discriminator).or_default().push(nodes.len());
-        nodes.push(json!({"id":id,"type":t,"path":paths.get(&t)}));
+        nodes.push((dtype, id));
         Ok(())
     }
     for root in roots {
-        add(
-            engine,
-            root,
-            paths,
-            &mut nodes,
-            &mut mapping,
-            &atoms,
-            &mut buckets,
-        )?;
+        add(root, paths, &mut topology, &atoms, &mut buckets)?;
     }
     let mut index = 0;
-    while index < nodes.len() {
-        let n = engine.node(nodes[index]["type"].as_str().unwrap())?;
-        let parts = match n.tag.as_str() {
-            "union" | "intersection" => n.parts.clone(),
-            "product" => {
-                if n.fields.is_empty() {
-                    vec![n.left.clone(), n.right.clone()]
-                } else {
-                    n.fields.clone().into_iter().map(|f| f.dtype).collect()
-                }
-            }
-            "refinement" | "not" => vec![n.parent.clone()],
-            "literal" => vec![n.primitive.clone()],
+    while let Some((dtype, _)) = topology.nodes.get(index) {
+        let node = dtype.node();
+        let parts = match node.tag.as_str() {
+            "union" | "intersection" => node.parts.clone(),
+            "product" if node.fields.is_empty() => vec![node.left.clone(), node.right.clone()],
+            "product" => node.fields.iter().map(|field| field.dtype.clone()).collect(),
+            "refinement" | "not" => vec![node.parent.clone()],
+            "literal" => vec![node.primitive.clone()],
             _ => Vec::new(),
         };
         for part in parts {
-            add(
-                engine,
-                &part,
-                paths,
-                &mut nodes,
-                &mut mapping,
-                &atoms,
-                &mut buckets,
-            )?;
+            add(&part, paths, &mut topology, &atoms, &mut buckets)?;
         }
         index += 1;
     }
-    Ok(json!({"nodes":nodes,"mapping":mapping}))
+    Ok(topology)
 }
 
-pub(super) fn lattice(engine: &TypeWire, types: &[&str]) -> Result<Vec<(usize, usize)>, crate::CoreError> {
+pub(super) fn lattice(types: &[Type]) -> Result<Vec<(usize, usize)>, crate::CoreError> {
     // Outgoing/incoming bitsets make the intermediate-node test wordwise.
     // Each relation is evaluated once; reverse inclusion shares the result.
     let words = types.len().div_ceil(64);
@@ -1148,9 +1120,9 @@ pub(super) fn lattice(engine: &TypeWire, types: &[&str]) -> Result<Vec<(usize, u
     let mut incoming = vec![vec![0u64; words]; types.len()];
     for a in 0..types.len() {
         for b in a + 1..types.len() {
-            let (left, right) = (types[a], types[b]);
-            let ab = engine.subtype(left, right)?;
-            let ba = engine.subtype(right, left)?;
+            let (left, right) = (&types[a], &types[b]);
+            let ab = left.subtype(right)?;
+            let ba = right.subtype(left)?;
             let edge = if ab && !ba {
                 Some((a, b))
             } else if ba && !ab {
@@ -1190,10 +1162,9 @@ mod type_graph_tests {
     #[test]
     fn graph_index_does_not_treat_storage_primitive_names_as_type_edges() {
         let dtype = crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Number);
-        let dtype = dtype.wire_key().unwrap();
         let paths = HashMap::from([(dtype.clone(), "base.A".to_owned())]);
-        let result = graph_nodes(&TypeWire::default(), &[dtype], &paths).unwrap();
-        assert_eq!(result["nodes"].as_array().unwrap().len(), 1);
+        let result = graph_nodes(&[dtype], &paths).unwrap();
+        assert_eq!(result.nodes.len(), 1);
     }
     #[test]
     fn lattice_reduces_transitive_edges() {
@@ -1203,22 +1174,19 @@ mod type_graph_tests {
         }));
         let a = nominal("A");
         let ab = a.union(&nominal("B")).unwrap();
-        let types = [a, ab, Type::any()].map(|dtype| dtype.wire_key().unwrap());
-        let edges = lattice(&TypeWire::default(), &types.each_ref().map(String::as_str)).unwrap();
+        let edges = lattice(&[a, ab, Type::any()]).unwrap();
         assert_eq!(edges, [(0, 1), (1, 2)]);
     }
     #[test]
     fn bitset_lattice_crosses_word_boundaries_and_retains_only_immediate_edges() {
-        let engine = TypeWire::default();
         let mut types = Vec::new();
         let mut previous = Type::empty();
         for i in 0..70 {
             let atom = Type::Base(BaseIdentity::Declared(NominalDeclKey { namespace: "lattice".into(), name: format!("a{i}") }));
             previous = previous.union(&atom).unwrap();
-            types.push(previous.wire_key().unwrap());
+            types.push(previous.clone());
         }
-        let types: Vec<_> = types.iter().map(String::as_str).collect();
-        let edges = lattice(&engine, &types).unwrap();
+        let edges = lattice(&types).unwrap();
         assert_eq!(edges.len(), 69);
         for (i, edge) in edges.into_iter().enumerate() {
             assert_eq!(edge, (i, i + 1));

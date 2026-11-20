@@ -37,77 +37,86 @@ fn nullable(e: &mut Evaluator, t: &Type) -> Type {
 }
 #[test]
 fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_facts() {
+    use crate::membership::{contains, typed_literal};
+    use cell_operation::Datum;
     let (types, item) = temporal_types();
     let mut e = Evaluator::new(&types).unwrap();
+    let (null, boolean, zero, empty) = (
+        Datum::Null, Datum::Boolean(false), Datum::Integer(0), Datum::String(String::new()),
+    );
     for (target, value, want) in [
-        ("Null", json!(null), true),
-        ("Number", json!(null), false),
-        ("Bool", json!(false), true),
-        ("Number", json!(0), true),
-        ("String", json!(""), true),
+        ("Null", &null, true),
+        ("Number", &null, false),
+        ("Bool", &boolean, true),
+        ("Number", &zero, true),
+        ("String", &empty, true),
     ] {
-        let target = e.owned_builtins.get(target).unwrap().to_owned();
-        assert_eq!(
-            crate::membership::contains(&target, &value, &e.owned_builtins).unwrap(),
-            want
-        );
+        assert_eq!(contains(&types[target], value, &e.owned_builtins).unwrap(), want);
     }
-    for value in [json!(null), json!(false), json!(0), json!("")] {
-        assert!(crate::membership::contains(&Type::any(), &value, &e.owned_builtins).unwrap());
-        assert!(!crate::membership::contains(&Type::empty(), &value, &e.owned_builtins).unwrap());
+    for value in [&null, &boolean, &zero, &empty] {
+        assert!(contains(&Type::any(), value, &e.owned_builtins).unwrap());
+        assert!(!contains(&Type::empty(), value, &e.owned_builtins).unwrap());
     }
-    let nullable = nullable(&mut e, &types["Number"])
-        .clone();
-    assert!(crate::membership::contains(&nullable, &json!(null), &e.owned_builtins).unwrap());
-    let item = item.clone();
+    let nullable = nullable(&mut e, &types["Number"]);
+    let contains = |dtype: &Type, value: &Datum| contains(dtype, value, &e.owned_builtins).unwrap();
+    assert!(contains(&nullable, &null));
     let other = Type::Base(crate::semantic_plan::identity::BaseIdentity::Declared(
         crate::semantic_plan::identity::NominalDeclKey {
             namespace: "demo".into(),
             name: "Other".into(),
         },
-    ))
-    .clone();
+    ));
     assert!(item.disjoint(&other).unwrap());
-    let fact = json!({"$typeql_fact":{"type":item.wire_key().unwrap(),"value":0}});
-    assert!(crate::membership::contains(&item, &fact, &e.owned_builtins).unwrap());
-    assert!(!crate::membership::contains(&other, &fact, &e.owned_builtins).unwrap());
-    assert!(!crate::membership::contains(&item, &json!(0), &e.owned_builtins).unwrap());
-    let literal = json!({"$typeql_fact":{"type":item.wire_key().unwrap(),"value":0,"annotated":true}});
-    let error = crate::membership::contains(&item, &literal, &e.owned_builtins).unwrap_err();
+    let fact = item.datum_literal(&zero).unwrap();
+    assert!(fact.subtype(&item).unwrap());
+    assert!(!fact.subtype(&other).unwrap());
+    assert!(!contains(&item, &zero));
+    let error = typed_literal(&item, &zero, &e.owned_builtins).unwrap_err();
     assert!(error.to_string().contains("invalid literal for Item"));
-    let contains = |dtype: &Type, value: Json| crate::membership::contains(dtype, &value, &e.owned_builtins).unwrap();
-    let time = &types["Time"];
-    let stamp = |value: &str| json!({"$typeql_fact":{"type":time.wire_key().unwrap(),"value":value,"annotated":true}});
-    let week_month = types["Week"].intersection(&types["Month"]).unwrap();
-    assert!(contains(&week_month, stamp("2026-06-01")));
-    assert!(!contains(&week_month, stamp("2026-07-01")));
-    assert!(contains(&types["Day"], stamp("2024-02-29")));
-    assert!(!contains(&types["Hour"], stamp("2026-01-01T01:01:00Z")));
-    assert!(!contains(time, json!("2026-01-01")));
-    assert!(!contains(&types["String"], stamp("2026-01-01")));
 
-    let exact = |dtype: &Type, value| crate::membership::fact_identity(dtype, &value, true, &e.owned_builtins).unwrap();
-    assert_eq!(exact(time, json!("2026-06-01")), exact(&types["Day"], json!("2026-06-01T00:00:00.000+00:00")));
-    assert_ne!(exact(time, json!("2026-06-01")), exact(&types["String"], json!("2026-06-01")));
-    assert_eq!(exact(&types["Number"], json!(1)), exact(&types["Number"], json!(1.0)));
+    let exact = |dtype: &Type, value| typed_literal(dtype, &value, &e.owned_builtins).unwrap().0;
+    let string = |value: &str| Datum::String(value.into());
+    let time = &types["Time"];
+    let stamp = |value| exact(time, string(value));
+    let week_month = types["Week"].intersection(&types["Month"]).unwrap();
+    assert!(stamp("2026-06-01").subtype(&week_month).unwrap());
+    assert!(!stamp("2026-07-01").subtype(&week_month).unwrap());
+    assert!(stamp("2024-02-29").subtype(&types["Day"]).unwrap());
+    assert!(!stamp("2026-01-01T01:01:00Z").subtype(&types["Hour"]).unwrap());
+    assert!(!contains(time, &string("2026-01-01")));
+    assert!(!stamp("2026-01-01").subtype(&types["String"]).unwrap());
+
+    assert_eq!(stamp("2026-06-01"), exact(&types["Day"], string("2026-06-01T00:00:00.000+00:00")));
+    assert_ne!(stamp("2026-06-01"), exact(&types["String"], string("2026-06-01")));
+    assert_eq!(exact(&types["Number"], Datum::Integer(1)), exact(&types["Number"], Datum::Number(1.)));
     assert!(types["Day"].subtype(&types["Hour"]).unwrap());
     assert!(types["Day"].disjoint(&types["String"]).unwrap());
     assert!(!types["Week"].disjoint(&types["Month"]).unwrap());
-    assert!(contains(&types["Integer"], json!(0)));
-    assert!(!contains(&types["Integer"], json!(0.5)));
-    assert!(contains(&types["Number"].literal(&json!(0.1)).unwrap(), json!(0.1)));
+    assert!(contains(&types["Integer"], &zero));
+    assert!(!contains(&types["Integer"], &Datum::Number(0.5)));
+    let fraction = Datum::Number(0.1);
+    assert!(contains(&types["Number"].datum_literal(&fraction).unwrap(), &fraction));
     let unit = &types["Unit"];
-    assert!(contains(unit, json!({"$typeql_fact":{"type":unit.wire_key().unwrap(),"value":"unit"}})));
-    for value in [Json::Null, json!(false), json!("unit"), json!(0), json!("")] {
+    assert!(exact(unit, string("unit")).subtype(unit).unwrap());
+    for value in [&null, &boolean, &string("unit"), &zero, &empty] {
         assert!(!contains(unit, value));
     }
-    let record = types["Number"].product(&types["String"]).named_product(&[
+    let pair = types["Number"].product(&types["String"]);
+    let record = pair.named_product(&[
         ("amount".into(), types["Number"].clone()),
         ("currency".into(), types["String"].clone()),
     ]).unwrap();
-    assert!(contains(&record, json!({"amount":0,"currency":"usd"})));
-    assert!(!contains(&record, json!([0,"usd"])));
-    assert!(!contains(&record, json!({"amount":0,"currency":"usd","extra":true})));
+    let fields = std::collections::BTreeMap::from([
+        ("amount".into(), zero.clone()),
+        ("currency".into(), string("usd")),
+    ]);
+    let list = Datum::List(vec![zero, string("usd")]);
+    assert!(contains(&pair, &list));
+    assert!(contains(&record, &Datum::Record(fields.clone())));
+    assert!(!contains(&record, &list));
+    let mut extra = fields;
+    extra.insert("extra".into(), Datum::Boolean(true));
+    assert!(!contains(&record, &Datum::Record(extra)));
 }
 #[test]
 fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_distinct_cells() {

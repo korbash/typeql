@@ -235,13 +235,18 @@ pub(crate) enum PhysicalLiteral {
 }
 impl PhysicalLiteral {
     pub(crate) fn json(&self) -> serde_json::Value {
-        match self {
-            Self::Null => serde_json::Value::Null,
-            Self::Bool(value) => serde_json::json!(value),
-            Self::Integer(value) => serde_json::json!(value),
-            Self::Unsigned(value) => serde_json::json!(value),
-            Self::Number(value) => serde_json::json!(value),
-            Self::String(value) => serde_json::json!(value),
+        super::cell_operation::Datum::from(self).into()
+    }
+}
+impl From<&PhysicalLiteral> for super::cell_operation::Datum {
+    fn from(value: &PhysicalLiteral) -> Self {
+        match value {
+            PhysicalLiteral::Null => Self::Null,
+            PhysicalLiteral::Bool(value) => Self::Boolean(*value),
+            PhysicalLiteral::Integer(value) => Self::Integer(*value),
+            PhysicalLiteral::Unsigned(value) => Self::Unsigned(*value),
+            PhysicalLiteral::Number(value) => Self::Number(*value),
+            PhysicalLiteral::String(value) => Self::String(value.clone()),
         }
     }
 }

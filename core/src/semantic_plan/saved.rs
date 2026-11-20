@@ -522,7 +522,7 @@ mod tests {
                     let StaticType::Metric(t)=&result.r#type else{panic!("{result:?}")};
                     assert_eq!(crate::storage::canonical_key(&t.domain).unwrap(),crate::storage::canonical_key(&dtype).unwrap());
                     let actual=t.result.clone();
-                    assert_eq!(crate::membership::accepts(&actual,&value,&evaluator.owned_builtins).unwrap(),condition==json!(true));
+                    assert_eq!(crate::membership::accepts(&actual,&Datum::from(value.clone()),&evaluator.owned_builtins).unwrap(),condition==json!(true));
                     let null=evaluator.owned_builtins["Null"].clone();
                     assert_eq!(!actual.disjoint(&null).unwrap(),condition!=json!(true));
                     let Value::Metric(plan)=&result.value else{panic!("metric")};
@@ -558,8 +558,8 @@ mod tests {
         let actual=t.result.clone();
         let null=evaluator.owned_builtins["Null"].clone();
         assert!(actual.disjoint(&null).unwrap());
-        assert!(crate::membership::accepts(&actual,&json!(0),&evaluator.owned_builtins).unwrap());
-        assert!(!crate::membership::accepts(&actual,&json!(9),&evaluator.owned_builtins).unwrap());
+        assert!(crate::membership::accepts(&actual,&Datum::Integer(0),&evaluator.owned_builtins).unwrap());
+        assert!(!crate::membership::accepts(&actual,&Datum::Integer(9),&evaluator.owned_builtins).unwrap());
         let wrong=CellFormula{ operation: Operation::Call { method: Method::Coalesce, arguments: vec![Syntax::Scalar(Scalar { kind: LiteralKind::String, value: Datum::String("bad".into()) })] }, ..formula.clone() };
         let failed=evaluate(&mut evaluator,&wrong,&cells);
         assert!(matches!(failed.value,Value::Error(_)));

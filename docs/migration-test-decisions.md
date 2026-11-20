@@ -3803,11 +3803,11 @@ Rust-хост передаёт `storage:{environment,file_bytes,lua_code_file}` 
 `module_graph:{check,diagnostics,validate}` проверяет диагностику объявлений,
 `allocate` проверяет сеансы и rollback. SDK эти методы не вызывает.
 
-Внутри Rust остаются `TypeWire` в `explorer/{mod,graph}.rs`, сериализация ключей
+После этой порции внутри Rust оставался `TypeWire` в `explorer/{mod,graph}.rs`, сериализация ключей
 в `read_model.rs` и `type_presentation.rs`, декодирование вложенного
 `$typeql_fact` в `membership::{contains,accepts}`. Вырезаны
 `Graph::project_type`, `cell_facades::storage`, `Metadata::semantics`,
-JSON-диспетчер методов и общий разбор адресов запросов. Остались типизация
+JSON-диспетчер методов и общий разбор адресов запросов. На тот момент оставались типизация
 рецептов CellFormula и переход на типизированное представление литералов,
 доказательство области фильтра по факту и сохранённое пересечение dimension.
 
@@ -3858,7 +3858,7 @@ Debug-приёмка сохранила точные холодные и инк�
 Извлечение контекста ошибки Lua в `module_graph/executor.rs` форматирует
 диагностику. Выбор операции сохранённой ячейки завершается до этих этапов.
 
-Точные оставшиеся обращения к `TypeWire` в рабочем Rust:
+После порции типизированных рецептов оставались обращения к `TypeWire`:
 
 - `explorer/mod.rs::evaluate` вызывает `explorer/graph.rs::graph_nodes`
   и `lattice` для склейки топологии и сравнения типов.
@@ -3917,3 +3917,65 @@ name_cycles,scopes,selection,top,window}.rs`. Добавились
 Rust production LOC 47 412, Rust test LOC 23 892 → 23 810, Lua SDK LOC
 2 539, ignore/skip 17 → 11. В `core/src` 61 Rust-файл с `serde_json`.
 В Lua SDK 19 мест запросов и 22 литеральные пары operation/method.
+
+## Типы Explorer и проверка литералов в Rust
+
+База `69b3f92b`. Топология Explorer использует `Type` как ключ и сравнивает
+типы напрямую. `explorer/type_ids.rs` сохраняет формат внешних идентификаторов
+типов. Он декодирует входные идентификаторы в обработчиках регистрации Explorer
+и кодирует результаты инспекции. Подготовленная регистрация хранится на потоке
+владельца, а опубликованный снимок переносит между потоками только готовый граф.
+Сохранённый Explorer передаёт готовый `Document` в `open`. Представление
+метрик редактора получает тип результата непосредственно из `RankedEntry`.
+
+`Literal`, `TypedLiteral` и значения каталога проверяются как `Datum`.
+Номинальная идентичность проверяется на точном типе факта. Листья литералов
+в сохранённых типах и выражениях SQL сохраняют прежнее кодирование. Версии
+схемы и ABI прежние. Удаление структуры Display из sets.rs меняет консервативный
+хеш кодека, поэтому при обновлении производный кэш перестраивается один раз.
+
+- `literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_facts`
+  проверяет типизированные значения, номинально различные факты, UTC и структуру
+  пары и записи. Тесты `saved_conditionals_preserve_false_zero_empty_and_null_else_paths`
+  и сохранённого `case` сохраняют проверку значений и понижения в SQL.
+- `graph_index_does_not_treat_storage_primitive_names_as_type_edges` и два
+  теста редукции решётки работают напрямую с `Type`. Тест публикации и повторного
+  чтения Explorer сохраняет проверку внешнего JSON и идентичности ссылок.
+- `independent_runs_and_positions_preserve_cell_identity` сравнивает сохранённые
+  идентификаторы и типы напрямую. `lua_catalog_registration_is_retired`
+  сохраняет проверку отклонения прежнего запроса.
+- Интеграционные `typed_literals_keep_their_saved_carrier_and_sql_representation`
+  и `h_catalog_*` сохраняют проверку точного числа, Date, null и false,
+  а также компиляции физических связей.
+
+Rust production LOC 47 412 → 47 306, Rust test LOC 23 810 → 23 814,
+Lua SDK LOC 2 539 → 2 539, ignore/skip 11 → 11. Файлов с `serde_json`
+в `core/src` 61 → 60. SDK сохраняет 19 мест запросов и 22 литеральные
+пары operation/method.
+
+На итоговом исходнике прошли 154 core unit, 10 проверок интеграции core
+и 145 проверок app с соответствующей debug-сборкой. Сохранена исходная
+отсрочка core. Lua прошёл 69 сценариев с прежней отсрочкой шага 6, все
+шесть сценариев построения дали 0 барьеров. SQL прошёл 136 проверок в
+16 группах в изолированных экземплярах тестовых проектов.
+
+Следующая порция типизирует оставшиеся маршруты Rust.
+
+- `app/src/engine_host.rs::State::{dispatch,execute}` читает внешние
+  `operation/method`, передаёт `Call.call` в `Engine::{request,notification}`
+  и формирует внутренние пакеты `storage/flush` и `storage/stats`.
+  Жизненный цикл `begin/commit/abort` проходит через
+  `Engine::command`, `CoreContext::command` и `project_stores::Stores::finish`
+  со строковым аргументом.
+- `core/src/lib.rs::{dispatch,execute_operation}` и
+  `project_stores::{control,dispatch}` маршрутизируют по `operation/method`.
+  Ветви передают JSON в `storage::Store::evaluate` для файлов, ввода
+  и метаданных, в `module_graph/executor.rs::execute` для имён, волны
+  и ошибок модулей, а также в `diagnostics::evaluate` и проверку ссылок.
+  Формат меток счётчиков `operation:method` используется на обеих сторонах границы.
+- `app/src/worker.rs::Worker::{evaluate,query_saved}` маршрутизирует операции
+  редактора и CLI, а `engine_host::Host::read_model` передаёт JSON-пакеты
+  `kind` в `read_model.rs::PublishedModel::query`. Внутри остаются
+  `read_expression` и `owned_metrics::Reader::reference` с JSON-аргументами
+  AST, а в Explorer — декодирование `--explorer/--compile` и
+  `explorer::{evaluate,navigation::evaluate}` с полем `method`.

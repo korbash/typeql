@@ -1,26 +1,22 @@
 //! Literal membership and symbolic membership formulas.
-use crate::{semantic_plan::{identity::{BaseIdentity, BuiltinKind}, Type}, sets::TypeWire, temporal::{Builtins, Types}};
+use crate::{semantic_plan::{identity::BuiltinKind, Type}, storage::cell_operation::Datum, temporal::{Builtins, Types}};
 use serde_json::Value;
 
 pub(crate) fn contains(
     target: &Type,
-    value: &Value,
+    value: &Datum,
     types: &Types,
 ) -> Result<bool, crate::CoreError> {
-    if value.is_null() {
+    if matches!(value, Datum::Null) {
         return target
             .disjoint(types.require("Null")?)
             .map(|v| !v);
-    }
-    if let Some(fact) = value.get("$typeql_fact") {
-        let declared = TypeWire::default().dtype(fact["type"].as_str().ok_or("fact has no type")?)?;
-        return fact_identity(&declared, &fact["value"], fact["annotated"] == true, types)?.subtype(target);
     }
     let node = target.node();
     match node.tag.as_str() {
         "product" => {
             if !node.fields.is_empty() {
-                let Some(values) = value.as_object() else {
+                let Datum::Record(values) = value else {
                     return Ok(false);
                 };
                 if values
@@ -30,17 +26,19 @@ pub(crate) fn contains(
                     return Ok(false);
                 }
                 for field in &node.fields {
-                    if !contains(&field.dtype, &value[&field.name], types)? {
+                    if !contains(&field.dtype, values.get(&field.name).unwrap_or(&Datum::Null), types)? {
                         return Ok(false);
                     }
                 }
                 Ok(true)
             } else {
-                let Some(values) = value.as_array().filter(|v| v.len() == 2) else {
+                let Datum::List(values) = value else {
                     return Ok(false);
                 };
-                Ok(contains(&node.left, &values[0], types)?
-                    && contains(&node.right, &values[1], types)?)
+                let [left, right] = values.as_slice() else {
+                    return Ok(false);
+                };
+                Ok(contains(&node.left, left, types)? && contains(&node.right, right, types)?)
             }
         }
         "union" => {
@@ -62,18 +60,18 @@ pub(crate) fn contains(
         "not" => contains(&node.parent, value, types).map(|v| !v),
         _ => {
             let name = match value {
-                Value::String(_) => "String",
-                Value::Number(_) => "Number",
-                Value::Bool(_) => "Bool",
+                Datum::String(_) => "String",
+                Datum::Integer(_) | Datum::Unsigned(_) | Datum::Number(_) => "Number",
+                Datum::Boolean(_) => "Bool",
                 _ => return Ok(false),
             };
-            types.require(name)?.literal(value)?.subtype(target)
+            types.require(name)?.datum_literal(value)?.subtype(target)
         }
     }
 }
 pub(crate) fn accepts(
     target: &Type,
-    value: &Value,
+    value: &Datum,
     types: &Types,
 ) -> Result<bool, crate::CoreError> {
     let node = target.node();
@@ -94,30 +92,17 @@ pub(crate) fn accepts(
         return Ok(true);
     }
     if !node.singleton.is_null() {
-        return Ok(value == &node.singleton
-            || value["$typeql_fact"]["type"].as_str().map(|key| TypeWire::default().dtype(key)).transpose()?.as_ref() == Some(types.require("Unit")?));
+        return Ok(*value == Datum::from(node.singleton.clone()));
     }
     if let Some(accepted)=crate::temporal::accepts_literal(target,value,types)? {return Ok(accepted);}
     contains(target, value, types)
 }
 
-/// A decoded fact carries its nominal identity. A literal annotation still
-/// requires proof that the supplied representation belongs to its type.
-pub(crate) fn fact_identity(
-    declared: &Type, value: &Value, annotated: bool, types: &Types,
-) -> Result<Type, crate::CoreError> {
-    let carrier = declared.carrier();
-    if !annotated && matches!(carrier, Type::Base(BaseIdentity::Declared(_))) {
-        return carrier.literal(value);
-    }
-    Ok(typed_literal(declared, value, types)?.0)
-}
-
 /// Validate the explicit representation and return the canonical singleton.
 /// The declared result type of a constant can be wider than this singleton.
 pub(crate) fn typed_literal(
-    declared: &Type, value: &Value, types: &Types,
-) -> Result<(Type, Value), crate::CoreError> {
+    declared: &Type, value: &Datum, types: &Types,
+) -> Result<(Type, Datum), crate::CoreError> {
     let carrier = declared.carrier();
     let carrier = if carrier.tag() == "literal" { carrier.node().primitive.clone() } else { carrier.clone() };
     if carrier.tag() != "atom" {
@@ -126,20 +111,20 @@ pub(crate) fn typed_literal(
     let declared_node = declared.node();
     let carrier_node = carrier.node();
     let name = if declared_node.name.is_empty() { &carrier_node.name } else { &declared_node.name };
-    let invalid = || crate::CoreError::Semantic(crate::error::SemanticError::new(crate::error::SemanticErrorKind::InvalidLiteral, format!("invalid literal for {name}: {value}")));
+    let invalid = || crate::CoreError::Semantic(crate::error::SemanticError::new(crate::error::SemanticErrorKind::InvalidLiteral, format!("invalid literal for {name}: {}", Value::from(value.clone()))));
     let value = if carrier == Type::builtin(BuiltinKind::Time) {
         let stamp = value.as_str().and_then(crate::temporal::normalize_timestamp).ok_or_else(invalid)?;
-        Value::String(stamp)
+        Datum::String(stamp)
     } else {
         value.clone()
     };
     if !accepts(declared, &value, types)? {
         return Err(invalid());
     }
-    let exact = if value.is_null() {
+    let exact = if matches!(value, Datum::Null) {
         types.require("Null")?.clone()
     } else {
-        carrier.literal(&value)?
+        carrier.datum_literal(&value)?
     };
     Ok((exact, value))
 }
