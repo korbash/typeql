@@ -25,6 +25,7 @@ struct Status {
     active_pending: BTreeMap<String, Option<String>>,
     completed_generation: u64,
     error: Option<RequestFailure>,
+    terminal_error: Option<RequestFailure>,
     builds: u64,
     report: Value,
     operations: VecDeque<SavedOperation>,
@@ -146,7 +147,25 @@ impl ModelBuilder {
         let inputs = model_inputs.clone();
         let thread = std::thread::Builder::new()
             .name("typeql-model-builder".into())
-            .spawn(move || manage(project, worker_host, run, inputs))
+            .spawn(move || {
+                if let Err(error) = saved::catch_request_panic("Model builder", || {
+                    manage(project, worker_host, run.clone(), inputs)
+                }) {
+                    let mut status = run.status.lock().unwrap_or_else(|error| error.into_inner());
+                    status.running = None;
+                    status.active_pending.clear();
+                    status.operations.clear();
+                    if let Some(cancel) = status.active_operation.take() {
+                        cancel.store(true, Ordering::Release);
+                    }
+                    status.report =
+                        json!({"status":"failed","error":error.message,"reason":error.reason});
+                    status.terminal_error = Some(error);
+                    run.status.clear_poison();
+                    run.stop.store(true, Ordering::Release);
+                    run.wake.notify_all();
+                }
+            })
             .map_err(|e| e.to_string())?;
         Ok(Arc::new(Self {
             host,
@@ -181,6 +200,9 @@ impl ModelBuilder {
         status.demanded = status.demanded.max(ticket);
         self.shared.wake.notify_all();
         loop {
+            if let Some(error) = &status.terminal_error {
+                return Err(error.clone());
+            }
             if cancel() || self.shared.stop.load(Ordering::Acquire) {
                 return Err(RequestFailure::cancelled());
             }
@@ -208,6 +230,12 @@ impl ModelBuilder {
         let answer = Answer::default();
         let flag = Arc::new(AtomicBool::new(false));
         let mut status = self.shared.status.lock().unwrap();
+        if let Some(error) = &status.terminal_error {
+            return Err(error.clone());
+        }
+        if cancel() || self.shared.stop.load(Ordering::Acquire) {
+            return Err(RequestFailure::cancelled());
+        }
         status.operations.push_back(SavedOperation {
             request,
             cancel: flag.clone(),
@@ -217,6 +245,9 @@ impl ModelBuilder {
         loop {
             if let Some(value) = answer.lock().unwrap().take() {
                 return value;
+            }
+            if let Some(error) = &status.terminal_error {
+                return Err(error.clone());
             }
             if cancel() || self.shared.stop.load(Ordering::Acquire) {
                 flag.store(true, Ordering::Release);
@@ -318,7 +349,8 @@ impl ModelBuilder {
         self.shared.status.lock().unwrap().builds
     }
     pub fn is_alive(&self) -> bool {
-        self.remote.as_ref().is_none_or(|r| r.is_alive())
+        !self.shared.stop.load(Ordering::Acquire)
+            && self.remote.as_ref().is_none_or(|r| r.is_alive())
     }
     pub fn input_version(&self) -> Result<String, String> {
         if let Some(remote) = &self.remote {
@@ -378,9 +410,13 @@ fn discover(root: &Path, directory: &Path, out: &mut BTreeSet<PathBuf>) {
     }
 }
 fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<Value>) {
-    let mut worker = Worker::builder(host.clone());
-    worker.set_environment(inputs);
-    worker.set_cancellation(shared.stop.clone());
+    let builder = || {
+        let mut worker = Worker::builder(host.clone());
+        worker.set_environment(inputs.clone());
+        worker.set_cancellation(shared.stop.clone());
+        worker
+    };
+    let mut worker = builder();
     loop {
         let (attempt, generation) = {
             let mut status = shared.status.lock().unwrap();
@@ -399,7 +435,15 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                 drop(status);
                 if !task.cancel.load(Ordering::Acquire) {
                     worker.set_cancellation(task.cancel.clone());
-                    let result = worker.query_saved(&workspace, task.request);
+                    let result = match saved::catch_request_panic("Saved request", || {
+                        worker.query_saved(&workspace, task.request)
+                    }) {
+                        Ok(result) => result,
+                        Err(error) => {
+                            worker = builder();
+                            Err(error)
+                        }
+                    };
                     *task.answer.lock().unwrap() = Some(result);
                 }
                 worker.set_cancellation(shared.stop.clone());
@@ -421,48 +465,60 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
         let parsed = typeql_protocol::lua::parse_work();
         let mut did_build = false;
         let mut attempted_storage = crate::engine_host::RebuildOutcome::default();
-        let result: Result<Value, RequestFailure> = (|| {
-            let pending = pending?;
-            let revision = files.revision().map_err(|e| e.to_string())?;
-            let known: BTreeSet<_> = files
-                .paths()
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .collect();
-            let observed = crate::scheduler::module_path(&workspace, &workspace.entrypoint)
-                .is_some_and(|path| known.contains(path.to_string_lossy().as_ref()));
-            if pending.is_empty() && revision > 0 && observed {
-                return Ok(
-                    json!({"status":"noop","revision":revision,"modules":[],"modules_executed":0,"new_cells":0,"writes":0,"write_tables":{},"deleted_cells":0,"memo_hits":0,"barriers":0,"parsed":0}),
-                );
+        let mut transaction = None;
+        let result = saved::catch_request_panic(
+            "Saved rebuild",
+            || -> Result<Value, RequestFailure> {
+                let pending = pending?;
+                let revision = files.revision().map_err(|e| e.to_string())?;
+                let known: BTreeSet<_> = files
+                    .paths()
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .collect();
+                let observed = crate::scheduler::module_path(&workspace, &workspace.entrypoint)
+                    .is_some_and(|path| known.contains(path.to_string_lossy().as_ref()));
+                if pending.is_empty() && revision > 0 && observed {
+                    return Ok(
+                        json!({"status":"noop","revision":revision,"modules":[],"modules_executed":0,"new_cells":0,"writes":0,"write_tables":{},"deleted_cells":0,"memo_hits":0,"barriers":0,"parsed":0}),
+                    );
+                }
+                did_build = true;
+                let current = Workspace::load(&workspace.root)?;
+                current.verify()?;
+                host.rebuild_begin()?;
+                transaction = Some(pending.clone());
+                host.refresh(current.clone())
+                    .recv()
+                    .map_err(|e| e.to_string())??;
+                let built = worker.build_model(&current);
+                let successful = built.is_ok();
+                let storage = host.rebuild_finish(successful, pending);
+                transaction = None;
+                let storage = storage?;
+                attempted_storage = storage.clone();
+                let response = built?;
+                if !storage.committed {
+                    return Err(storage.error.map_or_else(
+                        || "Saved rebuild aborted before publication".into(),
+                        RequestFailure::from,
+                    ));
+                }
+                Ok(
+                    json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"barriers":storage.barriers,"parsed":typeql_protocol::lua::parse_work()-parsed,"factory_calls":response.factory_calls,"constructor_calls":response.constructor_calls}),
+                )
+            },
+        );
+        if let Some(pending) = transaction {
+            match host.rebuild_finish(false, pending) {
+                Ok(storage) => attempted_storage = storage,
+                Err(error) => eprintln!("typeql: cannot abort interrupted rebuild: {error}"),
             }
-            did_build = true;
-            let current = Workspace::load(&workspace.root)?;
-            current.verify()?;
-            host.rebuild_begin()?;
-            if let Err(error) = host
-                .refresh(current.clone())
-                .recv()
-                .map_err(|e| e.to_string())?
-            {
-                attempted_storage = host.rebuild_finish(false, pending.clone())?;
-                return Err(error);
-            }
-            let built = worker.build_model(&current);
-            let successful = built.is_ok();
-            let storage = host.rebuild_finish(successful, pending)?;
-            attempted_storage = storage.clone();
-            let response = built?;
-            if !storage.committed {
-                return Err(storage.error.map_or_else(
-                    || "Saved rebuild aborted before publication".into(),
-                    RequestFailure::from,
-                ));
-            }
-            Ok(
-                json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"barriers":storage.barriers,"parsed":typeql_protocol::lua::parse_work()-parsed,"factory_calls":response.factory_calls,"constructor_calls":response.constructor_calls}),
-            )
-        })();
+        }
+        let result = result.unwrap_or_else(|error| {
+            worker = builder();
+            Err(error)
+        });
         {
             let mut status = shared.status.lock().unwrap();
             if result.is_err() {

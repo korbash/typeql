@@ -94,84 +94,95 @@ pub fn serve<W: Write + Send + 'static>(
                 continue;
             }
             worker.set_cancellation(job.cancel.clone());
-            let result: Result<Value, RequestFailure> = (|| {
-                let runtime = ModelBuilder::shared(Workspace::load(&job_root)?)?;
-                *job_model.lock().unwrap() = Some(runtime.clone());
-                worker.attach(runtime.clone());
-                match job.method.as_str() {
-                    "typeql/rebuild" | "workspace/executeCommand" => {
-                        runtime.rebuild(|| job.cancel.load(Ordering::Acquire))
-                    }
-                    "typeql/inspect" => {
-                        let target = serde_json::from_value(job.params.clone())
-                            .map_err(|error| RequestFailure::invalid(error.to_string()))?;
-                        Ok(runtime
-                            .execute_saved(crate::saved::SavedRequest::Inspect(target), || {
-                                job.cancel.load(Ordering::Acquire)
-                            })?
-                            .wire()?)
-                    }
-                    "typeql/explorer" => {
-                        requests::evaluate_explorer(&mut worker, &job_root, &job.params)
-                    }
-                    "textDocument/diagnostic" => {
-                        use sha2::{Digest, Sha256};
-                        let diagnostic =
-                            requests::diagnostic_report(&mut worker, &job_root, &job.params)?;
-                        let items = diagnostic.items;
-                        let (revision, source_hash) =
-                            diagnostic.source.map_or((None, None), |source| {
-                                (Some(source.revision), source.source_hash)
-                            });
-                        let result_id = format!(
-                            "{:x}",
-                            Sha256::digest(
-                                json!([
-                                    job.params["textDocument"]["uri"],
-                                    revision,
-                                    source_hash,
-                                    items
-                                ])
-                                .to_string()
-                                .as_bytes()
+            let result = crate::saved::catch_request_panic(
+                "LSP request",
+                || -> Result<Value, RequestFailure> {
+                    let runtime = ModelBuilder::shared(Workspace::load(&job_root)?)?;
+                    *job_model.lock().unwrap() = Some(runtime.clone());
+                    worker.attach(runtime.clone());
+                    match job.method.as_str() {
+                        "typeql/rebuild" | "workspace/executeCommand" => {
+                            runtime.rebuild(|| job.cancel.load(Ordering::Acquire))
+                        }
+                        "typeql/inspect" => {
+                            let target = serde_json::from_value(job.params.clone())
+                                .map_err(|error| RequestFailure::invalid(error.to_string()))?;
+                            Ok(runtime
+                                .execute_saved(crate::saved::SavedRequest::Inspect(target), || {
+                                    job.cancel.load(Ordering::Acquire)
+                                })?
+                                .wire()?)
+                        }
+                        "typeql/explorer" => {
+                            requests::evaluate_explorer(&mut worker, &job_root, &job.params)
+                        }
+                        "textDocument/diagnostic" => {
+                            use sha2::{Digest, Sha256};
+                            let diagnostic =
+                                requests::diagnostic_report(&mut worker, &job_root, &job.params)?;
+                            let items = diagnostic.items;
+                            let (revision, source_hash) =
+                                diagnostic.source.map_or((None, None), |source| {
+                                    (Some(source.revision), source.source_hash)
+                                });
+                            let result_id = format!(
+                                "{:x}",
+                                Sha256::digest(
+                                    json!([
+                                        job.params["textDocument"]["uri"],
+                                        revision,
+                                        source_hash,
+                                        items
+                                    ])
+                                    .to_string()
+                                    .as_bytes()
+                                )
+                            );
+                            Ok(if job.params["previousResultId"] == result_id {
+                                json!({"kind":"unchanged","resultId":result_id})
+                            } else {
+                                json!({"kind":"full","resultId":result_id,"items":items})
+                            })
+                        }
+                        "textDocument/documentSymbol" | "textDocument/semanticTokens/full" => {
+                            runtime.wait(|| job.cancel.load(Ordering::Acquire))?;
+                            let uri = job.params["textDocument"]["uri"]
+                                .as_str()
+                                .ok_or("Missing document URI")?;
+                            let source = std::fs::read_to_string(crate::platform::uri_path(uri)?)
+                                .map_err(|e| e.to_string())?;
+                            if job.method == "textDocument/documentSymbol" {
+                                Ok(syntax::document_symbols(&source)?)
+                            } else {
+                                Ok(syntax::semantic_tokens(&source)?)
+                            }
+                        }
+                        method => {
+                            let (uri, position) = requests::editor_position(&job.params)?;
+                            let operation = crate::saved::EditorOperation::parse(
+                                method.strip_prefix("textDocument/").unwrap_or(method),
                             )
-                        );
-                        Ok(if job.params["previousResultId"] == result_id {
-                            json!({"kind":"unchanged","resultId":result_id})
-                        } else {
-                            json!({"kind":"full","resultId":result_id,"items":items})
-                        })
-                    }
-                    "textDocument/documentSymbol" | "textDocument/semanticTokens/full" => {
-                        runtime.wait(|| job.cancel.load(Ordering::Acquire))?;
-                        let uri = job.params["textDocument"]["uri"]
-                            .as_str()
-                            .ok_or("Missing document URI")?;
-                        let source = std::fs::read_to_string(crate::platform::uri_path(uri)?)
-                            .map_err(|e| e.to_string())?;
-                        if job.method == "textDocument/documentSymbol" {
-                            Ok(syntax::document_symbols(&source)?)
-                        } else {
-                            Ok(syntax::semantic_tokens(&source)?)
+                            .ok_or("Unknown editor operation")?;
+                            requests::evaluate_request(
+                                &mut worker,
+                                &job_root,
+                                operation,
+                                uri,
+                                position,
+                                configured_explorer(&job_root).as_ref(),
+                            )
                         }
                     }
-                    method => {
-                        let (uri, position) = requests::editor_position(&job.params)?;
-                        let operation = crate::saved::EditorOperation::parse(
-                            method.strip_prefix("textDocument/").unwrap_or(method),
-                        )
-                        .ok_or("Unknown editor operation")?;
-                        requests::evaluate_request(
-                            &mut worker,
-                            &job_root,
-                            operation,
-                            uri,
-                            position,
-                            configured_explorer(&job_root).as_ref(),
-                        )
-                    }
+                },
+            );
+            let result = match result {
+                Ok(result) => result,
+                Err(error) => {
+                    worker = Worker::default();
+                    worker.configure_editor_policy();
+                    Err(error)
                 }
-            })();
+            };
             let key = job.id.to_string();
             let active = job_pending.lock().unwrap().remove(&key);
             if active.is_none() || job.cancel.load(Ordering::Acquire) {

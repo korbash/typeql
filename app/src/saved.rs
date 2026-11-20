@@ -68,6 +68,29 @@ impl From<typeql_core::CoreError> for RequestFailure {
     }
 }
 
+pub(crate) fn catch_request_panic<T>(
+    operation: &str,
+    execute: impl FnOnce() -> T,
+) -> Result<T, RequestFailure> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(execute)).map_err(|payload| {
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or("unknown error");
+        RequestFailure::from(format!("{operation} panicked: {message}"))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn a_panicking_saved_request_returns_an_internal_failure() {
+    let error = catch_request_panic("Saved request", || panic!("test failure")).unwrap_err();
+    assert_eq!(error.reason, FailureReason::Internal);
+    assert_eq!(error.message, "Saved request panicked: test failure");
+    assert_eq!(catch_request_panic("Saved request", || 7).unwrap(), 7);
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(
     tag = "operation",
