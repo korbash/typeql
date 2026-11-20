@@ -54,6 +54,18 @@ out.note_min=Observation.note:min(key)
 require('demo.total_zero')
 require('demo.total_all_null')
 require('demo.total_no_facts')
+require('demo.populated')
+return out
+"#;
+
+const POPULATED_GROUPS: &str = r#"
+local tq=require('typeql')
+local schema=require('demo.observations')
+local observed=schema.Observation.with_namespace(schema)
+local total=observed.amount:sum{by=observed.group}
+local out=tq.defined(total).with_namespace(tq.file_namespace('populated'))
+out.id=schema.Group.with_namespace(schema).id
+out.total=total
 return out
 "#;
 
@@ -101,6 +113,7 @@ fn e1_e3_aggregate_observations_keep_zero_null_temporal_types_and_unit() {
         ("demo/total_zero.lua", &aggregate_unit_query(1)),
         ("demo/total_all_null.lua", &aggregate_unit_query(2)),
         ("demo/total_no_facts.lua", &aggregate_unit_query(3)),
+        ("demo/populated.lua", POPULATED_GROUPS),
     ]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let shown = display(&model, "demo/model.lua");
@@ -165,6 +178,7 @@ fn e1_e3_aggregate_observations_keep_zero_null_temporal_types_and_unit() {
             "demo/total_no_facts.lua",
             json!([{"total":null,"amounts":null,"distinct_amounts":null,"mean":null,"low":null,"high":null,"facts":null}]),
         ),
+        ("demo/populated.lua", json!([{"id":1,"total":0}])),
     ] {
         let query = aggregate_sql(&model, file);
         queries.push(json!({"name":file,"sql":query["sql"],"parameters":query["parameters"],"expected":expected}));
@@ -177,7 +191,7 @@ fn e1_e3_aggregate_observations_keep_zero_null_temporal_types_and_unit() {
          "rows":[{"id":10,"group":1,"amount":0,"flag":false,"note":"","day":"2026-02-03"},
           {"id":11,"group":1,"amount":0},{"id":12,"group":2},{"id":13,"amount":100,"flag":true,"note":"ungrouped","day":"2026-05-01"}]}
     ],"queries":queries});
-    assert_eq!(sql_execution::check(&fixture, true), 4);
+    assert_eq!(sql_execution::check(&fixture, true), 5);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! SQL lowering over a closed graph, with plan IDs for sources and semantic targets.
-use crate::formula::ExpressionKind;
+use crate::formula::{Aggregate, ExpressionKind, FormulaSource, Window};
 use crate::model::{CubeCast, CubeProjection};
 use crate::operations::{ScalarCall, SqlSyntax};
 use serde::{Deserialize, Serialize};
@@ -119,7 +119,15 @@ struct Renderer {
     overrides: HashMap<usize, String>,
     partition_grouping: HashMap<usize, String>,
     input_grouping: HashMap<usize, String>,
+    input_filters: HashSet<usize>,
     dimension_filter: bool,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct AggregateStageKey {
+    input: Option<FormulaSource>,
+    dimensions: Vec<usize>,
+    filters: BTreeSet<usize>,
 }
 enum Join {
     Sql(String),
@@ -731,17 +739,19 @@ impl Compiler {
                 kind: ExpressionKind::Aggregate { metric, name, .. },
             } => {
                 let value = self.render(*metric, r)?;
-                match name.as_str() {
-                    "uniq" => format!("NULLIF(COUNT(DISTINCT {value}), 0)"),
-                    "count" => format!("NULLIF(COUNT({value}), 0)"),
-                    "sum" if meta.metric_type.as_deref().unwrap_or("") == "boolean" => {
+                match name {
+                    Aggregate::Uniq => format!("NULLIF(COUNT(DISTINCT {value}), 0)"),
+                    Aggregate::Count => format!("NULLIF(COUNT({value}), 0)"),
+                    Aggregate::Sum if meta.metric_type.as_deref() == Some("boolean") => {
                         format!("SUM(CASE {value} WHEN TRUE THEN 1 WHEN FALSE THEN 0 END)")
                     }
-                    "min" | "max" if meta.metric_type.as_deref() == Some("boolean") => {
-                        let op = name.to_ascii_uppercase();
+                    Aggregate::Min | Aggregate::Max
+                        if meta.metric_type.as_deref() == Some("boolean") =>
+                    {
+                        let op = name.sql();
                         format!("CASE {op}(CASE {value} WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) WHEN 1 THEN TRUE WHEN 0 THEN FALSE END")
                     }
-                    name => format!("{}({value})", name.to_ascii_uppercase()),
+                    name => format!("{}({value})", name.sql()),
                 }
             }
             Expression {
@@ -756,7 +766,7 @@ impl Compiler {
                     },
                 ..
             } => {
-                let mut args = if name.as_str() == "row_number" {
+                let mut args = if *name == Window::RowNumber {
                     Vec::new()
                 } else {
                     vec![self.render(*metric, r)?]
@@ -782,7 +792,7 @@ impl Compiler {
                 }
                 format!(
                     "{}({}) OVER ({})",
-                    name.as_str().to_ascii_uppercase(),
+                    name.sql(),
                     args.join(", "),
                     clauses.join(" ")
                 )
@@ -1078,7 +1088,7 @@ impl Compiler {
             let plan = self
                 .source_plan(&source)
                 .ok_or("computed metric relation has no source plan")?;
-            let (outer, inner) = self.levels(&entries)?;
+            let aggregates = self.aggregates(entries.iter().map(|entry| entry.expression))?;
             let window = matches!(
                 self.expr(*value)?,
                 Expression {
@@ -1086,12 +1096,10 @@ impl Compiler {
                     ..
                 }
             );
-            let mut sql = if window || outer.is_empty() && inner.is_empty() {
+            let mut sql = if window || aggregates.is_empty() {
                 self.compile_entries(entries, source.clone())?
-            } else if inner.is_empty() {
-                self.flat(entries, plan, outer, false)?
             } else {
-                self.nested(entries, plan, outer, inner, false)?
+                self.aggregate_stages(entries, plan, aggregates, false, Some(&source))?
             };
             if !asof.is_empty() {
                 sql=format!("SELECT \"__key\", \"__value\", LEAD(\"__key\") OVER (ORDER BY \"__key\") AS \"__next\", ROW_NUMBER() OVER (ORDER BY \"__key\") AS \"__position\"\nFROM {}\nWHERE \"__key\" IS NOT NULL AND \"__value\" IS NOT NULL",self.cte(&sql,Some("asof_values")));
@@ -1498,12 +1506,6 @@ impl Compiler {
         );
         Ok(sql)
     }
-    fn aggregate_metric(&self, id: Id) -> Result<Id> {
-        match self.expr(id)?.kind {
-            ExpressionKind::Aggregate { metric, .. } => Ok(metric),
-            _ => Err("expected an aggregate expression".into()),
-        }
-    }
     fn group_dimensions(&self, id: Id) -> Result<Vec<Id>> {
         match self.expr(id)?.kind {
             ExpressionKind::Aggregate { dimensions, .. } | ExpressionKind::Group { dimensions } => {
@@ -1512,55 +1514,102 @@ impl Compiler {
             _ => Err("expected a grouped expression".into()),
         }
     }
-    fn levels(&mut self, entries: &[Entry]) -> Result<(Vec<Id>, Vec<Id>)> {
+    /// Visit the scalar expressions of one stage. Aggregate operands belong
+    /// to the input stage and are visited separately.
+    fn stage_nodes(&mut self, roots: impl IntoIterator<Item = Id>) -> Result<Vec<Id>> {
+        let mut pending = roots.into_iter().collect::<Vec<_>>();
+        pending.reverse();
+        let mut visited = HashSet::new();
+        let mut nodes = Vec::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(self.key(id)?) {
+                continue;
+            }
+            nodes.push(id);
+            if !matches!(self.expr(id)?.kind, ExpressionKind::Aggregate { .. }) {
+                pending.extend(self.children(id)?.into_iter().rev());
+            }
+        }
+        Ok(nodes)
+    }
+
+    fn aggregates(&mut self, roots: impl IntoIterator<Item = Id>) -> Result<Vec<Id>> {
         let mut aggregates = Vec::new();
-        for entry in entries {
-            let mut nodes = Vec::new();
-            self.walk(entry.expression, &mut nodes)?;
-            for id in nodes {
-                if matches!(self.expr(id)?.kind, ExpressionKind::Aggregate { .. }) {
-                    aggregates.push(id);
-                }
+        for node in self.stage_nodes(roots)? {
+            if matches!(self.expr(node)?.kind, ExpressionKind::Aggregate { .. }) {
+                aggregates.push(node);
             }
         }
-        let aggregates = self.unique(aggregates)?;
-        let mut nested = HashSet::new();
-        for id in &aggregates {
-            let mut nodes = Vec::new();
-            self.walk(self.aggregate_metric(*id)?, &mut nodes)?;
-            for id in nodes {
-                if matches!(self.expr(id)?.kind, ExpressionKind::Aggregate { .. }) {
-                    nested.insert(self.key(id)?);
-                }
-            }
-        }
-        let (mut outer, mut inner) = (Vec::new(), Vec::new());
+        Ok(aggregates)
+    }
+
+    fn aggregate_inputs(&mut self, aggregates: &[Id]) -> Result<(Vec<Id>, Option<Source>)> {
+        let mut inputs = Vec::new();
+        let mut population = None;
         for id in aggregates {
-            let contains = self.contains(self.aggregate_metric(id)?, |node| {
-                matches!(node, ExpressionKind::Aggregate { .. })
+            if let ExpressionKind::Aggregate {
+                metric,
+                dimensions,
+                metric_source,
+                ..
+            } = self.expr(*id)?.kind
+            {
+                inputs.push(metric);
+                inputs.extend(dimensions);
+                if let Some(source) = metric_source.as_ref().map(|source| source.source()) {
+                    if source.grouping().is_some() {
+                        inputs.extend(source.dimension_filter);
+                        population = Some(source.clone());
+                    }
+                }
+            }
+        }
+        let candidates = self.aggregates(inputs)?;
+        let mut ancestors = HashSet::new();
+        for id in &candidates {
+            let mut children = self.children(*id)?;
+            if let ExpressionKind::Aggregate {
+                metric_source: Some(source),
+                ..
+            } = self.expr(*id)?.kind
+            {
+                if source.source().grouping().is_some() {
+                    children.extend(source.source().dimension_filter);
+                }
+            }
+            for child in children {
+                let mut nodes = Vec::new();
+                self.walk(child, &mut nodes)?;
+                for node in nodes {
+                    if matches!(self.expr(node)?.kind, ExpressionKind::Aggregate { .. }) {
+                        ancestors.insert(self.key(node)?);
+                    }
+                }
+            }
+        }
+        // A filtered input can mention measures from an earlier grain. Those
+        // belong to that grain even when the enclosing predicate refers to them.
+        let mut aggregates = Vec::new();
+        for candidate in candidates {
+            if !ancestors.contains(&self.key(candidate)?) {
+                aggregates.push(candidate);
+            }
+        }
+        if let Some(group) = population.as_ref().and_then(Source::grouping) {
+            // The population is grouped even when the measure is a literal
+            // (for example, counting facts of a previously grouped relation).
+            let id = self.graph.expressions.add(Expression {
+                meta: crate::formula::Metadata {
+                    dimension_filter: group.dimension_filter,
+                    ..Default::default()
+                },
+                kind: ExpressionKind::Group {
+                    dimensions: group.dimensions.clone(),
+                },
             })?;
-            if nested.contains(&self.key(id)?) {
-                if contains {
-                    return Err("more than two aggregation levels are not supported".into());
-                }
-                inner.push(id);
-            } else {
-                outer.push(id);
-            }
+            aggregates.push(id);
         }
-        if !inner.is_empty() {
-            for id in &outer {
-                if !self.contains(self.aggregate_metric(*id)?, |node| {
-                    matches!(node, ExpressionKind::Aggregate { .. })
-                })? {
-                    return Err(
-                        "mixing raw and nested aggregation levels in one result is ambiguous"
-                            .into(),
-                    );
-                }
-            }
-        }
-        Ok((outer, inner))
+        Ok((aggregates, population))
     }
     fn dimensions(&mut self, aggregates: &[Id]) -> Result<Vec<Id>> {
         let mut values = Vec::new();
@@ -1597,26 +1646,14 @@ impl Compiler {
             let Some(predicate) = expr.meta().dimension_filter else {
                 continue;
             };
-            let mut conjuncts = vec![predicate];
-            while let Some(predicate) = conjuncts.pop() {
-                if let Expression {
-                    kind:
-                        ExpressionKind::Boolean {
-                            operator: crate::formula::Operator::And,
-                            left,
-                            right,
-                            ..
-                        },
-                    ..
-                } = self.expr(predicate)?
-                {
-                    conjuncts.extend([right, left]);
-                    continue;
-                }
-                if seen.insert(self.key(predicate)?) {
-                    let aggregate = self.contains(predicate, |node| {
-                        matches!(node, ExpressionKind::Aggregate { .. })
-                    })?;
+            for (key, predicate) in self.filter_terms(predicate)? {
+                if !r.input_filters.contains(&key) && seen.insert(key) {
+                    let mut aggregate = false;
+                    for id in self.aggregates([predicate])? {
+                        if !r.overrides.contains_key(&self.key(id)?) {
+                            aggregate = true;
+                        }
+                    }
                     r.dimension_filter = !aggregate;
                     let sql = self.render(predicate, r)?;
                     r.dimension_filter = false;
@@ -1636,7 +1673,13 @@ impl Compiler {
             let mut rolled = Vec::new();
             for id in dimensions {
                 if matches!(self.expr(*id)?.kind, ExpressionKind::Cube { .. }) {
-                    rolled.push(self.render(*id, r)?);
+                    let value = self.render(*id, r)?;
+                    if let Some(flag) = r.input_grouping.get(&self.key(*id)?) {
+                        groups.push(value);
+                        groups.push(flag.clone());
+                    } else {
+                        rolled.push(value);
+                    }
                 } else {
                     groups.extend(self.grouping_terms(*id, r)?);
                 }
@@ -1650,6 +1693,22 @@ impl Compiler {
             tail.push(format!("HAVING {}", having.join(" AND ")));
         }
         Ok(tail)
+    }
+
+    fn filter_terms(&mut self, filter: Id) -> Result<Vec<(usize, Id)>> {
+        let mut pending = vec![filter];
+        let mut terms = Vec::new();
+        while let Some(predicate) = pending.pop() {
+            match self.expr(predicate)?.kind {
+                ExpressionKind::Boolean {
+                    operator: crate::formula::Operator::And,
+                    left,
+                    right,
+                } => pending.extend([right, left]),
+                _ => terms.push((self.key(predicate)?, predicate)),
+            }
+        }
+        Ok(terms)
     }
     fn grouped_projections(
         &mut self,
@@ -1703,49 +1762,250 @@ impl Compiler {
         }
         Ok(dimensions)
     }
-    fn flat(
+    fn aggregate_branches(&mut self, aggregates: &[Id]) -> Result<Vec<Vec<Id>>> {
+        let mut indexes = HashMap::new();
+        let mut branches: Vec<Vec<Id>> = Vec::new();
+        for id in aggregates {
+            let expr = self.expr(*id)?;
+            let ExpressionKind::Aggregate {
+                metric_source,
+                dimensions,
+                ..
+            } = expr.kind
+            else {
+                continue;
+            };
+            let dimensions = self.dimension_keys(&dimensions)?;
+            let mut filters = BTreeSet::new();
+            if let Some(predicate) = expr.meta.dimension_filter {
+                filters.extend(
+                    self.filter_terms(predicate)?
+                        .into_iter()
+                        .map(|(key, _)| key),
+                );
+            }
+            let key = AggregateStageKey {
+                input: metric_source,
+                dimensions,
+                filters,
+            };
+            let index = *indexes.entry(key).or_insert_with(|| {
+                branches.push(Vec::new());
+                branches.len() - 1
+            });
+            branches[index].push(*id);
+        }
+        Ok(branches)
+    }
+
+    fn dimension_keys(&mut self, dimensions: &[Id]) -> Result<Vec<usize>> {
+        dimensions.iter().map(|id| self.key(*id)).collect()
+    }
+
+    fn join_aggregate_branches(
+        &mut self,
+        entries: Vec<Entry>,
+        plan: Id,
+        branches: Vec<Vec<Id>>,
+        population: Option<&Source>,
+        export: bool,
+    ) -> Result<String> {
+        let dimensions = self.dimensions(&branches[0])?;
+        let shared_keys = self.dimension_keys(&dimensions)?;
+        for branch in &branches[1..] {
+            let keys = self.dimensions(branch)?;
+            if self.dimension_keys(&keys)? != shared_keys {
+                return Err("aggregate branches have no common result keys".into());
+            }
+        }
+        let mut renderer = Renderer::default();
+        let mut from = Vec::new();
+        let mut keys = Vec::new();
+        if !dimensions.is_empty() {
+            let population =
+                population.ok_or("aggregate branches need an explicit result population")?;
+            let group = population
+                .grouping()
+                .ok_or("aggregate branches need an explicit grouped result population")?;
+            if export || self.dimension_keys(&group.dimensions)? != shared_keys {
+                return Err("aggregate branches have no proven common group identity".into());
+            }
+            let alias = quote("__aggregate_rows");
+            let mut projections = Vec::new();
+            for (index, id) in dimensions.iter().enumerate() {
+                if matches!(self.expr(*id)?.kind, ExpressionKind::Cube { .. }) {
+                    return Err("aggregate branches need a common ordinary grouping".into());
+                }
+                let name = format!("__branch_dimension_{}", index + 1);
+                renderer
+                    .overrides
+                    .insert(self.key(*id)?, format!("{alias}.{}", quote(&name)));
+                projections.push(Entry {
+                    name: name.clone(),
+                    expression: *id,
+                });
+                if let Some(exact) = self.fact_key(*id)? {
+                    let name = format!("__branch_identity_{}", index + 1);
+                    renderer
+                        .overrides
+                        .insert(self.key(exact)?, format!("{alias}.{}", quote(&name)));
+                    projections.push(Entry {
+                        name: name.clone(),
+                        expression: exact,
+                    });
+                    keys.push(Entry {
+                        name,
+                        expression: exact,
+                    });
+                } else {
+                    keys.push(Entry {
+                        name,
+                        expression: *id,
+                    });
+                }
+            }
+            let rows = self.compile_entries(projections, population.clone())?;
+            from.push(format!(
+                "FROM {} AS {alias}",
+                self.cte(&rows, Some("aggregate_rows"))
+            ));
+        }
+        for (index, branch) in branches.into_iter().enumerate() {
+            let alias = quote(&format!("__aggregate_branch_{}", index + 1));
+            let mut values = keys.clone();
+            for (position, id) in branch.iter().enumerate() {
+                let name = format!("__branch_value_{}", position + 1);
+                renderer
+                    .overrides
+                    .insert(self.key(*id)?, format!("{alias}.{}", quote(&name)));
+                values.push(Entry {
+                    name,
+                    expression: *id,
+                });
+            }
+            let branch_plan = match self.expr(branch[0])?.kind {
+                ExpressionKind::Aggregate {
+                    metric_source: Some(source),
+                    ..
+                } => self.source_plan(source.source()).unwrap_or(plan),
+                _ => plan,
+            };
+            let sql = self.aggregate_stages(values, branch_plan, branch, false, None)?;
+            let cte = self.cte(&sql, Some("aggregate_branch"));
+            if from.is_empty() {
+                from.push(format!("FROM {cte} AS {alias}"));
+            } else if keys.is_empty() {
+                // An ungrouped aggregate emits exactly one row, even on empty input.
+                from.push(format!("CROSS JOIN {cte} AS {alias}"));
+            } else {
+                let conditions = keys
+                    .iter()
+                    .map(|key| {
+                        let name = quote(&key.name);
+                        format!("{alias}.{name} = {}.{name}", quote("__aggregate_rows"))
+                    })
+                    .collect::<Vec<_>>();
+                from.push(format!(
+                    "LEFT JOIN {cte} AS {alias} ON {}",
+                    conditions.join(" AND ")
+                ));
+            }
+        }
+        let mut columns = Vec::new();
+        for entry in entries {
+            columns.push(format!(
+                "{} AS {}",
+                self.render(entry.expression, &mut renderer)?,
+                quote(&entry.name)
+            ));
+        }
+        let mut sql = vec![format!("SELECT\n  {}", columns.join(",\n  "))];
+        sql.extend(from);
+        sql.extend(self.joins(&renderer)?);
+        Ok(sql.join("\n"))
+    }
+
+    fn aggregate_stages(
         &mut self,
         entries: Vec<Entry>,
         plan: Id,
         aggregates: Vec<Id>,
         export: bool,
+        population: Option<&Source>,
     ) -> Result<String> {
-        let mut expressions = entries.iter().map(|e| e.expression).collect::<Vec<_>>();
-        for id in &aggregates {
-            let e = self.expr(*id)?;
-            expressions.extend(self.group_dimensions(*id)?);
-            if let Some(filter) = e.meta().dimension_filter {
-                expressions.push(filter);
+        let branches = self.aggregate_branches(&aggregates)?;
+        if branches.len() > 1 {
+            return self.join_aggregate_branches(entries, plan, branches, population, export);
+        }
+        let dimensions = self.dimensions(&aggregates)?;
+        for node in self.stage_nodes(entries.iter().map(|entry| entry.expression))? {
+            if matches!(self.expr(node)?.kind, ExpressionKind::Window { .. })
+                && !self.aggregates(self.children(node)?)?.is_empty()
+            {
+                let (input, mut renderer) =
+                    self.aggregate_input_stage(plan, aggregates, population)?;
+                let columns =
+                    self.aggregate_columns(&entries, &dimensions, &mut renderer, export)?;
+                return self.select(columns, input, "__aggregate_input", &renderer, Vec::new());
             }
         }
-        let wanted = self.required(&expressions, plan)?;
-        let input = self.compile_plan(plan, Some(wanted))?;
-        let alias = self.alias(plan, "q");
-        let mut renderer = Renderer::at(plan, alias.clone());
-        let dimensions = self.dimensions(&aggregates)?;
+        let (dependencies, input_population) = self.aggregate_inputs(&aggregates)?;
+        let (input, alias, mut renderer) = if dependencies.is_empty() {
+            let mut expressions = entries
+                .iter()
+                .map(|entry| entry.expression)
+                .collect::<Vec<_>>();
+            expressions.extend(&dimensions);
+            for aggregate in &aggregates {
+                expressions.extend(self.expr(*aggregate)?.meta.dimension_filter);
+            }
+            let wanted = self.required(&expressions, plan)?;
+            let input = self.compile_plan(plan, Some(wanted))?;
+            let alias = self.alias(plan, "q");
+            let renderer = Renderer::at(plan, alias.clone());
+            (input, alias, renderer)
+        } else {
+            let (input, renderer) =
+                self.aggregate_input_stage(plan, dependencies, input_population.as_ref())?;
+            (input, "__aggregate_input".into(), renderer)
+        };
         for id in &dimensions {
-            let e = self.expr(*id)?;
-            if let ExpressionKind::Cube { value } = e.kind {
-                let flag = format!("GROUPING({})", self.render(value, &mut renderer)?);
-                renderer
-                    .partition_grouping
-                    .insert(self.key(*id)?, flag.clone());
+            if let ExpressionKind::Cube { value } = self.expr(*id)?.kind {
+                let key = self.key(*id)?;
+                let flag = match renderer.input_grouping.get(&key) {
+                    Some(flag) => flag.clone(),
+                    None => format!("GROUPING({})", self.render(value, &mut renderer)?),
+                };
+                renderer.partition_grouping.insert(key, flag.clone());
                 renderer.partition_grouping.insert(self.key(value)?, flag);
             }
         }
+        let columns = self.aggregate_columns(&entries, &dimensions, &mut renderer, export)?;
+        let dimensions = self.grouped_projections(&entries, dimensions)?;
+        let tail = self.tail(&dimensions, &mut renderer, &aggregates)?;
+        self.select(columns, input, &alias, &renderer, tail)
+    }
+
+    fn aggregate_columns(
+        &mut self,
+        entries: &[Entry],
+        dimensions: &[Id],
+        renderer: &mut Renderer,
+        export: bool,
+    ) -> Result<Vec<String>> {
         let mut columns = Vec::new();
-        for e in &entries {
+        for entry in entries {
             columns.push(format!(
                 "{} AS {}",
-                self.render(e.expression, &mut renderer)?,
-                quote(&e.name)
+                self.render(entry.expression, renderer)?,
+                quote(&entry.name)
             ));
         }
         if export {
             for (index, id) in dimensions.iter().enumerate() {
                 if matches!(self.expr(*id)?.kind, ExpressionKind::Cube { .. }) {
                     let name = format!("__typeql_grouping_{}", index + 1);
-                    if entries.iter().any(|e| e.name == name) {
+                    if entries.iter().any(|entry| entry.name == name) {
                         return Err(format!("reserved grouping column {name}").into());
                     }
                     columns.push(format!(
@@ -1762,121 +2022,74 @@ impl Compiler {
         if columns.is_empty() {
             columns.push("1 AS \"__row\"".into());
         }
-        let dimensions = self.grouped_projections(&entries, dimensions)?;
-        let tail = self.tail(&dimensions, &mut renderer, &aggregates)?;
-        self.select(columns, input, &alias, &renderer, tail)
+        Ok(columns)
     }
-    fn nested(
+
+    fn aggregate_input_stage(
         &mut self,
-        entries: Vec<Entry>,
         plan: Id,
-        outer: Vec<Id>,
-        inner: Vec<Id>,
-        export: bool,
-    ) -> Result<String> {
-        let wanted = self.required(
-            &entries.iter().map(|e| e.expression).collect::<Vec<_>>(),
-            plan,
-        )?;
-        let input = self.compile_plan(plan, Some(wanted))?;
-        let alias = self.alias(plan, "q");
-        let mut r = Renderer::at(plan, alias.clone());
-        let dimensions = self.dimensions(&inner)?;
-        let mut columns = Vec::new();
-        let mut projected = Vec::new();
-        let mut flags = HashMap::new();
-        for (index, id) in dimensions.iter().enumerate() {
+        aggregates: Vec<Id>,
+        population: Option<&Source>,
+    ) -> Result<(String, Renderer)> {
+        let alias = quote("__aggregate_input");
+        let mut entries = Vec::new();
+        let mut renderer = Renderer::default();
+        let dimensions = self.dimensions(&aggregates)?;
+        for (index, id) in dimensions.into_iter().enumerate() {
             let name = format!("__dim_{}", index + 1);
-            columns.push(format!("{} AS {}", self.render(*id, &mut r)?, quote(&name)));
-            projected.push((*id, name));
-            if let Some(key) = self.fact_key(*id)? {
-                let name = format!("__dim_key_{}", index + 1);
-                columns.push(format!("{} AS {}", self.render(key, &mut r)?, quote(&name)));
-                projected.push((key, name));
-            }
-            let e = self.expr(*id)?;
-            if let ExpressionKind::Cube { value } = e.kind {
-                let flag = format!("__grouping_{}", index + 1);
-                columns.push(format!(
-                    "GROUPING({}) AS {}",
-                    self.render(value, &mut r)?,
-                    quote(&flag)
-                ));
-                flags.insert(self.key(*id)?, flag);
-            }
-        }
-        for (index, id) in inner.iter().enumerate() {
-            let name = format!("__agg_{}", index + 1);
-            columns.push(format!("{} AS {}", self.render(*id, &mut r)?, quote(&name)));
-            projected.push((*id, name));
-        }
-        let tail = self.tail(&dimensions, &mut r, &inner)?;
-        let sql = self.select(columns, input, &alias, &r, tail)?;
-        let level = "__level_1";
-        let mut r = Renderer::default();
-        for (id, name) in projected {
+            entries.push(Entry {
+                name: name.clone(),
+                expression: id,
+            });
             let key = self.key(id)?;
-            r.overrides
-                .insert(key, format!("{}.{}", quote(level), quote(&name)));
-            if let (Some(flag), ExpressionKind::Cube { value }) =
-                (flags.get(&key), self.expr(id)?.kind)
-            {
-                let reference = format!("{}.{}", quote(level), quote(flag));
-                r.partition_grouping.insert(key, reference.clone());
-                r.partition_grouping.insert(self.key(value)?, reference);
+            renderer
+                .overrides
+                .insert(key, format!("{alias}.{}", quote(&name)));
+            if let Some(exact) = self.fact_key(id)? {
+                let name = format!("__dim_key_{}", index + 1);
+                entries.push(Entry {
+                    name: name.clone(),
+                    expression: exact,
+                });
+                renderer
+                    .overrides
+                    .insert(self.key(exact)?, format!("{alias}.{}", quote(&name)));
+            }
+            if let ExpressionKind::Cube { value } = self.expr(id)?.kind {
+                let flag = format!(
+                    "{alias}.{}",
+                    quote(&format!("__typeql_grouping_{}", index + 1))
+                );
+                renderer.input_grouping.insert(key, flag.clone());
+                renderer.input_grouping.insert(self.key(value)?, flag);
             }
         }
-        r.input_grouping = r.partition_grouping.clone();
-        let mut columns = Vec::new();
-        for e in &entries {
-            columns.push(format!(
-                "{} AS {}",
-                self.render(e.expression, &mut r)?,
-                quote(&e.name)
-            ));
-        }
-        let mut groups = Vec::new();
-        for (index, id) in self.dimensions(&outer)?.iter().enumerate() {
-            let key = self.key(*id)?;
-            let e = self.expr(*id)?;
-            if export && matches!(e.kind, ExpressionKind::Cube { .. }) {
-                let name = format!("__typeql_grouping_{}", index + 1);
-                if entries.iter().any(|e| e.name == name) {
-                    return Err(format!("reserved grouping column {name}").into());
-                }
-                let reference = if let Some(flag) = r.partition_grouping.get(&key) {
-                    flag.clone()
-                } else {
-                    format!("GROUPING({})", self.render(*id, &mut r)?)
-                };
-                columns.push(format!("{reference} AS {}", quote(&name)));
+        for (index, id) in aggregates.iter().enumerate() {
+            if matches!(self.expr(*id)?.kind, ExpressionKind::Aggregate { .. }) {
+                let name = format!("__agg_{}", index + 1);
+                entries.push(Entry {
+                    name: name.clone(),
+                    expression: *id,
+                });
+                renderer
+                    .overrides
+                    .insert(self.key(*id)?, format!("{alias}.{}", quote(&name)));
             }
-            if let Some(flag) = flags.get(&key) {
-                groups.push(self.render(*id, &mut r)?);
-                groups.push(format!("{}.{}", quote(level), quote(flag)));
-            } else {
-                if matches!(e.kind, ExpressionKind::Cube { .. }) {
-                    groups.push(format!("CUBE({})", self.render(*id, &mut r)?));
-                } else {
-                    groups.extend(self.grouping_terms(*id, &mut r)?);
-                }
+            if let Some(filter) = self.expr(*id)?.meta.dimension_filter {
+                renderer
+                    .input_filters
+                    .extend(self.filter_terms(filter)?.into_iter().map(|(key, _)| key));
             }
         }
-        let mut tail = self.tail(&[], &mut r, &outer)?;
-        if !groups.is_empty() {
-            let index = tail
-                .iter()
-                .position(|clause| clause.starts_with("HAVING "))
-                .unwrap_or(tail.len());
-            tail.insert(index, format!("GROUP BY {}", groups.join(", ")));
-        }
-        self.select(columns, sql, level, &r, tail)
+        renderer.partition_grouping = renderer.input_grouping.clone();
+        let input = self.aggregate_stages(entries, plan, aggregates, true, population)?;
+        Ok((input, renderer))
     }
     fn compile_entries(&mut self, entries: Vec<Entry>, source: Source) -> Result<String> {
         let plan = self
             .source_plan(&source)
             .ok_or("SQL query requires at least one physical or constructed source")?;
-        let (mut outer, inner) = self.levels(&entries)?;
+        let mut outer = self.aggregates(entries.iter().map(|entry| entry.expression))?;
         let group = source.grouping();
         if source.dimension_filter.is_some() || (outer.is_empty() && group.is_some()) {
             let dimensions = group.map_or(&source.dimensions, |group| &group.dimensions);
@@ -1891,11 +2104,13 @@ impl Compiler {
             })?;
             outer.push(id);
         }
-        if inner.is_empty() {
-            self.flat(entries, plan, outer, self.graph.export_grouping)
-        } else {
-            self.nested(entries, plan, outer, inner, self.graph.export_grouping)
-        }
+        self.aggregate_stages(
+            entries,
+            plan,
+            outer,
+            self.graph.export_grouping,
+            Some(&source),
+        )
     }
     fn compile_cube_rows(&mut self, mut entries: Vec<Entry>, source: Source) -> Result<String> {
         // Keep the no-axis group even when the filtered input is empty and
@@ -1910,7 +2125,7 @@ impl Compiler {
                 ..Default::default()
             },
             kind: ExpressionKind::Aggregate {
-                name: "count".into(),
+                name: Aggregate::Count,
                 metric,
                 dimensions: source.dimensions.clone(),
                 metric_source: None,

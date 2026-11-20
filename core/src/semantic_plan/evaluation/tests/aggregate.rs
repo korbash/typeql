@@ -599,7 +599,10 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
             else {
                 panic!("aggregate")
             };
-            assert_eq!(name, method);
+            assert_eq!(
+                name,
+                crate::formula::Aggregate::from_method(Method::from_name(method).unwrap()).unwrap()
+            );
             assert!(dimensions.is_empty());
             if receiver == &domain {
                 assert!(

@@ -877,8 +877,25 @@ impl View<'_> {
             }
         }
         // An identity dimension application retains the function's exact source.
-        if row && from_key == receiver_key {
-            return self.function_component(function, component);
+        if row {
+            if from_key == receiver_key {
+                return self.function_component(function, component);
+            }
+            if matches!(from, Source::Group { .. }) {
+                let population = self.resolve_source(&receiver_source, &receiver_formula)?;
+                let mut input = &population;
+                while let Source::Filter {
+                    input: filtered, ..
+                } = input
+                {
+                    input = filtered;
+                }
+                // A post-group predicate narrows the rows on which the
+                // measure is read. It does not change its grouping inputs.
+                if input.comparison_key()? == from_key {
+                    return self.function_component(function, component);
+                }
+            }
         }
         // Union/product rows carry fact identities, not a branch's storage
         // columns. An explicit application into a branch is a key lookup;

@@ -1,6 +1,6 @@
 //! Window formulas retain the receiver population and reference their explicit keys.
 use super::*;
-use crate::formula::ExpressionKind;
+use crate::formula::{ExpressionKind, Window};
 use crate::{formula::Metadata, metric_properties, metrics::require_scalar, temporal::Builtins};
 use cell_operation::{Argument as Syntax, TableKey};
 
@@ -87,7 +87,7 @@ impl Evaluator {
                 ..Default::default()
             },
             kind: ExpressionKind::Window {
-                name: name.into(),
+                name: Window::from_method(method)?,
                 metric: receiver_value,
                 arguments,
                 partition_by,

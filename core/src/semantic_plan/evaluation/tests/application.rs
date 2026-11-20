@@ -139,11 +139,16 @@ fn assert_exact_fact_join(sql: &str, dtype: &Type) {
     };
     let key = base.key().unwrap();
     assert_eq!(sql.matches("LEFT JOIN").count(), 1, "{sql}");
-    assert!(sql.contains(&format!("ARRAY_CONSTRUCT('{key}', ")), "{sql}");
+    let join = sql.lines().find(|line| line.contains("LEFT JOIN")).unwrap();
+    let (_, predicate) = join.split_once(" ON ").unwrap();
+    let (receiver, target) = predicate.rsplit_once(" = ").unwrap();
     assert!(
-        sql.lines().any(|line| line.contains("LEFT JOIN")
-            && line.ends_with(&format!(".\"{}\"", crate::model::FACT_IDENTITY))),
+        receiver.contains(&format!("ARRAY_CONSTRUCT('{key}', ")),
         "{sql}"
+    );
+    assert_eq!(
+        target.rsplit_once('.').unwrap().1,
+        format!("\"{}\"", crate::model::FACT_IDENTITY)
     );
 }
 fn graph(cells: &Cells, cell: &CellId) -> crate::sql::Graph {
@@ -493,11 +498,7 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
         .take()
         .expect("the user binding has an inverse");
     let error = crate::sql::compile_graph(unbound).unwrap_err().to_string();
-    assert!(
-        error.contains("logical fact has no bound identity")
-            || error.contains("requires a unique non-null identity"),
-        "{error}"
-    );
+    assert_eq!(error, "logical fact has no bound identity");
     let sql = crate::sql::compile_graph(g).unwrap().sql;
     assert!(
         sql.contains("CASE WHEN")

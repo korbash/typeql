@@ -1,7 +1,7 @@
 //! Aggregate semantics over owned typed operands.
 use super::values::Source;
 use super::{Expr, Operand};
-use crate::formula::ExpressionKind;
+use crate::formula::{Aggregate, ExpressionKind};
 use crate::temporal::Builtins;
 use crate::{
     formula::{Expression, Metadata, Operator},
@@ -73,6 +73,7 @@ pub(crate) fn apply(
         types.require("Null")?,
     )?;
     let (domain, group) = group(receiver.source, &receiver.source_key, dimensions, types)?;
+    let operation = Aggregate::from_method(method)?;
     let plan = |value| {
         Expr::Node(Box::new(Expression {
             meta: Metadata {
@@ -81,7 +82,7 @@ pub(crate) fn apply(
                 ..Default::default()
             },
             kind: ExpressionKind::Aggregate {
-                name: name.into(),
+                name: operation,
                 metric: if count_facts {
                     Expr::Node(Box::new(Expression {
                         meta: Metadata::default(),

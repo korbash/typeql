@@ -81,6 +81,67 @@ return observed
 }
 
 #[test]
+fn three_aggregate_stages_share_buyer_and_country_relations() {
+    let source = r#"
+local tq=require('typeql')
+local Deal=require('demo.deals')
+local by=tq.pair(Deal.country,Deal.buyer)
+local total=Deal.amount:sum{by=by}
+local buyers=tq.defined(total).with_namespace(tq.file_namespace('buyers')):keys{country=1,buyer=2}
+buyers.total=total
+local mean=buyers.total:avg{by=buyers.country}
+local out=tq.Unit.with_namespace(tq.file_namespace('out'))
+out.largest=mean:max()
+out.smallest=mean:min()
+out.facts=Deal:count()
+return out
+"#;
+    let model = Model::new(&[("demo/deals.lua", DEALS), ("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let sql = query["sql"].as_str().unwrap_or_else(|| panic!("{query}"));
+    assert_eq!(sql.matches("SUM(").count(), 1, "{sql}");
+    assert_eq!(sql.matches("AVG(").count(), 1, "{sql}");
+    let uses = |dependent: &str, dependency: &str| {
+        let stage = |operation: &str| {
+            sql.strip_prefix("WITH\n")
+                .unwrap()
+                .split("\n\n")
+                .find(|section| section.contains(operation))
+                .unwrap()
+        };
+        let name = stage(dependency).split_once(" AS (").unwrap().0;
+        stage(dependent).contains(&format!("FROM {name} "))
+    };
+    assert!(uses("AVG(", "SUM("), "{sql}");
+    assert!(uses("MAX(", "AVG(") && uses("MIN(", "AVG("), "{sql}");
+    for (rows, expected) in [
+        (
+            json!([
+                {"id":1,"country":"RU","buyer":"a","amount":10},
+                {"id":2,"country":"RU","buyer":"a","amount":20},
+                {"id":3,"country":"RU","buyer":"b","amount":10},
+                {"id":4,"country":"KZ","buyer":"c","amount":15},
+                {"id":5,"country":"RU","amount":200},
+                {"id":6,"country":"FR","buyer":"f"}
+            ]),
+            json!([{"largest":20,"smallest":15,"facts":6}]),
+        ),
+        (
+            json!([]),
+            json!([{"largest":null,"smallest":null,"facts":null}]),
+        ),
+    ] {
+        let fixture = json!({
+            "tables":[deal_table(rows)],
+            "queries":[{"name":"three stages","sql":sql,"parameters":query["parameters"],"expected":expected}]
+        });
+        assert_eq!(sql_execution::check(&fixture, false), 1);
+    }
+}
+
+#[test]
 fn fact_is_an_ordinary_metric_name_and_the_old_call_is_rejected() {
     let source = r#"
 local tq=require('typeql')
@@ -107,4 +168,37 @@ return out
             .contains("metric call has been removed"),
         "{report}"
     );
+}
+
+#[test]
+fn totals_with_different_filters_keep_independent_populations() {
+    let source = r#"
+local tq=require('typeql')
+local Deal=require('demo.deals')
+local ns=tq.namespace('metric_sql')
+local low=Deal:filter(Deal.amount:lt(20)).with_namespace(ns)
+local high=Deal:filter(Deal.amount:gte(20)).with_namespace(ns)
+local out=tq.Unit.with_namespace(tq.file_namespace('out'))
+out.low_sales=low.amount:sum()
+out.high_sales=high.amount:sum()
+return out
+"#;
+    let model = Model::new(&[("demo/deals.lua", DEALS), ("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let rows = json!([
+        {"id":1,"country":"RU","buyer":"a","amount":10},
+        {"id":2,"country":"RU","buyer":"a","amount":20},
+        {"id":3,"country":"RU","buyer":"b","amount":10},
+        {"id":4,"country":"KZ","buyer":"c","amount":15},
+        {"id":5,"country":"RU","amount":200},
+        {"id":6,"country":"FR","buyer":"f"}
+    ]);
+    let fixture = json!({
+        "tables":[deal_table(rows)],
+        "queries":[{"name":"independently filtered totals","sql":query["sql"],
+            "parameters":query["parameters"],"expected":[{"low_sales":35,"high_sales":220}]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 1);
 }

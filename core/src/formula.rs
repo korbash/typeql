@@ -5,6 +5,67 @@ use serde_json::json;
 use serde_json::Value;
 use std::collections::BTreeMap;
 pub type Id = usize;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Aggregate {
+    Sum,
+    Avg,
+    Min,
+    Max,
+    Count,
+    Uniq,
+}
+
+impl Aggregate {
+    pub(crate) fn from_method(method: crate::operations::Method) -> Result<Self, crate::CoreError> {
+        use crate::operations::Method;
+        match method {
+            Method::Sum => Ok(Self::Sum),
+            Method::Avg => Ok(Self::Avg),
+            Method::Min => Ok(Self::Min),
+            Method::Max => Ok(Self::Max),
+            Method::Count => Ok(Self::Count),
+            Method::Uniq => Ok(Self::Uniq),
+            _ => Err("expected an aggregate method".into()),
+        }
+    }
+
+    pub(crate) fn sql(self) -> &'static str {
+        match self {
+            Self::Sum => "SUM",
+            Self::Avg => "AVG",
+            Self::Min => "MIN",
+            Self::Max => "MAX",
+            Self::Count | Self::Uniq => "COUNT",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Window {
+    RowNumber,
+    Lag,
+}
+
+impl Window {
+    pub(crate) fn from_method(method: crate::operations::Method) -> Result<Self, crate::CoreError> {
+        use crate::operations::Method;
+        match method {
+            Method::RowNumber => Ok(Self::RowNumber),
+            Method::Lag => Ok(Self::Lag),
+            _ => Err("expected a window method".into()),
+        }
+    }
+
+    pub(crate) fn sql(self) -> &'static str {
+        match self {
+            Self::RowNumber => "ROW_NUMBER",
+            Self::Lag => "LAG",
+        }
+    }
+}
 /// Closed SQL operators: transport data can never inject arbitrary SQL tokens.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 pub enum Operator {
@@ -275,7 +336,7 @@ pub enum ExpressionKind<E = Id, P = Id, S = FormulaSource> {
     RangeContains { parameter: E, value: E },
     #[serde(rename = "aggregate")]
     Aggregate {
-        name: String,
+        name: Aggregate,
         metric: E,
         #[serde(default)]
         dimensions: Vec<E>,
@@ -284,7 +345,7 @@ pub enum ExpressionKind<E = Id, P = Id, S = FormulaSource> {
     },
     #[serde(rename = "window")]
     Window {
-        name: String,
+        name: Window,
         metric: E,
         #[serde(default)]
         arguments: Vec<E>,
@@ -751,10 +812,8 @@ impl Expression {
         if !valid_operator {
             return Err(format!("invalid {} formula operator", self.tag()).into());
         }
-        if let ExpressionKind::Call { name, .. }
-        | ExpressionKind::Aggregate { name, .. }
-        | ExpressionKind::Window { name, .. }
-        | ExpressionKind::Parameter { name, .. } = &self.kind
+        if let ExpressionKind::Call { name, .. } | ExpressionKind::Parameter { name, .. } =
+            &self.kind
         {
             let mut bytes = name.bytes();
             if !bytes
