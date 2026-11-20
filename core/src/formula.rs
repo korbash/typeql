@@ -1,43 +1,12 @@
 //! Canonical typed formula nodes. JSON is a transport representation only.
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 use std::collections::BTreeMap;
 pub type Id = usize;
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Field {
-    Plan,
-    Name,
-    Value,
-    Operator,
-    Left,
-    Right,
-    Operand,
-    Arguments,
-    Branches,
-    Default,
-    Candidates,
-    Candidate,
-    CandidateSource,
-    Parameter,
-    Metric,
-    Dimensions,
-    PartitionBy,
-    OrderBy,
-    By,
-    Other,
-    Limit,
-    InputSource,
-    Values,
-    Parent,
-    Key,
-    ValueSource,
-    Description,
-    ValueType,
-    Asof,
-    TargetPlan,
-}
 /// Closed SQL operators: transport data can never inject arbitrary SQL tokens.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 pub enum Operator {
     #[serde(rename = "+")]
     Add,
@@ -96,12 +65,18 @@ impl std::fmt::Display for Operator {
         f.write_str(self.as_str())
     }
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum FormulaSource {
     Data(Box<crate::model::Source>),
 }
 impl FormulaSource {
+    pub(crate) fn source(&self) -> &crate::model::Source {
+        let Self::Data(source) = self;
+        source
+    }
+
+    #[cfg(test)]
     fn map_links(
         &mut self,
         f: &mut impl FnMut(Id, &str) -> Result<Id, crate::CoreError>,
@@ -128,7 +103,7 @@ impl FormulaSource {
         source(s, f)
     }
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(
     bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>")
 )]
@@ -173,17 +148,17 @@ pub struct Metadata<E = Id, P = Id, S = FormulaSource> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_plan: Option<P>,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct Branch<E = Id> {
     pub when: E,
     pub then_value: E,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct NamedField<E = Id> {
     pub name: String,
     pub value: E,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct Expression<E = Id, P = Id, S = FormulaSource> {
     #[serde(flatten)]
     pub kind: ExpressionKind<E, P, S>,
@@ -223,7 +198,7 @@ where
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(
     tag = "tag",
     bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>")
@@ -330,6 +305,17 @@ pub enum ExpressionKind<E = Id, P = Id, S = FormulaSource> {
     #[serde(rename = "cube")]
     Cube {
         value: E,
+    },
+    #[serde(rename = "cube_axis")]
+    CubeAxis {
+        row: E,
+        index: usize,
+        projection: crate::model::CubeProjection,
+    },
+    #[serde(rename = "cube_level")]
+    CubeLevel {
+        row: E,
+        roles: Vec<crate::model::CubeRole>,
     },
     #[serde(rename = "grouping_flag")]
     GroupingFlag {
@@ -484,6 +470,8 @@ macro_rules! expression_fields {
             Aggregate { name: data, metric: expr, dimensions: exprs, metric_source: optional_source },
             Window { name: data, metric: expr, arguments: exprs, partition_by: exprs, order_by: exprs },
             Cube { value: expr },
+            CubeAxis { row: expr, index: data, projection: data },
+            CubeLevel { row: expr, roles: data },
             GroupingFlag { value: expr },
             Top { value: expr, by: expr, other: expr, limit: data, input_source: optional_source },
             Pair { values: exprs },
@@ -536,6 +524,7 @@ macro_rules! visit_field {
         for b in $v { $e(&b.when)?; $e(&b.then_value)?; }
     };
 }
+#[cfg(test)]
 macro_rules! link_field {
     (data, $v:ident, ($f:ident, $sources:ident)) => { let _ = $v; };
     (plan, $v:ident, ($f:ident, $sources:ident)) => { let _ = $v; };
@@ -560,7 +549,7 @@ impl<E, P, S> Expression<E, P, S> {
         source: &mut impl FnMut(S) -> Result<S2, crate::CoreError>,
     ) -> Result<Expression<E2, P2, S2>, crate::CoreError> {
         let meta = self.meta.try_map_refs(expression, plan, source)?;
-        let kind = expression_fields!(map_variants(self.kind, expression, plan, source));
+        let kind = self.kind.try_map_refs(expression, plan, source)?;
         Ok(Expression { meta, kind })
     }
     pub(crate) fn visit_refs<'a>(
@@ -570,7 +559,28 @@ impl<E, P, S> Expression<E, P, S> {
         source: &mut impl FnMut(&'a S) -> Result<(), crate::CoreError>,
     ) -> Result<(), crate::CoreError> {
         self.meta.visit_refs(expression, plan, source)?;
-        expression_fields!(walk_variants(&self.kind, visit_field(expression, plan, source)));
+        self.kind.visit_refs(expression, plan, source)?;
+        Ok(())
+    }
+}
+
+impl<E, P, S> ExpressionKind<E, P, S> {
+    pub(crate) fn try_map_refs<E2, P2, S2>(
+        self,
+        expression: &mut impl FnMut(E) -> Result<E2, crate::CoreError>,
+        plan: &mut impl FnMut(P) -> Result<P2, crate::CoreError>,
+        source: &mut impl FnMut(S) -> Result<S2, crate::CoreError>,
+    ) -> Result<ExpressionKind<E2, P2, S2>, crate::CoreError> {
+        Ok(expression_fields!(map_variants(self, expression, plan, source)))
+    }
+
+    pub(crate) fn visit_refs<'a>(
+        &'a self,
+        expression: &mut impl FnMut(&'a E) -> Result<(), crate::CoreError>,
+        plan: &mut impl FnMut(&'a P) -> Result<(), crate::CoreError>,
+        source: &mut impl FnMut(&'a S) -> Result<(), crate::CoreError>,
+    ) -> Result<(), crate::CoreError> {
+        expression_fields!(walk_variants(self, visit_field(expression, plan, source)));
         Ok(())
     }
 }
@@ -596,6 +606,8 @@ impl Expression {
             ExpressionKind::Aggregate { .. } => "aggregate",
             ExpressionKind::Window { .. } => "window",
             ExpressionKind::Cube { .. } => "cube",
+            ExpressionKind::CubeAxis { .. } => "cube_axis",
+            ExpressionKind::CubeLevel { .. } => "cube_level",
             ExpressionKind::GroupingFlag { .. } => "grouping_flag",
             ExpressionKind::Top { .. } => "top",
             ExpressionKind::Pair { .. } => "pair",
@@ -635,6 +647,8 @@ impl Expression {
             "aggregate" => &["name", "metric", "dimensions", "metric_source"],
             "window" => &["name", "metric", "arguments", "partition_by", "order_by"],
             "cube" => &["value"],
+            "cube_axis" => &["row", "index", "projection"],
+            "cube_level" => &["row", "roles"],
             "grouping_flag" => &["value"],
             "top" => &["value", "by", "other", "limit", "input_source"],
             "pair" => &["values"],
@@ -707,166 +721,8 @@ impl Expression {
         }
         Ok(())
     }
-    pub fn new(tag: &str, data: BTreeMap<String, Value>) -> Self {
-        let mut value = json!(data);
-        value["tag"] = json!(tag);
-        Self::from_value(value).expect("Rust builder constructed an invalid formula")
-    }
-    pub fn data(&self) -> BTreeMap<String, Value> {
-        let Value::Object(fields) = self.to_value() else {
-            unreachable!("formula variants serialize as objects")
-        };
-        let mut data: BTreeMap<String, Value> = fields.into_iter().collect();
-        data.remove("tag");
-        data
-    }
-    pub(crate) fn value(&self, key: Field) -> Value {
-        match (&self.kind, key) {
-            (ExpressionKind::Field { plan, .. }, Field::Plan) => json!(plan),
-            (ExpressionKind::Field { name, .. }, Field::Name) => json!(name),
-            (ExpressionKind::Literal { value, .. }, Field::Value) => json!(value),
-            (ExpressionKind::Parameter { name, .. }, Field::Name) => json!(name),
-            (ExpressionKind::Binary { operator, .. }, Field::Operator) => json!(operator),
-            (ExpressionKind::Binary { left, .. }, Field::Left) => json!(left),
-            (ExpressionKind::Binary { right, .. }, Field::Right) => json!(right),
-            (ExpressionKind::Compare { operator, .. }, Field::Operator) => json!(operator),
-            (ExpressionKind::Compare { left, .. }, Field::Left) => json!(left),
-            (ExpressionKind::Compare { right, .. }, Field::Right) => json!(right),
-            (ExpressionKind::Boolean { operator, .. }, Field::Operator) => json!(operator),
-            (ExpressionKind::Boolean { left, .. }, Field::Left) => json!(left),
-            (ExpressionKind::Boolean { right, .. }, Field::Right) => json!(right),
-            (ExpressionKind::Unary { operator, .. }, Field::Operator) => json!(operator),
-            (ExpressionKind::Unary { operand, .. }, Field::Operand) => json!(operand),
-            (ExpressionKind::Call { name, .. }, Field::Name) => json!(name),
-            (ExpressionKind::Call { arguments, .. }, Field::Arguments) => json!(arguments),
-            (ExpressionKind::Coalesce { arguments, .. }, Field::Arguments) => json!(arguments),
-            (ExpressionKind::Case { branches, .. }, Field::Branches) => json!(branches),
-            (ExpressionKind::Case { default, .. }, Field::Default) => json!(default),
-            (ExpressionKind::In { value, .. }, Field::Value) => json!(value),
-            (ExpressionKind::In { candidates, .. }, Field::Candidates) => json!(candidates),
-            (ExpressionKind::InQuery { value, .. }, Field::Value) => json!(value),
-            (ExpressionKind::InQuery { candidate, .. }, Field::Candidate) => json!(candidate),
-            (
-                ExpressionKind::InQuery {
-                    candidate_source, ..
-                },
-                Field::CandidateSource,
-            ) => json!(candidate_source),
-            (ExpressionKind::NullCheck { value, .. }, Field::Value) => json!(value),
-            (ExpressionKind::RangeContains { parameter, .. }, Field::Parameter) => json!(parameter),
-            (ExpressionKind::RangeContains { value, .. }, Field::Value) => json!(value),
-            (ExpressionKind::Aggregate { name, .. }, Field::Name) => json!(name),
-            (ExpressionKind::Aggregate { metric, .. }, Field::Metric) => json!(metric),
-            (ExpressionKind::Aggregate { dimensions, .. }, Field::Dimensions) => json!(dimensions),
-            (ExpressionKind::Window { name, .. }, Field::Name) => json!(name),
-            (ExpressionKind::Window { metric, .. }, Field::Metric) => json!(metric),
-            (ExpressionKind::Window { arguments, .. }, Field::Arguments) => json!(arguments),
-            (ExpressionKind::Window { partition_by, .. }, Field::PartitionBy) => json!(partition_by),
-            (ExpressionKind::Window { order_by, .. }, Field::OrderBy) => json!(order_by),
-            (ExpressionKind::Cube { value, .. }, Field::Value) => json!(value),
-            (ExpressionKind::GroupingFlag { value, .. }, Field::Value) => json!(value),
-            (ExpressionKind::Top { value, .. }, Field::Value) => json!(value),
-            (ExpressionKind::Top { by, .. }, Field::By) => json!(by),
-            (ExpressionKind::Top { other, .. }, Field::Other) => json!(other),
-            (ExpressionKind::Top { limit, .. }, Field::Limit) => json!(limit),
-            (ExpressionKind::Top { input_source, .. }, Field::InputSource) => json!(input_source),
-            (ExpressionKind::Pair { values, .. }, Field::Values) => json!(values),
-            (ExpressionKind::MetricRelation { parent, .. }, Field::Parent) => json!(parent),
-            (ExpressionKind::MetricRelation { key, .. }, Field::Key) => json!(key),
-            (ExpressionKind::MetricRelation { value, .. }, Field::Value) => json!(value),
-            (ExpressionKind::MetricRelation { value_source, .. }, Field::ValueSource) => json!(value_source),
-            (ExpressionKind::Property { parent, .. }, Field::Parent) => json!(parent),
-            (ExpressionKind::Property { name, .. }, Field::Name) => json!(name),
-
-            (ExpressionKind::Group { dimensions, .. }, Field::Dimensions) => json!(dimensions),
-            _ => match key {
-                Field::Plan => json!(self.meta().plan),
-                Field::Name => json!(self.meta().name),
-                Field::Description => json!(self.meta().description),
-                Field::ValueType => json!(self.meta().value_type),
-                Field::Asof => json!(self.meta().asof),
-                Field::TargetPlan => json!(self.meta().target_plan),
-                _ => Value::Null,
-            },
-        }
-    }
-    pub(crate) fn id(&self, key: Field) -> Result<Id, crate::CoreError> {
-        match (&self.kind, key) {
-            (ExpressionKind::Field { plan, .. }, Field::Plan) => Some(*plan),
-            (ExpressionKind::Binary { left, .. }, Field::Left) => Some(*left),
-            (ExpressionKind::Binary { right, .. }, Field::Right) => Some(*right),
-            (ExpressionKind::Compare { left, .. }, Field::Left) => Some(*left),
-            (ExpressionKind::Compare { right, .. }, Field::Right) => Some(*right),
-            (ExpressionKind::Boolean { left, .. }, Field::Left) => Some(*left),
-            (ExpressionKind::Boolean { right, .. }, Field::Right) => Some(*right),
-            (ExpressionKind::Unary { operand, .. }, Field::Operand) => Some(*operand),
-            (ExpressionKind::Case { default, .. }, Field::Default) => Some(*default),
-            (ExpressionKind::In { value, .. }, Field::Value) => Some(*value),
-            (ExpressionKind::InQuery { value, .. }, Field::Value) => Some(*value),
-            (ExpressionKind::InQuery { candidate, .. }, Field::Candidate) => Some(*candidate),
-            (ExpressionKind::NullCheck { value, .. }, Field::Value) => Some(*value),
-            (ExpressionKind::RangeContains { parameter, .. }, Field::Parameter) => Some(*parameter),
-            (ExpressionKind::RangeContains { value, .. }, Field::Value) => Some(*value),
-            (ExpressionKind::Aggregate { metric, .. }, Field::Metric) => Some(*metric),
-            (ExpressionKind::Window { metric, .. }, Field::Metric) => Some(*metric),
-            (ExpressionKind::Cube { value, .. }, Field::Value) => Some(*value),
-            (ExpressionKind::GroupingFlag { value, .. }, Field::Value) => Some(*value),
-            (ExpressionKind::Top { value, .. }, Field::Value) => Some(*value),
-            (ExpressionKind::Top { by, .. }, Field::By) => Some(*by),
-            (ExpressionKind::Top { other, .. }, Field::Other) => Some(*other),
-            (ExpressionKind::MetricRelation { parent, .. }, Field::Parent) => Some(*parent),
-            (ExpressionKind::MetricRelation { key, .. }, Field::Key) => Some(*key),
-            (ExpressionKind::MetricRelation { value, .. }, Field::Value) => Some(*value),
-            (ExpressionKind::Property { parent, .. }, Field::Parent) => Some(*parent),
-            _ => match key {
-                Field::Plan => self.meta().plan,
-                Field::TargetPlan => self.meta().target_plan,
-                _ => None,
-            },
-        }
-        .ok_or_else(|| {
-            crate::CoreError::Invalid(format!("{} formula has no {key:?} reference", self.tag()))
-        })
-    }
-    pub(crate) fn ids(&self, key: Field) -> Vec<Id> {
-        match (&self.kind, key) {
-            (ExpressionKind::Call { arguments, .. }, Field::Arguments) => arguments.clone(),
-            (ExpressionKind::Coalesce { arguments, .. }, Field::Arguments) => arguments.clone(),
-            (ExpressionKind::In { candidates, .. }, Field::Candidates) => candidates.clone(),
-            (ExpressionKind::Aggregate { dimensions, .. }, Field::Dimensions) => dimensions.clone(),
-            (ExpressionKind::Window { arguments, .. }, Field::Arguments) => arguments.clone(),
-            (ExpressionKind::Window { partition_by, .. }, Field::PartitionBy) => partition_by.clone(),
-            (ExpressionKind::Window { order_by, .. }, Field::OrderBy) => order_by.clone(),
-            (ExpressionKind::Pair { values, .. }, Field::Values) => values.clone(),
-            (ExpressionKind::Group { dimensions, .. }, Field::Dimensions) => dimensions.clone(),
-            _ => Vec::new(),
-        }
-    }
-    pub(crate) fn text(&self, key: Field) -> Result<&str, crate::CoreError> {
-        match (&self.kind, key) {
-            (ExpressionKind::Field { name, .. }, Field::Name) => Some(name.as_str()),
-            (ExpressionKind::Parameter { name, .. }, Field::Name) => Some(name.as_str()),
-            (ExpressionKind::Binary { operator, .. }, Field::Operator) => Some(operator.as_str()),
-            (ExpressionKind::Compare { operator, .. }, Field::Operator) => Some(operator.as_str()),
-            (ExpressionKind::Boolean { operator, .. }, Field::Operator) => Some(operator.as_str()),
-            (ExpressionKind::Unary { operator, .. }, Field::Operator) => Some(operator.as_str()),
-            (ExpressionKind::Call { name, .. }, Field::Name) => Some(name.as_str()),
-            (ExpressionKind::Aggregate { name, .. }, Field::Name) => Some(name.as_str()),
-            (ExpressionKind::Window { name, .. }, Field::Name) => Some(name.as_str()),
-            (ExpressionKind::Property { name, .. }, Field::Name) => Some(name.as_str()),
-            _ => match key {
-                Field::Description => Some(self.meta().description.as_deref().unwrap_or("")),
-                Field::ValueType => Some(self.meta().value_type.as_deref().unwrap_or("")),
-                Field::Asof => Some(self.meta().asof.as_deref().unwrap_or("")),
-                Field::Name => Some(self.meta().name.as_deref().unwrap_or("")),
-                _ => None,
-            },
-        }
-        .ok_or_else(|| {
-            crate::CoreError::Invalid(format!("{} formula has no {key:?} text", self.tag()))
-        })
-    }
-    pub fn map_links(
+    #[cfg(test)]
+    fn map_links(
         &mut self,
         sources: bool,
         f: &mut impl FnMut(Id, &str) -> Result<Id, crate::CoreError>,
@@ -959,9 +815,7 @@ mod tests {
     #[test]
     fn absent_required_references_are_errors_and_optional_metadata_stays_optional() {
         let node = Expression::from_value(json!({"tag":"literal","value":1})).unwrap();
-        assert!(node.id(Field::Left).is_err());
-        assert!(node.id(Field::Plan).is_err());
-        assert!(node.text(Field::Operator).is_err());
+        assert!(Expression::from_value(json!({"tag":"binary","operator":"+","right":1})).is_err());
         assert!(node.meta().plan.is_none());
     }
     #[test]

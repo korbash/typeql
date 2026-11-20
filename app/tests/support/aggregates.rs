@@ -127,9 +127,9 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     // only out.total; each read creation/deletion writes five graph rows.
     counters(&first, 3, 89, 641, 0);
     counters(&changed, 1, 29, 381, 29);
-    // The ready queue orders cells by the digest of their recipe. With the
-    // typed recipe digest, this edit stages one transient cell and commits 35.
-    counters(&changed_key, 1, 36, 501, 35);
+    // The ready queue orders cells by the recipe digest. With typed NameKeys,
+    // late name selection stages four transient cells and still commits 35.
+    counters(&changed_key, 1, 39, 501, 35);
     counters(&failed, 1, 30, 416, 30);
     counters(&repaired, 1, 31, 416, 30);
     assert_eq!(first["attempt"]["write_tables"], json!({

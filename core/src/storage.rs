@@ -16,16 +16,16 @@ mod tables;
 mod calls;
 pub(crate) mod bindings;
 mod cells;
-pub use cells::{CellId, Input as CellInput, NameKey as CellNameKey};
+pub use cells::{CellId, Input as CellInput, NameKey as CellNameKey, NameNamespace, ProjectName};
 pub(crate) use cells::operation as cell_operation;
-pub(crate) use cells::PROJECT_NAMESPACES;
+pub(crate) use cells::NameAddress;
 pub(crate) use cells::{Formula as CellFormula, Wave as CellWave};
 pub use cells::{Name as CellName, User as CellUser};
 mod modules;
 pub use modules::{ModulePath, ModulePlan, ModuleStep};
 mod name_metadata;
 pub use name_metadata::{CellDiagnostic, NameMetadata};
-pub(crate) use name_metadata::{DeclarationPhase, DiagnosticCode, DiagnosticSite, DiagnosticSubject, ImportLocation, NameKind, RelatedLocation};
+pub(crate) use name_metadata::{DiagnosticCode, DiagnosticSite, DiagnosticSubject, ImportLocation, NameKind, NameOwner, NameProvenance, Publication, RelatedLocation};
 mod ordered;
 mod source;
 mod staging;
@@ -96,7 +96,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 52; // Canonical metric expressions and formula metadata.
+const SCHEMA_VERSION: u32 = 53; // Typed model graph representation.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 24; // Prove registration on exact metric domains.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -1664,7 +1664,7 @@ mod tests {
         let cell = engine.with(|| {
             engine.0.module_graph.borrow().syntax_cell(DimensionInput::Builtin { builtin: kind })
         }).unwrap();
-        CellName { source: None, cell, metadata: Default::default() }
+        CellName { source: None, cell, metadata: crate::storage::NameMetadata::fixture("fixture", None, None) }
     }
 
     fn set_test_imports(engine: &crate::Engine, path: &str, namespaces: &[&str]) {
@@ -1712,7 +1712,7 @@ mod tests {
         engine.command(crate::Transaction::Abort).unwrap();
 
         engine.command(crate::Transaction::Begin).unwrap();
-        assert!(store.cell_candidates("first", "discarded").unwrap().is_empty());
+        assert!(store.cell_name("first", "discarded").unwrap().is_none());
         assert_eq!(store.cell_name("second", "total").unwrap().unwrap().cell, second.cell);
         assert_eq!(visible(&engine, "total"), 0);
         assert_eq!(store.cell_name("first", "amount").unwrap().unwrap().cell, first.cell);
@@ -1753,9 +1753,9 @@ mod tests {
         store.commit().unwrap();
         store.begin().unwrap();
         let input = store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("input".into(), crate::storage::cell_operation::Datum::Integer(1)), inputs: vec![] }).unwrap();
-        let name = CellNameKey {domain:None, namespace: "test".into(), name: "value".into() };
+        let name = CellNameKey::object("test", "value");
         let output = store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("output".into(), crate::storage::cell_operation::Datum::Null), inputs: vec![CellInput::Cell(input.clone()), CellInput::Name(name.clone())] }).unwrap();
-        store.cell_bind("test", "value", &CellName {source:None, cell: output.clone(), metadata: NameMetadata { declared_by: Some("test".into()), ..Default::default() } }).unwrap();
+        store.cell_bind("test", "value", &CellName {source:None, cell: output.clone(), metadata: NameMetadata::fixture("test", None, None) }).unwrap();
         assert_eq!(store.cell_refcount(&input).unwrap(), 1);
         assert_eq!(store.cell_refcount(&output).unwrap(), 1);
         assert_eq!(store.name_users(&name).unwrap(), vec![CellUser::Cell(output.clone())]);

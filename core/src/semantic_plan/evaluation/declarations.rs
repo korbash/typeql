@@ -75,7 +75,8 @@ impl Evaluator {
                 static_set(key, source)
             }
             Set(recipe) => {
-                use cell_operation::{SetKind, SetRecipe};
+                use crate::sets::Node;
+                use cell_operation::SetRecipe;
                 let mut source = None;
                 let dtype = match recipe {
                     SetRecipe::Base(identity) => Type::Base(identity.clone()),
@@ -85,25 +86,22 @@ impl Evaluator {
                     },
                     SetRecipe::Structural(dtype) => dtype.clone(),
                     SetRecipe::Node(recipe) => {
-                        let component = |index: Option<usize>| -> Result<Box<Source>> {
-                            let (cell, value) = input(index.ok_or("product has no component input")?)?;
+                        let component = |index| -> Result<Box<Source>> {
+                            let (cell, value) = input(index)?;
                             if !matches!(value.r#type, StaticType::Set(_)) { return Err("product fields must be dimensions".into()); }
                             Ok(Box::new(Source::Input(cell.clone())))
                         };
-                        source = match recipe.tag {
-                            SetKind::Product => Some(Source::Product { left: component(recipe.left)?, right: component(recipe.right)? }),
-                            SetKind::Union => Some(Source::Union(inputs.iter().map(|(cell, _)| Source::Input(cell.clone())).collect())),
+                        source = match recipe {
+                            Node::Product { left, right, .. } => Some(Source::Product { left: component(*left)?, right: component(*right)? }),
+                            Node::Union { .. } => Some(Source::Union(inputs.iter().map(|(cell, _)| Source::Input(*cell)).collect())),
                             _ => None,
                         };
-                        let node = recipe.clone().try_map_refs(|index, _| match index {
-                            Some(index) => set_type(&input(index)?.1),
-                            None => Ok(Type::Absent),
-                        })?;
-                        match recipe.tag {
-                            SetKind::Literal => node.primitive.datum_literal(&node.value)?,
-                            SetKind::Union => node.parts.iter().try_fold(Type::empty(), |a, b| a.union(b))?,
-                            SetKind::Intersection => node.parts.iter().try_fold(Type::any(), |a, b| a.intersection(b))?,
-                            _ => Type::from(node.map_payload(|tag| tag.tag().into(), serde_json::Value::from)),
+                        let node = recipe.clone().try_map_refs(|index| set_type(&input(index)?.1))?;
+                        match node {
+                            Node::Literal { primitive, value } => primitive.datum_literal(&value)?,
+                            Node::Union { parts } => parts.iter().try_fold(Type::empty(), |a, b| a.union(b))?,
+                            Node::Intersection { parts } => parts.iter().try_fold(Type::any(), |a, b| a.intersection(b))?,
+                            node => Type::from(node.map_literal(serde_json::Value::from)),
                         }
                     }
                 };
@@ -127,7 +125,7 @@ impl Evaluator {
                 self.application(receiver_id,receiver,selected_id,selected,fetch)
             }
             NamedValue { key, .. } => {
-                if inputs.len()!=1 {return Err(format!("no namespace export {}.{}",key.namespace, key.name).into());}
+                if inputs.len()!=1 {return Err(format!("no namespace export {key}").into());}
                 let (selected, value)=input(0)?;
                 if let (Value::Metric(plan),StaticType::Metric(dtype))=(&value.value,&value.r#type) {
                     return Completed::new(Value::Metric(MetricPlan{expression:Expr::Input(selected.clone()),source:Source::Input(selected.clone()),..plan.clone()}),StaticType::Metric(dtype.clone()));
@@ -179,7 +177,7 @@ impl Evaluator {
                     Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Null {} }))
                 } else {
                     let literal = |value| Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal { value } }));
-                    if exact.node().primitive == Type::builtin(super::super::identity::BuiltinKind::Time) {
+                    if matches!(exact.set_node(), Some(crate::sets::Node::Literal { primitive, .. }) if *primitive == Type::builtin(super::super::identity::BuiltinKind::Time)) {
                         if declared.subtype(self.builtins.require("Day")?)? {
                             let date = value.as_str().and_then(|value| value.get(..10)).ok_or("invalid UTC date")?;
                             Expr::call("cast_date", vec![literal(serde_json::json!(date))])

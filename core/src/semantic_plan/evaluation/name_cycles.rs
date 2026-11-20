@@ -10,13 +10,14 @@ struct Search {next:usize,marks:BTreeMap<Node,(usize,usize)>,active:BTreeSet<Nod
 impl Evaluator {
     fn cycle_metric(key:&CellNameKey,cell:&CellId,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<Option<Node>> {
         let (formula,value)=fetch(cell)?;
-        let domain=if let Some(domain)=key.domain.as_ref().filter(|domain|*domain!="*") {Some(domain.clone())}
+        let Some((namespace, name)) = key.member() else { return Ok(None) };
+        let domain=if let Some(domain)=key.domain() {Some(domain.to_owned())}
             else if let Some(dtype)=Self::metric_shape(cell,&mut *fetch)? {Some(dtype.domain.hash()?)}
             else if let StaticType::Set(dtype)=value.r#type {Some(dtype.hash()?)}
             else if let Some(condition)=formula.operation.condition() {
-                condition.metrics().into_iter().find(|metric|metric.namespace==key.namespace && metric.name==key.name).map(|metric|metric.domain)
+                condition.metrics().into_iter().find(|metric| key.member().is_some_and(|(namespace, name)| namespace.address() == metric.namespace && name == metric.name)).map(|metric|metric.domain)
             }else{None};
-        Ok(domain.map(|domain|Node::Metric{key:MetricKey{namespace:key.namespace.clone(),name:key.name.clone(),domain},binding:key.clone(),cell:cell.clone()}))
+        Ok(domain.map(|domain|Node::Metric{key:MetricKey{namespace:namespace.address().into_owned(),name:name.into(),domain},binding:key.clone(),cell:cell.clone()}))
     }
     fn cycle_neighbors(&mut self,node:&Node,name:&mut impl FnMut(&CellNameKey)->Result<Vec<NameBinding>>,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<Vec<Node>> {
         let mut out=BTreeSet::new();

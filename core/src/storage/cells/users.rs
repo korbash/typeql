@@ -13,7 +13,7 @@ impl Store {
             Ok(tx
                 .open_table(REFCOUNT)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get(&id.bytes()?)
+                .get(&id.0)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map_or(0, |r| r.value()))
         })
@@ -28,7 +28,7 @@ impl Store {
         self.write(|tx| {
             tx.open_table(REFCOUNT)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .insert(&id.bytes()?, count)
+                .insert(&id.0, count)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             self.row_writes.set(self.row_writes.get() + 1);
             self.changed.set(true);
@@ -43,7 +43,7 @@ impl Store {
         read!(self, tx, {
             tx.open_multimap_table(CELL_USERS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get(&id.bytes()?)
+                .get(&id.0)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|r| {
                     codec::read_user(
@@ -76,13 +76,13 @@ impl Store {
     pub(super) fn cell_remove_user(&self, input: &Input, user: &User) -> Result<()> {
         self.cell_transition_user(input, user, false)
     }
-    fn cell_transition_user(&self, input: &Input, user: &User, adding: bool) -> Result<()> {
+    pub(super) fn cell_transition_user(&self, input: &Input, user: &User, adding: bool) -> Result<()> {
         let data = codec::user(user)?;
         self.write(|tx| {
             match input {
                 Input::Cell(id) => tx.open_multimap_table(CELL_USERS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .transition(&id.bytes()?, data.as_slice(), adding),
+                    .transition(&id.0, data.as_slice(), adding),
                 Input::Name(key) => tx.open_multimap_table(NAME_USERS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .transition(key.storage_key().as_slice(), data.as_slice(), adding),
@@ -123,15 +123,15 @@ impl Store {
             self.write(|tx| {
                 tx.open_table(CELLS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .remove(&id.bytes()?)
+                    .remove(&id.0)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 tx.open_table(RESULTS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .remove(&id.bytes()?)
+                    .remove(&id.0)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 tx.open_table(REFCOUNT)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .remove(&id.bytes()?)
+                    .remove(&id.0)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 self.row_writes.set(self.row_writes.get() + 3);
                 self.changed.set(true);
@@ -157,10 +157,7 @@ mod tests {
     fn bind(db: &Store, name: &str, id: &CellId) {
         if let Some(previous) = db.cell_name("test", name).unwrap() {
             db.cell_retarget_candidate(
-                &NameKey {domain:None,
-                    namespace: "test".into(),
-                    name: name.into(),
-                },
+                &NameKey::object("test", name),
                 "",
                 &previous.cell,
                 id,
@@ -173,7 +170,7 @@ mod tests {
             name,
             &Name {source:None,
                 cell: id.clone(),
-                metadata: Default::default(),
+                metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
             },
         )
         .unwrap();
@@ -193,11 +190,11 @@ mod tests {
     #[test]
     fn one_name_keeps_one_owner_and_reference_on_idempotent_assignment() {
         let db=Store::memory().unwrap();let value=cell(&db,1,vec![]);
-        for module in ["one","one","two"] {db.cell_bind("shared","value",&Name{source:None,cell:value.clone(),metadata: NameMetadata { declared_by: Some(module.into()), declaration_phase: Some(DeclarationPhase::Module), ..Default::default() }}).unwrap();}
+        for module in ["one","one","two"] {db.cell_bind("shared","value",&Name{source:None,cell:value.clone(),metadata: NameMetadata::fixture(module, None, None)}).unwrap();}
         assert_eq!(db.cell_refcount(&value).unwrap(),1);
         assert_eq!(db.cell_members("shared").unwrap().len(),1);
         assert_eq!(db.cell_name("shared","value").unwrap().unwrap().metadata.owner(),"one");
-        module(&db,"one",vec![NameKey{domain:None,namespace:"shared".into(),name:"value".into()}]);
+        module(&db,"one",vec![NameKey::object("shared", "value")]);
         db.saved_names_begin("entry").unwrap();db.saved_name_scope("one",false,true).unwrap();db.cell_names_finish().unwrap();db.saved_names_end();
         assert!(db.cell_name("shared","value").unwrap().is_none());
         db.cell_collect_garbage().unwrap();assert!(db.cell_formula(&value).unwrap().is_none());
@@ -205,9 +202,9 @@ mod tests {
     #[test]
     fn rejected_replacement_preserves_users_and_retarget_releases_old_cell() {
         let db=Store::memory().unwrap();let a=cell(&db,1,vec![]);let b=cell(&db,2,vec![]);
-        let key=NameKey{domain:None,namespace:"shared".into(),name:"value".into()};
-        db.cell_bind(&key.namespace,&key.storage_name(),&Name{source:None,cell:a.clone(),metadata: NameMetadata { declared_by: Some("one".into()), ..Default::default() }}).unwrap();
-        let error=db.cell_bind(&key.namespace,&key.storage_name(),&Name{source:None,cell:b.clone(),metadata: NameMetadata { declared_by: Some("two".into()), ..Default::default() }}).unwrap_err();
+        let key=NameKey::object("shared", "value");
+        db.cell_put_name(&key,&Name{source:None,cell:a.clone(),metadata: NameMetadata::fixture("one", None, None)}).unwrap();
+        let error=db.cell_put_name(&key,&Name{source:None,cell:b.clone(),metadata: NameMetadata::fixture("two", None, None)}).unwrap_err();
         assert!(error.to_string().contains("duplicate export shared.value"));
         assert_eq!(db.cell_name("shared","value").unwrap().unwrap().cell,a);
         assert_eq!(db.cell_refcount(&a).unwrap(),1);assert_eq!(db.cell_refcount(&b).unwrap(),0);
@@ -221,17 +218,14 @@ mod tests {
         let db = Store::memory().unwrap();
         let a = cell(&db, 1, vec![]);
         let b = cell(&db, 2, vec![]);
-        let key = NameKey {domain:None,
-            namespace: "shared".into(),
-            name: "value".into(),
-        };
+        let key = NameKey::object("shared", "value");
         for name in ["value", "alias"] {
             db.cell_bind(
                 "shared",
                 name,
                 &Name {source:None,
                     cell: a.clone(),
-                    metadata: NameMetadata { declared_by: Some("one".into()), ..Default::default() },
+                    metadata: NameMetadata::fixture("one", None, None),
                 },
             )
             .unwrap();
@@ -254,10 +248,7 @@ mod tests {
     fn indexes_include_misses_and_count_users_not_repeated_input_slots() {
         let db = Store::memory().unwrap();
         let base = cell(&db, 1, vec![]);
-        let miss = NameKey {domain:None,
-            namespace: "empty".into(),
-            name: "absent".into(),
-        };
+        let miss = NameKey::object("empty", "absent");
         let child = cell(
             &db,
             2,
@@ -288,10 +279,7 @@ mod tests {
     fn rebinding_one_alias_keeps_the_other_then_collects_the_whole_unrooted_chain() {
         let db = Store::memory().unwrap();
         let base = cell(&db, 1, vec![]);
-        let key = NameKey {domain:None,
-            namespace: "test".into(),
-            name: "candidate".into(),
-        };
+        let key = NameKey::object("test", "candidate");
         let child = cell(
             &db,
             2,
@@ -300,7 +288,7 @@ mod tests {
         bind(&db, "A", &child);
         bind(&db, "B", &child);
         let replacement = cell(&db, 3, vec![]);
-        bind(&db, "A", &replacement);
+        assert!(db.cell_retarget_candidate(&NameKey::object("test", "A"), "fixture", &child, &replacement).unwrap());
         db.cell_collect_garbage().unwrap();
         assert_eq!(db.cell_name("test", "B").unwrap().unwrap().cell, child);
         assert!(db.cell_result(&base).unwrap().is_some());
@@ -346,12 +334,12 @@ mod alias_candidate_tests {
     fn direct_alias_source_edges_replace_atomically_without_an_extra_cell_reference() {
         let db=Store::memory().unwrap();
         let cell=db.cell_put(&Formula{ operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(1)), inputs:vec![] }).unwrap();db.cell_complete(&cell,&super::super::test_result(json!(1))).unwrap();
-        let a=NameKey{domain:None,namespace:"source".into(),name:"a".into()};let b=NameKey{domain:None,namespace:"source".into(),name:"b".into()};let alias=NameKey{domain:None,namespace:"out".into(),name:"alias".into()};
-        let candidate=Name{cell:cell.clone(),source:Some(a.clone()),metadata: NameMetadata { declared_by: Some("consumer".into()), ..Default::default() }};
-        db.cell_bind(&alias.namespace,&alias.name,&candidate).unwrap();db.commit().unwrap();db.begin().unwrap();
+        let a=NameKey::object("source", "a");let b=NameKey::object("source", "b");let alias=NameKey::object("out", "alias");
+        let candidate=Name{cell:cell.clone(),source:Some(a.clone()),metadata: NameMetadata::fixture("consumer", None, None)};
+        db.cell_put_name(&alias, &candidate).unwrap();db.commit().unwrap();db.begin().unwrap();
         let user=User::Name{key:alias.clone(),declared_by:"consumer".into()};assert_eq!(db.cell_refcount(&cell).unwrap(),1);assert_eq!(db.name_users(&a).unwrap(),vec![user.clone()]);
-        let mut next=candidate.clone();next.source=Some(b.clone());db.cell_update_name_metadata(&alias,vec![next]).unwrap();assert!(db.name_users(&a).unwrap().is_empty());assert_eq!(db.name_users(&b).unwrap(),vec![user.clone()]);assert_eq!(db.cell_refcount(&cell).unwrap(),1);
+        let mut next=candidate.clone();next.source=Some(b.clone());db.cell_update_name_metadata(&alias,next).unwrap();assert!(db.name_users(&a).unwrap().is_empty());assert_eq!(db.name_users(&b).unwrap(),vec![user.clone()]);assert_eq!(db.cell_refcount(&cell).unwrap(),1);
         db.abort().unwrap();db.begin().unwrap();assert_eq!(db.name_users(&a).unwrap(),vec![user]);assert!(db.name_users(&b).unwrap().is_empty());
-        db.cell_unbind(&alias.namespace,&alias.name).unwrap();db.cell_collect_garbage().unwrap();assert!(db.name_users(&a).unwrap().is_empty());assert!(db.cell_formula(&cell).unwrap().is_none());
+        db.cell_delete_name(&alias).unwrap();db.cell_collect_garbage().unwrap();assert!(db.name_users(&a).unwrap().is_empty());assert!(db.cell_formula(&cell).unwrap().is_none());
     }
 }

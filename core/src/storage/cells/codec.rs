@@ -33,33 +33,18 @@ impl<'de> Deserialize<'de> for Id {
 }
 impl Id {
     fn cell(self) -> CellId {
-        CellId(self.0.iter().map(|byte| format!("{byte:02x}")).collect())
-    }
-}
-type Key = (String, String, Option<String>);
-fn key(value: &NameKey) -> Key {
-    (
-        value.namespace.clone(),
-        value.name.clone(),
-        value.domain.clone(),
-    )
-}
-fn name((namespace, name, domain): Key) -> NameKey {
-    NameKey {
-        namespace,
-        name,
-        domain,
+        CellId(self.0)
     }
 }
 #[derive(Serialize, Deserialize)]
 enum StoredInput {
     Cell(Id),
-    Name(Key),
+    Name(NameKey),
 }
 #[derive(Serialize, Deserialize)]
 enum StoredUser {
     Cell(Id),
-    Name(Key, String),
+    Name(NameKey, String),
 }
 fn compact(value: &impl Serialize) -> Result<Vec<u8>> {
     rmp_serde::to_vec(value)
@@ -71,8 +56,8 @@ pub(super) fn formula(value: &Formula) -> Result<Vec<u8>> {
         .iter()
         .map(|input| {
             Ok(match input {
-                Input::Cell(cell) => StoredInput::Cell(Id(cell.bytes()?)),
-                Input::Name(value) => StoredInput::Name(key(value)),
+                Input::Cell(cell) => StoredInput::Cell(Id(cell.0)),
+                Input::Name(value) => StoredInput::Name(value.clone()),
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -86,40 +71,40 @@ pub(super) fn read_formula(bytes: &[u8]) -> Result<Formula> {
             .into_iter()
             .map(|input| match input {
                 StoredInput::Cell(id) => Input::Cell(id.cell()),
-                StoredInput::Name(key) => Input::Name(name(key)),
+                StoredInput::Name(key) => Input::Name(key),
             })
             .collect(),
     })
 }
 pub(super) fn candidate(value: &Name) -> Result<Vec<u8>> {
     encode(&(
-        Id(value.cell.bytes()?),
-        value.source.as_ref().map(key),
+        Id(value.cell.0),
+        &value.source,
         &value.metadata,
     ))
 }
 pub(super) fn read_candidate(bytes: &[u8]) -> Result<Name> {
-    let (cell, source, metadata): (Id, Option<Key>, NameMetadata) = decode(bytes)?;
+    let (cell, source, metadata): (Id, Option<NameKey>, NameMetadata) = decode(bytes)?;
     Ok(Name {
         cell: cell.cell(),
-        source: source.map(name),
+        source,
         metadata,
     })
 }
 pub(super) fn user(value: &User) -> Result<Vec<u8>> {
     compact(&match value {
-        User::Cell(cell) => StoredUser::Cell(Id(cell.bytes()?)),
+        User::Cell(cell) => StoredUser::Cell(Id(cell.0)),
         User::Name {
             key: value,
             declared_by,
-        } => StoredUser::Name(key(value), declared_by.clone()),
+        } => StoredUser::Name(value.clone(), declared_by.clone()),
     })
 }
 pub(super) fn read_user(bytes: &[u8]) -> Result<User> {
     Ok(match decode::<StoredUser>(bytes)? {
         StoredUser::Cell(cell) => User::Cell(cell.cell()),
         StoredUser::Name(key, declared_by) => User::Name {
-            key: name(key),
+            key,
             declared_by,
         },
     })

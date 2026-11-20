@@ -646,9 +646,9 @@ pub enum LuaDatum {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct CallableDescription {
     #[serde(skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
+    pub description: Option<String>,
     #[serde(default)]
-    parameters: std::collections::BTreeMap<String, CallableParameter>,
+    pub parameters: std::collections::BTreeMap<String, CallableParameter>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -656,9 +656,9 @@ pub struct CallableParameter {
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
     #[serde(default, deserialize_with = "present_lua_default", skip_serializing_if = "Option::is_none")]
-    default: Option<LuaDatum>,
+    pub default: Option<LuaDatum>,
     #[serde(default)]
-    optional: bool,
+    pub optional: bool,
 }
 
 fn present_lua_default<'de, D: serde::Deserializer<'de>>(de: D)

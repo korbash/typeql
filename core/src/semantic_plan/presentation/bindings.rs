@@ -75,7 +75,7 @@ impl View<'_> {
         let cache = format!("read:{key}");
         if let Some(id) = self.nominal_plans.get(&cache) {
             return Ok(model::Source {
-                tag: "plan".into(),
+                tag: model::SourceKind::Plan,
                 id: Some(*id),
                 ..Default::default()
             });
@@ -116,7 +116,7 @@ impl View<'_> {
         let id = self.plans.len() + 1;
         self.plans.push(model::Plan {
             id,
-            tag: if table.is_some() { "table" } else { "values" }.into(),
+            tag: if table.is_some() { model::PlanKind::Table } else { model::PlanKind::Values },
             name: format!("read_{}", &key[..12.min(key.len())]),
             schema,
             identity,
@@ -133,7 +133,7 @@ impl View<'_> {
         });
         self.nominal_plans.insert(cache, id);
         Ok(model::Source {
-            tag: "plan".into(),
+            tag: model::SourceKind::Plan,
             id: Some(id),
             ..Default::default()
         })
@@ -142,7 +142,7 @@ impl View<'_> {
         let cache = self.source_key(population, formula)?;
         if let Some(id) = self.nominal_plans.get(&cache) {
             return Ok(Some(model::Source {
-                tag: "plan".into(),
+                tag: model::SourceKind::Plan,
                 id: Some(*id),
                 ..Default::default()
             }));
@@ -207,7 +207,7 @@ impl View<'_> {
                     .get(&name)
                     .ok_or("decoder is missing a selected target metric")?,
             )?;
-            let column = format!("metric_{}", cell.0);
+            let column = format!("metric_{}", cell.to_string());
             if name == recovery.identity {
                 identity = Some(column.clone());
             }
@@ -217,7 +217,7 @@ impl View<'_> {
         let id = self.plans.len() + 1;
         self.plans.push(model::Plan {
             id,
-            tag: "result".into(),
+            tag: model::PlanKind::Result,
             name: "bound_dimension".into(),
             schema,
             identity,
@@ -239,7 +239,7 @@ impl View<'_> {
         self.nominal_plans.insert(cache, id);
         self.active_bindings.remove(&key);
         Ok(Some(model::Source {
-            tag: "plan".into(),
+            tag: model::SourceKind::Plan,
             id: Some(id),
             ..Default::default()
         }))
@@ -248,12 +248,14 @@ impl View<'_> {
 
 pub(super) fn nominal_domain(dtype: &Type) -> Result<Option<String>> {
     use super::super::identity::{BaseIdentity, BuiltinKind};
+    use crate::sets::Node;
     Ok(match dtype.carrier() {
         Type::Base(base @ BaseIdentity::Declared(_)) => Some(base.key()?),
-        Type::Set(node) if node.tag == "literal" => nominal_domain(&node.primitive)?,
-        Type::Set(node) if node.tag == "union" => {
+        Type::Set(node) => match node.as_ref() {
+            Node::Literal { primitive, .. } => nominal_domain(primitive)?,
+            Node::Union { parts } => {
             let mut domain = None;
-            for part in &node.parts {
+            for part in parts {
                 if *part == Type::builtin(BuiltinKind::Null) {
                     continue;
                 }
@@ -264,19 +266,22 @@ pub(super) fn nominal_domain(dtype: &Type) -> Result<Option<String>> {
                 domain = Some(key);
             }
             domain
-        }
+            }
+            _ => None,
+        },
         _ => None,
     })
 }
 
 pub(super) fn has_nominal(dtype: &Type) -> bool {
     use super::super::identity::BaseIdentity;
+    use crate::sets::Node;
     match dtype.carrier() {
         Type::Base(BaseIdentity::Declared(_)) => true,
-        Type::Set(node) => match node.tag.as_str() {
-            "literal" => has_nominal(&node.primitive),
-            "union" | "intersection" => node.parts.iter().any(has_nominal),
-            "product" => has_nominal(&node.left) || has_nominal(&node.right),
+        Type::Set(node) => match node.as_ref() {
+            Node::Literal { primitive, .. } => has_nominal(primitive),
+            Node::Union { parts } | Node::Intersection { parts } => parts.iter().any(has_nominal),
+            Node::Product { left, right, .. } => has_nominal(left) || has_nominal(right),
             _ => false,
         },
         _ => false,

@@ -130,8 +130,8 @@ mod tests {
     use crate::storage::CellId;
     #[test]
     fn binary_plan_has_only_its_formal_cell_inputs_and_nested_owned_nodes() {
-        let a = CellId("a".into());
-        let b = CellId("b".into());
+        let a = CellId::fixture("a");
+        let b = CellId::fixture("b");
         let Expr::Node(node) = (Binary {
             operator: Operator::Add,
             temporal: TemporalBinary::Ordinary,
@@ -298,10 +298,7 @@ mod binary_tests {
     fn binary_semantics_accepts_explicit_operands() {
         use crate::semantic_plan::identity::BuiltinKind::*;
         let number = Type::builtin(Number);
-        let mut integer = Type::syntax("refinement");
-        integer.parent = number.clone();
-        integer.predicate = "integer".into();
-        let integer = Type::from(integer);
+        let integer = Type::refined(number.clone(), crate::sets::Predicate::Integer);
         let mut types: crate::temporal::Types =
             [Number, String, Null, Time, Duration, CalendarDuration]
                 .into_iter()
@@ -309,12 +306,12 @@ mod binary_tests {
                 .collect();
         types.insert("Integer".into(), integer.clone());
         let operand = |id: &str| Operand {
-            expression: Expr::Input(CellId(id.into())),
+            expression: Expr::Input(CellId::fixture(id)),
             dtype: integer.clone(),
             value_type: integer.clone(),
             shape: crate::model::MetricShape::Scalar,
             nullable: false,
-            source: Source::Input(CellId(id.into())),
+            source: Source::Input(CellId::fixture(id)),
             source_key: ResolvedSourceKey::fixture("Item"),
             parameter: false,
             literal: false,
@@ -324,15 +321,15 @@ mod binary_tests {
             binary(Operator::Add, operand("a"), operand("b"), &types).unwrap();
         assert_eq!(result.returns, integer);
         assert!(!result.nullable);
-        assert!(matches!(result.source, Source::Input(id) if id.0 == "a"));
+        assert!(matches!(result.source, Source::Input(id) if id == CellId::fixture("a")));
         let Expr::Node(node) = result.expression else {
             panic!("owned binary result")
         };
         let Expression { kind: ExpressionKind::Binary { left, right, .. }, .. } = *node else {
             panic!("binary AST")
         };
-        assert!(matches!(left,Expr::Input(id) if id==CellId("a".into())));
-        assert!(matches!(right,Expr::Input(id) if id==CellId("b".into())));
+        assert!(matches!(left,Expr::Input(id) if id==CellId::fixture("a")));
+        assert!(matches!(right,Expr::Input(id) if id==CellId::fixture("b")));
     }
 }
 

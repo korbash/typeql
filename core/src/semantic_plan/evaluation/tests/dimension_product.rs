@@ -1,19 +1,19 @@
 use super::*;
 fn product(e: &mut Evaluator, cells: &mut Cells, left: &CellId, right: &CellId, named: bool) -> CellId {
-    let mut node = crate::sets::Node::syntax(String::new(), "product").map_payload(|_| cell_operation::SetKind::Product, cell_operation::Datum::from);
-    node.left = Some(0);
-    node.right = Some(1);
-    if named {
-        node.fields = [("buyer", "left"), ("seller", "right")].into_iter().enumerate()
-            .map(|(index, (name, path))| crate::sets::Component { name: name.into(), dtype: Some(index), path: vec![path.into()] }).collect();
-    }
+    let fields = if named {
+        [("buyer", "left"), ("seller", "right")].into_iter().enumerate()
+            .map(|(index, (name, path))| crate::sets::Component { name: name.into(), dtype: index, path: vec![path.into()] }).collect()
+    } else {
+        Vec::new()
+    };
+    let node = crate::sets::Node::Product { left: 0, right: 1, fields };
     let formula = CellFormula { operation: Operation::Set(cell_operation::SetRecipe::Node(node)),
         inputs: vec![CellInput::Cell(left.clone()), CellInput::Cell(right.clone())] };
     let value=evaluate(e,&formula,cells);insert(cells,formula,value)
 }
 fn project(e: &mut Evaluator, cells: &mut Cells, parent: &CellId, name: &str) -> CellId {
     let (f,_,_)=file_selection(cells,parent,Some(name),None,vec![]);
-    let f=e.select(&f,|_|Ok(Vec::<(String,CellId)>::new()),|id|Ok(cells[id].clone())).unwrap();
+    let f=e.select(&f,|_|Ok(Vec::<(crate::storage::CellNameKey, CellId)>::new()),|id|Ok(cells[id].clone())).unwrap();
     let value=evaluate(e,&f,cells);insert(cells,f,value)
 }
 fn compile(cells: &Cells, id: &CellId, table: &str) -> String {
@@ -70,8 +70,8 @@ fn saved_product_results_and_names_survive_store_reopen() {
     }
     {
         let db=Store::shared(&path).unwrap();save(&db,&cells,&buyer);
-        db.cell_bind("demo","Product",&CellName{source:None,cell:aa.clone(),metadata: Default::default()}).unwrap();
-        db.cell_bind("demo","buyer",&CellName{source:None,cell:buyer.clone(),metadata: Default::default()}).unwrap();
+        db.cell_bind("demo","Product",&CellName{source:None,cell:aa.clone(),metadata: crate::storage::NameMetadata::fixture("fixture", None, None)}).unwrap();
+        db.cell_bind("demo","buyer",&CellName{source:None,cell:buyer.clone(),metadata: crate::storage::NameMetadata::fixture("fixture", None, None)}).unwrap();
         db.commit().unwrap();
     }
     {
@@ -92,7 +92,7 @@ fn dimension_product_inputs_substitute_with_separate_formula_type_and_primary_er
     let (types,item)=setup();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
     let a=domain(&mut cells,&item);
     let read=|e:&mut Evaluator,cells:&mut Cells,name:&str| {
-        let f=CellFormula{ operation: crate::storage::cell_operation::Operation::NamedValue { key: crate::storage::CellNameKey::stored("demo", name), condition: None }, inputs:vec![CellInput::Cell(a.clone()),CellInput::Name(crate::storage::CellNameKey{domain:None,namespace:"demo".into(),name:name.into()})] };
+        let f=CellFormula{ operation: crate::storage::cell_operation::Operation::NamedValue { key: crate::storage::CellNameKey::object("demo", name), condition: None }, inputs:vec![CellInput::Cell(a.clone()),CellInput::Name(crate::storage::CellNameKey::object("demo", name))] };
         let value=evaluate(e,&f,cells);insert(cells,f,value)
     };
     let one=read(&mut e,&mut cells,"A");let two=read(&mut e,&mut cells,"Alias");

@@ -7,10 +7,20 @@ pub(crate) const FACT_IDENTITY: &str = "__typeql_fact_identity";
 pub(crate) const FACT_KEY: &str = "__typeql_fact_key";
 pub(crate) const READ_IDENTITY: &str = "__typeql_read_identity";
 type Id = usize;
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    #[default]
+    Plan,
+    Unit,
+    Group,
+    Filter,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct Source {
     #[serde(default)]
-    pub tag: String,
+    pub tag: SourceKind,
     pub id: Option<Id>,
     pub input: Option<Box<Source>>,
     #[serde(default)]
@@ -21,9 +31,6 @@ pub struct Source {
     pub alternatives: Vec<Source>,
     #[serde(default)]
     pub branches: Vec<Source>,
-    /// Preserve transport metadata without keeping a second raw source record.
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
 }
 impl Source {
     pub(crate) fn plan(&self) -> Option<Id> {
@@ -31,10 +38,10 @@ impl Source {
             .or_else(|| self.input.as_ref().and_then(|v| v.plan()))
     }
     pub(crate) fn grouping(&self) -> Option<&Self> {
-        match self.tag.as_str() {
-            "group" => Some(self),
-            "filter" => self.input.as_deref()?.grouping(),
-            _ => None,
+        match self.tag {
+            SourceKind::Group => Some(self),
+            SourceKind::Filter => self.input.as_deref()?.grouping(),
+            SourceKind::Plan | SourceKind::Unit => None,
         }
     }
 }
@@ -65,10 +72,38 @@ pub struct Physical {
     pub nullable: Option<bool>,
     pub grain: Option<Value>,
 }
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanKind {
+    Result,
+    Cube,
+    Cross,
+    Values,
+    Table,
+    Filter,
+    Project,
+    Union,
+}
+
+impl PlanKind {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Result => "result",
+            Self::Cube => "cube",
+            Self::Cross => "cross",
+            Self::Values => "values",
+            Self::Table => "table",
+            Self::Filter => "filter",
+            Self::Project => "project",
+            Self::Union => "union",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Plan<T = String, S = Source> {
     pub id: Id,
-    pub tag: String,
+    pub tag: PlanKind,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -99,5 +134,56 @@ pub(crate) enum MetricShape {
     Scalar,
     Row,
     Struct,
-    Pair,
+    Pair { components: usize, contains_rollup: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub enum CubeProjection {
+    Value { cast: CubeCast, rolled: bool, keyed: bool },
+    RawValue,
+    Key,
+    Grouping,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub enum CubeCast {
+    Variant,
+    String,
+    Number,
+    Boolean,
+    DateTime,
+    Date,
+    Time,
+}
+
+impl CubeCast {
+    pub(crate) fn from_storage(storage: &str) -> Self {
+        match storage {
+            "string" => Self::String,
+            "number" => Self::Number,
+            "boolean" => Self::Boolean,
+            "datetime" => Self::DateTime,
+            "date" => Self::Date,
+            "time" => Self::Time,
+            _ => Self::Variant,
+        }
+    }
+
+    pub(crate) fn sql(self) -> Option<&'static str> {
+        Some(match self {
+            Self::String => "VARCHAR",
+            Self::Number => "DOUBLE",
+            Self::Boolean => "BOOLEAN",
+            Self::DateTime => "TIMESTAMP_TZ",
+            Self::Date => "DATE",
+            Self::Time => "TIME",
+            Self::Variant => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub struct CubeRole {
+    pub name: String,
+    pub rolled: bool,
 }

@@ -114,30 +114,27 @@ fn render_uncached(
             return Ok(Form::alias(alias));
         }
     }
-    let n = dtype.node();
     if equal(dtype, boolean)? {
         return Ok(Form::leaf("false | true".into()));
     }
-    match n.tag.as_str() {
-        "cube-level" => Ok(Form::leaf("CubeLevel".into())),
-        "refinement" if n.predicate == "cube-roles" => Ok(Form::leaf("CubeLevel".into())),
-        "cube" => {
+    use crate::sets::Node;
+    match dtype {
+        Type::CubeLevel(_) => return Ok(Form::leaf("CubeLevel".into())),
+        Type::Cube(schema) => {
             let mut labels = Vec::new();
-            for (axis, optional) in n.fields.iter().zip(n.schema.bytes()) {
+            for (role, axis) in &schema.roles {
                 let part = render(&axis.dtype, aliases, boolean, names, memo, declared_names)?;
-                labels.push(format!(
-                    "{}: {}{}",
-                    axis.name,
-                    part.name,
-                    if optional == b'1' { "?" } else { "" }
-                ));
+                labels.push(format!("{role}: {}{}", part.name, if axis.rolled { "?" } else { "" }));
             }
-            Ok(Form::leaf(format!("CubeRow({})", labels.join(", "))))
+            return Ok(Form::leaf(format!("CubeRow({})", labels.join(", "))));
         }
-        "union" => {
+        _ => {}
+    }
+    match dtype.set_node() {
+        Some(Node::Union { parts }) => {
             let mut choices = Vec::new();
             let mut covered = HashSet::new();
-            for (i, part) in n.parts.iter().enumerate() {
+            for (i, part) in parts.iter().enumerate() {
                 choices.push((
                     vec![i],
                     render(part, aliases, boolean, names, memo, declared_names)?,
@@ -145,14 +142,14 @@ fn render_uncached(
             }
             for alias in aliases {
                 let mut indices = Vec::new();
-                let mut parts = Type::empty();
-                for (i, part) in n.parts.iter().enumerate() {
+                let mut covered_type = Type::empty();
+                for (i, part) in parts.iter().enumerate() {
                     if part.subtype(&alias.dtype)? {
                         indices.push(i);
-                        parts = parts.union(part)?;
+                        covered_type = covered_type.union(part)?;
                     }
                 }
-                if indices.len() > 1 && !covered.contains(&indices) && equal(&parts, &alias.dtype)?
+                if indices.len() > 1 && !covered.contains(&indices) && equal(&covered_type, &alias.dtype)?
                 {
                     covered.insert(indices.clone());
                     choices.push((indices, Rc::new(Form::alias(alias))));
@@ -161,27 +158,25 @@ fn render_uncached(
             Ok(Form::joined(
                 "union",
                 cover(
-                    vec![true; n.parts.len()],
+                    vec![true; parts.len()],
                     &choices,
                     &mut HashMap::new(),
                 ),
             ))
         }
-        "intersection" => {
-            let parts = n
-                .parts
-                .iter()
+        Some(Node::Intersection { parts }) => {
+            let parts = parts.iter()
                 .map(|p| render(p, aliases, boolean, names, memo, declared_names))
                 .collect::<Result<_, _>>()?;
             Ok(Form::joined("intersection", parts))
         }
-        "product" => {
+        Some(Node::Product { left, right, fields }) => {
             let mut form = Form::leaf(String::new());
             form.tag = Some("product".into());
-            if !n.fields.is_empty() {
+            if !fields.is_empty() {
                 let mut parts = Vec::new();
                 let mut labels = Vec::new();
-                for field in &n.fields {
+                for field in fields {
                     let part = render(&field.dtype, aliases, boolean, names, memo, declared_names)?;
                     labels.push(format!("{}: {}", field.name, part.name));
                     parts.push(part);
@@ -189,8 +184,8 @@ fn render_uncached(
                 form.name = format!("{{ {} }}", labels.join(", "));
                 form.parts = Some(parts);
             } else {
-                let left = render(&n.left, aliases, boolean, names, memo, declared_names)?;
-                let right = render(&n.right, aliases, boolean, names, memo, declared_names)?;
+                let left = render(left, aliases, boolean, names, memo, declared_names)?;
+                let right = render(right, aliases, boolean, names, memo, declared_names)?;
                 let component = |f: &Form| {
                     if matches!(f.tag.as_deref(), Some("union" | "intersection")) {
                         format!("({})", f.name)
@@ -203,8 +198,8 @@ fn render_uncached(
             }
             Ok(form)
         }
-        "not" => {
-            let part = render(&n.parent, aliases, boolean, names, memo, declared_names)?;
+        Some(Node::Negate { parent }) => {
+            let part = render(parent, aliases, boolean, names, memo, declared_names)?;
             let mut form = Form::leaf(format!("~({})", part.name));
             form.tag = Some("not".into());
             form.parts = Some(vec![part]);
@@ -213,10 +208,10 @@ fn render_uncached(
         _ => Ok(Form::leaf(
             if let Some(name) = names.get(dtype) {
                 name.clone()
-            } else if !n.name.is_empty() {
-                n.name.clone()
-            } else if n.tag == "literal" {
-                match &n.value {
+            } else if let Some(name) = dtype.base_name() {
+                name.into()
+            } else if let Some(Node::Literal { value, .. }) = dtype.set_node() {
+                match value {
                     Value::String(s) => json!(s).to_string(),
                     Value::Null => "nil".into(),
                     v => v.to_string(),
@@ -232,24 +227,23 @@ fn default_name(dtype: &Type) -> Result<String, crate::CoreError> {
     if let Type::OpaqueSubset { declaration, .. } = dtype {
         return Ok(declaration.name.clone());
     }
-    let node = dtype.node();
-    Ok(match node.tag.as_str() {
-        "empty" => "Empty".into(),
-        "any" => "Any".into(),
-        "refinement" if node.predicate == "integer" => "Integer".into(),
-        "refinement" if node.temporal == "instant" && !node.unit.is_empty() => {
-            let mut chars = node.unit.chars();
-            chars.next().unwrap().to_uppercase().to_string() + chars.as_str()
+    use crate::{sets::{Node, Predicate}, temporal::Kind};
+    Ok(match dtype.set_node() {
+        Some(Node::Empty) => "Empty".into(),
+        Some(Node::Any) => "Any".into(),
+        Some(Node::Refinement { predicate: Predicate::Integer, .. }) => "Integer".into(),
+        Some(Node::Refinement { predicate: Predicate::Temporal { kind: Kind::Instant, unit: Some(unit), .. }, .. }) => {
+            unit.dimension().into()
         }
-        "refinement" => match (node.temporal.as_str(), node.step) {
-            ("duration", Some(1.)) => "Seconds".into(),
-            ("duration", Some(60.)) => "Minutes".into(),
-            ("duration", Some(3600.)) => "Hours".into(),
-            ("duration", Some(86400.)) => "Days".into(),
-            ("duration", Some(604800.)) => "Weeks".into(),
-            ("calendar", Some(1.)) => "Months".into(),
-            ("calendar", Some(3.)) => "Quarters".into(),
-            ("calendar", Some(12.)) => "Years".into(),
+        Some(Node::Refinement { predicate: Predicate::Temporal { kind, step, .. }, .. }) => match (kind, step) {
+            (Kind::Duration, Some(1.)) => "Seconds".into(),
+            (Kind::Duration, Some(60.)) => "Minutes".into(),
+            (Kind::Duration, Some(3600.)) => "Hours".into(),
+            (Kind::Duration, Some(86400.)) => "Days".into(),
+            (Kind::Duration, Some(604800.)) => "Weeks".into(),
+            (Kind::Calendar, Some(1.)) => "Months".into(),
+            (Kind::Calendar, Some(3.)) => "Quarters".into(),
+            (Kind::Calendar, Some(12.)) => "Years".into(),
             _ => crate::explorer::type_ids::encode(dtype)?,
         },
         _ => crate::explorer::type_ids::encode(dtype)?,

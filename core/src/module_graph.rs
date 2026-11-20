@@ -1,6 +1,6 @@
 //! Ordered symbolic declarations and the saved graph views used by inspection.
 use crate::{
-    storage::{cell_operation::{self, Operation}, CellFormula, CellId, CellName, DeclarationLocation, DiagnosticSite, ImportLocation, NameKind, NameMetadata, RelatedLocation},
+    storage::{cell_operation::{self, Operation}, CellFormula, CellId, CellName, DeclarationLocation, DiagnosticSite, ImportLocation, NameKind, NameMetadata, NameOwner, NameProvenance, Publication, RelatedLocation},
     CoreError,
 };
 #[cfg(test)]

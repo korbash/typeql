@@ -89,47 +89,8 @@ pub(crate) enum Operation {
 pub(crate) enum SetRecipe {
     Base(BaseIdentity),
     Subset(NominalDeclKey),
-    Node(crate::sets::Node<Option<usize>, Datum, SetKind>),
+    Node(crate::sets::Node<usize, Datum>),
     Structural(Type),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum SetKind {
-    Empty,
-    Any,
-    Union,
-    Intersection,
-    Product,
-    Literal,
-    Refinement,
-    Negate,
-}
-impl SetKind {
-    pub(crate) fn from_tag(tag: &str) -> Option<Self> {
-        Some(match tag {
-            "empty" => Self::Empty,
-            "any" => Self::Any,
-            "union" => Self::Union,
-            "intersection" => Self::Intersection,
-            "product" => Self::Product,
-            "literal" => Self::Literal,
-            "refinement" => Self::Refinement,
-            "not" => Self::Negate,
-            _ => return None,
-        })
-    }
-    pub(crate) fn tag(self) -> &'static str {
-        match self {
-            Self::Empty => "empty",
-            Self::Any => "any",
-            Self::Union => "union",
-            Self::Intersection => "intersection",
-            Self::Product => "product",
-            Self::Literal => "literal",
-            Self::Refinement => "refinement",
-            Self::Negate => "not",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

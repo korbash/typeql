@@ -1,6 +1,7 @@
 //! SQL lowering over a closed graph, with plan IDs for sources and semantic targets.
 use crate::formula::ExpressionKind;
 use crate::operations::{ScalarCall, SqlSyntax};
+use crate::model::{CubeCast, CubeProjection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -15,7 +16,7 @@ const TOP_KEY: &str = "__typeql_top_key";
 type Id = usize;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
-pub use crate::model::{Column, Physical, Plan, Source};
+pub use crate::model::{Column, Physical, Plan, PlanKind, Source, SourceKind};
 pub use crate::formula::Expression;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Entry {
@@ -46,6 +47,24 @@ pub fn quote(value: &str) -> String {
 pub fn qualified(value: &str) -> String {
     value.split('.').map(quote).collect::<Vec<_>>().join(".")
 }
+fn cube_projection(row: &str, index: usize, projection: CubeProjection) -> String {
+    let role = format!("GET({row}, {})", index + 1);
+    match projection {
+        CubeProjection::Key => format!("GET({role}, 2)"),
+        CubeProjection::Grouping => format!("CAST(GET({role}, 0) AS DOUBLE)"),
+        CubeProjection::RawValue => format!("GET({role}, 1)"),
+        CubeProjection::Value { cast, rolled, .. } => {
+            let carrier = format!("GET({role}, 1)");
+            let carrier = cast.sql().map_or(carrier.clone(), |cast| format!("CAST({carrier} AS {cast})"));
+            if rolled {
+                format!("CASE WHEN (CAST(GET({role}, 0) AS DOUBLE) = 0) THEN {carrier} ELSE NULL END")
+            } else {
+                carrier
+            }
+        }
+    }
+}
+
 fn label(value: &str) -> String {
     value
         .to_ascii_lowercase()
@@ -93,9 +112,9 @@ struct Renderer {
     joins: Vec<Join>,
     join_by_key: HashMap<String, String>,
     semantic: HashMap<String, usize>,
-    overrides: HashMap<String, String>,
-    partition_grouping: HashMap<String, String>,
-    input_grouping: HashMap<String, String>,
+    overrides: HashMap<usize, String>,
+    partition_grouping: HashMap<usize, String>,
+    input_grouping: HashMap<usize, String>,
     dimension_filter: bool,
 }
 enum Join {
@@ -119,7 +138,8 @@ impl Renderer {
 struct Compiler {
     graph: Graph,
     plans: HashMap<Id, Plan>,
-    keys: HashMap<Id, String>,
+    keys: HashMap<Id, usize>,
+    expressions_by_key: HashMap<Expression, usize>,
     key_visiting: HashSet<Id>,
     alias_index: usize,
     aliases: HashMap<(Id, String), String>,
@@ -145,6 +165,7 @@ impl Compiler {
             graph,
             plans,
             keys: HashMap::new(),
+            expressions_by_key: HashMap::new(),
             key_visiting: HashSet::new(),
             alias_index: 0,
             aliases: HashMap::new(),
@@ -162,13 +183,13 @@ impl Compiler {
         if let Some(plan) = source.plan() {
             return Some(plan);
         }
-        if source.tag != "unit" {
+        if source.tag != SourceKind::Unit {
             return source.input.as_deref().and_then(|input| self.source_plan(input));
         }
         let plan = *self.unit_plan.get_or_insert_with(|| {
             let id = self.plans.keys().max().copied().unwrap_or(0) + 1;
             self.plans.insert(id, Plan {
-                id, tag: "values".into(), name: "Unit".into(), schema: vec![], identity: None,
+                id, tag: PlanKind::Values, name: "Unit".into(), schema: vec![], identity: None,
                 fact_domain: None, table: None, input: None, left: None, right: None, branches: vec![],
                 conditions: vec![], rows: vec![BTreeMap::new()], result_source: None,
                 projections: BTreeMap::new(),
@@ -190,94 +211,47 @@ impl Compiler {
             .cloned()
             .ok_or_else(|| crate::CoreError::Invalid(format!("unknown plan {id}")))
     }
-    fn key(&mut self, id: Id) -> Result<String> {
-        if let Some(v) = self.keys.get(&id) {
-            return Ok(v.clone());
+    fn key(&mut self, id: Id) -> Result<usize> {
+        if let Some(key) = self.keys.get(&id) {
+            return Ok(*key);
         }
         if !self.key_visiting.insert(id) {
             return Err("cyclic SQL expression graph".into());
         }
-        let e = self.expr(id)?;
-        let mut data = e.data();
-        data.remove("origin");
-        for (name, field) in [
-            ("left", crate::formula::Field::Left),
-            ("right", crate::formula::Field::Right),
-            ("operand", crate::formula::Field::Operand),
-            ("metric", crate::formula::Field::Metric),
-            ("parent", crate::formula::Field::Parent),
-            ("value", crate::formula::Field::Value),
-            ("candidate", crate::formula::Field::Candidate),
-            ("key", crate::formula::Field::Key),
-            ("by", crate::formula::Field::By),
-            ("other", crate::formula::Field::Other),
-            ("default", crate::formula::Field::Default),
-            ("parameter", crate::formula::Field::Parameter),
-        ] {
-            if is_expression_field(e.tag(), name) {
-                if let Ok(id) = e.id(field) {
-                    data.insert(name.into(), json!(self.key(id)?));
-                }
-            }
-        }
-        for (name, field) in [
-            ("arguments", crate::formula::Field::Arguments),
-            ("dimensions", crate::formula::Field::Dimensions),
-            ("candidates", crate::formula::Field::Candidates),
-            ("partition_by", crate::formula::Field::PartitionBy),
-            ("order_by", crate::formula::Field::OrderBy),
-            ("values", crate::formula::Field::Values),
-        ] {
-            if data.contains_key(name) {
-                let mut keys = Vec::new();
-                for v in e.ids(field) {
-                    keys.push(self.key(v)?);
-                }
-                data.insert(name.into(), json!(keys));
-            }
-        }
-        if e.tag() == "case" {
-            let mut branches = Vec::new();
-            for branch in e
-                .value(crate::formula::Field::Branches)
-                .as_array()
-                .into_iter()
-                .flatten()
-            {
-                branches.push(json!([
-                    self.key(branch["when"].as_u64().unwrap_or(0) as Id)?,
-                    self.key(branch["then_value"].as_u64().unwrap_or(0) as Id)?
-                ]));
-            }
-            data.insert("branches".into(), json!(branches));
-        }
-        let key = format!(
-            "{}:{}",
-            e.tag(),
-            serde_json::to_string(&data).map_err(|e| crate::CoreError::Invalid(e.to_string()))?
-        );
+        let Expression { mut meta, kind } = self.expr(id)?;
+        let kind = kind.try_map_refs(&mut |child| self.key(child), &mut Ok, &mut Ok)?;
+        // Origin and nominal fact identity do not change the rendered carrier.
+        meta.origin = None;
+        meta.fact_domain = None;
+        let next = self.expressions_by_key.len();
+        let key = *self.expressions_by_key.entry(Expression { meta, kind }).or_insert(next);
         self.key_visiting.remove(&id);
-        self.keys.insert(id, key.clone());
+        self.keys.insert(id, key);
         Ok(key)
     }
     fn children(&self, id: Id) -> Result<Vec<Id>> {
-        let mut e = self.expr(id)?;
-        let tag = e.tag();
-        let mut out = Vec::new();
-        e.map_links(false, &mut |child, name| {
-            let exclude = name == "named_fields"
-                || name == "dimension_filter"
-                || name == "field_parent"
-                || tag == "group"
-                || matches!(tag, "in_query" | "range_contains") && name != "value"
-                || matches!(tag, "property" | "metric_relation") && name != "parent"
-                || tag == "in" && name == "candidates" && self.expr(child)?.tag() == "parameter";
-            if child > 0 && !exclude {
-                out.push(child);
+        let e = self.expr(id)?;
+        let mut children = match &e.kind {
+            ExpressionKind::Group { .. } => Vec::new(),
+            ExpressionKind::InQuery { value, .. } | ExpressionKind::RangeContains { value, .. } => vec![*value],
+            ExpressionKind::Property { parent, .. } | ExpressionKind::MetricRelation { parent, .. } => vec![*parent],
+            ExpressionKind::In { value, candidates } => {
+                let mut local = vec![*value];
+                for id in candidates {
+                    if *id > 0 && !matches!(self.expr(*id)?.kind, ExpressionKind::Parameter { .. }) {
+                        local.push(*id);
+                    }
+                }
+                local
             }
-            Ok(child)
-        })?;
-        Ok(out)
+            kind => {
+                let mut local = Vec::new();
+                kind.visit_refs(&mut |child| { local.push(*child); Ok(()) }, &mut |_| Ok(()), &mut |_| Ok(()))?;
+                local
+            }
+        };
+        children.retain(|child| *child > 0);
+        Ok(children)
     }
     fn walk(&self, id: Id, out: &mut Vec<Id>) -> Result<()> {
         fn visit(
@@ -303,14 +277,11 @@ impl Compiler {
         }
         visit(self, id, out, &mut HashSet::new(), &mut HashSet::new())
     }
-    fn contains(&self, id: Id, tag: &str) -> Result<bool> {
+    fn contains(&self, id: Id, matches: impl Fn(&ExpressionKind) -> bool) -> Result<bool> {
         let mut nodes = Vec::new();
         self.walk(id, &mut nodes)?;
-        Ok(nodes.into_iter().any(|v| {
-            self.graph
-                .expressions
-                .get(v)
-                .is_some_and(|e| e.tag() == tag)
+        Ok(nodes.into_iter().any(|id| {
+            self.graph.expressions.get(id).is_some_and(|e| matches(&e.kind))
         }))
     }
     fn unique(&mut self, ids: Vec<Id>) -> Result<Vec<Id>> {
@@ -362,58 +333,40 @@ impl Compiler {
                 .join(",\n\n")
         )
     }
-    fn origin(&mut self, id: Id, seen: &mut HashSet<String>) -> Result<Id> {
-        let e = self.expr(id)?;
-        if e.tag() != "field" {
-            return Ok(id);
-        }
+    fn origin(&mut self, id: Id, seen: &mut HashSet<usize>) -> Result<Id> {
+        let ExpressionKind::Field { plan, name } = self.expr(id)?.kind else { return Ok(id) };
         if !seen.insert(self.key(id)?) {
             return Ok(id);
         }
-        let p = self.plan(e.id(crate::formula::Field::Plan)?)?;
-        let field_name = e.text(crate::formula::Field::Name)?;
-        let column = p.schema.iter().find(|c| c.name == field_name);
-        if let Some(formula) = column.and_then(|c| c.formula.or(c.expression)) {
+        let plan = self.plan(plan)?;
+        let column = plan.schema.iter().find(|column| column.name == name);
+        if let Some(formula) = column.and_then(|column| column.formula.or(column.expression)) {
             return self.origin(formula, seen);
         }
         Ok(id)
     }
     fn local_property(&mut self, id: Id, plan: Id) -> Result<Option<String>> {
-        let e = self.expr(id)?;
-        let parent = self.expr(e.id(crate::formula::Field::Parent)?)?;
-        if parent.tag() != "field" || parent.id(crate::formula::Field::Plan)? != plan {
+        let Expression { meta, kind: ExpressionKind::Property { parent, name } } = self.expr(id)? else {
+            return Err("expected a property projection".into());
+        };
+        if !matches!(self.expr(parent)?.kind, ExpressionKind::Field { plan: parent_plan, .. } if parent_plan == plan) {
             return Ok(None);
         }
-        let parent_id = self.origin(e.id(crate::formula::Field::Parent)?, &mut HashSet::new())?;
-        let parent = self.expr(parent_id)?;
-        if parent.tag() != "field" {
+        let parent = self.origin(parent, &mut HashSet::new())?;
+        let ExpressionKind::Field { plan: original, name: identity } = self.expr(parent)?.kind else {
             return Ok(None);
-        }
-        let original = self.plan(parent.id(crate::formula::Field::Plan)?)?;
-        if original.identity.as_deref() != Some(parent.text(crate::formula::Field::Name)?)
-            || e.meta().target_plan != Some(original.id)
-        {
+        };
+        if self.plan(original)?.identity.as_deref() != Some(&identity) || meta.target_plan != Some(original) {
             return Ok(None);
         }
         for column in self.plan(plan)?.schema {
-            if column.expression.is_none()
-                && column.formula.is_none()
-                && plan == parent.id(crate::formula::Field::Plan)?
-                && column.name == e.text(crate::formula::Field::Name)?
-            {
-                return Ok(Some(column.name));
-            }
             if let Some(expr) = column.expression.or(column.formula) {
                 let origin = self.origin(expr, &mut HashSet::new())?;
-                let field = self.expr(origin)?;
-                if field.tag() == "field"
-                    && field.id(crate::formula::Field::Plan)?
-                        == parent.id(crate::formula::Field::Plan)?
-                    && field.text(crate::formula::Field::Name)?
-                        == e.text(crate::formula::Field::Name)?
-                {
+                if matches!(self.expr(origin)?.kind, ExpressionKind::Field { plan, name: field } if plan == original && field == name) {
                     return Ok(Some(column.name));
                 }
+            } else if plan == original && column.name == name {
+                return Ok(Some(column.name));
             }
         }
         Ok(None)
@@ -424,24 +377,23 @@ impl Compiler {
             let mut nodes = Vec::new();
             self.walk(*expression, &mut nodes)?;
             for id in nodes {
-                let e = self.expr(id)?;
-                if e.tag() == "field" && e.id(crate::formula::Field::Plan)? == plan {
-                    let name=e.text(crate::formula::Field::Name)?;
-                    let column = if name==KEY {
-                        FACT.into()
-                    } else if name==FACT {
-                        let population = self.plan(plan)?;
-                        if population.tag == "union" {
-                            names.insert(FACT.into());
-                        }
-                        population.identity.ok_or("logical fact has no bound identity")?
-                    }else{name.into()};
-                    names.insert(column);
-                } else if e.tag() == "property" {
-                    if let Some(name) = self.local_property(id, plan)? {
-                        names.insert(name);
+                match self.expr(id)?.kind {
+                    ExpressionKind::Field { plan: field_plan, name } if field_plan == plan => {
+                        let column = match name.as_str() {
+                            KEY => FACT.into(),
+                            FACT => {
+                                let population = self.plan(plan)?;
+                                if population.tag == PlanKind::Union {
+                                    names.insert(FACT.into());
+                                }
+                                population.identity.ok_or("logical fact has no bound identity")?
+                            }
+                            _ => name,
+                        };
+                        names.insert(column);
                     }
-
+                    ExpressionKind::Property { .. } => names.extend(self.local_property(id, plan)?),
+                    _ => {}
                 }
             }
         }
@@ -494,15 +446,6 @@ impl Compiler {
         Ok(lines.join("\n"))
     }
 }
-fn is_expression_field(tag: &str, key: &str) -> bool {
-    match key {
-        "value" => tag != "literal",
-        "key" => tag == "metric_relation",
-        "parameter" => tag == "range_contains",
-        _ => true,
-    }
-}
-
 impl Compiler {
     fn render(&mut self, id: Id, r: &mut Renderer) -> Result<String> {
         let key = self.key(id)?;
@@ -591,7 +534,7 @@ impl Compiler {
                 }
                 let values = self.render_list(ids.clone(), r)?;
                 let value = self.render(*value, r)?;
-                if ids.len() == 1 && self.expr(ids[0])?.tag() == "parameter" {
+                if ids.len() == 1 && matches!(self.expr(ids[0])?.kind, ExpressionKind::Parameter { .. }) {
                     let kind = if meta.value_kind.as_deref().unwrap_or("").is_empty() {
                         "string"
                     } else {
@@ -613,14 +556,10 @@ impl Compiler {
                 candidate_source,
                 ..
             }, .. } => {
-                let source: Source = serde_json::from_value(
-                    serde_json::to_value(candidate_source)
-                        .map_err(|e| crate::CoreError::Invalid(e.to_string()))?,
-                )
-                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-                let (value, candidate) = self.fact_keys(*value, *candidate, &source)?;
+                let source = candidate_source.source();
+                let (value, candidate) = self.fact_keys(*value, *candidate, source)?;
                 let entries = vec![Entry { name: "__value".into(), expression: candidate }];
-                let sql = self.compile_entries(entries, source)?;
+                let sql = self.compile_entries(entries, source.clone())?;
                 let candidates = self.cte(&sql, Some("candidates"));
                 format!(
                     "({} IN (SELECT \"__value\" FROM {candidates}))",
@@ -723,7 +662,25 @@ impl Compiler {
                     format!("GROUPING({})", self.render(*value, r)?)
                 }
             }
-            Expression { kind: ExpressionKind::Cube { value, .. }, .. } => self.render(*value, r)?,
+            Expression { kind: ExpressionKind::Cube { value }, .. } => self.render(*value, r)?,
+            Expression { kind: ExpressionKind::CubeAxis { row, index, projection }, .. } => {
+                let row = self.render(*row, r)?;
+                cube_projection(&row, *index, *projection)
+            }
+            Expression { kind: ExpressionKind::CubeLevel { row, roles }, .. } => {
+                let row = self.render(*row, r)?;
+                let mut arguments = Vec::with_capacity(roles.len());
+                for (index, role) in roles.iter().enumerate() {
+                    let value = literal(&Value::String(role.name.clone()))?;
+                    arguments.push(if role.rolled {
+                        let bit = cube_projection(&row, index, CubeProjection::Grouping);
+                        format!("CASE WHEN ({bit} = 0) THEN {value} ELSE NULL END")
+                    } else {
+                        value
+                    });
+                }
+                format!("ARRAY_CONSTRUCT_COMPACT({})", arguments.join(", "))
+            }
             Expression { kind: ExpressionKind::Top {..}, .. } => self.top(&e, r, false)?,
             Expression { kind: ExpressionKind::Pair {..}, .. }
             | Expression { kind: ExpressionKind::Group {..}, .. } => {
@@ -735,8 +692,10 @@ impl Compiler {
         ids.into_iter().map(|id| self.render(id, r)).collect()
     }
     fn call(&mut self, e: &Expression, r: &mut Renderer) -> Result<String> {
-        let name = e.text(crate::formula::Field::Name)?;
-        let operands = e.ids(crate::formula::Field::Arguments);
+        let ExpressionKind::Call { name, arguments: operands } = &e.kind else {
+            return Err("expected a scalar SQL call".into());
+        };
+        let name = name.as_str();
         if name == TOP_KEY {
             let top = self.expr(*operands.first().ok_or("missing ranked expression")?)?;
             return self.top(&top, r, true);
@@ -750,7 +709,7 @@ impl Compiler {
             };
             return self.render(value, r);
         }
-        let args = self.render_list(operands, r)?;
+        let args = self.render_list(operands.clone(), r)?;
         let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
         let syntax = ScalarCall::from_name(name).map_or(SqlSyntax::Function, ScalarCall::syntax);
         Ok(match syntax {
@@ -786,15 +745,7 @@ impl Compiler {
                     ("1".into(), name.strip_prefix("tuple_right_").unwrap())
                 };
                 let value = format!("GET({}, {index})", arg(0));
-                let target = match kind {
-                    "string" => Some("VARCHAR"),
-                    "number" => Some("DOUBLE"),
-                    "boolean" => Some("BOOLEAN"),
-                    "datetime" => Some("TIMESTAMP_TZ"),
-                    "date" => Some("DATE"),
-                    "time" => Some("TIME"),
-                    _ => None,
-                };
+                let target = CubeCast::from_storage(kind).sql();
                 target
                     .map(|t| format!("CAST({value} AS {t})"))
                     .unwrap_or(value)
@@ -822,25 +773,17 @@ impl Compiler {
         })
     }
     fn property(&mut self, id: Id, e: &Expression, r: &mut Renderer) -> Result<String> {
-        let field_name = e.text(crate::formula::Field::Name)?;
-        let parent = self.expr(e.id(crate::formula::Field::Parent)?)?;
-        if parent.tag() == "field" {
-            if let Some(name) = self.local_property(id, parent.id(crate::formula::Field::Plan)?)? {
-                let alias = r
-                    .context
-                    .get(&parent.id(crate::formula::Field::Plan)?)
-                    .ok_or("semantic property is outside the SQL scope")?;
+        let Expression { meta, kind: ExpressionKind::Property { parent, name: field_name } } = e else {
+            return Err("expected a property projection".into());
+        };
+        if let ExpressionKind::Field { plan, .. } = self.expr(*parent)?.kind {
+            if let Some(name) = self.local_property(id, plan)? {
+                let alias = r.context.get(&plan).ok_or("semantic property is outside the SQL scope")?;
                 return Ok(format!("{}.{}", quote(alias), quote(&name)));
             }
         }
-        if e.meta().target_plan.is_none() {
-            return Err(format!(
-                "semantic property {} has no declared base model",
-                e.text(crate::formula::Field::Name)?
-            )
-            .into());
-        }
-        let plan = self.plan(e.id(crate::formula::Field::TargetPlan)?)?;
+        let target = meta.target_plan.ok_or_else(|| format!("semantic property {field_name} has no declared base model"))?;
+        let plan = self.plan(target)?;
         let identity = plan.identity.clone().ok_or_else(|| {
             format!(
                 "semantic property {}.{} requires a unique non-null identity",
@@ -855,25 +798,24 @@ impl Compiler {
             return Err(format!(
                 "semantic property {}.{} requires a unique non-null identity",
                 plan.name,
-                e.text(crate::formula::Field::Name)?
+                field_name
             )
             .into());
         }
-        if !plan.schema.iter().any(|c| c.name == field_name) {
+        if !plan.schema.iter().any(|c| c.name == *field_name) {
             return Err(format!(
                 "semantic property {}.{} has no row realization",
                 plan.name,
-                e.text(crate::formula::Field::Name)?
+                field_name
             )
             .into());
         }
-        let parent = e.id(crate::formula::Field::Parent)?;
         let typed = if has_fact_domain(&plan) {
-            self.fact_key(parent)?
+            self.fact_key(*parent)?
         } else {
             None
         };
-        let rendered = self.render(typed.unwrap_or(parent), r)?;
+        let rendered = self.render(typed.unwrap_or(*parent), r)?;
         let (identity, fields) = if typed.is_some() {
             (FACT.to_string(), BTreeSet::new())
         } else {
@@ -896,36 +838,36 @@ impl Compiler {
             index
         };
         if let Join::Semantic { alias, fields, .. } = &mut r.joins[index] {
-            fields.insert(e.text(crate::formula::Field::Name)?.into());
+            fields.insert(field_name.clone());
             Ok(format!(
                 "{}.{}",
                 quote(alias),
-                quote(e.text(crate::formula::Field::Name)?)
+                quote(field_name)
             ))
         } else {
             Err("invalid semantic join".into())
         }
     }
     fn metric_relation(&mut self, id: Id, e: &Expression, r: &mut Renderer) -> Result<String> {
-        let source: Source = serde_json::from_value(e.value(crate::formula::Field::ValueSource).clone())
-            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-        let parent = e.id(crate::formula::Field::Parent)?;
-        let key_expression = e.id(crate::formula::Field::Key)?;
-        let (parent, key_expression) = if e.text(crate::formula::Field::Asof)?.is_empty() {
-            self.fact_keys(parent, key_expression, &source)?
+        let Expression {
+            meta,
+            kind: ExpressionKind::MetricRelation { parent, key, value, value_source },
+        } = e else {
+            return Err("expected a computed metric relation".into());
+        };
+        let asof = meta.asof.as_deref().unwrap_or("");
+        let source = value_source.source();
+        let (parent, key_expression) = if asof.is_empty() {
+            self.fact_keys(*parent, *key, source)?
         } else {
-            (parent, key_expression)
+            (*parent, *key)
         };
         let parent = self.render(parent, r)?;
         let key = format!("{parent}->{}", self.key(id)?);
         let alias = if let Some(alias) = r.join_by_key.get(&key) {
             alias.clone()
         } else {
-            let name = if e.text(crate::formula::Field::Name)?.is_empty() {
-                "metric"
-            } else {
-                e.text(crate::formula::Field::Name)?
-            };
+            let name = meta.name.as_deref().filter(|name| !name.is_empty()).unwrap_or("metric");
             let alias = format!("{}_{}", label(name), r.joins.len() + 1);
             r.join_by_key.insert(key, alias.clone());
             let entries = vec![
@@ -935,7 +877,7 @@ impl Compiler {
                 },
                 Entry {
                     name: "__value".into(),
-                    expression: e.id(crate::formula::Field::Value)?,
+                    expression: *value,
                 },
             ];
             let plan = self
@@ -943,17 +885,16 @@ impl Compiler {
                 .ok_or("computed metric relation has no source plan")?;
             let (outer, inner) = self.levels(&entries)?;
             let window = matches!(
-                self.expr(e.id(crate::formula::Field::Value)?)?,
+                self.expr(*value)?,
                 Expression { kind: ExpressionKind::Window {..}, .. }
             );
             let mut sql = if window || outer.is_empty() && inner.is_empty() {
-                self.compile_entries(entries, source)?
+                self.compile_entries(entries, source.clone())?
             } else if inner.is_empty() {
                 self.flat(entries, plan, outer, false)?
             } else {
                 self.nested(entries, plan, outer, inner, false)?
             };
-            let asof = e.text(crate::formula::Field::Asof)?;
             if !asof.is_empty() {
                 sql=format!("SELECT \"__key\", \"__value\", LEAD(\"__key\") OVER (ORDER BY \"__key\") AS \"__next\", ROW_NUMBER() OVER (ORDER BY \"__key\") AS \"__position\"\nFROM {}\nWHERE \"__key\" IS NOT NULL AND \"__value\" IS NOT NULL",self.cte(&sql,Some("asof_values")));
             }
@@ -973,14 +914,15 @@ impl Compiler {
         Ok(format!("{}.\"__value\"", quote(&alias)))
     }
     fn top(&mut self, e: &Expression, r: &mut Renderer, project_key: bool) -> Result<String> {
-        let source: Source =
-            serde_json::from_value(e.value(crate::formula::Field::InputSource).clone())
-                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-        let plan = source.plan().ok_or("top dimension has no row plan")?;
-        let value = e.id(crate::formula::Field::Value)?;
+        let ExpressionKind::Top { value, by, limit, other, input_source } = &e.kind else {
+            return Err("expected a ranked expression".into());
+        };
+        let plan = input_source.as_ref().and_then(|source| source.source().plan())
+            .ok_or("top dimension has no row plan")?;
+        let value = *value;
         let key = self.fact_key(value)?.unwrap_or(value);
         let wanted = self.required(
-            &[value, key, e.id(crate::formula::Field::By)?],
+            &[value, key, *by],
             plan,
         )?;
         let input = self.compile_plan(plan, Some(wanted))?;
@@ -988,7 +930,7 @@ impl Compiler {
         let mut inner = Renderer::at(plan, alias.clone());
         let carrier = self.render(value, &mut inner)?;
         let exact = self.render(key, &mut inner)?;
-        let by = self.render(e.id(crate::formula::Field::By)?, &mut inner)?;
+        let by = self.render(*by, &mut inner)?;
         let mut lines = vec![
             format!("SELECT {exact} AS \"__value\""),
             format!("FROM {} AS {}", self.cte(&input, None), quote(&alias)),
@@ -1004,7 +946,7 @@ impl Compiler {
             format!("WHERE {exact} IS NOT NULL"),
             format!("GROUP BY {}", groups.join(", ")),
             format!("ORDER BY SUM({by}) DESC NULLS LAST, {}", order.join(", ")),
-            format!("LIMIT {}", e.value(crate::formula::Field::Limit)),
+            format!("LIMIT {limit}"),
         ]);
         let candidates = self.cte(&lines.join("\n"), Some("top"));
         let exact = self.render(key, r)?;
@@ -1021,7 +963,7 @@ impl Compiler {
             )));
             m
         };
-        let other = e.id(crate::formula::Field::Other)?;
+        let other = *other;
         let (selected, other) = if project_key {
             (exact, self.fact_key(other)?.unwrap_or(other))
         } else {
@@ -1085,7 +1027,7 @@ impl Compiler {
         let p = self.plan(id)?;
         // A terminal implementation read has one execution-local row numbering
         // for this request. Different projections must share its complete CTE.
-        let required=if matches!(p.tag.as_str(),"table"|"values") && p.identity.as_deref()==Some(crate::model::READ_IDENTITY) {None}else{required};
+        let required=if matches!(p.tag,PlanKind::Table|PlanKind::Values) && p.identity.as_deref()==Some(crate::model::READ_IDENTITY) {None}else{required};
         let selected: Vec<_> = p
             .schema
             .iter()
@@ -1100,13 +1042,13 @@ impl Compiler {
         if !self.compiling.insert(cache.clone()) {
             return Err(format!(
                 "cyclic SQL realization of {}",
-                if p.name.is_empty() { &p.tag } else { &p.name }
+                if p.name.is_empty() { p.tag.name() } else { &p.name }
             )
             .into());
         }
         let sql = {
-            match p.tag.as_str() {
-                "result" | "cube" => {
+            match p.tag {
+                PlanKind::Result | PlanKind::Cube => {
                     let entries = selected
                         .iter()
                         .map(|c| {
@@ -1117,13 +1059,13 @@ impl Compiler {
                         })
                         .collect::<Result<Vec<_>>>()?;
                     let source = p.result_source.clone().ok_or("result plan has no source")?;
-                    if p.tag == "cube" {
+                    if p.tag == PlanKind::Cube {
                         self.compile_cube_rows(entries, source)?
                     } else {
                         self.compile_entries(entries, source)?
                     }
                 }
-                "cross" => {
+                PlanKind::Cross => {
                     let left = p.left.ok_or("cross plan has no left input")?;
                     let right = p.right.ok_or("cross plan has no right input")?;
                     let expressions = selected
@@ -1163,7 +1105,7 @@ impl Compiler {
                         quote(&r)
                     )
                 }
-                "values" => {
+                PlanKind::Values => {
                     let mut rows = Vec::new();
                     for (index, row) in p.rows.iter().enumerate() {
                         let mut columns = Vec::new();
@@ -1203,7 +1145,7 @@ impl Compiler {
                     }
                     rows.join("\nUNION ALL\n")
                 }
-                "table" => {
+                PlanKind::Table => {
                     let alias = label(&p.name);
                     let mut columns = Vec::new();
                     for c in &selected {
@@ -1232,7 +1174,7 @@ impl Compiler {
                         quote(&alias)
                     )
                 }
-                "filter" => {
+                PlanKind::Filter => {
                     let input = p.input.ok_or("filter has no input")?;
                     let mut wanted = self.required(&p.conditions, input)?;
                     wanted.extend(names.iter().cloned());
@@ -1250,7 +1192,7 @@ impl Compiler {
                     }
                     let (mut conditions, mut windows) = (Vec::new(), Vec::new());
                     for condition in &p.conditions {
-                        let is_window = self.contains(*condition, "window")?;
+                        let is_window = self.contains(*condition, |node| matches!(node, ExpressionKind::Window { .. }))?;
                         let rendered = self.render(*condition, &mut renderer)?;
                         if is_window {
                             windows.push(rendered);
@@ -1267,7 +1209,7 @@ impl Compiler {
                     }
                     self.select(columns, sql, &alias, &renderer, tail)?
                 }
-                "project" => {
+                PlanKind::Project => {
                     let input = p.input.ok_or("projection has no input")?;
                     let expressions = selected
                         .iter()
@@ -1293,19 +1235,30 @@ impl Compiler {
                         columns.push("1 AS \"__row\"".into());
                     }
                     let mut conditions=Vec::new();let mut windows=Vec::new();
-                    for condition in &p.conditions {let rendered=self.render(*condition,&mut renderer)?;if self.contains(*condition,"window")? {windows.push(rendered)}else{conditions.push(rendered)}}
+                    for condition in &p.conditions {let rendered=self.render(*condition,&mut renderer)?;if self.contains(*condition, |node| matches!(node, ExpressionKind::Window { .. }))? {windows.push(rendered)}else{conditions.push(rendered)}}
                     let mut tail=Vec::new();if !conditions.is_empty(){tail.push(format!("WHERE {}",conditions.join(" AND ")));}if !windows.is_empty(){tail.push(format!("QUALIFY {}",windows.join(" AND ")));}
                     self.select(columns, sql, &alias, &renderer, tail)?
                 }
-                "union" => self.compile_fact_union(&p, &selected, false)?,
-                tag => return Err(format!("unsupported row plan {tag}").into()),
+                PlanKind::Union => self.compile_fact_union(&p, &selected, false)?,
             }
         };
         self.compiling.remove(&cache);
         self.plan_sql.insert(cache, sql.clone());
         self.sql_names
-            .insert(sql.clone(), if p.name.is_empty() { p.tag } else { p.name });
+            .insert(sql.clone(), if p.name.is_empty() { p.tag.name().into() } else { p.name });
         Ok(sql)
+    }
+    fn aggregate_metric(&self, id: Id) -> Result<Id> {
+        match self.expr(id)?.kind {
+            ExpressionKind::Aggregate { metric, .. } => Ok(metric),
+            _ => Err("expected an aggregate expression".into()),
+        }
+    }
+    fn group_dimensions(&self, id: Id) -> Result<Vec<Id>> {
+        match self.expr(id)?.kind {
+            ExpressionKind::Aggregate { dimensions, .. } | ExpressionKind::Group { dimensions } => Ok(dimensions),
+            _ => Err("expected a grouped expression".into()),
+        }
     }
     fn levels(&mut self, entries: &[Entry]) -> Result<(Vec<Id>, Vec<Id>)> {
         let mut aggregates = Vec::new();
@@ -1313,7 +1266,7 @@ impl Compiler {
             let mut nodes = Vec::new();
             self.walk(entry.expression, &mut nodes)?;
             for id in nodes {
-                if self.expr(id)?.tag() == "aggregate" {
+                if matches!(self.expr(id)?.kind, ExpressionKind::Aggregate { .. }) {
                     aggregates.push(id);
                 }
             }
@@ -1323,11 +1276,11 @@ impl Compiler {
         for id in &aggregates {
             let mut nodes = Vec::new();
             self.walk(
-                self.expr(*id)?.id(crate::formula::Field::Metric)?,
+                self.aggregate_metric(*id)?,
                 &mut nodes,
             )?;
             for id in nodes {
-                if self.expr(id)?.tag() == "aggregate" {
+                if matches!(self.expr(id)?.kind, ExpressionKind::Aggregate { .. }) {
                     nested.insert(self.key(id)?);
                 }
             }
@@ -1335,8 +1288,8 @@ impl Compiler {
         let (mut outer, mut inner) = (Vec::new(), Vec::new());
         for id in aggregates {
             let contains = self.contains(
-                self.expr(id)?.id(crate::formula::Field::Metric)?,
-                "aggregate",
+                self.aggregate_metric(id)?,
+                |node| matches!(node, ExpressionKind::Aggregate { .. }),
             )?;
             if nested.contains(&self.key(id)?) {
                 if contains {
@@ -1350,8 +1303,8 @@ impl Compiler {
         if !inner.is_empty() {
             for id in &outer {
                 if !self.contains(
-                    self.expr(*id)?.id(crate::formula::Field::Metric)?,
-                    "aggregate",
+                    self.aggregate_metric(*id)?,
+                    |node| matches!(node, ExpressionKind::Aggregate { .. }),
                 )? {
                     return Err(
                         "mixing raw and nested aggregation levels in one result is ambiguous"
@@ -1365,7 +1318,7 @@ impl Compiler {
     fn dimensions(&mut self, aggregates: &[Id]) -> Result<Vec<Id>> {
         let mut values = Vec::new();
         for id in aggregates {
-            values.extend(self.expr(*id)?.ids(crate::formula::Field::Dimensions));
+            values.extend(self.group_dimensions(*id)?);
         }
         self.unique(values)
     }
@@ -1404,7 +1357,7 @@ impl Compiler {
                     continue;
                 }
                 if seen.insert(self.key(predicate)?) {
-                    let aggregate = self.contains(predicate, "aggregate")?;
+                    let aggregate = self.contains(predicate, |node| matches!(node, ExpressionKind::Aggregate { .. }))?;
                     r.dimension_filter = !aggregate;
                     let sql = self.render(predicate, r)?;
                     r.dimension_filter = false;
@@ -1419,7 +1372,7 @@ impl Compiler {
             let mut groups = Vec::new();
             let mut rolled = Vec::new();
             for id in dimensions {
-                if self.expr(*id)?.tag() == "cube" {
+                if matches!(self.expr(*id)?.kind, ExpressionKind::Cube { .. }) {
                     rolled.push(self.render(*id, r)?);
                 } else {
                     groups.extend(self.grouping_terms(*id, r)?);
@@ -1441,7 +1394,7 @@ impl Compiler {
         }
         let mut keys = HashSet::new();
         for dimension in &dimensions {
-            if self.expr(*dimension)?.tag() == "cube" {
+            if matches!(self.expr(*dimension)?.kind, ExpressionKind::Cube { .. }) {
                 return Ok(dimensions);
             }
             keys.insert(self.key(*dimension)?);
@@ -1480,7 +1433,7 @@ impl Compiler {
         let mut expressions = entries.iter().map(|e| e.expression).collect::<Vec<_>>();
         for id in &aggregates {
             let e = self.expr(*id)?;
-            expressions.extend(e.ids(crate::formula::Field::Dimensions));
+            expressions.extend(self.group_dimensions(*id)?);
             if let Some(filter) = e.meta().dimension_filter {
                 expressions.push(filter);
             }
@@ -1492,17 +1445,17 @@ impl Compiler {
         let dimensions = self.dimensions(&aggregates)?;
         for id in &dimensions {
             let e = self.expr(*id)?;
-            if e.tag() == "cube" {
+            if let ExpressionKind::Cube { value } = e.kind {
                 let flag = format!(
                     "GROUPING({})",
-                    self.render(e.id(crate::formula::Field::Value)?, &mut renderer)?
+                    self.render(value, &mut renderer)?
                 );
                 renderer
                     .partition_grouping
                     .insert(self.key(*id)?, flag.clone());
                 renderer
                     .partition_grouping
-                    .insert(self.key(e.id(crate::formula::Field::Value)?)?, flag);
+                    .insert(self.key(value)?, flag);
             }
         }
         let mut columns = Vec::new();
@@ -1515,7 +1468,7 @@ impl Compiler {
         }
         if export {
             for (index, id) in dimensions.iter().enumerate() {
-                if self.expr(*id)?.tag() == "cube" {
+                if matches!(self.expr(*id)?.kind, ExpressionKind::Cube { .. }) {
                     let name = format!("__typeql_grouping_{}", index + 1);
                     if entries.iter().any(|e| e.name == name) {
                         return Err(format!("reserved grouping column {name}").into());
@@ -1567,11 +1520,11 @@ impl Compiler {
                 projected.push((key, name));
             }
             let e = self.expr(*id)?;
-            if e.tag() == "cube" {
+            if let ExpressionKind::Cube { value } = e.kind {
                 let flag = format!("__grouping_{}", index + 1);
                 columns.push(format!(
                     "GROUPING({}) AS {}",
-                    self.render(e.id(crate::formula::Field::Value)?, &mut r)?,
+                    self.render(value, &mut r)?,
                     quote(&flag)
                 ));
                 flags.insert(self.key(*id)?, flag);
@@ -1589,12 +1542,12 @@ impl Compiler {
         for (id, name) in projected {
             let key = self.key(id)?;
             r.overrides
-                .insert(key.clone(), format!("{}.{}", quote(level), quote(&name)));
-            if let Some(flag) = flags.get(&key) {
+                .insert(key, format!("{}.{}", quote(level), quote(&name)));
+            if let (Some(flag), ExpressionKind::Cube { value }) = (flags.get(&key), self.expr(id)?.kind) {
                 let reference = format!("{}.{}", quote(level), quote(flag));
                 r.partition_grouping.insert(key, reference.clone());
                 r.partition_grouping.insert(
-                    self.key(self.expr(id)?.id(crate::formula::Field::Value)?)?,
+                    self.key(value)?,
                     reference,
                 );
             }
@@ -1612,7 +1565,7 @@ impl Compiler {
         for (index, id) in self.dimensions(&outer)?.iter().enumerate() {
             let key = self.key(*id)?;
             let e = self.expr(*id)?;
-            if export && e.tag() == "cube" {
+            if export && matches!(e.kind, ExpressionKind::Cube { .. }) {
                 let name = format!("__typeql_grouping_{}", index + 1);
                 if entries.iter().any(|e| e.name == name) {
                     return Err(format!("reserved grouping column {name}").into());
@@ -1628,7 +1581,7 @@ impl Compiler {
                 groups.push(self.render(*id, &mut r)?);
                 groups.push(format!("{}.{}", quote(level), quote(flag)));
             } else {
-                if e.tag() == "cube" {
+                if matches!(e.kind, ExpressionKind::Cube { .. }) {
                     groups.push(format!("CUBE({})", self.render(*id, &mut r)?));
                 } else {
                     groups.extend(self.grouping_terms(*id, &mut r)?);
@@ -1649,12 +1602,11 @@ impl Compiler {
         let (mut outer, inner) = self.levels(&entries)?;
         let group = source.grouping();
         if source.dimension_filter.is_some() || (outer.is_empty() && group.is_some()) {
-            let mut data = BTreeMap::new();
-            data.insert("dimensions".into(), json!(group.map_or(source.dimensions.as_slice(), |group| &group.dimensions)));
-            if let Some(filter) = source.dimension_filter {
-                data.insert("dimension_filter".into(), json!(filter));
-            }
-            let id = self.graph.expressions.add(Expression::new("group", data))?;
+            let dimensions = group.map_or(&source.dimensions, |group| &group.dimensions);
+            let id = self.graph.expressions.add(Expression {
+                meta: crate::formula::Metadata { dimension_filter: source.dimension_filter, ..Default::default() },
+                kind: ExpressionKind::Group { dimensions: dimensions.clone() },
+            })?;
             outer.push(id);
         }
         if inner.is_empty() {
@@ -1697,92 +1649,57 @@ impl Compiler {
         self.walk(id, &mut nodes)?;
         for id in nodes {
             let e = self.expr(id)?;
-            match e.tag() {
-                "parameter" => c.add(e.text(crate::formula::Field::Name)?, &e, "value")?,
-                "aggregate" => {
-                    if let Some(predicate) = e.meta().dimension_filter {
+            match &e.kind {
+                ExpressionKind::Parameter { name } => c.add(name, name, &e.meta, "value")?,
+                ExpressionKind::Aggregate { .. } => {
+                    if let Some(predicate) = e.meta.dimension_filter {
                         self.parameter_expression(predicate, c)?;
                     }
                 }
-                "range_contains" => {
-                    let parameter = self.expr(e.id(crate::formula::Field::Parameter)?)?;
-                    c.add(
-                        &format!("{}_from", parameter.text(crate::formula::Field::Name)?),
-                        &parameter,
-                        "range_start",
-                    )?;
-                    c.add(
-                        &format!("{}_to", parameter.text(crate::formula::Field::Name)?),
-                        &parameter,
-                        "range_end",
-                    )?;
+                ExpressionKind::RangeContains { parameter, .. } => {
+                    let Expression { meta, kind: ExpressionKind::Parameter { name } } = self.expr(*parameter)? else {
+                        return Err("range parameter must be a parameter expression".into());
+                    };
+                    c.add(&format!("{name}_from"), &name, &meta, "range_start")?;
+                    c.add(&format!("{name}_to"), &name, &meta, "range_end")?;
                 }
-                "in" => {
-                    let ids = e.ids(crate::formula::Field::Candidates);
-                    if ids.len() == 1 {
-                        let p = self.expr(ids[0])?;
-                        if p.tag() == "parameter" {
-                            c.add(p.text(crate::formula::Field::Name)?, &p, "set")?;
+                ExpressionKind::In { candidates, .. } => {
+                    if let [candidate] = candidates.as_slice() {
+                        if let Expression { meta, kind: ExpressionKind::Parameter { name } } = self.expr(*candidate)? {
+                            c.add(&name, &name, &meta, "set")?;
                         }
                     }
                 }
-                "in_query" => {
-                    self.parameter_expression(e.id(crate::formula::Field::Candidate)?, c)?;
-                    let s: Source = serde_json::from_value(
-                        e.value(crate::formula::Field::CandidateSource).clone(),
-                    )
-                    .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-                    if let Some(plan) = s.plan() {
-                        let wanted =
-                            self.required(&[e.id(crate::formula::Field::Candidate)?], plan)?;
+                ExpressionKind::InQuery { candidate, candidate_source, .. } => {
+                    self.parameter_expression(*candidate, c)?;
+                    if let Some(plan) = candidate_source.source().plan() {
+                        let wanted = self.required(&[*candidate], plan)?;
                         self.parameter_plan(plan, Some(wanted), c)?;
                     }
                 }
-                "metric_relation" => {
-                    self.parameter_expression(e.id(crate::formula::Field::Key)?, c)?;
-                    self.parameter_expression(e.id(crate::formula::Field::Value)?, c)?;
-                    let s: Source =
-                        serde_json::from_value(e.value(crate::formula::Field::ValueSource).clone())
-                            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-                    if let Some(plan) = s.plan() {
-                        let wanted = self.required(
-                            &[
-                                e.id(crate::formula::Field::Key)?,
-                                e.id(crate::formula::Field::Value)?,
-                            ],
-                            plan,
-                        )?;
+                ExpressionKind::MetricRelation { key, value, value_source, .. } => {
+                    self.parameter_expression(*key, c)?;
+                    self.parameter_expression(*value, c)?;
+                    if let Some(plan) = value_source.source().plan() {
+                        let wanted = self.required(&[*key, *value], plan)?;
                         self.parameter_plan(plan, Some(wanted), c)?;
                     }
                 }
-                "top" => {
-                    let s: Source =
-                        serde_json::from_value(e.value(crate::formula::Field::InputSource).clone())
-                            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-                    if let Some(plan) = s.plan() {
-                        let wanted = self.required(
-                            &[
-                                e.id(crate::formula::Field::Value)?,
-                                e.id(crate::formula::Field::By)?,
-                            ],
-                            plan,
-                        )?;
+                ExpressionKind::Top { value, by, input_source, .. } => {
+                    if let Some(plan) = input_source.as_ref().and_then(|source| source.source().plan()) {
+                        let wanted = self.required(&[*value, *by], plan)?;
                         self.parameter_plan(plan, Some(wanted), c)?;
                     }
                 }
-                "property" => {
-                    let parent = self.expr(e.id(crate::formula::Field::Parent)?)?;
-                    let local = parent.tag() == "field"
-                        && self
-                            .local_property(id, parent.id(crate::formula::Field::Plan)?)?
-                            .is_some();
-                    if let Some(target) = e.meta().target_plan.filter(|_| !local) {
+                ExpressionKind::Property { parent, name } => {
+                    let local = match self.expr(*parent)?.kind {
+                        ExpressionKind::Field { plan, .. } => self.local_property(id, plan)?.is_some(),
+                        _ => false,
+                    };
+                    if let Some(target) = e.meta.target_plan.filter(|_| !local) {
                         let plan = self.plan(target)?;
-                        let mut names =
-                            BTreeSet::from([e.text(crate::formula::Field::Name)?.into()]);
-                        if let Some(identity) = plan.identity {
-                            names.insert(identity);
-                        }
+                        let mut names = BTreeSet::from([name.clone()]);
+                        names.extend(plan.identity);
                         self.parameter_plan(plan.id, Some(names), c)?;
                     }
                 }
@@ -1839,7 +1756,7 @@ impl Compiler {
         }
         if let Some(input) = p.input {
             let mut wanted = self.required(&expressions, input)?;
-            if p.tag == "filter" {
+            if p.tag == PlanKind::Filter {
                 wanted.extend(names.iter().cloned());
             }
             self.parameter_plan(input, Some(wanted), c)?;
@@ -1856,10 +1773,10 @@ struct Parameters {
     visited: HashSet<(Id, String)>,
 }
 impl Parameters {
-    fn add(&mut self, name: &str, p: &Expression, role: &str) -> Result<()> {
-        let mut item = json!({"name":name,"binding":format!(":{name}"),"value_type":p.value(crate::formula::Field::ValueType),"role":role,"parameter":p.text(crate::formula::Field::Name)?});
-        if !p.value(crate::formula::Field::Description).is_null() {
-            item["description"] = p.value(crate::formula::Field::Description).clone();
+    fn add(&mut self, name: &str, parameter: &str, meta: &crate::formula::Metadata, role: &str) -> Result<()> {
+        let mut item = json!({"name":name,"binding":format!(":{name}"),"value_type":meta.value_type,"role":role,"parameter":parameter});
+        if let Some(description) = &meta.description {
+            item["description"] = json!(description);
         }
         if role == "set" {
             item["encoding"] = json!("json_array");

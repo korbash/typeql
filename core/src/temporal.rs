@@ -6,7 +6,8 @@ const INSTANTS: &[&str] = &[
 ];
 const DURATIONS: &[&str] = &["Weeks", "Days", "Hours", "Minutes", "Seconds", "Duration"];
 const CALENDAR: &[&str] = &["Years", "Quarters", "Months", "CalendarDuration"];
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Kind { Instant, Duration, Calendar }
 
 #[derive(Clone)]
@@ -14,7 +15,7 @@ pub(crate) struct Info {
     pub kind: Kind,
     dtype: Type,
     name: String,
-    pub unit: String,
+    pub unit: Option<Unit>,
     pub step: Option<f64>,
 }
 
@@ -50,13 +51,16 @@ pub(crate) fn info(t: &Type, request: &Types) -> Result<Option<Info>, crate::Cor
         for name in names {
             let key = request.require(name)?;
             if t.subtype(key)? {
-                let n = key.node();
+                let (unit, step) = match key.predicate() {
+                    Some(crate::sets::Predicate::Temporal { unit, step, .. }) => (unit, step),
+                    _ => (None, None),
+                };
                 return Ok(Some(Info {
                     kind,
                     dtype: key.clone(),
                     name: (*name).into(),
-                    unit: n.unit.clone(),
-                    step: n.step,
+                    unit,
+                    step,
                 }));
             }
         }
@@ -85,12 +89,19 @@ fn nullable(
         Ok(t.clone())
     }
 }
+fn step_of(dtype: &Type) -> Option<f64> {
+    match dtype.predicate() {
+        Some(crate::sets::Predicate::Temporal { step, .. }) => step,
+        _ => None,
+    }
+}
+
 pub(crate) fn duration_value(dtype: &Type, value: &Datum) -> Result<f64, crate::CoreError> {
     let count = value
         .as_f64()
         .filter(|v| v.is_finite() && v.fract() == 0.)
         .ok_or("duration count must be a finite integer")?;
-    let step = dtype.node().step.ok_or("unknown duration unit")?;
+    let step = step_of(dtype).ok_or("unknown duration unit")?;
     Ok(count * step)
 }
 
@@ -143,12 +154,11 @@ pub(crate) fn binary(
             if let Some(ref bi) = bi {
                 if bi.kind == Kind::Instant && op == "-" {
                     let bound = common(&ai.dtype, &bi.dtype, &INSTANTS[3..], request)?;
-                    let step = bound.node().step;
+                    let step = step_of(&bound);
                     let mut target = request.require("Duration")?.to_owned();
                     for name in DURATIONS {
                         let dtype = request.require(name)?;
-                        let n = dtype.node();
-                        if step.zip(n.step).is_some_and(|(a, b)| a % b == 0.) {
+                        if step.zip(step_of(dtype)).is_some_and(|(a, b)| a % b == 0.) {
                             target = dtype.clone();
                             break;
                         }
@@ -164,8 +174,7 @@ pub(crate) fn binary(
             if bi.kind == Kind::Duration {
                 for name in INSTANTS {
                     let dtype = request.require(name)?;
-                    let n = dtype.node();
-                    if n.step.zip(bi.step).is_some_and(|(a, b)| b % a == 0.)
+                    if step_of(dtype).zip(bi.step).is_some_and(|(a, b)| b % a == 0.)
                         && ai.dtype.subtype(dtype)?
                     {
                         target = dtype.clone();
@@ -312,13 +321,8 @@ pub(crate) fn accepts_literal(
     let Some(i) = info(t, types)? else {
         return Ok(None);
     };
-    let mut n = i.dtype.node().into_owned();
-    n.temporal = match i.kind {
-        Kind::Instant => "instant",
-        Kind::Duration => "duration",
-        Kind::Calendar => "calendar",
-    }.into();
-    Ok(Some(crate::sets::accepts(&n, value.as_f64(), value.as_str())))
+    let predicate = crate::sets::Predicate::Temporal { kind: i.kind, unit: i.unit, step: i.step };
+    Ok(Some(crate::sets::accepts(predicate, value.as_f64(), value.as_str())))
 }
 
 /// Existing temporal operation typing shared by the transport and owned kernels.

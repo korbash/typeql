@@ -150,8 +150,8 @@ fn independent_runs_and_positions_preserve_cell_identity() {
         crate::context::with(|c| {
             for (namespace, index) in [("models.a", 0), ("models.b", 2)] {
                 let binding = c.store.cell_name(namespace, "Status").unwrap().unwrap();
-                assert_eq!(binding.cell.0, before[index].0.0);
-                assert_eq!(binding.metadata.definition.unwrap().line, 1,"the original publication retains its diagnostic position");
+                assert_eq!(binding.cell.to_string(), before[index].0.to_string());
+                assert_eq!(binding.metadata.definition().unwrap().line, 1,"the original publication retains its diagnostic position");
             }
         })
     });
@@ -169,7 +169,7 @@ fn independent_runs_and_positions_preserve_cell_identity() {
             let actual=c.store.cell_name(namespace,"Status").unwrap().unwrap();
             assert_eq!(actual.cell,before[index].0);
             let graph=c.module_graph.borrow();let input=reference(&graph,&name_reference).unwrap();
-            assert_ne!(input.0,before[index].0.0);
+            assert_ne!(input.to_string(),before[index].0.to_string());
             assert!(matches!(c.store.cell_formula(&input).unwrap().unwrap().operation, Operation::NamedValue { .. }));
         }));
     }
@@ -338,16 +338,16 @@ fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
     engine.with(||crate::context::with(|c| {
         use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
         let domain = BaseIdentity::Declared(NominalDeclKey { namespace: "models.a".into(), name: "Status".into() });
-        let value_key=crate::storage::CellNameKey{namespace:"models.a".into(),name:"value".into(),domain:Some(domain.key()?)};
-        let extra_key=crate::storage::CellNameKey{name:"extra".into(),..value_key.clone()};
+        let value_key=crate::storage::CellNameKey::metric("models.a", "value", domain.key()?);
+        let extra_key=crate::storage::CellNameKey::metric("models.a", "extra", domain.key()?);
         for (key,owner) in [(&value_key,"one"),(&extra_key,"two")] {
-            let candidates=c.store.cell_candidates(&key.namespace,&key.storage_name())?;
-            assert_eq!(candidates.len(),1);assert_eq!(candidates[0].metadata.owner(),owner);
-            assert!(c.store.cell_candidates(&key.namespace,&key.name)?.is_empty(),"an object key cannot address a metric");
+            let candidate = c.store.cell_get_name(key)?.expect("exact candidate");
+            assert_eq!(candidate.metadata.owner(), owner);
+            assert!(c.store.cell_get_name(&crate::storage::CellNameKey::object(key.member().unwrap().0.clone(),key.member().unwrap().1))?.is_none(),"an object key cannot address a metric");
         }
-        assert!(c.store.cell_candidates("models.a","*")?.is_empty());
+        assert!(c.store.cell_get_name(&crate::storage::CellNameKey::NamespaceMembers { namespace: "models.a".into() })?.is_none());
         let writes=c.store.stats().writes;
-        for _ in 0..2 {let names=c.store.cell_selector_bindings(&crate::storage::CellNameKey{domain:None,namespace:"models.a".into(),name:"*".into()})?;assert!(names.iter().any(|binding|crate::storage::CellNameKey::stored("models.a",&binding.name)==value_key));assert!(names.iter().any(|binding|crate::storage::CellNameKey::stored("models.a",&binding.name)==extra_key));}
+        for _ in 0..2 {let names=c.store.cell_selector_bindings(&crate::storage::CellNameKey::NamespaceMembers { namespace: "models.a".into() })?;assert!(names.iter().any(|binding|binding.key == value_key));assert!(names.iter().any(|binding|binding.key == extra_key));}
         assert_eq!(c.store.stats().writes,writes,"range reads create no catalogue or copied roots");
         Ok::<(),CoreError>(())
     })).unwrap();

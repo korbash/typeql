@@ -4,10 +4,7 @@ use super::*;
 use crate::lua_boundary::DisplayScope;
 impl Graph {
     fn file_scope_key(path: &str) -> crate::storage::CellNameKey {
-        crate::storage::CellNameKey {
-            domain: None, namespace: crate::scope::FILE_SCOPES.into(),
-            name: crate::context::with(|c| c.store.canonical_file_path(path)),
-        }
+        crate::storage::CellNameKey::FileScope(crate::context::with(|c| c.store.canonical_file_path(path)))
     }
     #[cfg(test)]
     fn display_scope(record: &Value) -> Result<DisplayScope> {
@@ -17,14 +14,14 @@ impl Graph {
     }
     pub(in crate::module_graph) fn selection_scope_key_for(scope: &DisplayScope, path: Option<&str>) -> crate::storage::CellNameKey {
         if scope.namespace.is_some() || scope.source.is_some() {
-            crate::storage::CellNameKey { domain: None, namespace: crate::scope::FILE_SCOPES.into(), name: "@project/qualified-binding".into() }
+            crate::storage::CellNameKey::QualifiedScope
         } else {
             Self::file_scope_key(scope.path.as_deref().or(path).unwrap_or(""))
         }
     }
     pub(in crate::module_graph) fn existing_scope_at(&self, path: &str) -> Result<Option<(CellId, crate::scope::FileScope)>> {
         let key = Self::file_scope_key(path);
-        if let Some(binding) = crate::context::with(|c| c.store.cell_name(&key.namespace, &key.storage_name()))? {
+        if let Some(binding) = crate::context::with(|c| c.store.cell_get_name(&key))? {
             if let Some(formula) = crate::context::with(|c| c.store.cell_formula(&binding.cell))? {
                 if let Some(scope) = crate::semantic_plan::evaluation::Evaluator::scope_context(&formula) {
                     return Ok(Some((binding.cell, scope)));
@@ -35,9 +32,9 @@ impl Graph {
     }
     pub(in crate::module_graph) fn file_scope_value_for(&self, input: &DisplayScope, path: Option<&str>) -> Result<(CellId, crate::scope::FileScope)> {
         let namespace = if let Some(source) = &input.source {
-            Some(format!("@project/source-columns/{}", self.physical_binding_key(source.clone())?))
+            Some(crate::storage::NameNamespace::Columns { binding: self.physical_binding_key(source.clone())? })
         } else {
-            input.namespace.clone()
+            input.namespace.clone().map(Into::into)
         };
         let scope = if let Some(namespace) = namespace {
             crate::scope::FileScope { imports: vec![crate::scope::Import { namespace, views: input.views.clone().unwrap_or_default() }] }
@@ -62,10 +59,15 @@ impl Graph {
         if objects {for import in &mut scope.imports {import.views.clear();}}
         crate::scope::visible_names(&scope,None,|namespace| {
             let mut members=Vec::new();let mut includes=Vec::new();
-            let key=crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:"*".into()};
-            for crate::semantic_plan::evaluation::NameBinding{name,cell,..} in crate::context::with(|c|c.store.cell_selector_bindings(&key))? {
-                if name.starts_with("@include/") {if let crate::semantic_plan::values::Value::Scope(scope)=crate::context::with(|c|c.store.cell_result_required(&cell))?.value {includes.extend(scope.imports);}}
-                else if name!="*" && !name.starts_with('@') && (!objects || !name.contains('\0')) {members.push(name);}
+            let range = crate::storage::CellNameKey::NamespaceMembers { namespace: namespace.clone() };
+            for crate::semantic_plan::evaluation::NameBinding { key, cell, .. } in crate::context::with(|c| c.store.cell_selector_bindings(&range))? {
+                if matches!(key, crate::storage::CellNameKey::Include { .. }) {
+                    if let crate::semantic_plan::values::Value::Scope(scope) = crate::context::with(|c| c.store.cell_result_required(&cell))?.value {
+                        includes.extend(scope.imports);
+                    }
+                } else if key.member().is_some() && (!objects || key.domain().is_none()) {
+                    members.push(key);
+                }
             }
             if objects {for import in &mut includes {import.views.clear();}}
             Ok((members,includes))

@@ -259,8 +259,11 @@ fn witnesses(source: &Source) -> Vec<Type> {
 fn nominal_witnesses(domain: &Type) -> Vec<Type> {
     match domain {
         Type::Base(_) => vec![domain.clone()],
-        Type::Set(node) if node.tag == "union" => node.parts.iter().flat_map(nominal_witnesses).collect(),
-        Type::Set(node) if node.tag == "literal" && matches!(node.primitive, Type::Base(_)) => vec![domain.clone()],
+        Type::Set(node) => match node.as_ref() {
+            crate::sets::Node::Union { parts } => parts.iter().flat_map(nominal_witnesses).collect(),
+            crate::sets::Node::Literal { primitive: Type::Base(_), .. } => vec![domain.clone()],
+            _ => vec![],
+        },
         _ => Vec::new(),
     }
 }
@@ -385,7 +388,7 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
             },
         ) = (&value.r#type, &value.value)
         {
-            CellId(Domain::typed(dtype.clone()).key()?)
+            CellId::digest(Domain::typed(dtype.clone()).key()?.as_bytes())
         } else {
             // Lexical resolution inputs are preconditions, not population identity.
             let operation = match formula.operation {
@@ -398,7 +401,7 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
                 Operation::Interface(mut interface) => {
                     interface.name = None;
                     interface.scope = crate::storage::cell_operation::AccessScope {
-                        key: crate::storage::CellNameKey::stored("", ""),
+                        key: crate::storage::CellNameKey::QualifiedScope,
                         qualified: false,
                     };
                     interface.condition = None;
@@ -406,10 +409,7 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
                 }
                 operation => operation,
             };
-            CellId(format!(
-                "{:x}",
-                Sha256::digest(crate::storage::canonical_key(&(operation, inputs))?)
-            ))
+            CellId::digest(&crate::storage::canonical_key(&(operation, inputs))?)
         };
         self.memo.insert(id, key.clone());
         Ok(key)

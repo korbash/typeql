@@ -38,18 +38,17 @@ impl Store {
         let starts = std::iter::once(0).chain(before.match_indices('\n').map(|(i,_)| i+1)).collect::<Vec<_>>();
         let next_starts = std::iter::once(0).chain(after.match_indices('\n').map(|(i,_)| i+1)).collect::<Vec<_>>();
         for key in self.source_export_names(&file.path)? {
-            let mut candidates = self.cell_candidates(&key.namespace,&key.storage_name())?;
-            let mut changed = false;
-            for candidate in &mut candidates {
-                let Some(location) = &candidate.metadata.definition else { continue };
-                if location.path != file.path { continue }
-                let Some(byte) = starts.get(location.line.saturating_sub(1) as usize) else { continue };
-                let byte = a.map_byte(b, *byte).min(after.len());
-                let line = next_starts.partition_point(|start| *start <= byte);
-                let doc = candidate.metadata.explicit_doc.clone().or_else(|| b.documentation.get(&line).cloned());
-                if candidate.metadata.doc != doc { candidate.metadata.doc = doc; changed = true; }
+            let Some(mut candidate) = self.cell_get_name(&key)? else { continue };
+            let Some(location) = candidate.metadata.definition() else { continue };
+            if location.path != file.path { continue }
+            let Some(byte) = starts.get(location.line.saturating_sub(1) as usize) else { continue };
+            let byte = a.map_byte(b, *byte).min(after.len());
+            let line = next_starts.partition_point(|start| *start <= byte);
+            let doc = candidate.metadata.explicit_doc().map(str::to_owned).or_else(|| b.documentation.get(&line).cloned());
+            if candidate.metadata.doc() != doc.as_deref() {
+                candidate.metadata.set_doc(doc);
+                self.cell_update_name_metadata(&key, candidate)?;
             }
-            if changed { self.cell_update_name_metadata(&key, candidates)?; }
         }
         Ok(())
     }
@@ -150,18 +149,7 @@ impl Store {
         Ok(())
     }
     pub(super) fn position_name_metadata(&self, metadata: &mut NameMetadata, original: bool) -> Result<()> {
-        for location in metadata.definition.iter_mut().chain(&mut metadata.export_definition)
-            .chain(metadata.import_locations.iter_mut().filter_map(|import| import.definition.as_mut()))
-        {
-            self.position_location(location, original)?;
-        }
-        if let Some(site) = &mut metadata.diagnostic {
-            self.position_location(&mut site.location, original)?;
-            for related in site.related.iter_mut().flatten().flatten() {
-                self.position_location(&mut related.location, original)?;
-            }
-        }
-        Ok(())
+        metadata.provenance.visit_locations(&mut |location| self.position_location(location, original))
     }
 }
 
@@ -172,17 +160,7 @@ pub(super) const REGION_FILES: redb::MultimapTableDefinition<&str, &[u8]> =
     redb::MultimapTableDefinition::new("regions.by_file");
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum RegionOwner {
-    Name { #[serde(with="region_name")] key: CellNameKey, declared_by: String },
-}
-mod region_name {
-    use super::*;
-    pub(super) fn serialize<S:serde::Serializer>(key:&CellNameKey,serializer:S)->std::result::Result<S::Ok,S::Error> {
-        (&key.namespace,&key.name,&key.domain).serialize(serializer)
-    }
-    pub(super) fn deserialize<'de,D:serde::Deserializer<'de>>(deserializer:D)->std::result::Result<CellNameKey,D::Error> {
-        let (namespace,name,domain)=<(String,String,Option<String>)>::deserialize(deserializer)?;
-        Ok(CellNameKey{namespace,name,domain})
-    }
+    Name { key: CellNameKey, declared_by: String },
 }
 pub(super) fn region_key(owner: &RegionOwner) -> Result<Vec<u8>> {
     rmp_serde::to_vec(owner).map_err(|e|crate::CoreError::Storage(e.to_string()))
@@ -212,9 +190,9 @@ impl Store {
         })
     }
     pub(in crate::storage) fn record_name_region(&self,key:&CellNameKey,value:&CellName)->Result<()> {
-        let Some(mut location) = value.metadata.definition.clone() else { return Ok(()) };
+        let Some(mut location) = value.metadata.definition().cloned() else { return Ok(()) };
         self.position_location(&mut location, true)?;
-        self.record_owned_region(RegionOwner::Name { key: key.clone(), declared_by: value.metadata.owner().into() }, &key.name, &location)
+        self.record_owned_region(RegionOwner::Name { key: key.clone(), declared_by: value.metadata.owner().into() }, key.member().expect("public name").1, &location)
     }
     pub(in crate::storage) fn remove_name_region(&self,key:&CellNameKey,declared_by:&str)->Result<()> {
         let owner=region_key(&RegionOwner::Name{key:key.clone(),declared_by:declared_by.into()})?;
@@ -393,8 +371,8 @@ mod propagation_tests {
         let db=Store::memory().unwrap();db.file(first.to_str().unwrap()).unwrap();db.file(second.to_str().unwrap()).unwrap();
         let cell=|name:&str| {let cell=db.cell_put(&CellFormula{ operation: crate::storage::cell_operation::Operation::Namespace(name.into()), inputs:vec![] }).unwrap();db.cell_complete(&cell,&Completed::new(OwnedValue::Namespace(name.into()),StaticType::Namespace).unwrap()).unwrap();cell};
         let one=cell("one");let two=cell("two");
-        let first_key=CellNameKey{domain:None,namespace:"sample".into(),name:"first".into()};let alias_key=CellNameKey{domain:None,namespace:"sample".into(),name:"alias".into()};
-        let named=|cell:CellId,path:&std::path::Path,line:u64|CellName{source:None,cell,metadata: NameMetadata { declared_by: Some("caller".into()), definition: Some(DeclarationLocation { path: path.to_string_lossy().into_owned(), line }), export_definition: Some(DeclarationLocation { path: path.to_string_lossy().into_owned(), line }), doc: Some("alias".into()), explicit_doc: Some("alias".into()), ..Default::default() }};
+        let first_key=CellNameKey::object("sample", "first");let alias_key=CellNameKey::object("sample", "alias");
+        let named=|cell:CellId,path:&std::path::Path,line:u64|CellName{source:None,cell,metadata: NameMetadata::new(NameOwner::from_module("caller"), NameProvenance::Export { kind: NameKind::Export, publication: Publication { definition: DeclarationLocation { path: path.to_string_lossy().into_owned(), line }, doc: Some("alias".into()), explicit_doc: Some("alias".into()) } })};
         db.cell_bind("sample","first",&named(one.clone(),&first,1)).unwrap();
         db.cell_bind("sample","alias",&named(one.clone(),&second,1)).unwrap();
         assert_eq!(db.source_export_names(first.to_str().unwrap()).unwrap(),vec![first_key.clone()]);
@@ -413,7 +391,7 @@ mod propagation_tests {
         assert_eq!(db.source_export_names(second.to_str().unwrap()).unwrap(),vec![alias_key]);
         db.commit().unwrap();db.start_command().unwrap();db.reset_request();
         std::fs::write(&second,"-- shifted\n\nns.alias=one\nns.first=two\n").unwrap();db.file(second.to_str().unwrap()).unwrap();
-        let alias=db.cell_name("sample","alias").unwrap().unwrap();assert_eq!(alias.metadata.definition.unwrap().line,3);assert_eq!(alias.metadata.doc.as_deref(),Some("alias"));
+        let alias=db.cell_name("sample","alias").unwrap().unwrap();assert_eq!(alias.metadata.definition().unwrap().line,3);assert_eq!(alias.metadata.doc(),Some("alias"));
         std::fs::remove_dir_all(root).unwrap();
         Ok(())
     }

@@ -113,11 +113,10 @@ pub(crate) fn component_types(
     if count == 1 {
         return Ok(vec![dtype.clone()]);
     }
-    let node = dtype.node();
-    if node.tag != "product" {
+    let Some(crate::sets::Node::Product { left, right, .. }) = dtype.set_node() else {
         return Err("aggregation pair has no product type".into());
-    }
-    let mut fields = component_types(&node.left, count - 1)?;
-    fields.push(node.right.clone());
+    };
+    let mut fields = component_types(left, count - 1)?;
+    fields.push(right.clone());
     Ok(fields)
 }

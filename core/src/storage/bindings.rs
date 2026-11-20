@@ -4,28 +4,10 @@ use super::*;
 use crate::semantic_plan::values::{StaticType, Value};
 use std::collections::BTreeMap;
 pub(super) const BINDINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("bindings");
-pub(crate) const BINDING_NAMES: &str = "@project/bindings";
+#[cfg(test)]
+const BINDING_NAMES: &str = "@project/bindings";
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct BindingCell(#[serde(with = "name_key")] pub CellNameKey);
-mod name_key {
-    use super::*;
-    pub fn serialize<S: serde::Serializer>(
-        key: &CellNameKey,
-        s: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        (&key.namespace, &key.name, &key.domain).serialize(s)
-    }
-    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
-        d: D,
-    ) -> std::result::Result<CellNameKey, D::Error> {
-        let (namespace, name, domain) = <(String, String, Option<String>)>::deserialize(d)?;
-        Ok(CellNameKey {
-            namespace,
-            name,
-            domain,
-        })
-    }
-}
+pub(crate) struct BindingCell(pub CellNameKey);
 
 #[cfg(test)]
 mod tests {
@@ -58,7 +40,7 @@ mod tests {
                 &CellName {
                     source: None,
                     cell: logical.clone(),
-                    metadata: NameMetadata { declared_by: Some("schema".into()), ..Default::default() },
+                    metadata: NameMetadata::fixture("schema", None, None),
                 },
             )
             .unwrap();
@@ -84,10 +66,10 @@ mod tests {
                     .unwrap();
                 store.cell_complete(&implementation, &completed).unwrap();
                 let domain = store
-                    .physical_input(&key, "domain", logical.clone())
+                    .physical_input(&key, "domain", logical.clone(), NameOwner::from_module("storage"))
                     .unwrap();
                 let selection = store
-                    .physical_input(&key, "selection", implementation.clone())
+                    .physical_input(&key, "selection", implementation.clone(), NameOwner::from_module("storage"))
                     .unwrap();
                 store
                     .physical_put(
@@ -114,7 +96,7 @@ mod tests {
                         &CellName {
                             source: None,
                             cell: logical.clone(),
-                            metadata: Default::default(),
+                            metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
                         },
                     )
                     .unwrap();
@@ -159,10 +141,10 @@ mod tests {
             )
             .unwrap();
         let domain = store
-            .physical_input("source", "domain", cell.clone())
+            .physical_input("source", "domain", cell.clone(), NameOwner::from_module("storage"))
             .unwrap();
         let selection = store
-            .physical_input("source", "selection", cell.clone())
+            .physical_input("source", "selection", cell.clone(), NameOwner::from_module("storage"))
             .unwrap();
         let mut binding = PhysicalBinding {
             owner: "storage".into(),
@@ -205,7 +187,7 @@ mod tests {
         store.physical_remove("source").unwrap();
         for input in [domain, selection] {
             store
-                .cell_unbind(&input.0.namespace, &input.0.storage_name())
+                .cell_delete_name(&input.0)
                 .unwrap();
         }
         store.cell_collect_garbage().unwrap();
@@ -214,15 +196,11 @@ mod tests {
 }
 impl BindingCell {
     pub(crate) fn named(key: &str, slot: &str) -> Self {
-        Self(CellNameKey {
-            domain: None,
-            namespace: format!("@project/binding-inputs/{key}"),
-            name: slot.into(),
-        })
+        Self(CellNameKey::Project(ProjectName::BindingInput { binding: key.into(), slot: slot.into() }))
     }
     pub(crate) fn cell(&self, store: &Store) -> Result<CellId> {
         Ok(store
-            .cell_name(&self.0.namespace, &self.0.storage_name())?
+            .cell_get_name(&self.0)?
             .ok_or("physical input name is no longer published")?
             .cell)
     }
@@ -352,15 +330,14 @@ impl Store {
         key: &str,
         slot: &str,
         cell: CellId,
+        origin: NameOwner,
     ) -> Result<BindingCell> {
         let name = BindingCell::named(key, slot);
-        self.cell_bind(
-            &name.0.namespace,
-            &name.0.storage_name(),
+        self.cell_put_name(&name.0,
             &CellName {
                 source: None,
                 cell,
-                metadata: NameMetadata { kind: Some(NameKind::ImplementationInput), ..Default::default() },
+                metadata: NameMetadata::new(origin, NameProvenance::ImplementationInput),
             },
         )?;
         Ok(name)

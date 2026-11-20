@@ -61,7 +61,7 @@ fn read_editor(host: &Host, workspace: &Workspace, request: EditorRead) -> Resul
             sdk_exports,
         })
         .map_err(|error| error.to_string())?;
-    Ok(crate::native_lsp::render(&presentation, &view, explorer.as_ref()).unwrap_or_else(empty))
+    Ok(view.as_ref().and_then(|view| crate::native_lsp::render(&presentation, view, explorer.as_ref())).unwrap_or_else(empty))
 }
 fn receive_reply(
     output: &mpsc::Receiver<Result<Option<Value>, String>>,
@@ -317,8 +317,13 @@ pub struct Worker {
     process: Option<Process>,
     runtime: Option<Arc<ModelBuilder>>,
     builder_host: Option<Host>,
-    executed_modules: std::collections::BTreeSet<String>,
 }
+#[derive(Debug)]
+pub(crate) struct BuildStats {
+    pub(crate) factory_calls: u64,
+    pub(crate) constructor_calls: u64,
+}
+
 fn module_result(response: &Value) -> Result<Option<String>, String> {
     if response["ok"] == true {
         return Ok(None);
@@ -347,7 +352,6 @@ impl Worker {
     }
     fn wave_begin(&mut self, workspace: &Workspace) {
         self.wave.clear();
-        self.executed_modules.clear();
         crate::journal::event(&workspace.root, "wave.begin", json!({}));
     }
     fn wave_end(&self, workspace: &Workspace) {
@@ -440,7 +444,7 @@ impl Worker {
         }
         Ok(fresh)
     }
-    pub(crate) fn build_model(&mut self, workspace: &Workspace) -> Result<Value, String> {
+    pub(crate) fn build_model(&mut self, workspace: &Workspace) -> Result<BuildStats, String> {
         self.wave_begin(workspace);
         let previous = self.deadline;
         self.deadline = Some(previous.unwrap_or_else(|| Deadline::new(Budget::Rebuild)));
@@ -460,7 +464,6 @@ impl Worker {
                 }
                 Ok(())
             };
-            let mut response = json!({"ok":true});
             host.run_module_plan(root.clone(), check, |step| {
                 Ok(match step {
                     ModuleStep::Execute(module) => {
@@ -478,11 +481,10 @@ impl Worker {
                         ModuleCompletion::Failed { module, message, dependency: Some(dependency), project: false }
                     }
                     ModuleStep::Project => {
-                        response = self.raw(workspace, &host, "model", json!({}), true)?;
+                        let response = self.raw(workspace, &host, "model", json!({}), true)?;
                         match module_result(&response)? {
                             None => ModuleCompletion::ProjectLoaded,
                             Some(message) => {
-                                response["ok"] = json!(true);
                                 ModuleCompletion::Failed { module: root.clone(), message, dependency: None, project: true }
                             }
                         }
@@ -490,9 +492,10 @@ impl Worker {
                     ModuleStep::Complete => unreachable!("only runnable module steps are delivered"),
                 })
             })?;
-            response["wave"] = json!(self.wave);
-            response["modules_executed"] = json!(self.executed_modules);
-            Ok(response)
+            Ok(BuildStats {
+                factory_calls: self.wave.get("factories_executed").copied().unwrap_or(0),
+                constructor_calls: self.wave.get("constructors_executed").copied().unwrap_or(0),
+            })
         })();
         self.deadline = previous;
         self.wave_end(workspace);
@@ -699,11 +702,6 @@ impl Worker {
         );
         if let Ok(value) = &result {
             for module in value["module_events"].as_array().into_iter().flatten() {
-                if value["ok"] == true && module["executed"] == true {
-                    if let Some(name) = module["name"].as_str() {
-                        self.executed_modules.insert(name.into());
-                    }
-                }
                 crate::journal::event(&workspace.root, "module", module.clone());
             }
         }
@@ -1034,22 +1032,22 @@ return true
         };
         let original = lookup("first");
         let cells = host.published().unwrap().cells().unwrap();
-        let result = cell_result(&host, &original.cell.0);
-        assert_eq!(original.cell.0, lookup("second").cell.0);
+        let result = cell_result(&host, &original.cell.to_string());
+        assert_eq!(original.cell.to_string(), lookup("second").cell.to_string());
         assert_eq!(
-            lookup("calculated").cell.0,
-            lookup("calculated_alias").cell.0
+            lookup("calculated").cell.to_string(),
+            lookup("calculated_alias").cell.to_string()
         );
-        assert_eq!(lookup("calculated").metadata.doc.as_deref(), Some("Calculated export"));
+        assert_eq!(lookup("calculated").metadata.doc(), Some("Calculated export"));
         assert_eq!(
-            lookup("calculated_alias").metadata.doc.as_deref(),
+            lookup("calculated_alias").metadata.doc(),
             Some("Calculation alias")
         );
-        assert_eq!(lookup("explicit").metadata.doc.as_deref(), Some("Explicit parameter"));
-        assert_eq!(lookup("multiline").metadata.doc.as_deref(), Some("Multiline export"));
+        assert_eq!(lookup("explicit").metadata.doc(), Some("Explicit parameter"));
+        assert_eq!(lookup("multiline").metadata.doc(), Some("Multiline export"));
         for i in 1..=2 {
             assert_eq!(
-                lookup(&format!("dynamic_{i}")).metadata.doc.as_deref(),
+                lookup(&format!("dynamic_{i}")).metadata.doc(),
                 Some(format!("Dynamic {i}").as_str())
             );
         }
@@ -1092,13 +1090,13 @@ return true
             assert_eq!(report["new_cells"], 0, "{report}");
             assert_eq!(report["factory_calls"], 0, "{report}");
             assert_eq!(report["constructor_calls"], 0, "{report}");
-            assert_eq!(lookup("first").metadata.doc.as_deref(), expected.as_str(), "{saved}");
-            assert_eq!(lookup("second").metadata.doc.as_deref(), Some("Second export"));
-            assert_eq!(lookup("explicit").metadata.doc.as_deref(), Some("Explicit parameter"));
-            assert_eq!(lookup("multiline").metadata.doc.as_deref(), Some("Multiline export"));
+            assert_eq!(lookup("first").metadata.doc(), expected.as_str(), "{saved}");
+            assert_eq!(lookup("second").metadata.doc(), Some("Second export"));
+            assert_eq!(lookup("explicit").metadata.doc(), Some("Explicit parameter"));
+            assert_eq!(lookup("multiline").metadata.doc(), Some("Multiline export"));
             for i in 1..=2 {
                 assert_eq!(
-                    lookup(&format!("dynamic_{i}")).metadata.doc.as_deref(),
+                    lookup(&format!("dynamic_{i}")).metadata.doc(),
                     Some(format!("Dynamic {i}").as_str())
                 );
             }
@@ -1159,19 +1157,19 @@ return true
                 );
             }
             assert_eq!(cells, host.published().unwrap().cells().unwrap());
-            assert_eq!(result, cell_result(&host, &original.cell.0));
+            assert_eq!(result, cell_result(&host, &original.cell.to_string()));
         }
-        let explicit_cell = lookup("explicit").cell.0;
+        let explicit_cell = lookup("explicit").cell.to_string();
         let explicit_result = cell_result(&host, &explicit_cell);
         let edited = source.replace("Explicit parameter", "Changed explicit parameter");
         fs::write(&path, &edited).unwrap();
         publish_saved_change(&worker, &path).unwrap();
         fixture.hover_at(&mut worker, file, "explicit\nreturn");
         assert_eq!(
-            lookup("explicit").metadata.doc.as_deref(),
+            lookup("explicit").metadata.doc(),
             Some("Changed explicit parameter")
         );
-        assert_eq!(lookup("explicit").cell.0, explicit_cell);
+        assert_eq!(lookup("explicit").cell.to_string(), explicit_cell);
         assert_eq!(cell_result(&host, &explicit_cell), explicit_result);
         let mut unsaved = fixture.request_at(file, "explicit\nreturn");
         unsaved.source = edited.replace("Changed explicit parameter", "Unsaved explicit parameter");
@@ -1186,7 +1184,7 @@ return true
             "{hover}"
         );
         assert_eq!(
-            lookup("explicit").metadata.doc.as_deref(),
+            lookup("explicit").metadata.doc(),
             Some("Changed explicit parameter")
         );
     }
@@ -1420,8 +1418,7 @@ return true
         host.rebuild_begin().unwrap();
         host.refresh(workspace.clone()).recv().unwrap().unwrap();
         worker.deadline = None;
-        let response = worker.build_model(&workspace).unwrap();
-        assert_eq!(response["ok"], true, "{response}");
+        worker.build_model(&workspace).unwrap();
         host.rebuild_finish(true, Default::default()).unwrap();
     }
 
@@ -2112,7 +2109,7 @@ return true
             .iter()
             .find(|(namespace, name, _)| namespace == "fixture" && name == "Model")
             .unwrap_or_else(|| panic!("missing saved Name: {report}"));
-        let saved = json!({"namespace":"fixture","name":"Model","cell":entry.2.cell.0});
+        let saved = json!({"namespace":"fixture","name":"Model","cell":entry.2.cell.to_string()});
         let request = json!({"method":"open","selector":{"saved":saved}});
         let opened = crate::requests::evaluate_explorer(
             &mut worker,

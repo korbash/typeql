@@ -62,48 +62,33 @@ impl Analysis<'_> {
     // use the same string IDs, so their set disjointness cannot prove that a
     // SQL comparison is false.
     fn physical(&mut self, dtype: &Type) -> Result<Type> {
-        let n = dtype.node();
-        match n.tag.as_str() {
-            "literal" => self.literal(&n.value),
-            "union" | "intersection" => {
-                let mut out = if n.tag == "union" {
-                    Type::empty()
-                } else {
-                    Type::any()
-                };
-                for part in &n.parts {
+        use crate::sets::Node as Set;
+        if let Some(parent) = dtype.refinement_parent() {
+            let physical = self.physical(parent)?;
+            return Ok(if &physical == parent && dtype.predicate().is_some() { dtype.clone() } else { physical });
+        }
+        match dtype.set_node() {
+            Some(Set::Literal { value, .. }) => self.literal(value),
+            Some(node @ (Set::Union { parts } | Set::Intersection { parts })) => {
+                let union = matches!(node, Set::Union { .. });
+                let mut out = if union { Type::empty() } else { Type::any() };
+                for part in parts {
                     let t = self.physical(part)?;
-                    out = if n.tag == "union" {
-                        out.union(&t)?
-                    } else {
-                        out.intersection(&t)?
-                    };
+                    out = if union { out.union(&t)? } else { out.intersection(&t)? };
                 }
                 Ok(out)
             }
-            "not" => {
-                let parent = n.parent.node();
-                if parent.tag == "atom" && !self.builtins.values().any(|v| v == &n.parent) {
+            Some(Set::Negate { parent }) => {
+                if matches!(parent, Type::Base(_)) && !self.builtins.values().any(|value| value == parent) {
                     return Ok(Type::any());
                 }
-                let t = self.physical(&n.parent)?;
-                if t.tag() == "any" {
-                    Ok(Type::any())
-                } else {
-                    Ok(t.negate())
-                }
+                let t = self.physical(parent)?;
+                Ok(if t == Type::any() { Type::any() } else { t.negate() })
             }
-            "refinement" => {
-                let parent = self.physical(&n.parent)?;
-                if parent == n.parent && (!n.predicate.is_empty() || !n.temporal.is_empty()) {
-                    Ok(dtype.clone())
-                } else {
-                    Ok(parent)
-                }
-            }
-            "atom" => {
-                if !n.singleton.is_null() {
-                    return self.literal(&n.singleton);
+            Some(Set::Product { .. }) => Ok(Type::any()),
+            None if matches!(dtype, Type::Base(_)) => {
+                if let Some(singleton) = dtype.singleton() {
+                    return self.literal(&singleton);
                 }
                 if self.builtins.values().any(|v| v == dtype) {
                     return Ok(dtype.clone());
@@ -119,7 +104,6 @@ impl Analysis<'_> {
                 };
                 Ok(self.builtin(carrier)?.clone())
             }
-            "product" => Ok(Type::any()),
             _ => Ok(dtype.clone()),
         }
     }
@@ -183,7 +167,7 @@ impl Analysis<'_> {
                         w.insert(left, t);
                     }
                 }
-                if *operator == O::Equal && !truth && b.node().tag == "literal" {
+                if *operator == O::Equal && !truth && matches!(b.set_node(), Some(crate::sets::Node::Literal { .. })) {
                     let not_b = b.negate();
                     w.insert(left, a.intersection(&not_b)?);
                 }
@@ -223,9 +207,8 @@ impl Analysis<'_> {
         match &n {
             E { kind: ExpressionKind::Literal { value, .. }, .. } => {
                 let declared = self.clean(&fallback)?;
-                let node = declared.node();
-                if node.tag == "atom" {
-                    if !node.singleton.is_null() && node.singleton == *value {
+                if matches!(declared, Type::Base(_)) {
+                    if declared.singleton().as_ref() == Some(value) {
                         return Ok(declared);
                     }
                     return declared.literal(value);
@@ -267,7 +250,7 @@ impl Analysis<'_> {
                     let disjoint = pa.disjoint(&pb)?;
                     let same = pa.subtype(&pb)?
                         && pb.subtype(&pa)?
-                        && (pa.node().tag == "literal" || pb.node().tag == "literal");
+                        && (matches!(pa.set_node(), Some(crate::sets::Node::Literal { .. })) || matches!(pb.set_node(), Some(crate::sets::Node::Literal { .. })));
                     out = if (*operator == O::Equal && disjoint)
                         || (*operator == O::NotEqual && same)
                     {

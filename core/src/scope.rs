@@ -1,8 +1,10 @@
 //! One file scope contains executed namespace views. Source positions and Lua
 //! locals are never resolution inputs; Scopes retain the current scope cell.
+use crate::storage::{CellNameKey, NameNamespace};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
 pub(crate) const FILE_SCOPES: &str = "@project/file-scopes";
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct View {
@@ -30,7 +32,7 @@ impl View {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Import {pub namespace:String, #[serde(default)] pub views:Vec<View>}
+pub struct Import {pub namespace:NameNamespace, #[serde(default)] pub views:Vec<View>}
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FileScope {pub imports:Vec<Import>}
 impl FileScope {
@@ -55,28 +57,30 @@ mod tests {
 /// The visited path is transient; includes never copy candidates into a catalog.
 pub(crate) fn visible_names(
     scope:&FileScope,wanted:Option<&str>,
-    mut load:impl FnMut(&str)->Result<(Vec<String>,Vec<Import>),crate::CoreError>,
+    mut load:impl FnMut(&NameNamespace)->Result<(Vec<CellNameKey>,Vec<Import>),crate::CoreError>,
 )->Result<(BTreeSet<(crate::storage::CellNameKey,String)>,BTreeSet<crate::storage::CellNameKey>),crate::CoreError> {
-    use crate::storage::CellNameKey;
     fn visit(
-        import:&Import,outer:&[View],wanted:Option<&str>,active:&mut BTreeSet<String>,
-        load:&mut impl FnMut(&str)->Result<(Vec<String>,Vec<Import>),crate::CoreError>,
+        import:&Import,outer:&[View],wanted:Option<&str>,active:&mut BTreeSet<NameNamespace>,
+        load:&mut impl FnMut(&NameNamespace)->Result<(Vec<CellNameKey>,Vec<Import>),crate::CoreError>,
         names:&mut BTreeSet<(CellNameKey,String)>,checked:&mut BTreeSet<CellNameKey>,
     )->Result<(),crate::CoreError> {
-        checked.insert(CellNameKey{domain:None,namespace:import.namespace.clone(),name:"*".into()});
+        checked.insert(CellNameKey::NamespaceMembers { namespace: import.namespace.clone() });
         if !active.insert(import.namespace.clone()) {return Ok(());}
         let (members,includes)=load(&import.namespace)?;
         let views=import.views.iter().chain(outer).cloned().collect::<Vec<_>>();
-        let members=if let Some(wanted)=wanted {
-            // Exact inverse view mapping registers missing leaf keys as normal
-            // repair subscriptions; namespace range changes use the same index.
-            { let originals=views.iter().rev().fold(BTreeSet::from([wanted.to_owned()]),|names,view|names.iter().flat_map(|name|view.originals(name)).collect());
- let mut selected=members.into_iter().filter(|name|originals.contains(&CellNameKey::stored(&import.namespace,name).name)).collect::<BTreeSet<_>>();selected.extend(originals);selected }
-        }else {members.into_iter().collect()};
-        for original in members {
-            let key=CellNameKey::stored(&import.namespace,&original);
-            let visible=views.iter().try_fold(key.name.clone(),|name,view|view.name(&name));
-            if let Some(visible)=visible {names.insert((key,visible));}
+        let mut members = members.into_iter().collect::<BTreeSet<_>>();
+        if let Some(wanted) = wanted {
+            // Invert each view and retain absent leaf subscriptions.
+            let originals = views.iter().rev().fold(BTreeSet::from([wanted.to_owned()]), |names, view| {
+                names.iter().flat_map(|name| view.originals(name)).collect()
+            });
+            members.retain(|key| key.member().is_some_and(|(_, name)| originals.contains(name)));
+            members.extend(originals.into_iter().map(|name| CellNameKey::object(import.namespace.clone(), name)));
+        }
+        for key in members {
+            let Some((_, original)) = key.member() else { continue };
+            let visible = views.iter().try_fold(original.to_owned(), |name, view| view.name(&name));
+            if let Some(visible) = visible { names.insert((key, visible)); }
         }
         for include in includes {visit(&include,&views,wanted,active,load,names,checked)?;}
         active.remove(&import.namespace);Ok(())

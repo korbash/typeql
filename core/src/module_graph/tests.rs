@@ -71,7 +71,7 @@ fn saved_type_projection_reads_its_cell_without_publication() {
     };
     let view = serde_json::to_value(published.inspect_model(selector).unwrap()).unwrap();
     let cell = store.cell_name("fixture", "Row").unwrap().unwrap().cell;
-    assert_eq!(view["dimension"]["cell"], cell.0);
+    assert_eq!(view["dimension"]["cell"], cell.to_string());
     assert_eq!(view["dimension"]["type"]["name"], "Row");
     assert_eq!(view["dimension"]["type"]["definition"]["path"], "/virtual/cold-type.lua");
     assert_eq!(before, store.stats());
@@ -99,20 +99,21 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     let compound_key = engine.with(|| crate::context::with(|c| -> Result<crate::storage::CellNameKey> {
         let domain = both.clone();
         let population = c.store.cell_dimension_domain(&domain)?.expect("compound domain");
-        Ok(crate::storage::CellNameKey {
-            namespace: "fixture".into(), name: "compound".into(), domain: Some(population.key()?),
-        })
+        Ok(crate::storage::CellNameKey::metric("fixture", "compound", population.key()?))
     })).unwrap();
     let snapshot=|engine:&crate::Engine|engine.with(||crate::context::with(|c|->Result<Value> {
-        let binding=c.store.cell_name(&compound_key.namespace,&compound_key.storage_name())?.unwrap();
+        let binding=c.store.cell_get_name(&compound_key)?.unwrap();
         Ok(json!({"cell":binding.cell,"result":c.store.cell_result_required(&binding.cell)?}))
     })).unwrap();
     let original=snapshot(&engine);
     engine.with(|| crate::context::with(|c| -> Result<()> {
         use crate::storage::bindings::{Contract, Storage};
-        use crate::lua_boundary::{DimensionInput, DisplayScope, ExpressionSite, TableBinding};
+        use crate::lua_boundary::{DeclarationLocation, DimensionInput, DisplayScope, ExpressionSite, TableBinding};
         c.module_graph.borrow_mut().binding_source(
-            &ExpressionSite { reference: "@typeql:stored".into(), location: None },
+            &ExpressionSite {
+                reference: "@typeql:stored".into(),
+                location: Some(DeclarationLocation { path: "/virtual/cell-model.lua".into(), line: 4 }),
+            },
             DimensionInput::Address("@typeql:d".into()),
             TableBinding { database: "main".into(), table: "stored".into() },
             &DisplayScope::default(),
@@ -170,8 +171,9 @@ fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
             )?;
             assert_eq!(selected.candidates.len(), candidate_count);
             let [(name, cell)] = selected.names.as_slice() else { panic!("expected one winner for {path}") };
-            assert_eq!(name.namespace, namespace);
-            assert_eq!(name.name, "value");
+            let (scope, spelling) = name.member().unwrap();
+            assert_eq!(scope.address(), namespace);
+            assert_eq!(spelling, "value");
             assert_eq!(*cell, expected);
             assert_eq!(selected.formula.inputs[1], crate::storage::CellInput::Cell(expected));
         }
@@ -209,7 +211,7 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
         let graph=c.module_graph.borrow();
         ["tuple", "pair"].into_iter().map(|name| {
             let cell=reference(&graph,&json!(format!("@typeql:{name}")))?;
-            c.store.cell_bind("fixtures",name,&CellName { source: None, cell: cell.clone(), metadata: Default::default() })?;
+            c.store.cell_bind("fixtures",name,&CellName { source: None, cell: cell.clone(), metadata: crate::storage::NameMetadata::fixture("fixture", None, None) })?;
             Ok((name,cell))
         }).collect::<Result<Vec<_>>>()
     })).unwrap();
@@ -226,7 +228,7 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
         let Expr::Node(expression) = plan.expression else { panic!("missing formula node") };
         match (name, expression.as_ref()) {
             ("pair", Expression { kind: ExpressionKind::Pair { values, .. }, .. }) => {
-                assert_eq!(plan.shape, MetricShape::Pair);
+                assert!(matches!(plan.shape, MetricShape::Pair { components: 2, .. }));
                 assert_eq!(values.iter().map(literal).collect::<Vec<_>>(), [&json!(0), &json!(false)]);
             }
             ("tuple", Expression { meta, kind: ExpressionKind::Call { name, arguments } }) => {

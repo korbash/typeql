@@ -15,17 +15,17 @@ impl Evaluator {
         mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Selection> {
         let mut selected = formula.clone();
-        if key.name == "*" {
+        if let CellNameKey::NamespaceMembers { namespace } = key {
             let scope = FileScope {
                 imports: vec![Import {
-                    namespace: key.namespace.clone(),
+                    namespace: namespace.clone(),
                     views: vec![],
                 }],
             };
             let (visible, checked) = Self::visible_metrics(&scope, None, &mut name, &mut fetch)?;
             let mut by_name = BTreeMap::<String, Vec<(CellNameKey, CellId)>>::new();
             for (origin, visible_name) in visible {
-                if origin.domain.is_none() {
+                if origin.domain().is_none() {
                     continue;
                 }
                 for binding in name(&origin)? {
@@ -41,7 +41,7 @@ impl Evaluator {
                 if bindings.len() < 2
                     || !bindings
                         .iter()
-                        .any(|(origin, _)| origin.namespace != key.namespace)
+                        .any(|(origin, _)| origin.member().is_some_and(|(scope, _)| scope != namespace))
                 {
                     continue;
                 }
@@ -74,7 +74,12 @@ impl Evaluator {
         groups: Option<&BTreeMap<String, Vec<CellNameKey>>>,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
-        let namespace = &key.namespace;
+        let (namespace, name) = match key {
+            CellNameKey::NamespaceMembers { namespace } => (namespace, None),
+            CellNameKey::MetricFamily { namespace, name } => (namespace, Some(name.as_str())),
+            _ => return Err("expected a metric family subscription".into()),
+        };
+        let namespace = namespace.address();
         let mut cells = formula.inputs.iter().filter_map(|input| {
             if let CellInput::Cell(cell) = input {
                 Some(cell)
@@ -85,10 +90,10 @@ impl Evaluator {
         if let Some(groups) = groups {
             for (name, origins) in groups {
                 let count = origins.len();
-                self.check_metric_domains(namespace, name, cells.by_ref().take(count), fetch)?;
+                self.check_metric_domains(&namespace, name, cells.by_ref().take(count), fetch)?;
             }
         } else {
-            self.check_metric_domains(namespace, &key.name, cells, fetch)?;
+            self.check_metric_domains(&namespace, name.ok_or("missing metric family name")?, cells, fetch)?;
         }
         Completed::new(Value::Scope(FileScope::default()), StaticType::Scope)
     }

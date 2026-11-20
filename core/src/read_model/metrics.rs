@@ -18,7 +18,7 @@ pub(super) fn metric_packet(
     name: &str,
     path: &str,
     binding: Option<&BindingView>,
-) -> Result<Option<Value>, CoreError> {
+) -> Result<Option<ExpressionView>, CoreError> {
     let scope = crate::lua_boundary::DisplayScope {
         path: Some(path.into()),
         ..Default::default()
@@ -33,7 +33,7 @@ pub(super) fn cell_packet(
     reference_name: &str,
     scope: &crate::lua_boundary::DisplayScope,
     binding: Option<&BindingView>,
-) -> Result<Option<Value>, CoreError> {
+) -> Result<Option<ExpressionView>, CoreError> {
     let completed = store.cell_result_required(cell)?;
     if !matches!(
         completed.value,
@@ -69,29 +69,29 @@ fn metric_view(
     binding: Option<&BindingView>,
     selection: &Selection,
     path: Option<&str>,
-) -> Result<Option<Value>, CoreError> {
+) -> Result<Option<ExpressionView>, CoreError> {
     if let OwnedValue::Error(cause) = &completed.value {
         return Err(cause.clone().into());
     }
-    let (result_type, domain_type, mut shape, invertible, kind) =
+    let (result_type, domain_type, mut shape, invertible, dimension) =
         match (&completed.value, &completed.r#type) {
             (OwnedValue::Metric(plan), StaticType::Metric(dtype)) => (
                 &dtype.result,
                 Some(&dtype.domain),
                 plan.shape,
                 plan.unique,
-                "metric",
+                false,
             ),
             (OwnedValue::Set { .. }, StaticType::Set(dtype)) => (
                 dtype,
                 None,
                 crate::model::MetricShape::Scalar,
                 false,
-                "dimension",
+                true,
             ),
             _ => return Ok(None),
         };
-    let result = if kind == "dimension" && binding.is_some() {
+    let result = if dimension && binding.is_some() {
         types.describe_type(result_type, None)?
     } else {
         types.owned(engine, store, result_type)?
@@ -100,15 +100,15 @@ fn metric_view(
         .map(|domain| types.owned(engine, store, domain))
         .transpose()?;
     let storage = editor_storage_kind(store, result_type)?;
-    if kind == "dimension" && storage == "record" {
+    if dimension && storage == "record" {
         shape = crate::model::MetricShape::Row;
     }
     let groups = crate::semantics::storage_capabilities(result_type, &storage);
-    let interface = crate::operations::Methods {
+    let (functions, common_functions) = crate::operations::Methods {
         groups: &groups,
         shape,
         storage: &storage,
-        dimension: kind == "dimension",
+        dimension,
         temporal: None,
     }
     .describe();
@@ -128,15 +128,34 @@ fn metric_view(
         let result_type = entry.result.as_ref().unwrap_or(&dtype.result);
         let result = types.owned(engine, store, result_type)?;
         let binding = binding_descriptor(key, cell, name, &metadata, path);
-        metrics.push(json!({"name":name,"typeLabel":result.name,"definition":metadata.definition,"description":metadata.doc,"binding":binding,"applicability":if entry.full{"full"}else{"partial"}}));
+        metrics.push(MetricMember {
+            name: name.clone(),
+            type_label: result.name,
+            definition: metadata.definition().cloned(),
+            description: metadata.doc().map(str::to_owned),
+            binding,
+            applicability: if entry.full { Applicability::Full } else { Applicability::Partial },
+        });
     }
-    let mut descriptor = json!({"kind":kind,"name":name,"type":result,"domain":domain,"invertible":invertible,"metrics":metrics,"functions":interface["functions"],"commonFunctions":interface["common_functions"]});
-    if let Some(binding) = binding {
-        descriptor["binding"] = json!(binding);
-        descriptor["definition"] = json!(binding.definition);
-        descriptor["description"] = json!(binding.description);
-    }
-    Ok(Some(descriptor))
+    let descriptor = SymbolicView {
+        name: name.into(),
+        r#type: result,
+        domain,
+        invertible,
+        metrics,
+        functions,
+        common_functions,
+        declaration: binding.map(|binding| SymbolicDeclaration {
+            definition: binding.definition.clone(),
+            description: binding.description.clone(),
+            binding: binding.clone(),
+        }),
+    };
+    Ok(Some(if dimension {
+        ExpressionView::Dimension(descriptor)
+    } else {
+        ExpressionView::Metric(descriptor)
+    }))
 }
 
 fn candidate_metadata(
@@ -145,7 +164,7 @@ fn candidate_metadata(
     cell: &crate::storage::CellId,
 ) -> Result<NameMetadata, CoreError> {
     store
-        .cell_candidates(&key.namespace, &key.storage_name())?
+        .cell_get_name(&key)?
         .into_iter()
         .find(|candidate| candidate.cell == *cell)
         .map(|candidate| candidate.metadata)
@@ -170,7 +189,7 @@ fn ambiguity_message(
                 .and_then(|entries| entries.get(&declaration.name))
                 .and_then(|entry| entry.result.as_ref());
             row["result_type"] = json!(result);
-            row["cell"] = json!(cell.0);
+            row["cell"] = json!(cell.to_string());
             row["binding"] = json!(binding_descriptor(
                 key,
                 cell,
@@ -178,8 +197,8 @@ fn ambiguity_message(
                 &metadata,
                 path
             ));
-            row["definition"] = json!(metadata.definition);
-            row["doc"] = json!(metadata.doc);
+            row["definition"] = json!(metadata.definition());
+            row["doc"] = json!(metadata.doc());
             Ok(row)
         })
         .collect::<Result<Vec<_>, CoreError>>()?;
@@ -266,11 +285,7 @@ impl Reader<'_> {
         namespace: Option<&str>,
     ) -> Result<crate::semantic_plan::evaluation::Selection, CoreError> {
         use crate::storage::{CellFormula, CellInput, CellNameKey};
-        let scope = CellNameKey {
-            domain: None,
-            namespace: crate::scope::FILE_SCOPES.into(),
-            name: self.store.canonical_file_path(self.path),
-        };
+        let scope = CellNameKey::FileScope(self.store.canonical_file_path(self.path));
         let inputs = std::iter::once(CellInput::Cell(current))
             .chain(self.scope(namespace)?)
             .collect();
@@ -315,7 +330,7 @@ impl Reader<'_> {
             let (key, cell) = &decision.names[0];
             if let Some(candidate) = self
                 .store
-                .cell_candidates(&key.namespace, &key.storage_name())?
+                .cell_get_name(&key)?
                 .into_iter()
                 .find(|candidate| candidate.cell == *cell)
             {
@@ -404,8 +419,7 @@ impl Reader<'_> {
                 let Some((name, members)) = members.split_first() else {
                     return Err("missing saved object".into());
                 };
-                let candidates = self.store.cell_candidates(&namespace, name)?;
-                let [candidate] = candidates.as_slice() else {
+                let Some(candidate) = self.store.cell_get_name(&Key::object(namespace, name))? else {
                     return Err("saved object name is missing or ambiguous".into());
                 };
                 let qualification = qualification
@@ -448,7 +462,7 @@ impl Reader<'_> {
         binding: Option<BindingView>,
         namespace: Option<&str>,
         name: &str,
-    ) -> Result<Value, CoreError> {
+    ) -> Result<ExpressionView, CoreError> {
         let decision = self.select(current.clone(), None, namespace)?;
         let completed = self.fetch(&current)?.1;
         metric_view(
@@ -493,7 +507,7 @@ pub(super) fn read_reference(
     reference: &Reference,
     path: &str,
     name: &str,
-) -> Result<Value, CoreError> {
+) -> Result<ExpressionView, CoreError> {
     let mut reader = Reader {
         store,
         evaluator: engine.with(crate::module_graph::cell_evaluator)?,
@@ -516,7 +530,7 @@ pub(super) fn read_chain(
     members: &[String],
     path: &str,
     namespace: Option<&str>,
-) -> Result<Value, CoreError> {
+) -> Result<ExpressionView, CoreError> {
     let mut reader = Reader {
         store,
         evaluator: engine.with(crate::module_graph::cell_evaluator)?,
@@ -560,12 +574,12 @@ mod tests {
             owner.0.command(crate::Transaction::Begin).unwrap();
             let declared=owner.0.store.cell_put(&CellFormula{ operation: Operation::Fixture("domain-fixture".into(), crate::storage::cell_operation::Datum::String("sample.Input".into())), inputs:vec![] }).unwrap();
             owner.0.store.cell_complete(&declared,&Completed::new(OwnedValue::Set{plan:crate::semantic_plan::values::SetPlan::Static(domain_type.clone()),source:None},StaticType::Set(domain_type.clone())).unwrap()).unwrap();
-            owner.0.store.cell_bind("sample","Input",&CellName{source:None,cell:declared,metadata: NameMetadata { definition: Some(DeclarationLocation { path: "/sample.lua".into(), line: 3 }), ..Default::default() }}).unwrap();
+            owner.0.store.cell_bind("sample","Input",&CellName{source:None,cell:declared,metadata: NameMetadata::fixture("fixture", Some(DeclarationLocation { path: "/sample.lua".into(), line: 3 }), None)}).unwrap();
             let cell=owner.0.store.cell_put(&CellFormula{ operation: Operation::Fixture("saved-metric-read-fixture".into(), crate::storage::cell_operation::Datum::Integer(7)), inputs:vec![] }).unwrap();
             let expression=Expr::Node(Box::new(crate::formula::Expression { meta:Default::default(), kind: ExpressionKind::Literal {value:json!(7)} }));
             owner.0.store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:domain_type.clone()},expression,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:domain_type.clone(),result:number.clone()})).unwrap()).unwrap();
-            for name in ["first","second"] {owner.0.store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata: NameMetadata { doc: Some(name.into()), definition: Some(DeclarationLocation { path: "/sample.lua".into(), line: 1 }), ..Default::default() }}).unwrap();}
-            let scope=crate::scope::FileScope::default();let formula=CellFormula{operation: Operation::Scope(scope.clone()), inputs: vec![]};let scope_cell=owner.0.store.cell_put(&formula).unwrap();owner.0.store.cell_complete(&scope_cell,&Completed::new(OwnedValue::Scope(scope),StaticType::Scope).unwrap()).unwrap();owner.0.store.cell_bind(crate::scope::FILE_SCOPES,"/sample.lua",&CellName{source:None,cell:scope_cell,metadata: Default::default()}).unwrap();
+            for name in ["first","second"] {owner.0.store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata: NameMetadata::fixture("fixture", Some(DeclarationLocation { path: "/sample.lua".into(), line: 1 }), Some(name.into()))}).unwrap();}
+            let scope=crate::scope::FileScope::default();let formula=CellFormula{operation: Operation::Scope(scope.clone()), inputs: vec![]};let scope_cell=owner.0.store.cell_put(&formula).unwrap();owner.0.store.cell_complete(&scope_cell,&Completed::new(OwnedValue::Scope(scope),StaticType::Scope).unwrap()).unwrap();owner.0.store.cell_bind(crate::scope::FILE_SCOPES,"/sample.lua",&CellName{source:None,cell:scope_cell,metadata: crate::storage::NameMetadata::fixture("fixture", None, None)}).unwrap();
             owner.0.command(crate::Transaction::Commit).unwrap();cell
         });
         let reader = Store::reader(&owner.published().unwrap()).unwrap();
@@ -576,13 +590,9 @@ mod tests {
             let types = TypePresentation::default();
             let before = reader.stats();
             for name in ["first", "second"] {
-                let key = crate::storage::CellNameKey {
-                    domain: None,
-                    namespace: "sample".into(),
-                    name: name.into(),
-                };
+                let key = crate::storage::CellNameKey::object("sample", name);
                 let selected = reader
-                    .cell_name(&key.namespace, &key.storage_name())
+                    .cell_get_name(&key)
                     .unwrap()
                     .unwrap();
                 let binding =
@@ -598,7 +608,7 @@ mod tests {
                 )
                 .unwrap()
                 .unwrap();
-                let doc = &packet;
+                let doc = serde_json::to_value(&packet).unwrap();
                 assert_eq!(doc["type"]["name"], "Number");
                 assert_eq!(doc["domain"]["name"], "Input");
                 assert_eq!(
@@ -618,8 +628,8 @@ mod tests {
                     .iter()
                     .any(|entry| entry["name"] == "sum"));
                 assert_eq!(
-                    packet,
-                    metric_packet(
+                    doc,
+                    serde_json::to_value(metric_packet(
                         &reader,
                         &engine,
                         &types,
@@ -629,7 +639,7 @@ mod tests {
                         Some(&binding)
                     )
                     .unwrap()
-                    .unwrap()
+                    .unwrap()).unwrap()
                 );
             }
             let after = reader.stats();
@@ -682,7 +692,7 @@ mod tests {
                     &CellName {
                         source: None,
                         cell,
-                        metadata: NameMetadata { definition: Some(DeclarationLocation { path: "/unrelated.lua".into(), line: 99 }), ..Default::default() },
+                        metadata: NameMetadata::fixture("fixture", Some(DeclarationLocation { path: "/unrelated.lua".into(), line: 99 }), None),
                     },
                 )
                 .unwrap();

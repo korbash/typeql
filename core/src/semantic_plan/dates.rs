@@ -9,7 +9,8 @@ use crate::{
 use crate::storage::cell_operation::{Argument, Datum, Method};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Unit {
     Second,
     Minute,

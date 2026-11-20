@@ -313,8 +313,7 @@ impl Evaluator {
             };
             let source = dtype.result.without_null(null)?;
             if !source.subtype(target)? {
-                let name = target.node().name.clone();
-                let name = if name.is_empty() { "type" } else { &name };
+                let name = target.base_name().unwrap_or("type");
                 return Err(format!("as_type cannot prove {name}; use a conversion or rounding operation").into());
             }
             let target = target.without_null(null)?;

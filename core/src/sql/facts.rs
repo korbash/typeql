@@ -21,6 +21,9 @@ impl Compiler {
             return Ok(Some(self.tag_fact(id, domain.clone())?));
         }
         let expression = match expression {
+            Expression { meta, kind: ExpressionKind::CubeAxis { row, index, projection: CubeProjection::Value { keyed: true, .. } } } => {
+                Expression { meta, kind: ExpressionKind::CubeAxis { row, index, projection: CubeProjection::Key } }
+            }
             Expression { kind: ExpressionKind::Top { value, .. }, .. } if self.fact_key(value)?.is_some() => {
                 Expression { meta: Default::default(), kind: ExpressionKind::Call { name: TOP_KEY.into(), arguments: vec![id],
                 } }
@@ -41,7 +44,7 @@ impl Compiler {
             }
             Expression { kind: ExpressionKind::Field { plan, name, .. }, .. } if name == FACT => {
                 let population = self.plan(plan)?;
-                if population.tag == "union" {
+                if population.tag == PlanKind::Union {
                     Expression { meta: Default::default(), kind: ExpressionKind::Field { plan, name: KEY.into(),
                     } }
                 } else if has_fact_domain(&population) {
@@ -190,7 +193,7 @@ impl Compiler {
         if !self.compiling.insert(cache.clone()) {
             return Err(format!("cyclic fact identity in {}", p.name).into());
         }
-        let sql = if p.tag == "cube" {
+        let sql = if p.tag == PlanKind::Cube {
             let mut entries = selected.iter().map(|column| Ok(Entry {
                 name: column.name.clone(),
                 expression: column.expression.ok_or("cube field has no expression")?,
@@ -199,7 +202,7 @@ impl Compiler {
                 .and_then(|column| column.expression).ok_or("cube has no structural fact expression")?;
             entries.push(Entry { name: FACT.into(), expression });
             self.compile_cube_rows(entries, p.result_source.clone().ok_or("cube has no grouping source")?)?
-        } else if p.tag == "result" && p.fact_domain.is_none() {
+        } else if p.tag == PlanKind::Result && p.fact_domain.is_none() {
             // Bound dimensions have an explicit nominal domain and decoded
             // identity. Only anonymous result populations use grouping keys.
             let source = p.result_source.clone().ok_or("result plan has no source")?;
@@ -219,7 +222,7 @@ impl Compiler {
                 expression: fact,
             });
             self.compile_entries(entries, source)?
-        } else if p.fact_domain.is_some() || matches!(p.tag.as_str(), "model" | "table" | "values")
+        } else if p.fact_domain.is_some() || matches!(p.tag, PlanKind::Table | PlanKind::Values)
         {
             // A declared ID is authoritative. Otherwise a relation's complete
             // record is its synthetic key; projected fields alone are never it.
@@ -270,9 +273,9 @@ impl Compiler {
                 self.cte(&sql, None),
                 quote(&alias)
             )
-        } else if p.tag == "union" {
+        } else if p.tag == PlanKind::Union {
             self.compile_fact_union(&p, &selected, true)?
-        } else if matches!(p.tag.as_str(), "filter" | "project") {
+        } else if matches!(p.tag, PlanKind::Filter | PlanKind::Project) {
             let input = p.input.ok_or("fact view has no input")?;
             let mut expressions = selected
                 .iter()
@@ -280,7 +283,7 @@ impl Compiler {
                 .collect::<Vec<_>>();
             expressions.extend(&p.conditions);
             let mut wanted = self.required(&expressions, input)?;
-            if p.tag == "filter" {
+            if p.tag == PlanKind::Filter {
                 wanted.extend(required);
             }
             let sql = self.compile_facts(input, wanted)?;
@@ -288,7 +291,7 @@ impl Compiler {
             let mut renderer = Renderer::at(input, alias.clone());
             let mut columns = Vec::new();
             for c in &selected {
-                let value = if p.tag == "filter" {
+                let value = if p.tag == PlanKind::Filter {
                     format!("{}.{}", quote(&alias), quote(&c.name))
                 } else {
                     self.render(
@@ -308,7 +311,7 @@ impl Compiler {
             let mut windows = Vec::new();
             for condition in &p.conditions {
                 let value = self.render(*condition, &mut renderer)?;
-                if self.contains(*condition, "window")? {
+                if self.contains(*condition, |node| matches!(node, ExpressionKind::Window { .. }))? {
                     windows.push(value);
                 } else {
                     conditions.push(value);
@@ -322,7 +325,7 @@ impl Compiler {
                 tail.push(format!("QUALIFY {}", windows.join(" AND ")));
             }
             self.select(columns, sql, &alias, &renderer, tail)?
-        } else if p.tag == "cross" {
+        } else if p.tag == PlanKind::Cross {
             let left = p.left.ok_or("fact product has no left input")?;
             let right = p.right.ok_or("fact product has no right input")?;
             let expressions = selected
@@ -367,7 +370,7 @@ impl Compiler {
                 quote(&r)
             )
         } else {
-            return Err(format!("cannot recover fact identity for {}", p.tag).into());
+            return Err(format!("cannot recover fact identity for {}", p.tag.name()).into());
         };
         self.compiling.remove(&cache);
         self.plan_sql.insert(cache, sql.clone());

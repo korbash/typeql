@@ -3,7 +3,7 @@ use super::*;
 impl Graph {
     pub(in crate::module_graph) fn complete_expression(&mut self, site: &crate::lua_boundary::ExpressionSite, name: &str, formula: CellFormula) -> Result<()> {
         let cell = match &site.location {
-            Some(location) => complete_at(formula, location, None, name)?,
+            Some(location) => complete_at(formula, location, Vec::new(), name)?,
             None => complete(formula)?,
         };
         self.values.insert(site.reference.clone(), AddressValue::Cell(cell));
@@ -19,9 +19,7 @@ impl Graph {
     }
     pub(in crate::module_graph) fn nullable_type_input(&self,input:CellId)->Result<CellId> {
         let null=type_cell_for(&self.builtin_type("Null")?,&mut complete)?;
-        let mut node = crate::sets::Node::syntax(String::new(), "union").map_payload(|_| cell_operation::SetKind::Union, cell_operation::Datum::from);
-        node.parts = vec![Some(0), Some(1)];
-        node.base_union = true;
+        let node = crate::sets::Node::Union { parts: vec![0, 1] };
         complete(CellFormula { operation: Operation::Set(cell_operation::SetRecipe::Node(node)), inputs: vec![crate::storage::CellInput::Cell(input), crate::storage::CellInput::Cell(null)] })
     }
 }

@@ -15,13 +15,8 @@ pub(super) fn temporal_types() -> (BTreeMap<String, Type>, Type) {
         types.insert(name.into(), Type::Base(B::Builtin(kind)));
     }
     let mut refine = |name: &str, parent: &str, temporal: &str, unit: &str, step: Option<f64>| {
-        let mut node = Type::syntax("refinement");
-        node.parent = types[parent].clone();
-        node.temporal = temporal.into();
-        node.unit = unit.into();
-        node.step = step;
-        node.base_union = true;
-        types.insert(name.into(), node.into());
+        let predicate = crate::sets::Predicate::from_syntax(None, Some(temporal), Some(unit), step).unwrap();
+        types.insert(name.into(), Type::refined(types[parent].clone(), predicate));
     };
     for (name, parent, unit, step) in [
         ("Second", "Time", "second", Some(1.)),

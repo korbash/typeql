@@ -3,87 +3,117 @@ use crate::{
     platform,
     saved::{EditorExplorer, EditorPresentation},
 };
-use serde_json::{json, Value};
-fn reference(name: &str, location: &Value) -> String {
-    match (location["path"].as_str(), location["line"].as_u64()) {
-        (Some(path), Some(line)) => format!(
+use serde_json::{Value, json};
+use typeql_core::{
+    lua_boundary::DeclarationLocation,
+    read_model::{
+        Applicability, BindingView, ExpressionView, MethodKind, NamespaceMemberKind, SymbolicView,
+    },
+};
+
+fn reference(name: &str, location: Option<&DeclarationLocation>) -> String {
+    match location {
+        Some(DeclarationLocation { path, line }) => format!(
             "[`{name}`]({}#L{line})",
             platform::file_uri(std::path::Path::new(path))
         ),
-        _ => format!("`{name}`"),
+        None => format!("`{name}`"),
     }
 }
-fn binding_label(binding: &Value) -> String {
-    let Some(namespace) = binding["namespace"].as_str() else {
-        return "declared".into();
+
+fn binding_label(binding: &BindingView) -> String {
+    let namespace = if binding.namespace == "@sdk" {
+        "typeql"
+    } else {
+        &binding.namespace
     };
-    let exported = binding["exported_name"].as_str().unwrap_or("");
-    let effective = binding["effective_name"].as_str().unwrap_or(exported);
-    let name = format!(
-        "{}.{exported}",
-        if namespace == "@sdk" {
-            "typeql"
-        } else {
-            namespace
-        }
-    );
-    if effective == exported {
+    let name = format!("{namespace}.{}", binding.exported_name);
+    if binding.effective_name == binding.exported_name {
         name
     } else {
-        format!("{name} → {effective}")
+        format!("{name} → {}", binding.effective_name)
     }
 }
-fn binding_text(binding: &Value) -> String {
-    if !binding.is_object() {
-        return String::new();
-    }
+
+fn binding_text(binding: &BindingView) -> String {
     let mut text = format!(
         "\n\n**Binding:** {}",
-        reference(&binding_label(binding), &binding["definition"])
+        reference(&binding_label(binding), binding.definition.as_ref())
     );
-    if let Some(path) = binding["imported_in"].as_str() {
+    if let Some(path) = &binding.imported_in {
         text += &format!(
             "\n\n**Imported in:** {}",
-            reference(path, &json!({"path":path,"line":1}))
+            reference(
+                path,
+                Some(&DeclarationLocation {
+                    path: path.clone(),
+                    line: 1
+                })
+            )
         );
     }
     text
 }
+
+fn method_groups(
+    view: &SymbolicView,
+) -> [(
+    &[typeql_core::read_model::MethodDescription],
+    &str,
+    &str,
+    &str,
+); 2] {
+    [
+        (&view.functions, "Functions", "TypeQL function", "2_"),
+        (
+            &view.common_functions,
+            "Common functions",
+            "Common function",
+            "3_",
+        ),
+    ]
+}
+
 pub(crate) fn render(
     presentation: &EditorPresentation,
-    doc: &Value,
+    doc: &ExpressionView,
     explorer: Option<&EditorExplorer>,
 ) -> Option<Value> {
-    let kind = doc["kind"].as_str()?;
+    let symbolic = match doc {
+        ExpressionView::Dimension(view) | ExpressionView::Metric(view) => Some(view),
+        _ => None,
+    };
+    let definition = match doc {
+        ExpressionView::Function(view) => view.declaration.as_ref().map(|entry| &entry.definition),
+        _ => symbolic.and_then(|view| view.declaration.as_ref()?.definition.as_ref()),
+    };
     if let EditorPresentation::Hover {
         identifier,
         method: true,
     } = presentation
     {
+        let view = symbolic?;
         let name = identifier.name.as_str();
-        let entry = ["functions", "commonFunctions"]
-            .into_iter()
-            .flat_map(|field| doc[field].as_array().into_iter().flatten())
-            .find(|entry| entry["name"] == name && entry["kind"] == "function")?;
-        let arguments = if entry["signature"]["max_arguments"] == 0 {
-            "()"
-        } else if entry["signature"].is_object() {
-            "(...)"
-        } else {
-            ""
+        let entry = view
+            .functions
+            .iter()
+            .chain(&view.common_functions)
+            .find(|entry| entry.name == name && entry.kind == MethodKind::Function)?;
+        let arguments = match &entry.signature {
+            Some(signature) if signature.max_arguments == Some(0) => "()",
+            Some(_) => "(...)",
+            None => "",
         };
         let mut text = format!(
             "**method:** `{name}{arguments}`\n\n**Capability:** `{}`",
-            entry["capability"].as_str()?
+            entry.capability
         );
-        if let Some(result) = entry["signature"]["result"].as_str() {
-            text += &format!("\n\n**Result:** `{result}`");
-        }
-        if let Some(min) = entry["signature"]["min_arguments"].as_u64() {
-            let max = entry["signature"]["max_arguments"].as_u64();
+        if let Some(signature) = &entry.signature {
+            text += &format!("\n\n**Result:** `{}`", signature.result);
+            let min = signature.min_arguments;
             text += &format!(
                 "\n\n**Arguments:** {}",
-                match max {
+                match signature.max_arguments {
                     Some(max) if max == min => min.to_string(),
                     Some(max) => format!("{min}–{max}"),
                     None => format!("{min} or more"),
@@ -93,19 +123,12 @@ pub(crate) fn render(
         return Some(json!({"contents":{"kind":"markdown","value":text},"range":identifier.range}));
     }
     if let EditorPresentation::Definition { method } = presentation {
-        if *method {
-            return Some(Value::Null);
-        }
-        let location = &doc["definition"];
-        let Some((path, line)) = location["path"]
-            .as_str()
-            .zip(location["line"].as_u64().filter(|line| *line > 0))
-        else {
+        let Some(location) = definition.filter(|location| !method && location.line > 0) else {
             return Some(Value::Null);
         };
-        let line = line - 1;
+        let line = location.line - 1;
         return Some(
-            json!({"uri":platform::file_uri(std::path::Path::new(path)),"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":0}}}),
+            json!({"uri":platform::file_uri(std::path::Path::new(&location.path)),"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":0}}}),
         );
     }
     if let EditorPresentation::Completion {
@@ -113,34 +136,62 @@ pub(crate) fn render(
         method_access,
     } = presentation
     {
-        let prefix = prefix.as_str();
         let mut items = Vec::new();
-        if kind == "namespace" {
-            for entry in doc["members"].as_array().into_iter().flatten() {
-                let name = entry["name"].as_str()?;
-                if name.starts_with(prefix) {
-                    items.push(json!({"label":name,"kind":if entry["kind"]=="Dimension"{7}else if entry["kind"]=="Function"{3}else{9},"detail":entry["typeLabel"],"sortText":format!("1_{name}")}));
+        match doc {
+            ExpressionView::Namespace { members, .. } => {
+                for entry in members
+                    .iter()
+                    .filter(|entry| entry.name.starts_with(prefix))
+                {
+                    let kind = match entry.kind {
+                        NamespaceMemberKind::Dimension => 7,
+                        NamespaceMemberKind::Function => 3,
+                        NamespaceMemberKind::Expression => 9,
+                    };
+                    let name = &entry.name;
+                    items.push(json!({"label":name,"kind":kind,"detail":entry.type_label,"sortText":format!("1_{name}")}));
                 }
             }
-        } else {
-            if !*method_access {
-                for entry in doc["metrics"].as_array().into_iter().flatten() {
-                    let name = entry["name"].as_str()?;
-                    if name.starts_with(prefix) {
-                        items.push(json!({"label":name,"kind":5,"detail":format!("{} · {} · {}",entry["typeLabel"].as_str().unwrap_or("?"),entry["applicability"].as_str().unwrap_or("full"),binding_label(&entry["binding"])),"sortText":format!("{}_{name}",if entry["applicability"]=="partial"{"2"}else{"1"}),"documentation":{"kind":"markdown","value":format!("{}{}{}",entry["description"].as_str().unwrap_or(""),binding_text(&entry["binding"]),if entry["definition"].is_object(){format!("\n\n{}",reference("Declared at",&entry["definition"]))}else{String::new()})}}));
+            ExpressionView::Metric(view) | ExpressionView::Dimension(view) => {
+                if !method_access {
+                    for entry in view
+                        .metrics
+                        .iter()
+                        .filter(|entry| entry.name.starts_with(prefix))
+                    {
+                        let name = &entry.name;
+                        let sort = match entry.applicability {
+                            Applicability::Full => 1,
+                            Applicability::Partial => 2,
+                        };
+                        let location = entry
+                            .definition
+                            .as_ref()
+                            .map_or_else(String::new, |location| {
+                                format!("\n\n{}", reference("Declared at", Some(location)))
+                            });
+                        let detail = format!(
+                            "{} · {} · {}",
+                            entry.type_label,
+                            entry.applicability.name(),
+                            binding_label(&entry.binding)
+                        );
+                        let documentation = format!(
+                            "{}{}{}",
+                            entry.description.as_deref().unwrap_or(""),
+                            binding_text(&entry.binding),
+                            location
+                        );
+                        items.push(json!({"label":name,"kind":5,"detail":detail,"sortText":format!("{sort}_{name}"),"documentation":{"kind":"markdown","value":documentation}}));
                     }
                 }
-            }
-            for (field, title, sort) in [
-                ("functions", "TypeQL function", "2_"),
-                ("commonFunctions", "Common function", "3_"),
-            ] {
-                for entry in doc[field].as_array().into_iter().flatten() {
-                    let name = entry["name"].as_str()?;
-                    if name.starts_with(prefix) {
-                        let capability = entry["capability"]
-                            .as_str()
-                            .unwrap_or("")
+                for (entries, _, title, sort) in method_groups(view) {
+                    for entry in entries
+                        .iter()
+                        .filter(|entry| entry.name.starts_with(prefix))
+                    {
+                        let capability = entry
+                            .capability
                             .trim_start_matches("typeql.")
                             .split('_')
                             .map(|s| {
@@ -152,122 +203,135 @@ pub(crate) fn render(
                             })
                             .collect::<Vec<_>>()
                             .join("");
-                        items.push(json!({"label":name,"kind":if entry["kind"]=="operator"{24}else{2},"detail":format!("{title} · {capability}"),"sortText":format!("{sort}{name}")}));
+                        let name = &entry.name;
+                        items.push(json!({"label":name,"kind":if entry.kind == MethodKind::Operator {24} else {2},"detail":format!("{title} · {capability}"),"sortText":format!("{sort}{name}")}));
                     }
                 }
             }
+            _ => {}
         }
         items.sort_by(|a, b| a["sortText"].as_str().cmp(&b["sortText"].as_str()));
         return Some(json!({"isIncomplete":false,"items":items}));
     }
-    if kind == "namespace" {
-        return Some(
-            json!({"contents":{"kind":"markdown","value":format!("**namespace:** `{}`",doc["name"].as_str().unwrap_or(""))}}),
-        );
-    }
-    let name = doc["name"].as_str().unwrap_or("");
-    let mut text = if kind == "function" {
-        "**function:** `Lua function`".to_owned()
-    } else {
-        format!(
-            "**{kind}:** {}",
-            reference(
-                doc["type"]["name"].as_str().unwrap_or(name),
-                &doc["type"]["definition"]
-            )
-        )
-    };
-    if doc["domain"].is_object() {
-        text += &format!(
-            "\n\n**Domain:** {} → {}",
-            reference(
-                doc["domain"]["name"].as_str().unwrap_or("?"),
-                &doc["domain"]["definition"]
-            ),
-            reference(
-                doc["type"]["name"].as_str().unwrap_or("?"),
-                &doc["type"]["definition"]
-            )
-        );
-    }
-    if doc["definition"].is_object() {
-        text += &format!("\n\nDeclared at {}", reference(name, &doc["definition"]));
-    }
-    text += &binding_text(&doc["binding"]);
-    if let Some(explorer) = explorer {
-        let binding = &doc["binding"];
-        if let Ok(address) = typeql_protocol::protocol::SavedAddress::parse(
-            &json!({"cell":binding["cell"],"namespace":binding["namespace"],"name":binding["exported_name"],"domain":binding["domain"]}),
-        ) {
-            text += &format!(
-                "\n\n[Исследовать объявление в вебе ↗]({}?inspect=1{})",
-                explorer.url.trim_end_matches('/').to_owned() + &address.url(),
-                explorer
-                    .access_token
-                    .as_ref()
-                    .map(|token| format!("#typeql-token={token}"))
-                    .unwrap_or_default()
+    let (name, mut text) = match doc {
+        ExpressionView::Namespace { name, .. } => {
+            return Some(
+                json!({"contents":{"kind":"markdown","value":format!("**namespace:** `{name}`")}}),
             );
         }
+        ExpressionView::Function(view) => (&view.name, "**function:** `Lua function`".to_owned()),
+        ExpressionView::Fact { name, r#type } => (
+            name,
+            format!(
+                "**fact:** {}",
+                reference(&r#type.name, r#type.definition.as_ref())
+            ),
+        ),
+        ExpressionView::Dimension(view) | ExpressionView::Metric(view) => {
+            let kind = if matches!(doc, ExpressionView::Dimension(_)) {
+                "dimension"
+            } else {
+                "metric"
+            };
+            let result = reference(&view.r#type.name, view.r#type.definition.as_ref());
+            let mut text = format!("**{kind}:** {result}");
+            if let Some(domain) = &view.domain {
+                text += &format!(
+                    "\n\n**Domain:** {} → {result}",
+                    reference(&domain.name, domain.definition.as_ref())
+                );
+            }
+            (&view.name, text)
+        }
+    };
+    if let Some(definition) = definition {
+        text += &format!("\n\nDeclared at {}", reference(name, Some(definition)));
     }
-    if let Some(description) = doc["description"].as_str() {
-        text += &format!("\n\n{description}");
+    if let Some(declaration) = symbolic.and_then(|view| view.declaration.as_ref()) {
+        let binding = &declaration.binding;
+        text += &binding_text(binding);
+        if let Some(explorer) = explorer {
+            let address = typeql_protocol::protocol::SavedAddress {
+                cell: binding.cell.clone(),
+                namespace: binding.namespace.clone(),
+                name: binding.exported_name.clone(),
+                domain: binding.domain.clone(),
+            };
+            if address.validate().is_ok() {
+                text += &format!(
+                    "\n\n[Исследовать объявление в вебе ↗]({}?inspect=1{})",
+                    explorer.url.trim_end_matches('/').to_owned() + &address.url(),
+                    explorer
+                        .access_token
+                        .as_ref()
+                        .map(|token| format!("#typeql-token={token}"))
+                        .unwrap_or_default()
+                );
+            }
+        }
+        if let Some(description) = &declaration.description {
+            text += &format!("\n\n{description}");
+        }
     }
-    if kind == "function" {
-        let mut parameters = doc["parameters"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
+    if let ExpressionView::Function(view) = doc {
+        if let Some(description) = view
+            .declaration
+            .as_ref()
+            .and_then(|declaration| declaration.description.as_ref())
+        {
+            text += &format!("\n\n{description}");
+        }
+        let details = view
+            .declaration
+            .as_ref()
+            .and_then(|declaration| declaration.details.as_ref());
+        let mut parameters = view
+            .parameters
+            .iter()
             .filter(|name| {
-                doc["fallbacks"][*name] != true
-                    && doc["documentation"]["parameters"][*name]["optional"] != true
-                    && doc["documentation"]["parameters"][*name]
-                        .get("default")
-                        .is_none()
+                details.is_none_or(|details| {
+                    details.fallbacks.get(*name) != Some(&true)
+                        && details
+                            .documentation
+                            .as_ref()
+                            .and_then(|doc| doc.parameters.get(*name))
+                            .is_none_or(|parameter| {
+                                !parameter.optional && parameter.default.is_none()
+                            })
+                })
             })
-            .map(str::to_owned)
+            .map(String::as_str)
             .collect::<Vec<_>>();
-        if doc["variadic"] == true {
-            parameters.push("...".into());
+        if view.variadic {
+            parameters.push("...");
         }
         text += &format!("\n\n```lua\n{name}({})\n```", parameters.join(", "));
     }
-    if doc["invertible"] == true {
-        text += "\n\nInvertible on its image.";
-    }
-    if let Some(metrics) = doc["metrics"].as_array().filter(|m| !m.is_empty()) {
-        text += "\n\n**Metrics**";
-        for entry in metrics {
-            text += &format!(
-                "\n- {}: {} — {}{}",
-                reference(entry["name"].as_str().unwrap_or(""), &entry["definition"]),
-                reference(
-                    entry["typeLabel"].as_str().unwrap_or("?"),
-                    &entry["typeDefinition"]
-                ),
-                entry["applicability"].as_str().unwrap_or("full"),
-                format!(" · {}", binding_label(&entry["binding"]))
-            );
+    if let Some(view) = symbolic {
+        if view.invertible {
+            text += "\n\nInvertible on its image.";
         }
-    }
-    for (field, title) in [
-        ("functions", "Functions"),
-        ("commonFunctions", "Common functions"),
-    ] {
-        let names = doc[field]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e["name"].as_str())
-            .map(|n| format!("`{n}()`"))
-            .collect::<Vec<_>>();
-        if !names.is_empty() {
-            text += &format!("\n\n**{title}**\n{}", names.join(", "));
+        if !view.metrics.is_empty() {
+            text += "\n\n**Metrics**";
+            for entry in &view.metrics {
+                text += &format!(
+                    "\n- {}: {} — {} · {}",
+                    reference(&entry.name, entry.definition.as_ref()),
+                    reference(&entry.type_label, None),
+                    entry.applicability.name(),
+                    binding_label(&entry.binding)
+                );
+            }
         }
-    }
-    if let Some(code) = doc["formula"]["code"].as_str() {
-        text += &format!("\n\n**Expression**\n```lua\n{code}\n```");
+        for (entries, title, _, _) in method_groups(view) {
+            if !entries.is_empty() {
+                let names = entries
+                    .iter()
+                    .map(|entry| format!("`{}()`", entry.name))
+                    .collect::<Vec<_>>();
+                text += &format!("\n\n**{title}**\n{}", names.join(", "));
+            }
+        }
     }
     let EditorPresentation::Hover { identifier, .. } = presentation else {
         return None;
@@ -304,7 +368,12 @@ mod saved_link_tests {
         let cell = "ab".repeat(32);
         for name in ["first", "second"] {
             let binding = json!({"cell":cell,"namespace":"sample","exported_name":name,"effective_name":"renamed","definition":{"path":"/sample.lua","line":3}});
-            let packet = json!({"kind":"metric","name":"renamed","type":{"name":"Number"},"binding":binding});
+            let packet: ExpressionView = serde_json::from_value(json!({
+                "kind":"metric","name":"renamed","type":{"name":"Number","key":"number"},
+                "invertible":false,"metrics":[],"functions":[],"commonFunctions":[],
+                "binding":binding,"definition":{"path":"/sample.lua","line":3}
+            }))
+            .unwrap();
             let rendered = render(&hover(), &packet, Some(&explorer)).unwrap();
             let text = rendered["contents"]["value"].as_str().unwrap();
             let address = typeql_protocol::protocol::SavedAddress {
@@ -320,10 +389,16 @@ mod saved_link_tests {
             assert!(text.contains("Исследовать объявление"));
             assert!(!text.contains("SQL"));
         }
-        let unnamed = json!({"kind":"metric","name":"x","type":{"name":"Number"}});
-        assert!(!render(&hover(), &unnamed, Some(&explorer))
-            .unwrap()
-            .to_string()
-            .contains("/c/"));
+        let unnamed: ExpressionView = serde_json::from_value(json!({
+            "kind":"metric","name":"x","type":{"name":"Number","key":"number"},
+            "invertible":false,"metrics":[],"functions":[],"commonFunctions":[]
+        }))
+        .unwrap();
+        assert!(
+            !render(&hover(), &unnamed, Some(&explorer))
+                .unwrap()
+                .to_string()
+                .contains("/c/")
+        );
     }
 }

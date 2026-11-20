@@ -79,11 +79,7 @@ impl Graph {
         let evaluator=std::cell::RefCell::new(cell_evaluator()?);
         crate::context::with(|c| {
             c.store.cell_sync_draft_roots()?;
-            let mut changed=c.store.take_cell_name_changes()?;
-            if !c.store.cell_repair_metric_keys(&changed)?.is_empty() {
-                c.store.cell_sync_draft_roots()?;
-                changed.extend(c.store.take_cell_name_changes()?);
-            }
+            let changed = c.store.take_cell_name_changes()?;
             let wave=c.store.cell_substitute(BTreeMap::new(),&changed,|formula,changed| {
                 evaluator.borrow_mut().select_changed(formula,changed,|key|c.store.cell_selector_bindings(key),|id|Ok((c.store.cell_formula(id)?.ok_or("missing selection formula")?,c.store.cell_result_required(id)?)))
             },|formula| {
@@ -103,8 +99,8 @@ impl Graph {
         let cell = complete(formula)?;
         let mut site = DiagnosticSite::from(location);
         site.code = code;
-        let metadata = NameMetadata { declared_by: owner.map(str::to_owned), diagnostic: Some(site), ..Default::default() };
-        crate::context::with(|c| c.store.cell_publish_error(&cell, &metadata, "", "failure"))?;
+        let owner = owner.map(NameOwner::from_module);
+        crate::context::with(|c| c.store.cell_publish_error_at(&cell, site, owner, "", "failure"))?;
         if let Some(reference) = reference {
             self.values.insert(reference.into(), AddressValue::Cell(cell.clone()));
         }

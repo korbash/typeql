@@ -142,7 +142,7 @@ fn strict_application_checks_null_wider_disjoint_unknown_and_keeps_direct_source
         let encoded = serde_json::to_value(&plan.expression).unwrap().to_string();
         assert_eq!(encoded.contains("in_query"), guard_domain);
         assert_eq!(encoded.contains("null_check"), guard_null);
-        assert!(encoded.contains(&function.0) && encoded.contains(&receiver.0));
+        assert!(encoded.contains(&function.to_string()) && encoded.contains(&receiver.to_string()));
     }
     let null = set(&mut cells, &types["Null"]);
     let f = member(&null, &function);
@@ -389,7 +389,7 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
     let expression = serde_json::to_value(&metric_plan(&result).expression).unwrap();
     assert!(expression.to_string().contains("in_query"));
     assert!(
-        expression.to_string().contains(&filtered.0),
+        expression.to_string().contains(&filtered.to_string()),
         "the population stays a direct selected input"
     );
     let applied = insert(&mut cells, f, result);

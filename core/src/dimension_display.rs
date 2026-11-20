@@ -65,14 +65,13 @@ pub(crate) fn read(store: &Store, engine: &Engine, request: DisplayRequest) -> R
     let cell = match request.selector {
         DisplayTarget::Name { saved: address } => {
             address.validate().map_err(CoreError::Invalid)?;
-            let candidates = store.cell_candidates(&address.namespace, &address.name)?;
-            if candidates.len() != 1 || candidates[0].cell.0 != address.cell {
-                return Err("saved dimension name changed; open its current name".into());
-            }
+            let key = crate::storage::NameAddress { namespace: address.namespace, name: address.name, domain: address.domain }.key();
+            let candidate = store.cell_get_name(&key)?.filter(|candidate| candidate.cell.to_string() == address.cell)
+                .ok_or("saved dimension name changed; open its current name")?;
             if scope.path.is_none() {
                 return Err("dimension display requires the request file scope".into());
             }
-            candidates[0].cell.clone()
+            candidate.cell
         }
         DisplayTarget::File { path } => returned_dimension(store, &path, &mut scope)?,
     };
@@ -91,14 +90,14 @@ pub(crate) fn returned_dimension(
     }
     if scope.namespace.is_none() {
         if let Some(view) = view {
-            scope.namespace = Some(view.namespace);
+            scope.namespace = Some(view.namespace.address().into_owned());
             scope.views = Some(view.views);
         }
     }
     Ok(match value {
         CellInput::Name(key) => {
             store
-                .cell_name(&key.namespace, &key.storage_name())?
+                .cell_get_name(&key)?
                 .ok_or("returned dimension name no longer exists")?
                 .cell
         }
@@ -173,7 +172,7 @@ pub(crate) fn project(
                 .filter_map(|candidate| selection.candidates.get(candidate.id - 1))
                 .map(|(key, cell)| {
                     let binding = store
-                        .cell_candidates(&key.namespace, &key.storage_name())?
+                        .cell_get_name(&key)?
                         .into_iter()
                         .find(|binding| binding.cell == *cell)
                         .ok_or("missing conflicting display binding")?;
@@ -221,7 +220,7 @@ pub(crate) fn project(
             return Err("display column has no metric plan".into());
         };
         let binding = store
-            .cell_candidates(&key.namespace, &key.storage_name())?
+            .cell_get_name(&key)?
             .into_iter()
             .find(|binding| binding.cell == *metric)
             .ok_or("missing display binding")?;
@@ -271,11 +270,11 @@ fn reference_type(dtype: &Type) -> bool {
     match dtype {
         Type::Base(BaseIdentity::Declared(_)) | Type::OpaqueSubset { .. } | Type::Cube(_) => true,
         Type::Set(node) => {
-            if node.tag == "product" {
+            if matches!(node.as_ref(), crate::sets::Node::Product { .. }) {
                 return true;
             }
             let mut found = false;
-            let _ = node.as_ref().clone().try_map_refs(|child, _| {
+            let _ = node.as_ref().clone().try_map_refs(|child| {
                 found |= reference_type(&child);
                 Ok::<_, CoreError>(())
             });
@@ -292,11 +291,7 @@ pub(crate) fn select(
     cell: &CellId,
     scope: &DisplayScope,
 ) -> Result<crate::semantic_plan::evaluation::Selection> {
-    let key = CellNameKey {
-        domain: None,
-        namespace: crate::scope::FILE_SCOPES.into(),
-        name: store.canonical_file_path(scope.path.as_deref().unwrap_or("")),
-    };
+    let key = CellNameKey::FileScope(store.canonical_file_path(scope.path.as_deref().unwrap_or("")));
     let qualified = scope
         .namespace
         .as_deref()

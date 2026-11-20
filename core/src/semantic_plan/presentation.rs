@@ -168,7 +168,17 @@ impl View<'_> {
                 }
                 return Ok(result);
             }
-            Value::Metric(plan) => plan.expression,
+            Value::Metric(plan) => {
+                let mut expression = plan.expression;
+                if tagged_axis {
+                    if let Expr::Node(node) = &mut expression {
+                        if let ExpressionKind::CubeAxis { projection: model::CubeProjection::Value { keyed, .. }, .. } = &mut node.kind {
+                            *keyed = true;
+                        }
+                    }
+                }
+                expression
+            }
             Value::Literal { expression } => expression,
             Value::Set {
                 source: Some(source),
@@ -182,11 +192,6 @@ impl View<'_> {
             _ => return Err("expression input is not a metric or literal".into()),
         };
         let result = self.expression(id, &formula, expression)?;
-        let result = if tagged_axis {
-            self.cube_axis_projection(result)?
-        } else {
-            result
-        };
         self.active.remove(id);
         if self.pullbacks.is_empty() {
             self.cells.insert(id.clone(), result);
@@ -234,7 +239,7 @@ impl View<'_> {
                     if (name.starts_with("tuple_left_") || name.starts_with("tuple_right_")) && arguments.len() == 1 {
                         if let Expr::Input(input) = &arguments[0] {
                             Self::checked(formula, input)?;
-                            if matches!(self.load(input)?.1.value,Value::Metric(plan) if plan.shape==crate::model::MetricShape::Pair) {
+                            if matches!(self.load(input)?.1.value,Value::Metric(plan) if matches!(plan.shape, crate::model::MetricShape::Pair { .. })) {
                                 let tuple = self.pair_cell(input, PairView::Tuple)?;
                                 return self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Call { name: name.clone(), arguments: vec![tuple],
                                 } });
@@ -282,17 +287,17 @@ impl View<'_> {
                     }
                     if name == crate::model::FACT_IDENTITY {
                         let source = self.source(owner, formula, plan)?;
-                        if source.tag == "unit" {
+                        if source.tag == model::SourceKind::Unit {
                             return self.unit_value();
                         }
                         let mut population = &source;
-                        while population.tag == "filter" {
+                        while population.tag == model::SourceKind::Filter {
                             population = population
                                 .input
                                 .as_deref()
                                 .ok_or("filter source lost its input")?;
                         }
-                        if population.tag == "group" {
+                        if population.tag == model::SourceKind::Group {
                             return match population.dimensions.as_slice() {
                                 [key] => Ok(*key),
                                 keys if !keys.is_empty() => {
@@ -471,7 +476,7 @@ impl View<'_> {
         use crate::formula::Expression;
         // Evaluate each operand at the receiver grain before grouping its
         // category. This also preserves filters and already grouped inputs.
-        let id = self.plan("result", Some(population), None, None, identity)?;
+        let id = self.plan(model::PlanKind::Result, Some(population), None, None, identity)?;
         let mut columns = vec![("category", category), ("score", score), ("fallback", fallback)];
         if tagged {
             columns.push(("category_key", self.exact_key(category)?));
@@ -498,7 +503,7 @@ impl View<'_> {
         } else {
             (value, other)
         };
-        let source = model::Source { tag: "plan".into(), id: Some(id), ..Default::default() };
+        let source = model::Source { tag: model::SourceKind::Plan, id: Some(id), ..Default::default() };
         let value = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Top { value, by, other, limit,
             input_source: Some(FormulaSource::Data(Box::new(source.clone()))),
         } })?;
@@ -674,7 +679,7 @@ impl View<'_> {
         if matches!(underlying, Source::Group { .. }) {
             let target = self.source(function, &function_formula, &function_source)?;
             let mut grouped = &target;
-            while grouped.tag == "filter" {
+            while grouped.tag == model::SourceKind::Filter {
                 grouped = grouped
                     .input
                     .as_deref()
@@ -714,9 +719,9 @@ impl View<'_> {
             Sha256::digest(crate::storage::canonical_key(&resolved)?)
         ))
     }
-    fn plan(&mut self, tag: &str, result_source: Option<model::Source>, left: Option<usize>, right: Option<usize>, identity: usize) -> Result<usize> {
+    fn plan(&mut self, tag: model::PlanKind, result_source: Option<model::Source>, left: Option<usize>, right: Option<usize>, identity: usize) -> Result<usize> {
         let mut plan = model::Plan {
-            id: 0, tag: tag.into(), name: "Product".into(), identity: Some("value".into()),
+            id: 0, tag, name: "Product".into(), identity: Some("value".into()),
             schema: vec![model::Column { name: "value".into(), kind: "variant".into(), nullable: false, unique: true,
                 physical: None, expression: Some(identity), formula: Some(identity), unused: false, value_type: None,
                 type_key: None, description: None }],
@@ -784,7 +789,7 @@ impl View<'_> {
         let identity = self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Call { name: "tuple".into(), arguments: facts,
         } })?;
         Ok((model::Source {
-            tag: "group".into(),
+            tag: model::SourceKind::Group,
             dimension_filter: input.dimension_filter,
             input: Some(Box::new(input)),
             dimensions,
@@ -797,13 +802,13 @@ impl View<'_> {
             *id
         } else {
             let (group, identity) = self.cube_group(owner, formula, source)?;
-            let id = self.plan("cube", Some(group), None, None, identity)?;
+            let id = self.plan(model::PlanKind::Cube, Some(group), None, None, identity)?;
             let plan = &mut self.plans[id - 1];
             plan.name = "CubeRow".into();
             self.nominal_plans.insert(key.clone(), id);
             id
         };
-        Ok(model::Source { tag: "plan".into(), id: Some(id), key: Some(key), ..Default::default() })
+        Ok(model::Source { tag: model::SourceKind::Plan, id: Some(id), key: Some(key), ..Default::default() })
     }
     fn cube_metric(
         &mut self,
@@ -841,18 +846,11 @@ impl View<'_> {
         self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Call { name: crate::sql::KEYED_VALUE.into(), arguments: vec![carrier, key],
         } })
     }
-    fn cube_axis_projection(&mut self, carrier: usize) -> Result<usize> {
-        use crate::formula::Expression;
-        let mut projection = carrier;
-        if let Some(Expression { kind: ExpressionKind::Case { branches, .. }, .. }) = self.expressions.get(carrier) {
-            projection = branches.first().ok_or("missing cube axis branch")?.then_value;
-        }
-        let Some(Expression { kind: ExpressionKind::Call { arguments, .. }, .. }) = self.expressions.get(projection) else {
-            return Err("missing cube axis projection".into());
-        };
-        let axis = *arguments.first().ok_or("missing cube axis fact")?;
-        let key = self.tuple_element(axis, 2, "any")?;
-        self.keyed_value(carrier, key)
+    fn cube_axis(&mut self, row: usize, index: usize, projection: model::CubeProjection) -> Result<usize> {
+        self.allocate(crate::formula::Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::CubeAxis { row, index, projection },
+        })
     }
     fn cube_transport(
         &mut self, cell: &CellId, domain: &Type, schema: &super::CubeSchema, entries: &mut Vec<crate::sql::Entry>,
@@ -861,20 +859,22 @@ impl View<'_> {
         let identity = self.cell(cell)?;
         let mut axes = Vec::new();
         for (index, (role, definition)) in schema.roles.iter().enumerate() {
-            let axis = self.tuple_element(identity, index + 1, "any")?;
             let key = super::aggregate::axis_column(index);
             let grouping = definition.rolled.then(|| super::aggregate::grouping_column(index));
             if entries.iter().any(|entry| entry.name == key || grouping.as_ref() == Some(&entry.name)) {
                 return Err("visible metric conflicts with reserved cube transport column".into());
             }
-            let index = if bindings::has_nominal(&definition.dtype)
-                && bindings::nominal_domain(&definition.dtype)?.is_none() { 2 } else { 1 };
-            let projection = self.tuple_element(axis, index, "any")?;
+            let output = if bindings::has_nominal(&definition.dtype) && bindings::nominal_domain(&definition.dtype)?.is_none() {
+                model::CubeProjection::Key
+            } else {
+                model::CubeProjection::RawValue
+            };
+            let projection = self.cube_axis(identity, index, output)?;
             let expression = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Call { name: "to_json".into(), arguments: vec![projection],
             } })?;
             entries.push(crate::sql::Entry { name: key.clone(), expression });
             if let Some(name) = &grouping {
-                let expression = self.tuple_element(axis, 0, "number")?;
+                let expression = self.cube_axis(identity, index, model::CubeProjection::Grouping)?;
                 entries.push(crate::sql::Entry { name: name.clone(), expression });
             }
             axes.push(serde_json::json!({"role":role,"key":key,"grouping":grouping}));
@@ -902,9 +902,8 @@ impl View<'_> {
             let mut conditions = population.dimension_filter.into_iter().collect::<Vec<_>>();
             for (index, role) in schema.roles.keys().enumerate() {
                 let present = present.contains(role);
-                let axis = self.tuple_element(identity, index + 1, "any")?;
-                if present { axes.push(self.tuple_element(axis, 1, "any")?); }
-                let flag = self.tuple_element(axis, 0, "number")?;
+                if present { axes.push(self.cube_axis(identity, index, model::CubeProjection::RawValue)?); }
+                let flag = self.cube_axis(identity, index, model::CubeProjection::Grouping)?;
                 let expected = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Literal { value: usize::from(!present).into(),
                 } })?;
                 conditions.push(self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Compare { operator: Operator::Equal, left: flag, right: expected,
@@ -918,7 +917,7 @@ impl View<'_> {
                 self.unit_value()?
             };
             let value = self.independent(|view| view.cell(metric))?;
-            let id = self.plan("project", None, None, None, id_value)?;
+            let id = self.plan(model::PlanKind::Project, None, None, None, id_value)?;
             let plan = &mut self.plans[id - 1];
             plan.name = "CubeLevel".into();
             plan.input = Some(input);
@@ -931,7 +930,7 @@ impl View<'_> {
             self.nominal_plans.insert(key.clone(), id);
             id
         };
-        Ok(model::Source { tag: "plan".into(), id: Some(id), key: Some(key), ..Default::default() })
+        Ok(model::Source { tag: model::SourceKind::Plan, id: Some(id), key: Some(key), ..Default::default() })
     }
     fn source(
         &mut self,
@@ -952,7 +951,7 @@ impl View<'_> {
         }
         match source {
             Source::Unit | Source::Nominal { domain: Type::Base(super::identity::BaseIdentity::Builtin(super::identity::BuiltinKind::Unit)) } =>
-                Ok(model::Source { tag: "unit".into(), ..Default::default() }),
+                Ok(model::Source { tag: model::SourceKind::Unit, ..Default::default() }),
             Source::Read { binding } => self.physical_read(binding),
             Source::Input(id) => {
                 Self::checked(formula, id)?;
@@ -983,7 +982,7 @@ impl View<'_> {
                     id
                 };
                 Ok(model::Source {
-                    tag: "plan".into(),
+                    tag: model::SourceKind::Plan,
                     id: Some(id),
                     ..Default::default()
                 })
@@ -998,10 +997,10 @@ impl View<'_> {
                         let population=self.source(owner,formula,part)?;
                         let identity=self.expression(owner,formula,Expr::Node(Box::new(crate::formula::Expression { meta:Default::default(), kind: ExpressionKind::Field {plan:part.clone(),name:crate::model::FACT_IDENTITY.into()} })))?;
                         let branch=if population.grouping().is_some() {
-                            self.plan("result",Some(population),None,None,identity)?
+                            self.plan(model::PlanKind::Result,Some(population),None,None,identity)?
                         } else {
                             let input=population.plan().ok_or("union component requires a bound plan")?;
-                            let branch=self.plan("project",None,None,None,identity)?;
+                            let branch=self.plan(model::PlanKind::Project,None,None,None,identity)?;
                             let carrier_kind = self.plans[input - 1].schema.iter()
                                 .find(|column| Some(&column.name) == self.plans[input - 1].identity.as_ref())
                                 .map(|column| column.kind.clone());
@@ -1016,7 +1015,7 @@ impl View<'_> {
                         branches.push(branch);
                     }
                     let identity=self.allocate(crate::formula::Expression { meta:Default::default(), kind: ExpressionKind::Null {} })?;
-                    let id=self.plan("union",None,None,None,identity)?;
+                    let id=self.plan(model::PlanKind::Union,None,None,None,identity)?;
                     let kinds = branches.iter().map(|id| self.plans[*id - 1].schema[0].kind.as_str())
                         .collect::<BTreeSet<_>>();
                     let carrier_kind = if kinds.len() == 1 {
@@ -1029,7 +1028,7 @@ impl View<'_> {
                     union.branches = branches;
                     self.nominal_plans.insert(key,id);id
                 };
-                Ok(model::Source{tag:"plan".into(),id:Some(id),..Default::default()})
+                Ok(model::Source{tag: model::SourceKind::Plan,id:Some(id),..Default::default()})
             }
             Source::Product { left, right } => {
                 let key = format!("product:{}", self.source_key(source, formula)?);
@@ -1042,7 +1041,7 @@ impl View<'_> {
                         let population = self.source(owner, formula, component)?;
                         let identity = self.expression(owner, formula, Expr::Node(Box::new(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Field { plan: component.clone(), name: crate::model::FACT_IDENTITY.into(),
                         } })))?;
-                        roles.push(self.plan("result", Some(population), None, None, identity)?);
+                        roles.push(self.plan(model::PlanKind::Result, Some(population), None, None, identity)?);
                     }
                     let mut parts = Vec::new();
                     for role in &roles {
@@ -1051,11 +1050,11 @@ impl View<'_> {
                     }
                     let identity = self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Call { name: "tuple".into(), arguments: parts,
                     } })?;
-                    let id = self.plan("cross", None, Some(roles[0]), Some(roles[1]), identity)?;
+                    let id = self.plan(model::PlanKind::Cross, None, Some(roles[0]), Some(roles[1]), identity)?;
                     self.nominal_plans.insert(key, id);
                     id
                 };
-                Ok(model::Source { tag: "plan".into(), id: Some(id), ..Default::default() })
+                Ok(model::Source { tag: model::SourceKind::Plan, id: Some(id), ..Default::default() })
             }
             Source::Filter { input, predicate } => {
                 let key = self.source_key(source, formula)?;
@@ -1073,7 +1072,7 @@ impl View<'_> {
                 };
                 Ok(model::Source {
                     key: Some(key),
-                    tag: "filter".into(),
+                    tag: model::SourceKind::Filter,
                     input: Some(Box::new(input)),
                     dimension_filter: Some(predicate),
                     ..Default::default()
@@ -1088,7 +1087,7 @@ impl View<'_> {
                     .collect::<Result<Vec<_>>>()?;
                 Ok(model::Source {
                     key: Some(key),
-                    tag: "group".into(),
+                    tag: model::SourceKind::Group,
                     dimension_filter: input.dimension_filter,
                     input: Some(Box::new(input)),
                     dimensions,

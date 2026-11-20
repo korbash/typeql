@@ -89,14 +89,13 @@ pub(crate) fn storage_capabilities(dtype: &Type, kind: &str) -> Vec<String> {
         _ => {}
     }
     let mut names = Vec::new();
-    let mut at = dtype.clone();
+    let mut at = dtype;
     loop {
-        let node = at.node();
-        if node.temporal == "instant" {
-            names.push(node.unit.clone());
+        if let Some(crate::sets::Predicate::Temporal { kind: crate::temporal::Kind::Instant, unit, .. }) = at.predicate() {
+            names.push(unit.map_or("", |unit| unit.name()));
         }
-        if node.tag != "refinement" { break; }
-        at = node.parent.clone();
+        let Some(parent) = at.refinement_parent() else { break };
+        at = parent;
     }
     let mut owned: Vec<String> = result.into_iter().map(|s| format!("typeql.{s}")).collect();
     for name in names {

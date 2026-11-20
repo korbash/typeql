@@ -12,9 +12,10 @@ impl Graph {
         if self.builtins.borrow().is_none() {
             use crate::semantic_plan::values::StaticType;
             let mut metadata = Metadata::default();
-            for (name, binding) in crate::context::with(|c| c.store.cell_members("@sdk"))? {
+            for (name, binding) in crate::context::with(|c| c.store.cell_namespace_members(&"@sdk".into()))? {
                 let value = crate::context::with(|c| c.store.cell_result_required(&binding.cell))?;
                 if let StaticType::Set(dtype) = value.r#type {
+                    let name = name.member().expect("builtin member").1.to_owned();
                     metadata.types.insert(name.clone(), dtype);
                     metadata.entries.insert(name, binding.metadata);
                 }
@@ -31,16 +32,14 @@ impl Graph {
             let name = declaration.name.as_str();
             if name.is_empty() { continue; }
             let dtype = self.declared_type(declaration.input)?;
-            let entry = NameMetadata {
-                subject: crate::storage::DiagnosticSubject { name: Some(declaration.name.clone()), scope: None },
-                definition: declaration.definition, description: declaration.description, ..Default::default()
-            };
+            let entry = NameMetadata::new(NameOwner::from_module("@sdk"), NameProvenance::Builtin {
+                definition: declaration.definition, description: declaration.description,
+            });
             if metadata.types.get(name) == Some(&dtype) && metadata.entries.get(name) == Some(&entry) { continue; }
             let cell = type_cell_for(&dtype, &mut complete)?;
             crate::context::with(|c| {
-                c.store.cell_bind(
-                    "@sdk",
-                    name,
+                c.store.cell_put_name(
+                    &crate::storage::CellNameKey::object("@sdk", name),
                     &CellName {source:None,
                         cell,
                         metadata: entry.clone(),

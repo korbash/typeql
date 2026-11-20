@@ -22,9 +22,9 @@ impl Evaluator {
         let mut includes=std::collections::BTreeSet::new();
         let (_,mut checked)=crate::scope::visible_names(scope,None,|namespace| {
             let mut views=Vec::new();
-            for NameBinding{name:member,cell,..} in name(&CellNameKey{domain:None,namespace:namespace.into(),name:"*".into()})? {
-                if member.starts_with("@include/") {
-                    includes.insert(CellNameKey::stored(namespace,&member));
+            for NameBinding { key, cell, .. } in name(&CellNameKey::NamespaceMembers { namespace: namespace.clone() })? {
+                if matches!(key, CellNameKey::Include { .. }) {
+                    includes.insert(key);
                     if let Some(scope)=Self::scope_context(&fetch(&cell)?.0) {views.extend(scope.imports);}
                 }
             }

@@ -6,6 +6,9 @@ use super::*;
 #[cfg(test)]
 use serde_json::Value;
 mod names;
+mod name_key;
+pub use name_key::{NameKey, NameNamespace, ProjectName};
+pub(crate) use name_key::NameAddress;
 mod codec;
 pub(crate) mod operation;
 pub(super) mod users;
@@ -13,7 +16,6 @@ mod wave;
 #[cfg(test)]
 mod storage_tests;
 pub(super) use names::Draft as NameDraft;
-pub(crate) const PROJECT_NAMESPACES: &str = "@project.namespaces";
 pub(crate) use wave::Wave;
 
 pub(super) const CELLS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("cells.formulas");
@@ -21,35 +23,61 @@ pub(super) const RESULTS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::n
 pub(super) const FILE_SCOPES: TableDefinition<&str, &[u8]> = TableDefinition::new("scopes");
 pub(super) const CELL_NAMES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("names");
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct CellId(pub String);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CellId([u8; 32]);
+
 impl CellId {
-    /// Hex is a transport spelling only; all persisted graph keys are SHA-256 bytes.
-    fn bytes(&self) -> Result<[u8; 32]> {
-        let mut bytes = [0; 32];
-        if self.0.len() != 64 { return Err("invalid cell ID".into()); }
-        for (byte, pair) in bytes.iter_mut().zip(self.0.as_bytes().chunks_exact(2)) {
-            let text = std::str::from_utf8(pair).map_err(|_| crate::CoreError::Invalid("invalid cell ID".into()))?;
-            *byte = u8::from_str_radix(text, 16).map_err(|_| crate::CoreError::Invalid("invalid cell ID".into()))?;
+    pub(crate) fn digest(bytes: &[u8]) -> Self {
+        Self(Sha256::digest(bytes).into())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(label: &str) -> Self {
+        Self::digest(label.as_bytes())
+    }
+}
+
+impl std::fmt::Display for CellId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
         }
-        Ok(bytes)
+        Ok(())
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct NameKey {
-    pub namespace: String,
-    pub name: String,
-    #[serde(default, skip_serializing_if="Option::is_none")]
-    pub domain: Option<String>,
-}
-impl NameKey {
-    pub(crate) fn stored(namespace:&str,name:&str)->Self {
-        let (name,domain)=name.split_once('\0').map(|(name,domain)|(name,Some(domain.into()))).unwrap_or((name,None));
-        Self{namespace:namespace.into(),name:name.into(),domain}
+
+impl std::fmt::Debug for CellId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
     }
-    pub(crate) fn storage_name(&self)->String {match &self.domain {Some(domain)=>format!("{}\0{domain}",self.name),None=>self.name.clone()}}
-    fn storage_key(&self) -> Vec<u8> {
-        format!("{}\0{}", self.namespace, self.storage_name()).into_bytes()
+}
+
+impl std::str::FromStr for CellId {
+    type Err = crate::CoreError;
+
+    fn from_str(hex: &str) -> Result<Self> {
+        if hex.len() != 64 || !hex.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+            return Err("invalid cell ID".into());
+        }
+        let mut bytes = [0; 32];
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16)
+                .expect("validated hexadecimal digits");
+        }
+        Ok(Self(bytes))
+    }
+}
+
+impl Serialize for CellId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for CellId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let hex = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
+        hex.parse().map_err(serde::de::Error::custom)
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -69,10 +97,7 @@ pub(crate) struct Formula {
 }
 impl Formula {
     pub(crate) fn id(&self) -> Result<CellId> {
-        Ok(CellId(format!(
-            "{:x}",
-            Sha256::digest(canonical_key(&(&self.operation, &self.inputs))?)
-        )))
+        Ok(CellId::digest(&canonical_key(&(&self.operation, &self.inputs))?))
     }
 }
 pub(crate) type CellResult = crate::semantic_plan::values::Completed;
@@ -83,6 +108,26 @@ pub struct Name {
     pub source: Option<NameKey>,
     pub metadata: NameMetadata,
 }
+impl Name {
+    pub fn report(&self) -> impl Serialize + '_ {
+        #[derive(Serialize)]
+        struct ReportedName<'a> {
+            cell: CellId,
+            source: Option<&'a NameKey>,
+            metadata: super::name_metadata::ReportedNameMetadata<'a>,
+        }
+        ReportedName {
+            cell: self.cell,
+            source: self.source.as_ref(),
+            metadata: self.metadata.report(),
+        }
+    }
+
+    fn dependencies(&self) -> impl Iterator<Item = &NameKey> {
+        self.source.iter().chain(self.metadata.blocked_metric_key.iter().filter(|key| self.source.as_ref() != Some(*key)))
+    }
+}
+
 impl Store {
     pub(crate) fn cell_put(&self, formula: &Formula) -> Result<CellId> {
         let id = formula.id()?;
@@ -94,7 +139,7 @@ impl Store {
         for input in &formula.inputs {
             if let Input::Cell(input) = input {
                 if self.cell_formula(input)?.is_none() {
-                    return Err(format!("unresolved formula input {}", input.0).into());
+                    return Err(format!("unresolved formula input {}", input).into());
                 }
             }
         }
@@ -102,7 +147,7 @@ impl Store {
         self.write(|tx| {
             tx.open_table(CELLS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .insert(&id.bytes()?, data.as_slice())
+                .insert(&id.0, data.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             self.row_writes.set(self.row_writes.get() + 1);
             self.row_write_bytes
@@ -116,9 +161,7 @@ impl Store {
         Ok(id)
     }
     pub(crate) fn cell_formula(&self, id: &CellId) -> Result<Option<Formula>> {
-        // Transport probes may carry a non-cell key (for example a namespace).
-        // Such a key has no row; only writes require a valid SHA-256 identity.
-        let Ok(key) = id.bytes() else { return Ok(None) };
+        let key = id.0;
         read!(self, tx, {
             let table = tx
                 .open_table(CELLS)
@@ -131,7 +174,7 @@ impl Store {
         })
     }
     pub(crate) fn cell_result(&self, id: &CellId) -> Result<Option<CellResult>> {
-        let Ok(key) = id.bytes() else { return Ok(None) };
+        let key = id.0;
         read!(self, tx, {
             let table = tx
                 .open_table(RESULTS)
@@ -147,7 +190,7 @@ impl Store {
     /// without one is a broken graph invariant, never a "not ready" state.
     pub(crate) fn cell_result_required(&self, id: &CellId) -> Result<CellResult> {
         self.cell_result(id)?.ok_or_else(|| {
-            crate::CoreError::Internal(format!("invariant violated: cell {} has no result", id.0))
+            crate::CoreError::Internal(format!("invariant violated: cell {} has no result", id))
         })
     }
     pub(crate) fn cell_complete(&self, id: &CellId, result: &CellResult) -> Result<()> {
@@ -159,14 +202,14 @@ impl Store {
         let previous = read!(self, tx, {
             Ok(tx.open_table(RESULTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get(&id.bytes()?)
+                .get(&id.0)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|previous| previous.value() == data.as_slice()))
         })?;
         if let Some(unchanged) = previous {
             if !unchanged {
                 return Err(crate::CoreError::Internal(format!(
-                    "attempt to change immutable cell {} ({:?})", id.0, formula.operation
+                    "attempt to change immutable cell {} ({:?})", id, formula.operation
                 )));
             }
             return Ok(());
@@ -174,7 +217,7 @@ impl Store {
         self.write(|tx| {
             tx.open_table(RESULTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .insert(&id.bytes()?, data.as_slice())
+                .insert(&id.0, data.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             self.row_writes.set(self.row_writes.get() + 1);
             self.row_write_bytes
@@ -232,7 +275,7 @@ mod tests {
         db.cell_complete(&cell, &test_result(json!(3))).unwrap();
         let binding = Name {source:None,
             cell: cell.clone(),
-            metadata: NameMetadata { declared_by: Some("model".into()), declaration_phase: Some(DeclarationPhase::Module), ..Default::default() },
+            metadata: NameMetadata::fixture("model", None, None),
         };
         for (scope, name) in [
             ("model", "removed"),
@@ -248,14 +291,8 @@ mod tests {
                 requires: vec![],
                 conservative: vec![],
                 exports: vec![
-                    NameKey {domain:None,
-                        namespace: "model".into(),
-                        name: "removed".into(),
-                    },
-                    NameKey {domain:None,
-                        namespace: "model".into(),
-                        name: "retained".into(),
-                    },
+                    NameKey::object("model", "removed"),
+                    NameKey::object("model", "retained"),
                 ],
                 ..Default::default()
             })
@@ -311,19 +348,16 @@ mod tests {
             "saved",
             &Name {source:None,
                 cell: cell.clone(),
-                metadata: Default::default(),
+                metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
             },
         )
         .unwrap();
         db.cell_names_begin();
-        db.cell_bind_error(
-            "broken",
-            Name {source:None,
-                cell,
-                metadata: crate::storage::NameMetadata { declared_by: Some("model".into()), diagnostic: Some(crate::storage::DiagnosticSite::from(crate::storage::DeclarationLocation { path: "test.lua".into(), line: 1 })), ..Default::default() },
-            },
-        )
-        .unwrap();
+        db.cell_bind_error("broken", cell, NameMetadata::diagnostic_name(
+            NameOwner::from_module("model"),
+            DeclarationLocation { path: "test.lua".into(), line: 1 }.into(),
+            DiagnosticSubject::default(),
+        )).unwrap();
         assert_eq!(db.cell_errors(None).unwrap().len(), 1);
         assert!(db.cell_name("@error/model", "broken").unwrap().is_some());
         db.reset_request();
@@ -340,7 +374,7 @@ mod tests {
         db.cell_complete(&cell, &test_result(json!(3))).unwrap();
         let binding = Name {source:None,
             cell: cell.clone(),
-            metadata: Default::default(),
+            metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
         };
         db.cell_bind("model", "old", &binding).unwrap();
         db.cell_bind("model", "alias", &binding).unwrap();
@@ -375,31 +409,18 @@ mod tests {
                         "amount",
                         &Name {source:None,
                             cell: old.clone(),
-                            metadata: Default::default(),
+                            metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
                         },
                     )
                     .unwrap();
-                c.store
+                assert!(c.store
                     .cell_retarget_candidate(
-                        &NameKey {domain:None,
-                            namespace: "sales".into(),
-                            name: "amount".into(),
-                        },
-                        "",
+                        &NameKey::object("sales", "amount"),
+                        "fixture",
                         &old,
                         &new,
                     )
-                    .unwrap();
-                c.store
-                    .cell_bind(
-                        "sales",
-                        "amount",
-                        &Name {source:None,
-                            cell: new.clone(),
-                            metadata: Default::default(),
-                        },
-                    )
-                    .unwrap();
+                    .unwrap());
                 assert_eq!(
                     c.store.cell_name("sales", "amount").unwrap().unwrap().cell,
                     new

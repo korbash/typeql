@@ -122,7 +122,7 @@ impl Completed {
             if allowed.contains(id) {
                 Ok(())
             } else {
-                Err(format!("result refers to cell {} outside its formula inputs", id.0).into())
+                Err(format!("result refers to cell {} outside its formula inputs", id).into())
             }
         })
     }
@@ -342,7 +342,7 @@ mod tests {
             operation: crate::storage::cell_operation::Operation::Fixture(operation.into(), Default::default()),
             inputs: inputs
                 .iter()
-                .map(|id| CellInput::Cell(CellId((*id).into())))
+                .map(|id| CellInput::Cell(CellId::fixture(*id)))
                 .collect(),
         }
     }
@@ -362,8 +362,8 @@ mod tests {
     fn add(left: &str, right: &str) -> ExpressionPlan {
         Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Binary {
             operator: Operator::Add,
-            left: Expr::Input(CellId(left.into())),
-            right: Expr::Input(CellId(right.into())),
+            left: Expr::Input(CellId::fixture(left)),
+            right: Expr::Input(CellId::fixture(right)),
         } }))
     }
     #[test]
@@ -371,7 +371,7 @@ mod tests {
         let domain = scalar_type("Item");
         let mut cells = BTreeMap::new();
         cells.insert(
-            CellId("domain".into()),
+            CellId::fixture("domain"),
             (
                 formula("dimension", &[]),
                 Value::Set {
@@ -384,26 +384,26 @@ mod tests {
         );
         for name in ["a", "b", "e"] {
             let expression = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Field {
-                plan: Source::Input(CellId("domain".into())),
+                plan: Source::Input(CellId::fixture("domain")),
                 name: name.into(),
             } }));
             cells.insert(
-                CellId(name.into()),
+                CellId::fixture(name),
                 (
                     formula("field", &["domain"]),
-                    metric(Source::Input(CellId("domain".into())), expression),
+                    metric(Source::Input(CellId::fixture("domain")), expression),
                 ),
             );
         }
         cells.insert(
-            CellId("c".into()),
+            CellId::fixture("c"),
             (
                 formula("binary", &["a", "b"]),
-                metric(Source::Input(CellId("a".into())), add("a", "b")),
+                metric(Source::Input(CellId::fixture("a")), add("a", "b")),
             ),
         );
         let d_formula = formula("binary", &["c", "e"]);
-        let value = metric(Source::Input(CellId("c".into())), add("c", "e"));
+        let value = metric(Source::Input(CellId::fixture("c")), add("c", "e"));
         let completed = Completed::new(
             value,
             StaticType::Metric(MetricType {
@@ -413,7 +413,7 @@ mod tests {
         )
         .unwrap();
         completed.validate_inputs(&d_formula).unwrap();
-        let source = |id: &str| Source::Input(CellId(id.into()));
+        let source = |id: &str| Source::Input(CellId::fixture(id));
         let mut visited = Vec::new();
         let mut fetch = |id: &CellId| {
             visited.push(id.clone());
@@ -432,7 +432,7 @@ mod tests {
         );
         assert!(resolve_source(&source("a"), &d_formula, &mut fetch).is_err());
         assert!(
-            visited.contains(&CellId("a".into())) && visited.contains(&CellId("domain".into()))
+            visited.contains(&CellId::fixture("a")) && visited.contains(&CellId::fixture("domain"))
         );
         // Resolution inspected A transitively, but the result still has only C/E.
         completed.validate_inputs(&d_formula).unwrap();
@@ -489,34 +489,6 @@ impl Source {
     }
 }
 
-/// Read the components of an immutable pair through structural aliases. The
-/// caller still stores only PairElement(pair Cell, index); transitive components
-/// never become hidden edges in a saved result. Presentation uses the same helper.
-pub(crate) fn pair_components(
-    cell:&CellId,
-    mut fetch:impl FnMut(&CellId)->Result<(CellFormula,Completed)>,
-)->Result<Vec<(CellId,CellFormula,ExpressionPlan)>> {
-    let mut active=BTreeSet::new();let mut cell=cell.clone();
-    loop {
-        if !active.insert(cell.clone()) {return Err("cycle in immutable pair inputs".into());}
-        let (formula,value)=fetch(&cell)?;value.validate_inputs(&formula)?;
-        let expression=match value.value {Value::Metric(plan) if plan.shape==crate::model::MetricShape::Pair=>plan.expression,Value::Error(cause)=>return Err(cause.into()),_=>return Err("aggregation pair needs owned components".into())};
-        let mut expression = expression;
-        while let Expr::Node(node) = &expression {
-            if let crate::formula::Expression { kind: ExpressionKind::Case { branches, .. }, .. } = node.as_ref() {
-                expression = branches.first().ok_or("pair guard has no branch")?.then_value.clone();
-            } else { break; }
-        }
-        match expression {
-            Expr::Input(input)=>cell=input,
-            Expr::Apply { function, .. } => cell=function,
-            Expr::Node(node)=>if let crate::formula::Expression { kind: ExpressionKind::Pair {values,..}, .. }=*node {
-                return Ok(values.into_iter().map(|expression|(cell.clone(),formula.clone(),expression)).collect());
-            }else{return Err("aggregation pair needs owned components".into())},
-            _=>return Err("aggregation pair needs owned components".into()),
-        }
-    }
-}
 /// Parameters retain their declaration through selected members and aliases.
 /// This walk reads immutable formal inputs and never introduces stored edges.
 pub(crate) fn is_parameter(cell:&CellId,mut fetch:impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<bool> {

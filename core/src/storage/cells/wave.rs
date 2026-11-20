@@ -86,6 +86,11 @@ impl Wave {
     }
 }
 
+fn extend_subscriptions(names: &mut BTreeSet<NameKey>) {
+    let subscriptions = names.iter().flat_map(NameKey::subscriptions).collect::<Vec<_>>();
+    names.extend(subscriptions);
+}
+
 impl Store {
     fn cell_root_users(&self, id: &CellId) -> Result<Vec<(NameKey, String)>> {
         Ok(self
@@ -101,34 +106,33 @@ impl Store {
         let mut changed = BTreeSet::new();
         let roots=self.cell_root_users(old)?;
         for (key, module) in &roots {
-            if key.namespace.starts_with("@error/") {
+            if matches!(key, NameKey::Diagnostic { .. }) {
                 // Diagnostic keys contain the current erroneous CellId. Retarget
                 // by ordinary remove+publish, so a public root and its existing
                 // diagnostic converge on one canonical Name/refcount.
-                let diagnostics=self.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().filter(|value|value.cell==*old && value.metadata.owner() == module).collect::<Vec<_>>();
+                let diagnostics=self.cell_get_name(&key)?.into_iter().filter(|value|value.cell==*old && value.metadata.owner() == module).collect::<Vec<_>>();
                 self.cell_remove_candidate(key,module,old)?;
                 if matches!(self.cell_result_required(new)?.value,crate::semantic_plan::values::Value::Error(_)) {
                     for value in diagnostics {
-                        changed.extend(self.cell_publish_error(new,&value.metadata,value.metadata.subject.scope.as_deref().unwrap_or(""), value.metadata.subject.name.as_deref().unwrap_or(""))?);
+                        changed.extend(self.cell_publish_error(new,&value.metadata,value.metadata.diagnostic_subject().and_then(|subject| subject.scope.as_deref()).unwrap_or(""), value.metadata.diagnostic_subject().and_then(|subject| subject.name.as_deref()).unwrap_or(""))?);
                     }
                 }
                 changed.insert(key.clone());continue;
             }
             if self.cell_retarget_candidate(key, module, old, new)? {
                 let target=self.cell_current_metric_key(key,new)?;
-                let target=if self.cell_candidates(&target.namespace,&target.storage_name())?.iter().any(|candidate|candidate.cell==*new && candidate.metadata.owner() == module) {target}else{key.clone()};
+                let target=if self.cell_get_name(&target)?.is_some_and(|candidate|candidate.cell==*new && candidate.metadata.owner() == module) {target}else{key.clone()};
                 changed.insert(target.clone());
-                if !key.namespace.starts_with("@error/") {
-                    for candidate in self.cell_candidates(&target.namespace,&target.storage_name())?.into_iter().filter(|candidate|candidate.cell==*new && candidate.metadata.owner() == module) {
-                        changed.extend(self.cell_publish_error(new,&candidate.metadata,&target.namespace,&target.name)?);
+                if !matches!(key, NameKey::Diagnostic { .. }) {
+                    for candidate in self.cell_get_name(&target)?.into_iter().filter(|candidate|candidate.cell==*new && candidate.metadata.owner() == module) {
+                        let address = target.address();
+                        changed.extend(self.cell_publish_error(new,&candidate.metadata,&address.namespace,&address.name)?);
                     }
                 }
                 changed.insert(key.clone());
             }
         }
-        changed.extend(self.cell_repair_metric_keys(&changed)?);
-        changed.extend(changed.clone().into_iter().filter(|key|key.domain.is_some()).map(|key|NameKey{domain:Some("*".into()),..key}));
-        changed.extend(changed.clone().into_iter().filter(|key|key.name!="*").map(|key|NameKey{domain:None,namespace:key.namespace,name:"*".into()}));
+        extend_subscriptions(&mut changed);
         Ok(changed)
     }
     fn cell_name_dependents(&self, seeds:impl IntoIterator<Item=NameKey>)->Result<BTreeSet<NameKey>> {
@@ -137,15 +141,38 @@ impl Store {
         Ok(names)
     }
     fn cell_reselect_aliases(&self, keys:&BTreeSet<NameKey>, select:&mut impl FnMut(&Formula,&BTreeSet<NameKey>)->Result<Formula>, evaluate:&mut impl FnMut(&Formula)->Result<(Formula,CellResult)>)->Result<BTreeSet<NameKey>> {
-        let keys=self.cell_name_dependents(keys.iter().cloned())?;
-        // The existing selector rejects cyclic Names before topological updates.
-        // Every valid alias continues to point directly at its selected Cell.
-        let mut pending=BTreeMap::new();
-        for key in &keys {for candidate in self.cell_candidates(&key.namespace,&key.storage_name())? {if let Some(source)=&candidate.source {
-            let seed=Formula{operation:operation::Operation::NamedValue { key: source.clone(), condition: None },inputs:vec![Input::Name(source.clone())]};
-            let formula=select(&seed,&keys)?;pending.insert(key.clone(),(candidate,formula));
-        }}}
-        let mut changed=BTreeSet::new();
+        let mut keys = self.cell_name_dependents(keys.iter().cloned())?;
+        let mut changed = BTreeSet::new();
+        // Name users cover both direct aliases and an exact metric slot that
+        // was occupied when its existing declaration changed domain.
+        let mut pending = 'bindings: loop {
+            let mut aliases = BTreeMap::new();
+            for key in &keys {
+                let Some(candidate) = self.cell_get_name(key)? else { continue };
+                if let Some(target) = &candidate.metadata.blocked_metric_key {
+                    if self.cell_get_name(target)?.is_none()
+                        && !self.cell_declaration_retiring(candidate.metadata.owner(), key)
+                        && self.cell_retarget_candidate(key, candidate.metadata.owner(), &candidate.cell, &candidate.cell)?
+                    {
+                        let moved = BTreeSet::from([key.clone(), target.clone()]);
+                        self.cell_sync_wave_roots(&moved)?;
+                        keys.extend(self.cell_name_dependents(moved.iter().cloned())?);
+                        changed.extend(moved);
+                        continue 'bindings;
+                    }
+                }
+                if let Some(source) = &candidate.source {
+                    let seed = Formula {
+                        operation: operation::Operation::NamedValue { key: source.clone(), condition: None },
+                        inputs: vec![Input::Name(source.clone())],
+                    };
+                    let formula = select(&seed, &keys)?;
+                    aliases.insert(key.clone(), (candidate, formula));
+                }
+            }
+            break aliases;
+        };
+        // The normal selector diagnoses alias cycles before topological repair.
         while !pending.is_empty() {
             let ready=pending.iter().filter(|(_, (candidate,formula))|formula.operation.condition().is_some() || candidate.source.as_ref().is_none_or(|source|!pending.contains_key(source))).map(|(key,_)|key.clone()).collect::<Vec<_>>();
             if ready.is_empty() {return Err("alias selection failed to reject cyclic Names".into());}
@@ -154,12 +181,13 @@ impl Store {
                 let new=if formula.operation.condition().is_none() {formula.inputs.iter().find_map(|input|if let Input::Cell(cell)=input {Some(cell.clone())}else{None})}else{None};
                 let new=match new {Some(cell)=>cell,None=>{let (formula,result)=evaluate(&formula)?;let cell=self.cell_put(&formula)?;self.cell_complete(&cell,&result)?;cell}};
                 if candidate.cell!=new && self.cell_retarget_candidate(&key,candidate.metadata.owner(),&candidate.cell,&new)? {
+                    let address = key.address();
                     for (error_key,module) in self.cell_root_users(&candidate.cell)? {
-                        if error_key.namespace.starts_with("@error/") {for error in self.cell_candidates(&error_key.namespace,&error_key.storage_name())? {
-                            if error.metadata.subject.scope.as_deref() == Some(&key.namespace) && error.metadata.subject.name.as_deref() == Some(&key.name) {self.cell_remove_candidate(&error_key,&module,&candidate.cell)?;}
+                        if matches!(error_key, NameKey::Diagnostic { .. }) {if let Some(error) = self.cell_get_name(&error_key)? {
+                            if error.metadata.diagnostic_subject().is_some_and(|subject| subject.scope.as_deref() == Some(&address.namespace) && subject.name.as_deref() == Some(&address.name)) {self.cell_remove_candidate(&error_key,&module,&candidate.cell)?;}
                         }}
                     }
-                    changed.extend(self.cell_publish_error(&new,&candidate.metadata,&key.namespace,&key.name)?);changed.insert(key);
+                    changed.extend(self.cell_publish_error(&new,&candidate.metadata,&address.namespace,&address.name)?);changed.insert(key);
                 }
             }
         }
@@ -174,7 +202,7 @@ impl Store {
                 }
                 User::Name { key, .. } => {
                     let mut names=self.cell_name_dependents([key])?;
-                    names.extend(names.clone().into_iter().filter(|key|key.name!="*").map(|key|NameKey{domain:None,namespace:key.namespace,name:"*".into()}));
+                    extend_subscriptions(&mut names);
                     for key in names {for user in self.name_users(&key)? {
                         if let User::Cell(child) = user {
                             users.insert(child);
@@ -195,17 +223,25 @@ impl Store {
         let mut updated_names = changed_names.clone();
         // Namespace range readers subscribe in the same names.users index.
         // No bound wildcard Cell or materialized export catalogue is needed.
-        updated_names.extend(changed_names.iter().filter(|key|key.name!="*").map(|key|NameKey{domain:None,namespace:key.namespace.clone(),name:"*".into()}));
+        extend_subscriptions(&mut updated_names);
         updated_names.extend(self.cell_reselect_aliases(changed_names,&mut select,&mut evaluate)?);
-        updated_names.extend(updated_names.clone().into_iter().filter(|key|key.name!="*").map(|key|NameKey{domain:None,namespace:key.namespace,name:"*".into()}));
+        extend_subscriptions(&mut updated_names);
         let mut frontier = BTreeSet::new();
         // Explicit replacements are already evaluated formulas, never inferred
         // from rebinding one alias. A direct A rebind only seeds names.users[A].
+        let mut retargeted = BTreeSet::new();
         for (old, new) in &replacements {
             frontier.extend(self.cell_formula_users(old)?);
             if old != new {
-                updated_names.extend(self.cell_retarget_roots(old, new)?);
+                retargeted.extend(self.cell_retarget_roots(old, new)?);
             }
+        }
+        if !retargeted.is_empty() {
+            self.cell_sync_wave_roots(&retargeted)?;
+            let aliases = self.cell_reselect_aliases(&retargeted, &mut select, &mut evaluate)?;
+            updated_names.extend(retargeted);
+            updated_names.extend(aliases);
+            extend_subscriptions(&mut updated_names);
         }
         for key in &updated_names {
             for user in self.name_users(key)? {
@@ -252,16 +288,18 @@ impl Store {
 
             work.finish(&old);
             if !late_names.is_empty() {
+                self.cell_sync_wave_roots(&late_names)?;
                 late_names.extend(self.cell_reselect_aliases(&late_names, &mut select, &mut evaluate)?);
                 // Retarget the existing users edges in the same transaction
                 // before a late subscriber can revisit a newly produced Cell.
+                extend_subscriptions(&mut late_names);
                 self.cell_sync_wave_roots(&late_names)?;
                 // A rekey can turn an earlier rejected lookup into a viable
                 // candidate. Such a lookup has no selected Cell edge yet.
                 // Add the checked Name's users to this same work set.
                 let mut users = BTreeSet::new();
                 for key in &late_names {
-                    if key.namespace.starts_with("@error/") { continue; }
+                    if matches!(key, NameKey::Diagnostic { .. }) { continue; }
                     for user in self.name_users(key)? {
                         if let User::Cell(cell) = user { users.insert(cell); }
                     }
@@ -297,10 +335,10 @@ mod tests {
         let db=Store::memory().unwrap();
         let first=put(&db,"literal",vec![],1);
         let root=put(&db,"derived",vec![Input::Cell(first.clone())],1);
-        db.cell_bind("consumer","total",&Name{source:None,cell:root.clone(),metadata: NameMetadata { declared_by: Some("consumer".into()), definition: Some(DeclarationLocation { path: "consumer.lua".into(), line: 4 }), ..Default::default() }}).unwrap();
+        db.cell_bind("consumer","total",&Name{source:None,cell:root.clone(),metadata: NameMetadata::fixture("consumer", Some(DeclarationLocation { path: "consumer.lua".into(), line: 4 }), None)}).unwrap();
         let unrelated=db.cell_put(&Formula{operation: crate::storage::cell_operation::Operation::Error("other cause".into()), inputs: vec![]}).unwrap();
         db.cell_complete(&unrelated,&Completed::new(OwnedValue::Error("other cause".into()),StaticType::Error).unwrap()).unwrap();
-        db.cell_publish_error(&unrelated,&NameMetadata { declared_by: Some("other".into()), definition: Some(DeclarationLocation { path: "other.lua".into(), line: 2 }), ..Default::default() },"","other").unwrap();
+        db.cell_publish_error(&unrelated,&NameMetadata::fixture("other", Some(DeclarationLocation { path: "other.lua".into(), line: 2 }), None),"","other").unwrap();
         let untouched=db.cell_members("@error/other").unwrap()[0].1.cell.clone();
         let mut input=first;
         let mut previous=root;
@@ -346,7 +384,7 @@ mod tests {
             "root",
             &Name {source:None,
                 cell: diamond.clone(),
-                metadata: Default::default(),
+                metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
             },
         )
         .unwrap();
@@ -390,17 +428,14 @@ mod tests {
     #[test]
     fn a_checked_miss_can_reselect_without_a_changed_selected_input() {
         let db = Store::memory().unwrap();
-        let key = NameKey {domain:None,
-            namespace: "scope".into(),
-            name: "x".into(),
-        };
+        let key = NameKey::object("scope", "x");
         let old = put(&db, "lookup", vec![Input::Name(key.clone())], 0);
         db.cell_bind(
             "output",
             "selected",
             &Name {source:None,
                 cell: old.clone(),
-                metadata: Default::default(),
+                metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
             },
         )
         .unwrap();
@@ -426,21 +461,15 @@ mod tests {
         let db = Store::memory().unwrap();
         let old = put(&db, "literal", vec![], 1);
         let new = put(&db, "literal", vec![], 2);
-        let key_a = NameKey {domain:None,
-            namespace: "scope".into(),
-            name: "A".into(),
-        };
-        let key_b = NameKey {domain:None,
-            namespace: "scope".into(),
-            name: "B".into(),
-        };
+        let key_a = NameKey::object("scope", "A");
+        let key_b = NameKey::object("scope", "B");
         for name in ["A", "B"] {
             db.cell_bind(
                 "scope",
                 name,
                 &Name {source:None,
                     cell: old.clone(),
-                    metadata: Default::default(),
+                    metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
                 },
             )
             .unwrap();
@@ -463,12 +492,12 @@ mod tests {
                 name,
                 &Name {source:None,
                     cell: cell.clone(),
-                    metadata: Default::default(),
+                    metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
                 },
             )
             .unwrap();
         }
-        assert!(db.cell_retarget_candidate(&key_a, "", &old, &new).unwrap());
+        assert!(db.cell_retarget_candidate(&key_a, "fixture", &old, &new).unwrap());
         let mut calls = 0;
         let wave = db
             .cell_substitute(BTreeMap::new(), &BTreeSet::from([key_a]), |formula,_|Ok(formula.clone()), |formula| {
@@ -491,5 +520,67 @@ mod tests {
             super::test_value(&db.cell_result_required(&b_user).unwrap().value),
             json!(1)
         );
+    }
+}
+
+#[cfg(test)]
+mod metric_retarget_tests {
+    use super::*;
+    use crate::semantic_plan::{
+        identity::BuiltinKind,
+        values::{Completed, MetricPlan, MetricType, Source, StaticType, Value},
+        Expr, Type,
+    };
+
+    #[test]
+    fn occupied_metric_key_waits_on_the_existing_names_users_index() {
+        let store = Store::memory().unwrap();
+        let metric = |domain: Type, value: i64| {
+            let formula = Formula {
+                operation: operation::Operation::Fixture("retargeted metric".into(), operation::Datum::Integer(value)),
+                inputs: vec![],
+            };
+            let cell = store.cell_put(&formula).unwrap();
+            let expression = Expr::Node(Box::new(crate::formula::Expression {
+                meta: Default::default(),
+                kind: crate::formula::ExpressionKind::Literal { value: value.into() },
+            }));
+            let completed = Completed::new(Value::Metric(MetricPlan {
+                shape: crate::model::MetricShape::Scalar,
+                source: Source::Nominal { domain: domain.clone() },
+                expression,
+                properties: crate::metric_properties::Properties { nullable: false, unused: false, unused_origins: None },
+                unique: false,
+            }), StaticType::Metric(MetricType { domain, result: Type::builtin(BuiltinKind::Number) })).unwrap();
+            store.cell_complete(&cell, &completed).unwrap();
+            cell
+        };
+        let broad = Type::builtin(BuiltinKind::Number);
+        let narrow = Type::refined(broad.clone(), crate::sets::Predicate::Integer);
+        let original = metric(narrow.clone(), 1);
+        let occupied = metric(broad.clone(), 2);
+        let replacement = metric(broad.clone(), 3);
+        let key = |domain| NameKey::metric("demo", "score", crate::semantic_plan::domains::Domain::typed(domain).key().unwrap());
+        let previous = key(narrow);
+        let target = key(broad);
+        for (key, cell, owner) in [(&previous, original, "consumer"), (&target, occupied, "provider")] {
+            store.cell_put_name(key, &Name { cell, source: None, metadata: NameMetadata::fixture(owner, None, None) }).unwrap();
+        }
+        assert!(store.cell_retarget_candidate(&previous, "consumer", &original, &replacement).unwrap());
+        assert_eq!(store.cell_get_name(&target).unwrap().unwrap().cell, occupied);
+        assert_eq!(store.cell_get_name(&previous).unwrap().unwrap().cell, replacement);
+        assert_eq!(store.name_users(&target).unwrap(), vec![User::Name { key: previous.clone(), declared_by: "consumer".into() }]);
+
+        store.commit().unwrap();
+        store.begin().unwrap();
+        store.cell_delete_name(&target).unwrap();
+        store.cell_substitute(BTreeMap::new(), &BTreeSet::from([target.clone()]), |_, _| {
+            panic!("a vacancy does not execute a formula")
+        }, |_| panic!("a vacancy does not require Lua or a new Cell")).unwrap();
+
+        assert_eq!(store.cell_get_name(&target).unwrap().unwrap().cell, replacement);
+        assert!(store.cell_get_name(&previous).unwrap().is_none());
+        assert!(store.name_users(&target).unwrap().is_empty());
+        assert_eq!(store.cell_refcount(&replacement).unwrap(), 1);
     }
 }

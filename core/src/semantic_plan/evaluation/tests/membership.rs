@@ -327,17 +327,14 @@ fn static_namespace_name_reads_reselect_current_cells_with_same_and_different_ty
     let same_type = cells[&first].1.clone();
     let other = insert(&mut cells, other_formula, same_type);
     let boolean = set(&mut cells, &types["Bool"]);
-    let key = crate::storage::CellNameKey {domain:None,
-        namespace: "core".into(),
-        name: "Target".into(),
-    };
+    let key = crate::storage::CellNameKey::object("core", "Target");
     let seed = CellFormula { operation: crate::storage::cell_operation::Operation::NamedValue { key: key.clone(), condition: None }, inputs: vec![CellInput::Name(key.clone())] };
     let select = |e: &mut Evaluator, selected: &CellId| {
         e.select(
             &seed,
             |got| {
                 assert_eq!(got, &key);
-                Ok(vec![(key.name.clone(), selected.clone())])
+                Ok(vec![(key.clone(), *selected)])
             },
             |id| Ok(cells[id].clone()),
         )
@@ -427,7 +424,7 @@ fn public_target_lists_keep_defined_populations_and_always_null_metrics_distinct
     let multiple=CellFormula{ operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::Is, arguments: vec![crate::storage::cell_operation::Argument::Input(1), crate::storage::cell_operation::Argument::Table([(crate::storage::cell_operation::TableKey::Index(1), crate::storage::cell_operation::Argument::Input(2))].into())] }, inputs:vec![CellInput::Cell(domain.clone()),CellInput::Cell(f.clone()),CellInput::Cell(g.clone())] };
     let result=evaluate(&mut e,&multiple,&cells);result.validate_inputs(&multiple).unwrap();
     let encoded=serde_json::to_string(&plan(&result).expression).unwrap();
-    assert!(encoded.contains(&f.0) && encoded.contains(&g.0),"both exact Defined populations must survive {encoded}");
+    assert!(encoded.contains(&f.to_string()) && encoded.contains(&g.to_string()),"both exact Defined populations must survive {encoded}");
     let value=scalar(&mut cells,&domain,&item,&types["Null"],Json::Null,true);
     let result=evaluate(&mut e,&check(&value,&absent),&cells);
     assert_eq!(value_of(&plan(&result).expression,&cells),json!(false));

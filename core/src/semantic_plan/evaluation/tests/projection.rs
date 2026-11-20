@@ -24,7 +24,7 @@ fn product(e: &mut Evaluator, cells: &mut Cells, parts: &[CellId], names: Option
 }
 fn projection(e: &mut Evaluator, cells: &mut Cells, parent: &CellId, name: &str) -> (CellFormula, Completed) {
     let (formula, _, _) = file_selection(cells, parent, Some(name), None, vec![]);
-    let selected = e.select(&formula, |_| Ok(Vec::<(String,CellId)>::new()), |id| Ok(cells[id].clone())).unwrap();
+    let selected = e.select(&formula, |_| Ok(Vec::<(crate::storage::CellNameKey, CellId)>::new()), |id| Ok(cells[id].clone())).unwrap();
     let completed = evaluate(e, &selected, cells);
     (selected, completed)
 }

@@ -138,8 +138,8 @@ mod tests {
             db.cell_complete(&cell,&Completed::new(V::Literal{expression},StaticType::Literal(crate::semantic_plan::Type::Base(BaseIdentity::Builtin(BuiltinKind::Number)))).unwrap()).unwrap();cell
         };
         let old=literal(1);let new=literal(2);
-        let key=CellNameKey{domain:None,namespace:"core".into(),name:"a".into()};
-        for name in ["a","b"] {db.cell_bind("core",name,&CellName{source:None,cell:old.clone(),metadata: Default::default()}).unwrap();}
+        let key=CellNameKey::object("core", "a");
+        for name in ["a","b"] {db.cell_bind("core",name,&CellName{source:None,cell:old.clone(),metadata: crate::storage::NameMetadata::fixture("fixture", None, None)}).unwrap();}
         let bind = |input: DimensionInput| {
             let value = MemoValue::Symbolic { input, shape: crate::lua_boundary::LogicalShape::Dimension, view: None };
             let mut handles = Vec::new();
@@ -150,9 +150,9 @@ mod tests {
             }, &mut handles).unwrap()).unwrap()
         };
         let a = bind(DimensionInput::Name { key: key.clone() });
-        db.cell_retarget_candidate(&key,"",&old,&new).unwrap();
+        assert!(db.cell_retarget_candidate(&key,"fixture",&old,&new).unwrap());
         assert_eq!(a, bind(DimensionInput::Name { key: key.clone() }));
-        assert_ne!(a, bind(DimensionInput::Name { key: CellNameKey { name: "b".into(), ..key } }));
+        assert_ne!(a, bind(DimensionInput::Name { key: CellNameKey::object("core", "b") }));
         assert_ne!(a, bind(DimensionInput::Cell { cell: old }));
     }
 

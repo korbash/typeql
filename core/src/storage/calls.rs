@@ -5,7 +5,6 @@ use crate::lua_boundary::{CallMemo, CallStart, DimensionInput};
 use std::collections::{BTreeMap, BTreeSet};
 mod code;
 mod outputs;
-pub(super) use outputs::CACHE_PREFIX;
 
 pub(super) const CALLS: TableDefinition<&str, &[u8]> = TableDefinition::new("calls");
 
@@ -17,36 +16,19 @@ struct Saved {
 }
 pub(super) struct Frame {
     key: String,
-    caller: String,
+    caller: NameOwner,
     pub(super) inputs: modules::CodeInputs,
     names: BTreeMap<(CellNameKey, CellId), CellName>,
 }
 impl Store {
-    pub(super) fn capture_name(&self, scope: &str, name: &str, value: &CellName) {
-        if scope.starts_with(CACHE_PREFIX) || name=="*" { return; }
+    pub(super) fn capture_name(&self, key: &CellNameKey, value: &CellName) {
+        if key.call_output() || matches!(key, CellNameKey::Project(ProjectName::Composition(_))) { return; }
         let owner = value.metadata.owner();
         for frame in self.call_frames.borrow_mut().iter_mut() {
-            if owner == frame.caller {
-                frame.names.insert((CellNameKey {domain:None,
-                    namespace: scope.into(),
-                    name: name.into(),
-                },value.cell.clone()),value.clone());
+            if owner == frame.caller.declared_by {
+                frame.names.insert((key.clone(), value.cell), value.clone());
             }
         }
-    }
-    fn call_begin(&self, key: &str) {
-        let caller = self
-            .saved_name_owner
-            .borrow()
-            .as_ref()
-            .map(|(name, _)| name.clone())
-            .unwrap_or_default();
-        self.call_frames.borrow_mut().push(Frame {
-            key: key.into(),
-            caller,
-            inputs: Default::default(),
-            names: BTreeMap::new(),
-        });
     }
     fn call_cancel(&self, key: &str) -> Result<Frame> {
         let mut frames = self.call_frames.borrow_mut();
@@ -58,36 +40,15 @@ impl Store {
     fn call_name_candidate(
         &self,
         key: &CellNameKey,
-        caller: &str,
-        cache: bool,
+        caller: &NameOwner,
     ) -> Result<Option<CellName>> {
-        let mut values = self.cell_candidates(&key.namespace,&key.storage_name())?;
-        if values.is_empty() {
-            values = self.cell_previous_candidates(&key.namespace,&key.storage_name())?;
-        }
-        let cells = values
-            .iter()
-            .map(|value| &value.cell)
-            .collect::<BTreeSet<_>>();
-        if cells.len() > 1 {
-            return Err(CoreError::Invalid(format!(
-                "ambiguous memo name {}.{}",
-                key.namespace, key.name
-            )));
-        }
-        let Some(mut value) = values.into_iter().next() else {
-            return Ok(None);
+        let value = match self.cell_get_name(key)? {
+            Some(value) => Some(value),
+            None => self.cell_saved_name(key)?,
         };
+        let Some(mut value) = value else { return Ok(None) };
         self.cell_result_required(&value.cell)?;
-        if cache || key.name != "*" {
-            value.metadata.declared_by = Some(caller.into());
-            let factory = self
-                .saved_name_owner
-                .borrow()
-                .as_ref()
-                .is_some_and(|(_, factory)| *factory);
-            value.metadata.declaration_phase = Some(DeclarationPhase::from_factory(factory));
-        }
+        value.metadata = value.metadata.with_owner(caller.clone());
         Ok(Some(value))
     }
 }
@@ -111,6 +72,7 @@ impl Store {
             Err(CoreError::Invalid(reason)) => return Ok(bypass(reason)),
             Err(error) => return Err(error),
         };
+        let caller = db.name_owner(None)?;
         if db.call_frames.borrow().iter().any(|frame| frame.key == key) {
             return Err(CoreError::Invalid(
                 "recursive exported call with identical arguments".into(),
@@ -125,39 +87,31 @@ impl Store {
                 .transpose()
         })?;
         if let Some(saved) = saved {
-            let caller = db
-                .saved_name_owner
-                .borrow()
-                .as_ref()
-                .map(|(name, _)| name.clone())
-                .unwrap_or_default();
             let mut available = saved.inputs == saved.inputs.current(db)?;
             let mut bindings = Vec::new();
             for (public,cache) in &saved.names {
-                match db.call_name_candidate(cache,&caller,true)? {
+                match db.call_name_candidate(cache,&caller)? {
                     Some(value)=>{
                         let mut cache_value=value.clone();
                         let mut public_value=value;
+                        public_value.metadata.restore_declaration()?;
                         // Presentation remains in ordinary current Name candidates,
                         // never in the immutable memo entry.
-                        let current=db.cell_candidates(&public.namespace,&public.storage_name())?;
-                        let current=if current.is_empty(){db.cell_previous_candidates(&public.namespace,&public.storage_name())?}else{current};
-                        if let Some(current)=current.iter().find(|value|value.metadata.owner() == caller).or_else(||current.first()) {
-                            public_value.metadata.definition.clone_from(&current.metadata.definition);
-                            public_value.metadata.doc.clone_from(&current.metadata.doc);
-                            cache_value.metadata.definition.clone_from(&public_value.metadata.definition);
-                            cache_value.metadata.doc.clone_from(&public_value.metadata.doc);
+                        let current=db.cell_get_name(&public)?;
+                        let current=if current.is_none(){db.cell_saved_name(public)?}else{current};
+                        if let Some(current)=current {
+                            public_value.metadata.refresh_from_publication(&current.metadata);
+                            cache_value.metadata.refresh_from_publication(&current.metadata);
                         }
                         bindings.push((cache.clone(),cache_value));
-                        if !public.namespace.starts_with('@') {db.cell_check_export(&public.namespace,&public.storage_name(),None)?;}
+                        if public.public_export() { db.cell_check_export(public, None)?; }
                         bindings.push((public.clone(),public_value));
                     }
                     None=>available=false,
                 }
             }
             for name in outputs::cache_names(&saved.outputs) {
-                let cache=true;
-                match db.call_name_candidate(&name, &caller, cache)? {
+                match db.call_name_candidate(&name, &caller)? {
                     Some(value) => bindings.push((name, value)),
                     None => available = false,
                 }
@@ -166,7 +120,7 @@ impl Store {
                 saved.inputs.observe(db)?;
                 saved.inputs.record_in_caller(db);
                 for (name, value) in bindings {
-                    db.cell_bind(&name.namespace,&name.storage_name(), &value)?;
+                    db.cell_put_name(&name, &value)?;
                 }
                 let outputs = outputs::project(db, &saved.outputs, &handles)?;
                 return Ok(CallMemo::Hit { key, hit: true, outputs });
@@ -181,7 +135,12 @@ impl Store {
                 Ok(())
             })?;
         }
-        db.call_begin(&key);
+        db.call_frames.borrow_mut().push(Frame {
+            key: key.clone(),
+            caller,
+            inputs: Default::default(),
+            names: BTreeMap::new(),
+        });
         Ok(CallMemo::Miss { key, hit: false })
     }
 
@@ -197,12 +156,13 @@ impl Store {
         let frame = self.call_cancel(&key)?;
         let outputs = outputs::capture(self, &key, &frame.caller, request.results, resolve)?;
         let mut names=Vec::new();
-        for ((public,initial),value) in frame.names {
+        for ((public,initial),mut value) in frame.names {
             // A produced declaration is rooted independently of its mutable public
             // binding. Borrowed Name outputs do not enter this map.
             let name=format!("declaration/{:x}",Sha256::digest(canonical_key(&(&public,initial))?));
-            let cache=CellNameKey {domain:None,namespace:format!("{CACHE_PREFIX}{key}"),name};
-            self.cell_bind(&cache.namespace,&cache.name,&value)?;
+            let cache = CellNameKey::Project(ProjectName::CallOutput { call: key.clone(), name });
+            value.metadata.cache_result();
+            self.cell_put_name(&cache, &value)?;
             names.push((public,cache));
         }
         let saved = Saved { inputs: frame.inputs, outputs, names };

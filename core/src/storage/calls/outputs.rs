@@ -7,11 +7,10 @@ use super::*;
 use crate::semantic_plan::Type;
 use crate::lua_boundary::{DimensionInput, MemoValue, OutputKey as Key};
 
-pub(in crate::storage) const CACHE_PREFIX: &str = "@project/calls/";
 pub(super) type Output = MemoValue<CellNameKey>;
 struct Capture<'a> {
     db: &'a Store,
-    namespace: String,
+    call: String,
     containers: BTreeSet<Vec<Key>>,
     anonymous: BTreeMap<CellId, CellNameKey>,
     roots: Vec<(CellNameKey, CellId)>,
@@ -29,10 +28,7 @@ impl Capture<'_> {
                     .iter()
                     .map(|byte| format!("{byte:02x}"))
                     .collect::<String>();
-                let key = CellNameKey {domain:None,
-                    namespace: self.namespace.clone(),
-                    name,
-                };
+                let key = CellNameKey::Project(ProjectName::CallOutput { call: self.call.clone(), name });
                 self.anonymous.insert(cell.clone(), key.clone());
                 self.roots.push((key.clone(), cell));
                 Ok(key)
@@ -76,13 +72,13 @@ impl Capture<'_> {
 pub(super) fn capture(
     db: &Store,
     key: &str,
-    caller: &str,
+    caller: &NameOwner,
     results: Vec<MemoValue<DimensionInput>>,
     mut resolve: impl FnMut(DimensionInput) -> Result<CellInput>,
 ) -> Result<Vec<Output>> {
     let mut capture = Capture {
         db,
-        namespace: format!("{CACHE_PREFIX}{key}"),
+        call: key.into(),
         containers: BTreeSet::new(),
         anonymous: BTreeMap::new(),
         roots: Vec::new(),
@@ -92,15 +88,13 @@ pub(super) fn capture(
         .collect::<Result<Vec<_>>>()?;
     // No partial cache roots if a later output is unsupported.
     for (key, cell) in capture.roots {
-        db.cell_bind(
-            &key.namespace,&key.storage_name(),
+        db.cell_put_name(&key,
             &CellName {source:None,
                 cell,
-                metadata: NameMetadata {
-                    declared_by: Some(caller.into()), kind: Some(NameKind::CallOutput),
-                    declaration_phase: Some(DeclarationPhase::from_factory(db.saved_name_owner.borrow().as_ref().is_some_and(|(_, factory)| *factory))),
-                    ..Default::default()
-                },
+                metadata: NameMetadata::new(
+                    caller.clone(),
+                    NameProvenance::CallResult { declaration: None },
+                ),
             },
         )?;
     }
@@ -110,7 +104,7 @@ pub(super) fn capture(
 pub(super) fn cache_names(outputs: &[Output]) -> BTreeSet<CellNameKey> {
     fn collect(value: &Output, keys: &mut BTreeSet<CellNameKey>) {
         match value {
-            Output::Symbolic { input: key, .. } | Output::Fact { dtype: key, .. } if key.namespace.starts_with(CACHE_PREFIX) => {
+            Output::Symbolic { input: key, .. } | Output::Fact { dtype: key, .. } if key.call_output() => {
                 keys.insert(key.clone());
             }
             Output::Container { entries, .. } => {
@@ -179,7 +173,7 @@ mod tests {
             (Key::String("flag".into()), MemoValue::Literal(Some(LuaScalar::Boolean(false)))),
             (Key::String("empty".into()), MemoValue::Literal(Some(LuaScalar::String(String::new())))),
         ]};
-        let outputs = capture(&db, "key", "caller", vec![table, MemoValue::Alias(vec![Key::Return(0)])], |_| unreachable!()).unwrap();
+        let outputs = capture(&db, "key", &NameOwner::from_module("caller"), vec![table, MemoValue::Alias(vec![Key::Return(0)])], |_| unreachable!()).unwrap();
         let Output::Container { path, entries } = &outputs[0] else {
             panic!("container lost")
         };
@@ -232,7 +226,7 @@ mod tests {
         db.saved_names_begin("entry").unwrap();
         db.saved_name_scope("a", true, true).unwrap();
         let first_key=signature();
-        let first = capture(&db, &first_key, "a", values(), resolve).unwrap();
+        let first = capture(&db, &first_key, &db.name_owner(None).unwrap(), values(), resolve).unwrap();
         let roots = cache_names(&first);
         assert_eq!(roots.len(), 1);
         let root = roots.iter().next().unwrap();
@@ -241,24 +235,19 @@ mod tests {
         // code::signature includes the actual caller module. Distinct callers
         // have distinct existing memo Names while sharing one immutable cell.
         let second_key=signature();assert_ne!(first_key,second_key);
-        let second=capture(&db, &second_key, "b", values(), resolve).unwrap();
+        let second=capture(&db, &second_key, &db.name_owner(None).unwrap(), values(), resolve).unwrap();
         let second_root=cache_names(&second).into_iter().next().unwrap();
         assert_ne!(*root,second_root);
         db.cell_names_finish().unwrap();
         db.saved_names_end();
         assert_eq!(db.cell_refcount(&cell).unwrap(), 2);
-        assert_eq!(
-            db.cell_candidates(&root.namespace, &root.name)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert!(db.cell_get_name(&root).unwrap().is_some());
         db.commit().unwrap();
         db.begin().unwrap();
         db.saved_names_begin("entry").unwrap();
         db.saved_name_scope("a", true, true).unwrap();
         assert!(
-            db.cell_name(&root.namespace, &root.name).unwrap().is_some(),
+            db.cell_get_name(&root).unwrap().is_some(),
             "start of execution must not evict a continuously used memo"
         );
         db.cell_names_finish().unwrap();
@@ -266,7 +255,7 @@ mod tests {
         db.cell_collect_garbage().unwrap();
         assert_eq!(db.cell_refcount(&cell).unwrap(), 1);
         assert_eq!(
-            db.cell_candidates(&second_root.namespace, &second_root.name).unwrap()[0].metadata.owner(),
+            db.cell_get_name(&second_root).unwrap().unwrap().metadata.owner(),
             "b"
         );
         db.commit().unwrap();
@@ -276,8 +265,8 @@ mod tests {
         db.cell_names_finish().unwrap();
         db.saved_names_end();
         db.cell_collect_garbage().unwrap();
-        assert!(db.cell_candidates(&root.namespace, &root.name).unwrap().is_empty());
-        assert!(db.cell_candidates(&second_root.namespace, &second_root.name).unwrap().is_empty());
+        assert!(db.cell_get_name(&root).unwrap().is_none());
+        assert!(db.cell_get_name(&second_root).unwrap().is_none());
         assert!(db.cell_result(&cell).unwrap().is_none());
         std::fs::remove_dir_all(code_root).unwrap();
     }
@@ -291,8 +280,8 @@ pub(super) fn project(
 ) -> Result<Vec<MemoValue<CellInput>>> {
 
     fn reference(db: &Store, key: &CellNameKey) -> Result<CellInput> {
-        if key.namespace.starts_with(CACHE_PREFIX) {
-            let binding = db.cell_name(&key.namespace, &key.storage_name())?.ok_or("memo output name is absent")?;
+        if key.call_output() {
+            let binding = db.cell_get_name(&key)?.ok_or("memo output name is absent")?;
             return Ok(CellInput::Cell(binding.cell));
         }
         Ok(CellInput::Name(key.clone()))

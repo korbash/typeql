@@ -1,7 +1,7 @@
 //! Canonical builtin method descriptors. Lua binds implementations to these names.
 use crate::formula::Operator;
 use crate::semantic_plan::basic::Operation;
-use serde_json::{json, Value};
+use crate::read_model::{MethodDescription, MethodKind, MethodSignature};
 use std::collections::BTreeMap;
 const GROUPS: &[(&str, bool, &[&str])] = &[
     (
@@ -158,7 +158,7 @@ impl Methods<'_> {
             let applicable = match name {
                 "typeql.symbol" => true,
                 "typeql.record" | "typeql.row_transform" => self.shape == Row,
-                "typeql.pair" => self.shape == Pair,
+                "typeql.pair" => matches!(self.shape, Pair { .. }),
                 _ => self.shape == Scalar,
             };
             applicable.then_some(MethodGroup { name, specific, methods })
@@ -223,25 +223,35 @@ impl Methods<'_> {
             || (name == Method::Choose.name() && self.null_choice())
     }
 
-    pub(crate) fn describe(&self) -> Value {
-        let mut descriptors = BTreeMap::<&str, Value>::new();
+    pub(crate) fn describe(&self) -> (Vec<MethodDescription>, Vec<MethodDescription>) {
+        let method = |name: &str, kind, group: &str, binding: bool| MethodDescription {
+            name: name.into(),
+            kind,
+            capability: group.into(),
+            capabilities: vec![group.into()],
+            binding: binding.then(|| group.into()),
+            description: None,
+            signature: None,
+        };
+        let mut descriptors = BTreeMap::new();
         for MethodGroup { name: group, specific, methods } in self.groups() {
             for &name in methods {
-                let entry = descriptors.entry(name).or_insert_with(|| {
-                    json!({"name":name,"kind":"function",
-                        "capability":group,"capabilities":[],"binding":group,"specific":specific})
-                });
-                entry["capabilities"].as_array_mut().unwrap().push(json!(group));
+                let (entry, is_specific) = descriptors
+                    .entry(name)
+                    .or_insert_with(|| (method(name, MethodKind::Function, group, true), specific));
+                if !entry.capabilities.iter().any(|capability| capability == group) {
+                    entry.capabilities.push(group.into());
+                }
                 if specific {
-                    entry["specific"] = json!(true);
-                    entry["capability"] = json!(group);
-                    entry["binding"] = json!(group);
+                    *is_specific = true;
+                    entry.capability = group.into();
+                    entry.binding = Some(group.into());
                 }
             }
         }
         if self.null_choice() {
-            descriptors.insert(Method::Choose.name(),json!({"name":Method::Choose.name(),"kind":"function",
-                "capability":"typeql.boolean","capabilities":["typeql.boolean"],"binding":"typeql.boolean","specific":true}));
+            let name = Method::Choose.name();
+            descriptors.insert(name, (method(name, MethodKind::Function, "typeql.boolean", true), true));
         }
         if self.shape == crate::model::MetricShape::Scalar {
             let names: &[&str] = match self.storage {
@@ -250,37 +260,44 @@ impl Methods<'_> {
                 _ => &[],
             };
             for &name in names {
-                descriptors.insert(name,json!({"name":name,"kind":"operator","capability":"typeql.operator","capabilities":["typeql.operator"],"specific":false}));
+                descriptors.insert(name, (method(name, MethodKind::Operator, "typeql.operator", false), false));
             }
         }
         for &name in self.common() {
-            descriptors.entry(name).or_insert_with(||json!({"name":name,"kind":"function","capability":"typeql.dimensions","capabilities":["typeql.dimensions"],"specific":false}));
+            descriptors.entry(name).or_insert_with(|| {
+                (method(name, MethodKind::Function, "typeql.dimensions", false), false)
+            });
         }
-        descriptors.get_mut("declare").unwrap()["signature"]=json!({"result":"metric","min_arguments":2,"max_arguments":3});
-        descriptors.get_mut("with_namespace").unwrap()["signature"]=json!({"result":"receiver","min_arguments":1,"max_arguments":1});
         for &name in self.temporal() {
-            descriptors.entry(name).or_insert_with(||json!({"name":name,"kind":"function","capability":"typeql.temporal","capabilities":["typeql.temporal"],"description":"Preserves temporal precision.","specific":true}));
+            descriptors.entry(name).or_insert_with(|| {
+                let mut entry = method(name, MethodKind::Function, "typeql.temporal", false);
+                entry.description = Some("Preserves temporal precision.".into());
+                (entry, true)
+            });
         }
-        let (mut functions, mut common) = (Vec::new(), Vec::new());
-        for (_, mut item) in descriptors {
-            if let Some((result, min, max)) = item["name"].as_str().and_then(Method::from_name)
-                .and_then(Method::display_signature)
-            {
-                // Method arity excludes the receiver passed to the scalar call.
-                item["signature"] = json!({
-                    "result": result,
-                    "min_arguments": min.saturating_sub(1),
-                    "max_arguments": if max == usize::MAX { None } else { Some(max.saturating_sub(1)) }
-                });
-            }
-            let specific = item.as_object_mut().unwrap().remove("specific") == Some(json!(true));
+        let mut functions = Vec::new();
+        let mut common = Vec::new();
+        for (name, (mut entry, specific)) in descriptors {
+            let signature = match name {
+                "declare" => Some(("metric", 2, 3)),
+                "with_namespace" => Some(("receiver", 1, 1)),
+                _ => Method::from_name(name).and_then(Method::display_signature).map(|(result, min, max)| {
+                    // Method arity excludes the receiver passed to the scalar call.
+                    (result, min.saturating_sub(1), if max == usize::MAX { max } else { max.saturating_sub(1) })
+                }),
+            };
+            entry.signature = signature.map(|(result, min, max)| MethodSignature {
+                result: result.into(),
+                min_arguments: min,
+                max_arguments: (max != usize::MAX).then_some(max),
+            });
             if specific {
-                functions.push(item)
+                functions.push(entry);
             } else {
-                common.push(item)
+                common.push(entry);
             }
         }
-        json!({"functions":functions,"common_functions":common})
+        (functions, common)
     }
 }
 

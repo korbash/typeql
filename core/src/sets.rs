@@ -1,47 +1,37 @@
-//! Set descriptors and refinement predicates.
+//! Set recipes and semantic predicates.
+use crate::{semantic_plan::dates::Unit, temporal::Kind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-pub(crate) struct Node<T = String, V = Value, K = String> {
-    #[serde(default)]
-    pub(crate) key: String,
-    pub(crate) tag: K,
-    #[serde(default)]
-    pub(crate) name: String,
-    #[serde(default)]
-    pub(crate) namespace: String,
-    #[serde(default)]
-    pub(crate) parts: Vec<T>,
-    #[serde(default)]
-    pub(crate) parent: T,
-    #[serde(default)]
-    pub(crate) left: T,
-    #[serde(default)]
-    pub(crate) right: T,
-    #[serde(default)]
-    pub(crate) primitive: T,
-    #[serde(default)]
-    pub(crate) schema: String,
-    #[serde(default)]
-    pub(crate) storage: String,
-    #[serde(default)]
-    pub(crate) value: V,
-    #[serde(default)]
-    pub(crate) singleton: V,
-    #[serde(default)]
-    pub(crate) temporal: String,
-    #[serde(default)]
-    pub(crate) unit: String,
-    pub(crate) step: Option<f64>,
-    #[serde(default)]
-    pub(crate) predicate: String,
-    #[serde(default)]
-    pub(crate) fields: Vec<Component<T>>,
-    #[serde(default)]
-    pub(crate) base_union: bool,
-}
 #[derive(Clone, Debug, PartialEq, Hash, Deserialize, Serialize)]
+pub(crate) enum Node<T, V = Value> {
+    Empty,
+    Any,
+    Union {
+        parts: Vec<T>,
+    },
+    Intersection {
+        parts: Vec<T>,
+    },
+    Product {
+        left: T,
+        right: T,
+        fields: Vec<Component<T>>,
+    },
+    Literal {
+        primitive: T,
+        value: V,
+    },
+    Refinement {
+        parent: T,
+        predicate: Predicate,
+    },
+    Negate {
+        parent: T,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub(crate) struct Component<T = String> {
     pub name: String,
     #[serde(rename = "type")]
@@ -49,172 +39,230 @@ pub(crate) struct Component<T = String> {
     #[serde(default)]
     pub path: Vec<String>,
 }
-impl<T, V, K> Node<T, V, K> {
-    pub(crate) fn try_map_refs<U>(
-        self,
-        mut map: impl FnMut(T, &str) -> Result<U>,
-    ) -> Result<Node<U, V, K>> {
-        Ok(Node {
-            key: self.key,
-            tag: self.tag,
-            name: self.name,
-            namespace: self.namespace,
-            parts: self
-                .parts
-                .into_iter()
-                .map(|p| map(p, "parts"))
-                .collect::<Result<Vec<_>>>()?,
-            parent: map(self.parent, "parent")?,
-            left: map(self.left, "left")?,
-            right: map(self.right, "right")?,
-            primitive: map(self.primitive, "primitive")?,
-            schema: self.schema,
-            storage: self.storage,
-            value: self.value,
-            singleton: self.singleton,
-            temporal: self.temporal,
-            unit: self.unit,
-            step: self.step,
-            predicate: self.predicate,
-            fields: self
-                .fields
-                .into_iter()
-                .map(|f| {
-                    Ok(Component {
-                        name: f.name,
-                        dtype: map(f.dtype, "field")?,
-                        path: f.path,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?,
-            base_union: self.base_union,
-        })
-    }
 
-    pub(crate) fn map_payload<U, L>(self, map_tag: impl FnOnce(K) -> L, mut map: impl FnMut(V) -> U) -> Node<T, U, L> {
-        Node {
-            key: self.key,
-            tag: map_tag(self.tag),
-            name: self.name,
-            namespace: self.namespace,
-            parts: self.parts,
-            parent: self.parent,
-            left: self.left,
-            right: self.right,
-            primitive: self.primitive,
-            schema: self.schema,
-            storage: self.storage,
-            value: map(self.value),
-            singleton: map(self.singleton),
-            temporal: self.temporal,
-            unit: self.unit,
-            step: self.step,
-            predicate: self.predicate,
-            fields: self.fields,
-            base_union: self.base_union,
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub(crate) enum Predicate {
+    Integer,
+    Temporal {
+        kind: Kind,
+        unit: Option<Unit>,
+        step: Option<f64>,
+    },
 }
-impl<T: Default> Node<T> {
-    pub(crate) fn syntax(key: String, tag: &str) -> Self {
-        Self {
-            key,
-            tag: tag.into(),
-            name: String::new(),
-            namespace: String::new(),
-            parts: Vec::new(),
-            parent: T::default(),
-            left: T::default(),
-            right: T::default(),
-            primitive: T::default(),
-            schema: String::new(),
-            storage: String::new(),
-            value: Value::Null,
-            singleton: Value::Null,
-            temporal: String::new(),
-            unit: String::new(),
-            step: None,
-            predicate: String::new(),
-            fields: Vec::new(),
-            base_union: false,
+
+impl std::hash::Hash for Predicate {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        if let Self::Temporal { kind, unit, step } = self {
+            kind.hash(state);
+            unit.hash(state);
+            step.map(|step| if step == 0. { 0 } else { step.to_bits() })
+                .hash(state);
         }
     }
 }
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
-pub(crate) fn accepts<T>(n: &Node<T>, number: Option<f64>, text: Option<&str>) -> bool {
-    if n.predicate == "integer" {
-        return number
-            .is_some_and(|v| v.is_finite() && v.fract() == 0.);
-    }
-    if n.temporal == "duration" || n.temporal == "calendar" {
-        return number
-            .is_some_and(|v| v.is_finite() && n.step.is_none_or(|step| v % step == 0.));
-    }
-    if n.temporal == "instant" {
-        let Some(value) = text else {
-            return false;
+impl Predicate {
+    pub(crate) fn from_syntax(
+        predicate: Option<&str>,
+        temporal: Option<&str>,
+        unit: Option<&str>,
+        step: Option<f64>,
+    ) -> Result<Self> {
+        if predicate == Some("integer") {
+            return Ok(Self::Integer);
+        }
+        let kind = match temporal {
+            Some("instant") => Kind::Instant,
+            Some("duration") => Kind::Duration,
+            Some("calendar") => Kind::Calendar,
+            _ => return Err("unknown dimension refinement".into()),
         };
-        let Some(p) = crate::temporal::timestamp_parts(value) else {
-            return false;
-        };
-        if n.unit.is_empty() {
-            return true;
+        if step.is_some_and(|step| !step.is_finite()) {
+            return Err("dimension refinement step must be finite".into());
         }
-        if p.fraction != 0. {
-            return false;
-        }
-        if n.unit == "second" {
-            return true;
-        }
-        if p.second != 0 {
-            return false;
-        }
-        if n.unit == "minute" {
-            return true;
-        }
-        if p.minute != 0 {
-            return false;
-        }
-        if n.unit == "hour" {
-            return true;
-        }
-        if p.hour != 0 {
-            return false;
-        }
-        if n.unit == "day" {
-            return true;
-        }
-        if n.unit == "week" {
-            let shifts = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-            let y = p.year - if p.month < 3 { 1 } else { 0 };
-            return (y + y / 4 - y / 100 + y / 400 + shifts[p.month as usize - 1] + p.day) % 7 == 1;
-        }
-        if p.day != 1 {
-            return false;
-        }
-        return n.unit == "month"
-            || n.unit == "quarter" && (p.month - 1) % 3 == 0
-            || n.unit == "year" && p.month == 1;
+        Ok(Self::Temporal {
+            kind,
+            unit: unit
+                .filter(|unit| !unit.is_empty())
+                .map(Unit::parse)
+                .transpose()?,
+            step,
+        })
     }
-    true
+}
+
+impl<T, V> Node<T, V> {
+    pub(crate) fn tag(&self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::Any => "any",
+            Self::Union { .. } => "union",
+            Self::Intersection { .. } => "intersection",
+            Self::Product { .. } => "product",
+            Self::Literal { .. } => "literal",
+            Self::Refinement { .. } => "refinement",
+            Self::Negate { .. } => "not",
+        }
+    }
+
+    pub(crate) fn try_map_refs<U>(self, mut map: impl FnMut(T) -> Result<U>) -> Result<Node<U, V>> {
+        Ok(match self {
+            Self::Empty => Node::Empty,
+            Self::Any => Node::Any,
+            Self::Union { parts } => Node::Union {
+                parts: parts.into_iter().map(map).collect::<Result<_>>()?,
+            },
+            Self::Intersection { parts } => Node::Intersection {
+                parts: parts.into_iter().map(map).collect::<Result<_>>()?,
+            },
+            Self::Product {
+                left,
+                right,
+                fields,
+            } => Node::Product {
+                left: map(left)?,
+                right: map(right)?,
+                fields: fields
+                    .into_iter()
+                    .map(|field| {
+                        Ok(Component {
+                            name: field.name,
+                            dtype: map(field.dtype)?,
+                            path: field.path,
+                        })
+                    })
+                    .collect::<Result<_>>()?,
+            },
+            Self::Literal { primitive, value } => Node::Literal {
+                primitive: map(primitive)?,
+                value,
+            },
+            Self::Refinement { parent, predicate } => Node::Refinement {
+                parent: map(parent)?,
+                predicate,
+            },
+            Self::Negate { parent } => Node::Negate {
+                parent: map(parent)?,
+            },
+        })
+    }
+
+    pub(crate) fn map_literal<U>(self, map: impl FnOnce(V) -> U) -> Node<T, U> {
+        match self {
+            Self::Empty => Node::Empty,
+            Self::Any => Node::Any,
+            Self::Union { parts } => Node::Union { parts },
+            Self::Intersection { parts } => Node::Intersection { parts },
+            Self::Product {
+                left,
+                right,
+                fields,
+            } => Node::Product {
+                left,
+                right,
+                fields,
+            },
+            Self::Literal { primitive, value } => Node::Literal {
+                primitive,
+                value: map(value),
+            },
+            Self::Refinement { parent, predicate } => Node::Refinement { parent, predicate },
+            Self::Negate { parent } => Node::Negate { parent },
+        }
+    }
+}
+
+pub(crate) fn accepts(predicate: Predicate, number: Option<f64>, text: Option<&str>) -> bool {
+    let unit = match predicate {
+        Predicate::Integer => {
+            return number.is_some_and(|value| value.is_finite() && value.fract() == 0.);
+        }
+        Predicate::Temporal {
+            kind: Kind::Duration | Kind::Calendar,
+            step,
+            ..
+        } => {
+            return number.is_some_and(|value| {
+                value.is_finite() && step.is_none_or(|step| value % step == 0.)
+            });
+        }
+        Predicate::Temporal {
+            kind: Kind::Instant,
+            unit,
+            ..
+        } => unit,
+    };
+    let Some(parts) = text.and_then(crate::temporal::timestamp_parts) else {
+        return false;
+    };
+    let Some(unit) = unit else { return true };
+    if parts.fraction != 0. {
+        return false;
+    }
+    if unit == Unit::Second {
+        return true;
+    }
+    if parts.second != 0 {
+        return false;
+    }
+    if unit == Unit::Minute {
+        return true;
+    }
+    if parts.minute != 0 {
+        return false;
+    }
+    if unit == Unit::Hour {
+        return true;
+    }
+    if parts.hour != 0 {
+        return false;
+    }
+    if unit == Unit::Day {
+        return true;
+    }
+    if unit == Unit::Week {
+        let shifts = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+        let year = parts.year - if parts.month < 3 { 1 } else { 0 };
+        return (year + year / 4 - year / 100
+            + year / 400
+            + shifts[parts.month as usize - 1]
+            + parts.day)
+            % 7
+            == 1;
+    }
+    parts.day == 1
+        && match unit {
+            Unit::Month => true,
+            Unit::Quarter => (parts.month - 1) % 3 == 0,
+            Unit::Year => parts.month == 1,
+            _ => false,
+        }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::semantic_plan::{identity::BuiltinKind, Type};
+    use crate::semantic_plan::{Type, identity::BuiltinKind};
 
     #[test]
     fn inclusion_distinguishes_nominal_carriers_and_product_roles() {
-        let nominal = |name: &str| Type::Base(crate::semantic_plan::identity::BaseIdentity::Declared(
-            crate::semantic_plan::identity::NominalDeclKey { namespace: "proofs".into(), name: name.into() }
-        ));
+        let nominal = |name: &str| {
+            Type::Base(crate::semantic_plan::identity::BaseIdentity::Declared(
+                crate::semantic_plan::identity::NominalDeclKey {
+                    namespace: "proofs".into(),
+                    name: name.into(),
+                },
+            ))
+        };
         let (a, b, c) = (nominal("A"), nominal("B"), nominal("C"));
         let ab = a.union(&b).unwrap();
         let bc = b.union(&c).unwrap();
         let ac = a.union(&c).unwrap();
-        let equal = |left: &Type, right: &Type| left.subtype(right).unwrap() && right.subtype(left).unwrap();
+        let equal = |left: &Type, right: &Type| {
+            left.subtype(right).unwrap() && right.subtype(left).unwrap()
+        };
         assert!(equal(&ab.intersection(&bc).unwrap(), &b));
         assert!(equal(&a.union(&a).unwrap(), &a));
         assert!(a.disjoint(&b).unwrap());
@@ -223,27 +271,43 @@ mod tests {
         assert!(a.product(&b).subtype(&ac.product(&bc)).unwrap());
         assert!(!a.product(&b).subtype(&a).unwrap());
         assert!(a.product(&b).disjoint(&b.product(&a)).unwrap());
-        assert!(equal(&ab.product(&c).intersection(&a.product(&c).negate()).unwrap(), &b.product(&c)));
+        assert!(equal(
+            &ab.product(&c)
+                .intersection(&a.product(&c).negate())
+                .unwrap(),
+            &b.product(&c)
+        ));
         assert!(a.intersection(&a.negate()).unwrap().is_empty().unwrap());
         let boolean = Type::builtin(BuiltinKind::Bool);
         let true_type = boolean.literal(&serde_json::json!(true)).unwrap();
         let false_type = boolean.literal(&serde_json::json!(false)).unwrap();
         assert!(equal(&true_type.union(&false_type).unwrap(), &boolean));
-        assert!(equal(&boolean.intersection(&true_type.negate()).unwrap(), &false_type));
+        assert!(equal(
+            &boolean.intersection(&true_type.negate()).unwrap(),
+            &false_type
+        ));
         let null = Type::builtin(BuiltinKind::Null);
         let unit = Type::builtin(BuiltinKind::Unit);
         assert!(!unit.subtype(&boolean.union(&null).unwrap()).unwrap());
         let number = Type::builtin(BuiltinKind::Number);
         let string = Type::builtin(BuiltinKind::String);
-        let named = |value: &Type| value.product(&string).named_product(&[
-            ("amount".into(),value.clone()),
-            ("currency".into(),string.clone()),
-        ]).unwrap();
+        let named = |value: &Type| {
+            value
+                .product(&string)
+                .named_product(&[
+                    ("amount".into(), value.clone()),
+                    ("currency".into(), string.clone()),
+                ])
+                .unwrap()
+        };
         let money = named(&number);
         let partial = named(&number.union(&null).unwrap());
         assert!(money.subtype(&partial).unwrap());
         assert!(!partial.subtype(&money).unwrap());
-        assert!(equal(&partial.intersection(&money.negate()).unwrap(), &named(&null)));
+        assert!(equal(
+            &partial.intersection(&money.negate()).unwrap(),
+            &named(&null)
+        ));
     }
 
     #[test]
@@ -252,11 +316,20 @@ mod tests {
         let b = Type::builtin(BuiltinKind::Number);
         let union = a.union(&b).unwrap();
         let product = |left: &Type, right: &Type, schema: &str| {
-            let mut node = Type::syntax("product");
-            node.left = left.clone();
-            node.right = right.clone();
-            node.schema = schema.into();
-            Type::from(node)
+            let fields = if schema.is_empty() {
+                vec![]
+            } else {
+                vec![super::Component {
+                    name: schema.into(),
+                    dtype: left.clone(),
+                    path: vec!["left".into()],
+                }]
+            };
+            Type::from(super::Node::Product {
+                left: left.clone(),
+                right: right.clone(),
+                fields,
+            })
         };
         let empty = Type::empty();
         let mut roots = vec![
@@ -287,30 +360,5 @@ mod tests {
                 );
             }
         }
-    }
-}
-
-impl<T: std::hash::Hash> std::hash::Hash for Node<T> {
-    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
-        // The finite step participates in equality. Omitting it from the
-        // request-local hash permits collisions without changing equality.
-        self.key.hash(h);
-        self.tag.hash(h);
-        self.name.hash(h);
-        self.namespace.hash(h);
-        self.parts.hash(h);
-        self.parent.hash(h);
-        self.left.hash(h);
-        self.right.hash(h);
-        self.primitive.hash(h);
-        self.schema.hash(h);
-        self.storage.hash(h);
-        self.value.hash(h);
-        self.singleton.hash(h);
-        self.temporal.hash(h);
-        self.unit.hash(h);
-        self.predicate.hash(h);
-        self.fields.hash(h);
-        self.base_union.hash(h);
     }
 }

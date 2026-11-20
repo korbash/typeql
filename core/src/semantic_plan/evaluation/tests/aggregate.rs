@@ -21,7 +21,7 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
     };
     let buyer_rolled = roll(&mut cells, &mut evaluator, buyer.clone());
     let seller_rolled = roll(&mut cells, &mut evaluator, seller.clone());
-    let alias_formula = CellFormula { operation: crate::storage::cell_operation::Operation::NamedValue { key: crate::storage::CellNameKey::stored("demo", "alias"), condition: None }, inputs: vec![CellInput::Cell(buyer_rolled.clone())] };
+    let alias_formula = CellFormula { operation: crate::storage::cell_operation::Operation::NamedValue { key: crate::storage::CellNameKey::object("demo", "alias"), condition: None }, inputs: vec![CellInput::Cell(buyer_rolled.clone())] };
     let alias_value = evaluate(&mut evaluator, &alias_formula, &cells);
     let alias = insert(&mut cells, alias_formula, alias_value);
     let aggregate = |cells: &mut Cells, evaluator: &mut Evaluator, method, first, second, named| {
@@ -192,10 +192,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
         panic!("{two_result:?}")
     };
     let domain_type = dtype.domain.clone();
-    let node = domain_type.node();
-    assert_eq!(node.tag, "product");
-    let left = node.left.clone();
-    let right = node.right.clone();
+    let Some(crate::sets::Node::Product { left, right, .. }) = domain_type.set_node() else { panic!("product") };
     assert_eq!(left.hash().unwrap(), item.hash().unwrap());
     assert_eq!(right.hash().unwrap(), types["String"].hash().unwrap());
     let pair = CellFormula { operation: crate::storage::cell_operation::Operation::Product { pair: true, named: false, fields: vec![crate::storage::cell_operation::Component { name: None, value: crate::storage::cell_operation::Argument::Input(0) }, crate::storage::cell_operation::Component { name: None, value: crate::storage::cell_operation::Argument::Input(1) }] }, inputs: vec![
@@ -578,13 +575,8 @@ fn saved_aggregate_duration_rules_reuse_temporal_typing() {
         ("Days", duration, "duration", "day", 86400.),
         ("Months", calendar, "calendar", "month", 1.),
     ] {
-        let mut node = Type::syntax("refinement");
-        node.parent = parent;
-        node.temporal = temporal.into();
-        node.unit = unit.into();
-        node.step = Some(step);
-        node.base_union = true;
-        types.insert(name.into(), node.into());
+        let predicate = crate::sets::Predicate::from_syntax(None, Some(temporal), Some(unit), Some(step)).unwrap();
+        types.insert(name.into(), Type::refined(parent, predicate));
     }
     let mut evaluator = Evaluator::new(&types).unwrap();
     let mut cells = Cells::new();

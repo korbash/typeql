@@ -12,7 +12,7 @@ fn candidate(cell: &CellId) -> Name {
     Name {
         cell: cell.clone(),
         source: None,
-        metadata: NameMetadata { declared_by: Some("fixture".into()), ..Default::default() },
+        metadata: NameMetadata::fixture("fixture", None, None),
     }
 }
 fn path() -> std::path::PathBuf {
@@ -27,34 +27,78 @@ fn path() -> std::path::PathBuf {
 }
 
 #[test]
+fn name_keys_survive_the_compact_formula_codec_in_scopes_and_conflicts() {
+    use crate::semantic_plan::evaluation::{NameConflict, SelectionCondition};
+    use operation::{Member, Operation};
+
+    let namespace = NameNamespace::Public("sales".into());
+    let columns = NameNamespace::Columns { binding: "decoder".into() };
+    let scope = CellId::fixture("scope");
+    let keys = vec![
+        NameKey::object(namespace.clone(), "orders"),
+        NameKey::metric(namespace.clone(), "amount", "exact-domain".into()),
+        NameKey::metric(columns.clone(), "amount", "decoder-domain".into()),
+        NameKey::Include { namespace: namespace.clone(), view: scope },
+        NameKey::MetricFamily { namespace: namespace.clone(), name: "amount".into() },
+        NameKey::NamespaceMembers { namespace: columns.clone() },
+        NameKey::FileScope("demo.lua".into()),
+        NameKey::QualifiedScope,
+        NameKey::Diagnostic { module: "demo".into(), name: "problem".into() },
+        NameKey::MetricValidation { module: "demo".into(), namespace: namespace.clone(), name: None },
+        NameKey::MetricValidation { module: "demo".into(), namespace, name: Some("amount".into()) },
+        NameKey::Project(ProjectName::Namespace("sales".into())),
+        NameKey::Project(ProjectName::DefaultNamespace("demo.lua".into())),
+        NameKey::Project(ProjectName::Binding("decoder".into())),
+        NameKey::Project(ProjectName::BindingInput { binding: "decoder".into(), slot: "selection".into() }),
+        NameKey::Project(ProjectName::ModuleReturn("demo".into())),
+        NameKey::Project(ProjectName::CallOutput { call: "factory".into(), name: "amount".into() }),
+        NameKey::Project(ProjectName::Composition(scope)),
+    ];
+    let scopes = Operation::Scope(crate::scope::FileScope {
+        imports: vec![crate::scope::Import { namespace: columns, views: Vec::new() }],
+    });
+    let conflict = Operation::Member(Member {
+        condition: Some(SelectionCondition::RejectedNameConflict {
+            conflicts: vec![NameConflict { name: "ambiguous".into(), bindings: keys.clone() }],
+        }),
+        ..Default::default()
+    });
+    for operation in [scopes, conflict] {
+        let formula = Formula { operation, inputs: keys.iter().cloned().map(Input::Name).collect() };
+        let bytes = codec::formula(&formula).unwrap();
+        assert_eq!(codec::read_formula(&bytes).unwrap(), formula);
+    }
+
+    let exact_address = json!({"namespace":"sales","name":"amount","domain":"exact-domain"});
+    assert_eq!(serde_json::to_value(&keys[1]).unwrap(), exact_address);
+    assert_eq!(serde_json::from_value::<NameKey>(exact_address).unwrap(), keys[1]);
+}
+
+#[test]
 fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
     let path = path();
     let cell;
-    let key = NameKey {
-        namespace: "имя/😀".into(),
-        name: "x".into(),
-        domain: Some("exact-domain".into()),
-    };
+    let key = NameKey::metric("имя/😀", "x", "exact-domain".into());
     {
         let db = Store::open(&path).unwrap();
         cell = literal(&db, 1);
-        db.cell_bind(&key.namespace, &key.storage_name(), &candidate(&cell))
+        db.cell_put_name(&key, &candidate(&cell))
             .unwrap();
         let mut alias = candidate(&cell);
         alias.source = Some(key.clone());
-        alias.metadata.declared_by = Some("alias-owner".into());
+        alias.metadata = alias.metadata.with_owner(NameOwner::from_module("alias-owner"));
         db.cell_bind("aliases", "x", &alias).unwrap();
         db.commit().unwrap();
         let database = db.database.borrow();
         let tx = database.as_ref().unwrap().begin_read().unwrap();
         let formulas = tx.open_table(CELLS).unwrap();
-        let bytes = formulas.get(&cell.bytes().unwrap()).unwrap().unwrap();
+        let bytes = formulas.get(&cell.0).unwrap().unwrap();
         assert_eq!(
             bytes.value()[0],
             0x92,
             "formula envelope has the typed operation and positional inputs"
         );
-        assert!(formulas.get(&cell.bytes().unwrap()).unwrap().is_some());
+        assert!(formulas.get(&cell.0).unwrap().is_some());
         assert!(matches!(
             tx.open_table(TableDefinition::<&str, &[u8]>::new("cells.names")),
             Err(redb::TableError::TableDoesNotExist(_))
@@ -77,7 +121,7 @@ fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
         assert_eq!(
             db.name_users(&key).unwrap(),
             vec![User::Name {
-                key: NameKey::stored("aliases", "x"),
+                key: NameKey::object("aliases", "x"),
                 declared_by: "alias-owner".into()
             }]
         );
@@ -94,8 +138,8 @@ fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
 #[test]
 fn namespace_and_metric_ranges_separate_prefixes_domains_and_unicode() {
     let db = Store::memory().unwrap();
-    assert!(db.cell_formula(&CellId("a".into())).unwrap().is_none());
-    assert!(db.cell_result(&CellId("a".into())).unwrap().is_none());
+    assert!("a".parse::<CellId>().is_err());
+    assert!(db.cell_result(&CellId::fixture("a")).unwrap().is_none());
     let cell = literal(&db, 1);
     let names = [
         ("", "empty-scope"),
@@ -119,16 +163,12 @@ fn namespace_and_metric_ranges_separate_prefixes_domains_and_unicode() {
     assert_eq!(db.cell_members("a").unwrap().len(), 6);
     assert_eq!(db.cell_members("aa").unwrap().len(), 1);
     assert_eq!(db.cell_members("😀").unwrap()[0].0, "имя");
-    let family = NameKey {
-        namespace: "a".into(),
-        name: "x".into(),
-        domain: Some("*".into()),
-    };
+    let family = NameKey::MetricFamily { namespace: "a".into(), name: "x".into() };
     assert_eq!(
         db.cell_selector_bindings(&family)
             .unwrap()
             .iter()
-            .map(|row| row.name.as_str())
+            .map(|row| row.key.fixture_name())
             .collect::<Vec<_>>(),
         vec!["x\0d", "x\0dd"]
     );
@@ -141,7 +181,7 @@ fn namespace_and_metric_ranges_separate_prefixes_domains_and_unicode() {
         db.cell_selector_bindings(&family)
             .unwrap()
             .iter()
-            .map(|row| row.name.as_str())
+            .map(|row| row.key.fixture_name())
             .collect::<Vec<_>>(),
         vec!["x\0dd", "x\0😀"]
     );
@@ -209,7 +249,7 @@ fn one_declaration_edit_has_ten_record_mutations_without_membership_copies() {
     db.commit().unwrap();
     db.start_command().unwrap();
     let new = literal(&db, 2);
-    db.cell_retarget_candidate(&NameKey::stored("fixture", "x"), "fixture", &old, &new)
+    db.cell_retarget_candidate(&NameKey::object("fixture", "x"), "fixture", &old, &new)
         .unwrap();
     db.cell_collect_garbage().unwrap();
     db.commit().unwrap();
@@ -247,7 +287,7 @@ fn failed_binary_graph_rebuild_keeps_pending_and_published_names_until_retry() {
     files.record(&path, None).unwrap();
     let pending = files.pending().unwrap();
     assert_eq!(pending.len(), 1);
-    let key = NameKey::stored("fixture", "x");
+    let key = NameKey::object("fixture", "x");
     db.begin().unwrap();
     let new = literal(&db, 2);
     db.cell_retarget_candidate(&key, "fixture", &old, &new)
@@ -276,7 +316,7 @@ fn failed_binary_graph_rebuild_keeps_pending_and_published_names_until_retry() {
 
 #[test]
 fn file_scope_is_one_canonical_row_and_keeps_name_subscriptions_on_reopen() {
-    let path=path();let file="/canonical-scope.lua";let scope_name=NameKey::stored(crate::scope::FILE_SCOPES,file);
+    let path=path();let file="/canonical-scope.lua";let scope_name = NameKey::FileScope(file.into());
     let scope;
     {
         let db=Store::open(&path).unwrap();

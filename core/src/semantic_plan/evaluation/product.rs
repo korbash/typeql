@@ -21,7 +21,7 @@ impl Evaluator {
         }
         let (domain, result, mut properties) = match (&parent.value, &parent.r#type) {
             (Value::Metric(plan), StaticType::Metric(dtype)) => {
-                if !matches!(plan.shape, crate::model::MetricShape::Scalar | crate::model::MetricShape::Pair) {
+                if !matches!(plan.shape, crate::model::MetricShape::Scalar | crate::model::MetricShape::Pair { .. }) {
                     return Err("projection requires a scalar product or pair".into());
                 }
                 (dtype.domain.clone(), dtype.result.clone(), plan.properties.clone())
@@ -92,6 +92,15 @@ impl Evaluator {
             };
             values.push(value);
         }
+        let shape = if pair {
+            let mut contains_rollup = false;
+            for value in &values {
+                contains_rollup |= super::aggregate::cube_marker(&value.expression, fetch)?;
+            }
+            crate::model::MetricShape::Pair { components: values.len(), contains_rollup }
+        } else {
+            crate::model::MetricShape::Scalar
+        };
         let result = super::super::product::apply(
             pair,
             named.then_some(names.as_slice()),
@@ -116,11 +125,6 @@ impl Evaluator {
                     "product produced an undeclared source".into(),
                 ))
             }
-        };
-        let shape = if pair {
-            crate::model::MetricShape::Pair
-        } else {
-            crate::model::MetricShape::Scalar
         };
         let properties = crate::metric_properties::infer_properties(
             PropertyDeclaration {

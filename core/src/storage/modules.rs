@@ -221,7 +221,7 @@ impl ModuleCapture {
         } else {
             format!("{}:{:x}", self.name, Sha256::digest(canonical_key(path)?))
         };
-        let key = CellNameKey::stored("@project/module-returns", &name);
+        let key = CellNameKey::Project(ProjectName::ModuleReturn(name));
         self.roots.push((key.clone(), cell));
         Ok(CellInput::Name(key))
     }
@@ -378,9 +378,9 @@ impl Store {
             || row.inputs != row.inputs.current(self)?)
     }
 
-    fn module_attempt_errors(&self, name: &str) -> Result<Vec<(String, CellName)>> {
-        Ok(self.cell_members(&format!("@error/{name}"))?.into_iter().filter(|(_, candidate)| {
-            candidate.metadata.diagnostic.as_ref().is_some_and(|site| matches!(
+    fn module_attempt_errors(&self, name: &str) -> Result<Vec<(CellNameKey, CellName)>> {
+        Ok(self.cell_diagnostic_names(Some(name))?.into_iter().filter(|(_, candidate)| {
+            candidate.metadata.diagnostic().is_some_and(|site| matches!(
                 site.code, Some(DiagnosticCode::ModuleFailure | DiagnosticCode::LuaSyntax | DiagnosticCode::LuaSyntaxDependency)
             ))
         }).collect())
@@ -390,7 +390,7 @@ impl Store {
         let Some((_, candidate)) = self.module_attempt_errors(name)?.into_iter().next() else {
             return Ok(None);
         };
-        let site = candidate.metadata.diagnostic.as_ref().unwrap();
+        let site = candidate.metadata.diagnostic().unwrap();
         if site.code == Some(DiagnosticCode::LuaSyntax) {
             if let Some(error) = self.source_record(&site.location.path)?.and_then(|file| file.syntax.into_iter().next()) {
                 return Ok(Some(syntax_cause(name, &error.message)));
@@ -400,9 +400,8 @@ impl Store {
     }
 
     pub(crate) fn clear_module_attempt_errors(&self, name: &str) -> Result<()> {
-        let scope = format!("@error/{name}");
         for (key, _) in self.module_attempt_errors(name)? {
-            self.cell_unbind(&scope, &key)?;
+            self.cell_delete_name(&key)?;
         }
         Ok(())
     }
@@ -423,9 +422,9 @@ impl Store {
     }
 
     pub(crate) fn module_unavailable(&self, path: &str) -> Result<bool> {
-        let scope = format!("@error/{}", self.module_namespace(path));
-        for (_, candidate) in self.cell_members(&scope)? {
-            let Some(diagnostic) = &candidate.metadata.diagnostic else { continue };
+        let module = self.module_namespace(path);
+        for (_, candidate) in self.cell_diagnostic_names(Some(&module))? {
+            let Some(diagnostic) = candidate.metadata.diagnostic() else { continue };
             if diagnostic.location.path != path { continue; }
             match diagnostic.code {
                 Some(DiagnosticCode::LuaSyntax | DiagnosticCode::LuaSyntaxDependency) => return Ok(true),
@@ -504,7 +503,6 @@ impl Store {
         let Some(mut file) = self.source_record(path)? else { return Ok(false) };
         let mut row = self.module_definition(name)?.unwrap_or_default();
         let policy = self.code_policy(&mut file)?;
-        let scope = format!("@error/{name}");
         let observed = self.module_inputs.borrow().get(name).cloned();
         let (origin, cause, diagnostics) = if let Some(first) = file.syntax.first() {
             let diagnostics = file.syntax.iter().map(|error| {
@@ -532,12 +530,12 @@ impl Store {
             diagnostic.code = Some(DiagnosticCode::LuaSyntaxDependency);
             (origin, cause.clone(), vec![(cause, diagnostic)])
         };
-        for (key, _) in self.cell_members(&scope)? {
-            self.cell_unbind(&scope, &key)?;
+        for (key, _) in self.cell_diagnostic_names(Some(name))? {
+            self.cell_delete_name(&key)?;
         }
         for (message, diagnostic) in diagnostics {
             let cell = self.syntax_error_cell(&message)?;
-            self.cell_publish_error(&cell, &NameMetadata { declared_by: Some(name.into()), diagnostic: Some(diagnostic), ..Default::default() }, "", "syntax")?;
+            self.cell_publish_error_at(&cell, diagnostic, Some(NameOwner::from_module(name)), "", "syntax")?;
         }
         let root = self.syntax_error_cell(&cause)?;
         self.cell_invalidate_syntax_names(name, path, &root)?;
@@ -572,13 +570,12 @@ impl Store {
         let mut capture = ModuleCapture { name: result.name.clone(), roots: Vec::new() };
         let output = capture.output(result.output, &mut Vec::new(), &mut logical, &mut physical)?;
         for (key, cell) in capture.roots {
-            self.cell_bind(&key.namespace, &key.name, &CellName {
+            self.cell_put_name(&key, &CellName {
                 source: None,
                 cell,
-                metadata: NameMetadata {
-                    declared_by: Some(result.name.clone()), declaration_phase: Some(DeclarationPhase::Module),
-                    definition: Some(DeclarationLocation { path: result.path.clone(), line: 1 }), ..Default::default()
-                },
+                metadata: NameMetadata::new(NameOwner::from_module(result.name.clone()), NameProvenance::ModuleReturn(
+                    DeclarationLocation { path: result.path.clone(), line: 1 },
+                )),
             })?;
         }
         let code = code_version(self, &result.path, &mut HashSet::new())?;
@@ -622,7 +619,7 @@ impl Store {
     }
 
     pub(crate) fn namespace_callable(&self, namespace: &str, name: &str) -> Result<Option<CallableKey>> {
-        let Some(binding) = self.cell_name(namespace, name)? else { return Ok(None); };
+        let Some(binding) = self.cell_get_name(&CellNameKey::object(namespace, name))? else { return Ok(None); };
         let Some(formula) = self.cell_formula(&binding.cell)? else { return Ok(None); };
         let crate::storage::cell_operation::Operation::CodeExport(key) = formula.operation else { return Ok(None) };
         self.observe_namespace_callable(&key)?;
@@ -641,7 +638,7 @@ impl Store {
         let Some(file)=self.source_record(&path)? else {return Ok(None)};
         if file.disk_hash.is_none() || !file.syntax.is_empty() {return Ok(None)}
         if !self.cell_errors(Some(&path))?.is_empty() {return Ok(None)}
-        Ok(Some(view.namespace))
+        Ok(Some(view.namespace.address().into_owned()))
     }
     pub(crate) fn module_return(&self, path: &str) -> Result<Option<(CellInput, Option<crate::scope::Import>)>> {
         let path = self.canonical_file_path(path);
@@ -752,8 +749,8 @@ impl Store {
         let mut names=std::collections::BTreeSet::new();
         for owner in owners {
             let source::RegionOwner::Name{key,declared_by}=owner;
-            if self.cell_candidates(&key.namespace,&key.storage_name())?.iter().any(|candidate|candidate.metadata.owner()==declared_by
-                && candidate.metadata.definition.as_ref().is_some_and(|definition|self.canonical_file_path(&definition.path)==self.canonical_file_path(path))) {names.insert(key);}
+            if self.cell_get_name(&key)?.iter().any(|candidate|candidate.metadata.owner()==declared_by
+                && candidate.metadata.definition().is_some_and(|definition|self.canonical_file_path(&definition.path)==self.canonical_file_path(path))) {names.insert(key);}
         }
         Ok(names.into_iter().collect())
     }
@@ -848,7 +845,7 @@ mod code_observation_tests {
     #[test]
     fn canonical_modules_keep_identity_ownership_and_deletion_without_directory_copies() -> Result<()> {
         let db=Store::memory()?;
-        let export=CellNameKey::stored("fixture","side_effect");
+        let export=CellNameKey::object("fixture","side_effect");
         db.save_module(&ModuleRecord { name:"fixture".into(),path:"/fixture.lua".into(),code:"v1".into(),
             exports:vec![export.clone()],..Default::default() })?;
         db.commit()?;db.begin()?;
@@ -886,14 +883,14 @@ mod returned_dimension_tests {
         db.cell_names_finish().unwrap();db.saved_names_end();db.cell_collect_garbage().unwrap();
         assert_eq!(db.cell_refcount(&cell).unwrap(),1);
         let (CellInput::Name(key),_)=db.module_return(path.to_str().unwrap()).unwrap().unwrap() else {panic!("return must retain a live Name")};
-        assert!(db.cell_module_exports("model").unwrap().contains(&key));assert_eq!(db.cell_name(&key.namespace,&key.name).unwrap().unwrap().cell,cell);
+        assert!(db.cell_module_exports("model").unwrap().contains(&key));assert_eq!(db.cell_get_name(&key).unwrap().unwrap().cell,cell);
         let cached=db.module_get("model",path.to_str().unwrap()).unwrap();assert!(matches!(cached.output,Some(ModuleOutput::Symbolic{input:CellInput::Name(name),..}) if name==key));
         db.saved_names_begin("model").unwrap();db.saved_name_scope("model",false,true).unwrap();
         db.save_module_return(ModuleSave { name:"model".into(), path:path.to_string_lossy().into(),
             output:ModuleInput::Scalar(crate::lua_boundary::LuaScalar::Boolean(true)),callables:Default::default(),
             requires:vec![],conservative:vec![] }, |_| unreachable!(), |_| unreachable!()).unwrap();
         db.cell_names_finish().unwrap();db.saved_names_end();db.cell_collect_garbage().unwrap();
-        assert!(db.cell_name(&key.namespace,&key.name).unwrap().is_none());assert!(db.cell_formula(&cell).unwrap().is_none());assert!(db.module_return(path.to_str().unwrap()).unwrap().is_none());
+        assert!(db.cell_get_name(&key).unwrap().is_none());assert!(db.cell_formula(&cell).unwrap().is_none());assert!(db.module_return(path.to_str().unwrap()).unwrap().is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

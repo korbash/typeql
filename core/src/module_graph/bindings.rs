@@ -1,7 +1,7 @@
 //! Lua records become typed physical contracts, separately from logical cells.
 use super::*;
 use crate::lua_boundary::{DimensionInput, DisplayScope, ExpressionSite, NamedSource, PhysicalInput, TableBinding};
-use crate::storage::{bindings::*, CellInput};
+use crate::storage::{bindings::*, CellInput, CellNameKey, NameNamespace, ProjectName};
 fn binding_key(value: &impl serde::Serialize) -> Result<String> {
     Ok(format!(
         "{:x}",
@@ -55,11 +55,12 @@ impl Graph {
         }
         Ok((complete(selected.formula)?, context))
     }
-    fn physical_publish(&self, key: &str, domain: &CellId, contract: Contract) -> Result<()> {
+    fn physical_publish(&self, key: &str, domain: &CellId, contract: Contract, origin: NameOwner) -> Result<()> {
         crate::context::with(|c| {
             c.store
-                .cell_check_export(BINDING_NAMES, key, None)?;
-            let (owner, factory) = c.store.saved_name_context().unwrap_or_default();
+                .cell_check_export(&CellNameKey::Project(ProjectName::Binding(key.into())), None)?;
+            let owner = origin.declared_by.clone();
+            let factory = origin.is_factory();
             c.store.physical_put(
                 key,
                 &PhysicalBinding {
@@ -68,13 +69,12 @@ impl Graph {
                     contract,
                 },
             )?;
-            c.store.cell_bind(
-                BINDING_NAMES,
-                key,
+            c.store.cell_put_name(
+                &CellNameKey::Project(ProjectName::Binding(key.into())),
                 &CellName {
                     source: None,
                     cell: domain.clone(),
-                    metadata: NameMetadata { kind: Some(NameKind::PhysicalBinding), ..Default::default() },
+                    metadata: NameMetadata::new(origin, NameProvenance::PhysicalBinding),
                 },
             )
         })
@@ -87,17 +87,12 @@ impl Graph {
         if database.is_empty() || table.is_empty() {
             return Err("materialized_as requires nonempty database and table".into());
         }
-        let owner = crate::context::with(|c| {
-            c.store
-                .saved_name_context()
-                .map(|v| v.0)
-                .unwrap_or_default()
-        });
-        let key = binding_key(&("representation", owner, &domain, &scope, &database, &table))?;
+        let origin = crate::context::with(|c| c.store.name_owner(site.location.as_ref()))?;
+        let key = binding_key(&("representation", &origin.declared_by, &domain, &scope, &database, &table))?;
         let (domain_ref, selection_ref) = crate::context::with(|c| {
             Ok::<_, CoreError>((
-                c.store.physical_input(&key, "domain", domain.clone())?,
-                c.store.physical_input(&key, "selection", selection)?,
+                c.store.physical_input(&key, "domain", domain.clone(), origin.clone())?,
+                c.store.physical_input(&key, "selection", selection, origin.clone())?,
             ))
         })?;
         self.physical_publish(
@@ -112,6 +107,7 @@ impl Graph {
                     table,
                 },
             }),
+            origin,
         )?;
         self.binding_read_columns(&key)?;
         self.values.insert(site.reference.clone(), AddressValue::Physical(key));
@@ -143,18 +139,18 @@ impl Graph {
                 }
             }
         }
-        let owner = crate::context::with(|c| c.store.saved_name_context().map(|v| v.0).unwrap_or_default());
+        let origin = crate::context::with(|c| c.store.name_owner(site.location.as_ref()))?;
         // Row literals are physical data. They never participate in cell identity.
-        let key = binding_key(&("catalog", owner, &domain, &scope, &label))?;
+        let key = binding_key(&("catalog", &origin.declared_by, &domain, &scope, &label))?;
         let (domain_ref, selection_ref) = crate::context::with(|c| {
             Ok::<_, CoreError>((
-                c.store.physical_input(&key, "domain", domain.clone())?,
-                c.store.physical_input(&key, "selection", selection)?,
+                c.store.physical_input(&key, "domain", domain.clone(), origin.clone())?,
+                c.store.physical_input(&key, "selection", selection, origin.clone())?,
             ))
         })?;
         self.physical_publish(&key, &domain, Contract::Representation(Representation {
             domain: domain_ref, selection: selection_ref, scope, storage: Storage::Finite { rows },
-        }))?;
+        }), origin)?;
         self.binding_read_columns(&key)?;
         self.values.insert(site.reference.clone(), AddressValue::Physical(key));
         Ok(())
@@ -172,7 +168,7 @@ impl Graph {
         })?;
         let columns =
             crate::context::with(|c| columns(&c.store, &source.selection.cell(&c.store)?))?;
-        let namespace = format!("@project/source-columns/{key}");
+        let namespace = NameNamespace::Columns { binding: key.into() };
         for (name, _) in columns {
             let field = complete(CellFormula {
                 operation: Operation::ImplementationColumn(name.clone()),
@@ -181,19 +177,13 @@ impl Graph {
                     CellInput::Cell(crate::context::with(|c| source.selection.cell(&c.store))?),
                 ],
             })?;
-            let key = crate::storage::CellNameKey {
-                domain: Some(cell.0.clone()),
-                namespace: namespace.clone(),
-                name,
-            };
+            let key = CellNameKey::metric(namespace.clone(), name, cell.to_string());
             crate::context::with(|c| {
-                c.store.cell_bind(
-                    &key.namespace,
-                    &key.storage_name(),
+                c.store.cell_put_name(&key,
                     &CellName {
                         source: None,
                         cell: field,
-                        metadata: NameMetadata { kind: Some(NameKind::ImplementationColumn), ..Default::default() },
+                        metadata: NameMetadata::new(NameOwner::new(binding.owner.clone(), binding.factory), NameProvenance::ImplementationColumn),
                     },
                 )
             })?;
@@ -216,6 +206,7 @@ impl Graph {
         &mut self, target: DimensionInput, target_scope: &DisplayScope, decoded: DimensionInput,
         decoded_scope: &DisplayScope, sources: Vec<NamedSource>, identity: String,
     ) -> Result<()> {
+        let publication_site = target_scope.path.as_ref().map(|path| DeclarationLocation { path: path.clone(), line: 1 });
         let target = self.syntax_cell(target)?;
         let decoded = self.syntax_cell(decoded)?;
         if target_scope.namespace.is_none() {
@@ -229,22 +220,17 @@ impl Graph {
         if sources.is_empty() {
             return Err("from requires at least one explicitly selected source".into());
         }
-        let owner = crate::context::with(|c| {
-            c.store
-                .saved_name_context()
-                .map(|v| v.0)
-                .unwrap_or_default()
-        });
-        let key = binding_key(&("recovery", owner, &target, &target_view, &sources))?;
+        let origin = crate::context::with(|c| c.store.name_owner(publication_site.as_ref()))?;
+        let key = binding_key(&("recovery", &origin.declared_by, &target, &target_view, &sources))?;
         let (target_ref, target_selection_ref, decoded_ref, decoded_selection_ref) =
             crate::context::with(|c| {
                 Ok::<_, CoreError>((
-                    c.store.physical_input(&key, "target", target.clone())?,
+                    c.store.physical_input(&key, "target", target.clone(), origin.clone())?,
                     c.store
-                        .physical_input(&key, "target_selection", target_selection)?,
-                    c.store.physical_input(&key, "decoded", decoded)?,
+                        .physical_input(&key, "target_selection", target_selection, origin.clone())?,
+                    c.store.physical_input(&key, "decoded", decoded, origin.clone())?,
                     c.store
-                        .physical_input(&key, "decoded_selection", decoded_selection)?,
+                        .physical_input(&key, "decoded_selection", decoded_selection, origin.clone())?,
                 ))
             })?;
         let recovery = Recovery {
@@ -307,6 +293,6 @@ impl Graph {
         }
         self.saved_cell_wave()?;
         crate::context::with(|c| c.store.physical_validate(&recovery))?;
-        self.physical_publish(&key, &target, Contract::Recovery(recovery))
+        self.physical_publish(&key, &target, Contract::Recovery(recovery), origin)
     }
 }

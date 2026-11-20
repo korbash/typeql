@@ -21,7 +21,7 @@ pub(super) fn view(formula: &CellFormula) -> Value {
                 SetRecipe::Subset(declaration) => json!({"declaration":declaration}),
                 SetRecipe::Structural(dtype) => json!({"structural":dtype}),
                 SetRecipe::Node(node) => {
-                    json!(node.clone().map_payload(|tag| tag.tag(), Value::from))
+                    set_recipe(node)
                 }
             },
         ),
@@ -188,6 +188,23 @@ pub(super) fn view(formula: &CellFormula) -> Value {
         Fixture(name, value) => (name.as_str(), Value::from(value.clone())),
     };
     json!({"operation":operation,"inputs":formula.inputs,"literals":literals})
+}
+
+fn set_recipe(node: &crate::sets::Node<usize, cell_operation::Datum>) -> Value {
+    use crate::sets::{Node, Predicate};
+    let mut recipe = match node {
+        Node::Empty | Node::Any => json!({}),
+        Node::Union { parts } | Node::Intersection { parts } => json!({"parts":parts}),
+        Node::Product { left, right, fields } => json!({"left":left,"right":right,"fields":fields}),
+        Node::Literal { primitive, value } => json!({"primitive":primitive,"value":Value::from(value.clone())}),
+        Node::Negate { parent } => json!({"parent":parent}),
+        Node::Refinement { parent, predicate: Predicate::Integer } => json!({"parent":parent,"predicate":"integer"}),
+        Node::Refinement { parent, predicate: Predicate::Temporal { kind, unit, step } } => {
+            json!({"parent":parent,"temporal":kind,"unit":unit.map(|unit| unit.name()),"step":step})
+        }
+    };
+    recipe["tag"] = json!(node.tag());
+    recipe
 }
 
 fn scalar(scalar: &cell_operation::Scalar) -> Value {

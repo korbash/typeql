@@ -273,7 +273,7 @@ mod tests {
         let dtype = Type::builtin(match dtype { "null" => Null, "boolean" => Bool, "number" => Number, _ => unreachable!() });
         Input {
             value: Operand {
-                expression: Expr::Input(crate::storage::CellId(name.into())),
+                expression: Expr::Input(crate::storage::CellId::fixture(name)),
                 dtype: dtype.clone(),
                 value_type: dtype.clone(),
                 shape: crate::model::MetricShape::Scalar,

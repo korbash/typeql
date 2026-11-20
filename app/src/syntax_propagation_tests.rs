@@ -109,7 +109,7 @@ fn another_declaration_in_the_changed_file_is_current_after_saved_rebuild() {
             sdk_exports: vec![],
         }
     };
-    let before = host.published().unwrap().expression(query(source)).unwrap();
+    let before = serde_json::to_value(host.published().unwrap().expression(query(source)).unwrap()).unwrap();
     assert_eq!(before["kind"], "metric", "{before}");
     let edited = source.replacen("tq.String", "tq.Bool", 1);
     fs::write(&path, &edited).unwrap();
@@ -124,6 +124,7 @@ fn another_declaration_in_the_changed_file_is_current_after_saved_rebuild() {
         .unwrap()
         .expression(query(&edited))
         .unwrap();
+    let result = serde_json::to_value(result).unwrap();
     assert_eq!(result["kind"], "metric", "{result}");
     assert_eq!(result["type"], before["type"]);
 }

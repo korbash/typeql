@@ -22,8 +22,9 @@ impl SelectionCondition {
 pub(crate) struct Selection {pub formula:CellFormula,pub names:Vec<(CellNameKey,CellId)>,pub response:Ranking,pub declarations:Vec<Declaration>,pub candidates:Vec<(CellNameKey,CellId)>}
 impl Selection {pub(super) fn empty(formula:CellFormula)->Self {Self{formula,names:vec![],response:Ranking::Lookup(vec![]),declarations:vec![],candidates:vec![]}}}
 #[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
-pub(crate) struct NameBinding {pub name:String,pub cell:CellId,pub source:Option<CellNameKey>}
-impl From<(String,CellId)> for NameBinding {fn from((name,cell):(String,CellId))->Self {Self{name,cell,source:None}}}
+pub(crate) struct NameBinding {pub key: CellNameKey, pub cell: CellId, pub source: Option<CellNameKey>}
+#[cfg(test)]
+impl From<(CellNameKey, CellId)> for NameBinding {fn from((key,cell):(CellNameKey,CellId))->Self {Self{key,cell,source:None}}}
 impl Evaluator {
     pub(super) fn visible_metrics(
         scope: &crate::scope::FileScope,
@@ -34,10 +35,12 @@ impl Evaluator {
         crate::scope::visible_names(scope, wanted, |namespace| {
             let mut members = Vec::new();
             let mut includes = Vec::new();
-            for NameBinding { name: member, cell, .. } in name(&CellNameKey { domain: None, namespace: namespace.into(), name: "*".into() })? {
-                if member.starts_with("@include/") {
+            for NameBinding { key, cell, .. } in name(&CellNameKey::NamespaceMembers { namespace: namespace.clone() })? {
+                if matches!(key, CellNameKey::Include { .. }) {
                     if let Value::Scope(scope) = fetch(&cell)?.1.value { includes.extend(scope.imports); }
-                } else if member != "*" && !member.starts_with('@') { members.push(member); }
+                } else if key.member().is_some() {
+                    members.push(key);
+                }
             }
             Ok((members, includes))
         })
@@ -155,7 +158,7 @@ impl Evaluator {
                 .chain(std::iter::once(CellInput::Name(key.clone()))).collect();
             if unique.len() > 1 {
                 result.operation.set_condition(Some(SelectionCondition::RejectedNameConflict {
-                    conflicts: vec![NameConflict { name: key.name.clone(), bindings: vec![key.clone()] }],
+                    conflicts: vec![NameConflict { name: key.address().name, bindings: vec![key.clone()] }],
                 }));
             }
             let mut decision = Selection::empty(result);
@@ -225,7 +228,8 @@ impl Evaluator {
         let mut expanded=BTreeSet::new();
         for (key,visible) in visible {
             if wanted.is_some_and(|wanted|visible!=wanted) {continue;}
-            checked.insert(CellNameKey{domain:Some("*".into()),namespace:key.namespace.clone(),name:key.name.clone()});
+            let Some((namespace, name)) = key.member() else { continue };
+            checked.insert(CellNameKey::MetricFamily { namespace: namespace.clone(), name: name.into() });
             checked.insert(key.clone());
             expanded.insert((key,visible));
         }
@@ -247,8 +251,8 @@ impl Evaluator {
                 let id = cells.len() + 1;
                 let semantic_id=self.metric_identity(&cell,&mut fetch)?;
                 declarations.push(Declaration {
-                    id, result, name: name_visible.clone(), namespace: key.namespace.clone(),
-                    canonical: semantic_id == cell, semantic_id: semantic_id.0,
+                    id, result, name: name_visible.clone(), namespace: key.member().expect("metric member").0.address().into_owned(),
+                    canonical: semantic_id == cell, semantic_id: semantic_id.to_string(),
                 });
                 cells.push(cell);
                 keys.push(key.clone());

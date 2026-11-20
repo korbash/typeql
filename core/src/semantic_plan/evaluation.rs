@@ -32,6 +32,8 @@ mod window;
 mod top;
 
 pub(crate) use selection::{SelectionCondition,Selection,NameBinding};
+#[cfg(test)]
+pub(crate) use selection::NameConflict;
 pub(crate) struct Evaluator {
     builtins: BTreeMap<String, Type>,
 }
@@ -249,17 +251,14 @@ mod tests {
         let mut types: BTreeMap<String, Type> = [K::Number, K::String, K::Bool, K::Null, K::Unit, K::Time, K::Duration, K::CalendarDuration].into_iter()
             .map(|kind| (kind.name().into(), Type::builtin(kind)))
             .collect();
-        let mut integer = Type::syntax("refinement");
-        integer.parent = types["Number"].clone();
-        integer.predicate = "integer".into();
-        integer.base_union = true;
-        types.insert("Integer".into(), integer.into());
+        let integer = Type::refined(types["Number"].clone(), crate::sets::Predicate::Integer);
+        types.insert("Integer".into(), integer);
         let item = Type::Base(BaseIdentity::Declared(NominalDeclKey { namespace: "demo".into(), name: "Item".into() }));
         (types, item)
     }
     type Cells = BTreeMap<CellId, (CellFormula, Completed)>;
     fn file_selection(cells: &mut Cells, receiver: &CellId, name: Option<&str>, method: Option<&str>, imports: Vec<crate::scope::Import>) -> (CellFormula, crate::storage::CellNameKey, CellId) {
-        let key = crate::storage::CellNameKey{domain:None,namespace:crate::scope::FILE_SCOPES.into(),name:"fixture.lua".into()};
+        let key = crate::storage::CellNameKey::FileScope("fixture.lua".into());
         let scope = crate::scope::FileScope { imports };
         let cell = insert(cells, CellFormula { operation: Operation::Scope(scope.clone()), inputs: vec![] },
             Completed::new(Value::Scope(scope), StaticType::Scope).unwrap());
@@ -272,9 +271,14 @@ mod tests {
         (CellFormula { operation, inputs: vec![CellInput::Cell(receiver.clone()), CellInput::Cell(cell.clone()), CellInput::Name(key.clone())] }, key, cell)
     }
     fn imported(namespace:&str)->crate::scope::Import {crate::scope::Import{namespace:namespace.into(),views:vec![]}}
-    fn name_rows(key:&crate::storage::CellNameKey,bindings:&BTreeMap<crate::storage::CellNameKey,Vec<CellId>>)->Vec<(String,CellId)> {
-        if key.name=="*" {bindings.iter().filter(|(name,_)|name.namespace==key.namespace&&name.name!="*").flat_map(|(name,cells)|cells.iter().map(|cell|(name.name.clone(),cell.clone()))).collect()}
-        else {bindings.get(key).into_iter().flatten().map(|cell|(key.name.clone(),cell.clone())).collect()}
+    fn name_rows(key: &crate::storage::CellNameKey, bindings: &BTreeMap<crate::storage::CellNameKey, Vec<CellId>>) -> Vec<(crate::storage::CellNameKey, CellId)> {
+        use crate::storage::CellNameKey;
+        if let CellNameKey::NamespaceMembers { namespace } = key {
+            bindings.iter().filter(|(key, _)| key.member().is_some_and(|(scope, _)| scope == namespace))
+                .flat_map(|(key, cells)| cells.iter().map(|cell| (key.clone(), *cell))).collect()
+        } else {
+            bindings.get(key).into_iter().flatten().map(|cell| (key.clone(), *cell)).collect()
+        }
     }
 
     fn insert(cells: &mut Cells, formula: CellFormula, value: Completed) -> CellId {
@@ -357,7 +361,7 @@ mod tests {
         let body=insert(&mut cells,CellFormula{ operation: Operation::Product { pair: false, named: false, fields: vec![] }, inputs:vec![] },Completed::new(Value::Error(cause.into()),StaticType::Error).unwrap());
         let declaration=CellFormula{ operation: Operation::Formula { unique: false, cube_measure: false }, inputs:vec![CellInput::Cell(domain.clone()),CellInput::Cell(body)] };
         let error=evaluate(&mut evaluator,&declaration,&cells);let declaration=insert(&mut cells,declaration,error);
-        let key=crate::storage::CellNameKey{domain:None,namespace:"demo".into(),name:"broken".into()};
+        let key=crate::storage::CellNameKey::object("demo", "broken");
         let optional = item.union(&types["Null"]).unwrap();
         let receiver=insert(&mut cells,CellFormula{ operation: Operation::Fixture("test-optional-domain".into(), Datum::Null), inputs:vec![] },Completed::new(Value::Set{plan:SetPlan::Static(optional.clone()),source:None},StaticType::Set(optional)).unwrap());
         for operation in ["member","lookup-read"] {
@@ -394,7 +398,7 @@ mod tests {
         let Operation::Product { pair: shape, .. } = &mut pair.operation else { panic!("product") };
         *shape = true;
         assert_ne!(repaired.id().unwrap(), pair.id().unwrap());
-        assert!(matches!(evaluate(&mut evaluator,&pair,&cells).value,Value::Metric(plan) if plan.shape==crate::model::MetricShape::Pair));
+        assert!(matches!(evaluate(&mut evaluator,&pair,&cells).value,Value::Metric(plan) if matches!(plan.shape, crate::model::MetricShape::Pair { components: 2, .. })));
         let mut named = repaired.clone();
         let Operation::Product { named: is_named, fields, .. } = &mut named.operation else { panic!("product") };
         *is_named = true;
@@ -408,8 +412,8 @@ mod tests {
         let result=evaluate(&mut evaluator,&formula,&Cells::new());
         let StaticType::Metric(dtype)=&result.r#type else {panic!("{result:?}")};
         let key=dtype.result.clone();
-        let shape=key.node();
-        assert_eq!(shape.fields.iter().map(|field|field.name.as_str()).collect::<Vec<_>>(),vec!["amount","flag","note"]);
+        let Some(crate::sets::Node::Product { fields, .. }) = key.set_node() else { panic!("product") };
+        assert_eq!(fields.iter().map(|field|field.name.as_str()).collect::<Vec<_>>(),vec!["amount","flag","note"]);
         let Value::Metric(plan)=&result.value else {panic!("metric")};
         assert!(matches!(plan.source,Source::Unit));
         assert!(!plan.properties.nullable);
@@ -603,7 +607,7 @@ mod tests {
         let (types,_)=setup();let mut evaluator=Evaluator::new(&types).unwrap();
         let formula=CellFormula{ operation: Operation::Fixture("not-ported".into(), Datum::Null), inputs:vec![] };
         assert!(matches!(evaluator.evaluate(&formula, |_|panic!("unsupported must fail before reading")),Err(crate::CoreError::Internal(_))));
-        let formula=CellFormula{ operation: Operation::Formula { unique: false, cube_measure: false }, inputs:vec![CellInput::Cell(CellId("missing".into()))] };
+        let formula=CellFormula{ operation: Operation::Formula { unique: false, cube_measure: false }, inputs:vec![CellInput::Cell(CellId::fixture("missing"))] };
         assert!(matches!(evaluator.evaluate(&formula, |_|Err(crate::CoreError::Internal("broken store".into()))),Err(crate::CoreError::Internal(cause)) if cause=="broken store"));
     }
 
@@ -619,10 +623,7 @@ mod tests {
             &mut cells,
             CellFormula { operation: Operation::Member(Member { name: Some("missing".into()), ..Default::default() }), inputs: vec![
                     CellInput::Cell(domain),
-                    CellInput::Name(crate::storage::CellNameKey {domain:None,
-                        namespace: "demo".into(),
-                        name: "missing".into(),
-                    }),
+                    CellInput::Name(crate::storage::CellNameKey::object("demo", "missing")),
                 ] },
             Completed::new(Value::Error(cause.into()), StaticType::Error).unwrap(),
         );
@@ -643,8 +644,8 @@ mod tests {
         let domain=domain(&mut cells,&dtype);
         let a=constant(&mut cells,&domain,&dtype,&types["Integer"],2);
         let b=constant(&mut cells,&domain,&dtype,&types["Integer"],3);
-        let key_a=CellNameKey{domain:None,namespace:"provider".into(),name:"a".into()};
-        let key_b=CellNameKey{domain:None,namespace:"other".into(),name:"a".into()};
+        let key_a=CellNameKey::object("provider", "a");
+        let key_b=CellNameKey::object("other", "a");
         let (formula,scope_key,scope_cell)=file_selection(&mut cells,&domain,Some("a"),None,vec![imported("provider"),imported("other")]);
         let mut bindings=BTreeMap::from([(scope_key,vec![scope_cell])]);
         let mut evaluator=Evaluator::new(&types).unwrap();
@@ -712,8 +713,8 @@ mod tests {
         let narrow=constant(&mut cells,&narrow_domain,&narrow_type,&types["Integer"],2);
         let other1=constant(&mut cells,&other_domain,&other_type,&types["Integer"],1);
         let other2=constant(&mut cells,&other_domain,&other_type,&types["Integer"],2);
-        let broad_key=crate::storage::CellNameKey{domain:None,namespace:"arbitrary".into(),name:"broad".into()};
-        let later_key=crate::storage::CellNameKey{domain:None,namespace:"arbitrary".into(),name:"later".into()};
+        let broad_key=crate::storage::CellNameKey::object("arbitrary", "broad");
+        let later_key=crate::storage::CellNameKey::object("arbitrary", "later");
         let mut import=imported("arbitrary");import.views.push(crate::scope::View{rename:[("broad".into(),"choice".into()),("later".into(),"choice".into())].into(),..Default::default()});
         let (formula,scope_key,scope_cell)=file_selection(&mut cells,&narrow_domain,Some("choice"),Some("resolve"),vec![import]);
         let mut bindings=BTreeMap::from([(broad_key.clone(),vec![broad.clone()]),(later_key.clone(),vec![]),(scope_key.clone(),vec![scope_cell.clone()])]);
@@ -741,24 +742,24 @@ mod tests {
             assert_eq!(db.cell_put(&cells[id].0).unwrap(),*id);db.cell_complete(id,&cells[id].1).unwrap();
         }
         for id in cells.keys(){save(&db,&cells,id);}
-        db.cell_bind(&scope_key.namespace,&scope_key.storage_name(),&crate::storage::CellName{source:None,cell:scope_cell,metadata: Default::default()}).unwrap();
-        db.cell_bind(&broad_key.namespace,&broad_key.storage_name(),&crate::storage::CellName{source:None,cell:broad,metadata: Default::default()}).unwrap();
+        db.cell_put_name(&scope_key,&crate::storage::CellName{source:None,cell:scope_cell,metadata: crate::storage::NameMetadata::fixture("fixture", None, None)}).unwrap();
+        db.cell_put_name(&broad_key,&crate::storage::CellName{source:None,cell:broad,metadata: crate::storage::NameMetadata::fixture("fixture", None, None)}).unwrap();
         let read=db.cell_put(&first).unwrap();
         let value=evaluate(&mut evaluator,&first,&cells);
         db.cell_complete(&read,&value).unwrap();
-        db.cell_bind("fixture", "lookup", &crate::storage::CellName { source: None, cell: read, metadata: Default::default() }).unwrap();
+        db.cell_bind("fixture", "lookup", &crate::storage::CellName { source: None, cell: read, metadata: crate::storage::NameMetadata::fixture("fixture", None, None) }).unwrap();
         let wave=|evaluator:&mut Evaluator|db.cell_substitute(BTreeMap::new(),&std::collections::BTreeSet::from([later_key.clone()]),|formula,_|Ok(formula.clone()),|formula| {
             let formula=evaluator.select(formula,|key|db.cell_selector_bindings(key),|id|Ok((db.cell_formula(id)?.ok_or("missing selection formula")?,db.cell_result_required(id)?)))?;
             let value=evaluator.evaluate(&formula,|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)))?;Ok((formula,value))
         }).unwrap();
-        db.cell_bind(&later_key.namespace,&later_key.storage_name(),&crate::storage::CellName{source:None,cell:other1.clone(),metadata: Default::default()}).unwrap();
+        db.cell_put_name(&later_key,&crate::storage::CellName{source:None,cell:other1.clone(),metadata: crate::storage::NameMetadata::fixture("fixture", None, None)}).unwrap();
         let changed=wave(&mut evaluator);
         assert!(changed.replacements.is_empty(),"an unchanged selection does not create a replacement");
 
         assert!(db.name_users(&later_key).unwrap().contains(&crate::storage::CellUser::Cell(conflict.id().unwrap())));
-        db.cell_retarget_candidate(&later_key,"",&other1,&other2).unwrap();
+        assert!(db.cell_retarget_candidate(&later_key,"fixture",&other1,&other2).unwrap());
         assert!(wave(&mut evaluator).replacements.is_empty());
-        db.cell_unbind(&later_key.namespace,&later_key.storage_name()).unwrap();let repaired=wave(&mut evaluator);
+        db.cell_delete_name(&later_key).unwrap();let repaired=wave(&mut evaluator);
         assert!(repaired.replacements.is_empty(),"removing an inapplicable candidate leaves the original selection alive");
 
 
@@ -781,7 +782,7 @@ mod tests {
         assert!(matches!(&result.value,Value::Metric(plan) if matches!(plan.source,Source::Unit)));
         let constant=insert(&mut cells,formula.clone(),result);
         let graph=crate::semantic_plan::presentation::graph(&constant,"missing","snowflake",|id|Ok(cells[id].clone()),|_,_|Err("null constant must not need a physical source".into())).unwrap();
-        assert!(graph.plans.is_empty());assert_eq!(graph.source.tag,"unit");
+        assert!(graph.plans.is_empty());assert_eq!(graph.source.tag,crate::model::SourceKind::Unit);
         let domain=domain(&mut cells,&item);
         for (value,carrier) in [(json!(false),"Bool"),(json!(0),"Integer"),(json!(""),"String"),(Json::Null,"Null")] {
             let dtype=types[carrier].clone();

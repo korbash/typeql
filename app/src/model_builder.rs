@@ -254,8 +254,12 @@ impl ModelBuilder {
         let status = self.shared.status.lock().unwrap();
         let files = self.host.saved_files().unwrap();
         let published = self.host.published()?;
+        let names = published.names().map_err(|error| error.to_string())?;
+        let names = names.iter().map(|(namespace, name, binding)| {
+            (namespace, name, binding.report())
+        }).collect::<Vec<_>>();
         Ok(
-            json!({"revision":files.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":status.running.is_some(),"builds":status.builds,"attempt":status.report,"parse_work":typeql_protocol::lua::parse_work(),"cells":published.cells().map_err(|error|error.to_string())?,"names":published.names().map_err(|error|error.to_string())?}),
+            json!({"revision":files.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":status.running.is_some(),"builds":status.builds,"attempt":status.report,"parse_work":typeql_protocol::lua::parse_work(),"cells":published.cells().map_err(|error|error.to_string())?,"names":names}),
         )
     }
     pub fn did_save(&self, path: &Path) {
@@ -455,25 +459,18 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                 return Err(error);
             }
             let built = worker.build_model(&current);
-            let successful = built.as_ref().is_ok_and(|v| v["ok"] == true);
+            let successful = built.is_ok();
             let storage = host.rebuild_finish(successful, pending)?;
             attempted_storage = storage.clone();
             let response = built?;
             if !storage.committed {
                 return Err(storage.error.map(|error| error.to_string())
                     .as_deref()
-                    .or_else(|| response["error"].as_str())
                     .unwrap_or("Saved rebuild aborted before publication")
                     .to_owned());
             }
-            if !successful {
-                return Err(response["error"]
-                    .as_str()
-                    .unwrap_or("Saved model rebuild failed")
-                    .into());
-            }
             Ok(
-                json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"barriers":storage.barriers,"parsed":typeql_protocol::lua::parse_work()-parsed,"factory_calls":response["wave"]["factories_executed"].as_u64().unwrap_or(0),"constructor_calls":response["wave"]["constructors_executed"].as_u64().unwrap_or(0)}),
+                json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"barriers":storage.barriers,"parsed":typeql_protocol::lua::parse_work()-parsed,"factory_calls":response.factory_calls,"constructor_calls":response.constructor_calls}),
             )
         })();
         {

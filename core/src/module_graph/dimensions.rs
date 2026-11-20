@@ -10,9 +10,9 @@ impl Graph {
         match self.install_dimension(declaration, &location) {
             Err(error) if !error.invalidates_command() => {
                 let previous = if matches!(&error, CoreError::Semantic(error) if error.kind == crate::error::SemanticErrorKind::DuplicateDeclaration) {
-                    crate::context::with(|c| c.store.cell_name(&namespace, &name))?
+                    crate::context::with(|c| c.store.cell_get_name(&crate::storage::CellNameKey::object(&namespace, &name)))?
                 } else { None };
-                let related = previous.map(|previous| vec![previous.metadata.related(None), Some(location.clone().into())]);
+                let related = previous.into_iter().flat_map(|previous| previous.metadata.related(None)).chain([location.clone().into()]).collect();
                 let cell = complete_at(CellFormula {operation: crate::storage::cell_operation::Operation::Error(error.to_string()), inputs: vec![]},
                     &location,related,&name)?;
                 self.values.insert(token, AddressValue::Cell(cell));
@@ -52,20 +52,19 @@ impl Graph {
             None => complete_at(CellFormula {
                 operation: Operation::Dimension { declaration: crate::semantic_plan::identity::NominalDeclKey { namespace: namespace.clone(), name: name.clone() }, identity },
                 inputs: std::iter::once(representation_type).chain(parent_cell).map(CellInput::Cell).collect(),
-            },location,None,&name)?,
+            },location,Vec::new(),&name)?,
         };
 
-        crate::context::with(|c| c.store.cell_bind(
-            &namespace, &name, &CellName {
-                source: None, cell: cell.clone(), metadata: NameMetadata {
-                    kind: Some(NameKind::DimensionDeclaration), declaration_ref: Some(token.clone()),
-                    definition: Some(location.clone()), doc: c.store.name_documentation(location, doc.as_deref())?,
-                    explicit_doc: doc, ..Default::default()
-                },
+        crate::context::with(|c| c.store.cell_put_name(
+            &crate::storage::CellNameKey::object(&namespace, &name), &CellName {
+                source: None, cell: cell.clone(), metadata: NameMetadata::new(c.store.name_owner(Some(location))?, NameProvenance::Declaration {
+                    kind: NameKind::DimensionDeclaration, reference: token.clone(), exported_at: None,
+                    publication: Publication { definition: location.clone(), doc: c.store.name_documentation(location, doc.as_deref())?, explicit_doc: doc },
+                }),
             },
         ))?;
         self.values.insert(token, AddressValue::Cell(cell.clone()));
-        let composition = compose_current_names(&cell.0, std::iter::empty())?;
-        crate::context::with(|c| c.store.cell_bind_composition(&cell.0, composition))
+        let composition = compose_current_names(&cell, std::iter::empty())?;
+        crate::context::with(|c| c.store.cell_bind_composition(cell, composition, c.store.name_owner(Some(location))?))
     }
 }

@@ -36,7 +36,7 @@ impl Graph {
         build: impl FnOnce(&Self, &MetricDeclKey, CellId) -> Result<CellFormula>,
     ) -> Result<()> {
         let MetricPublication { reference, namespace, name, domain, doc, location, access_path } = declaration;
-        let mut related = None;
+        let mut related = Vec::new();
         let publish = || -> Result<_> {
 
             let namespace = match namespace {
@@ -50,21 +50,21 @@ impl Graph {
             if let Err(error) = crate::context::with(|c| c.store.cell_check_metric_declaration(&key, &domain)) {
                 if matches!(&error, CoreError::Semantic(error) if error.kind == crate::error::SemanticErrorKind::DuplicateDeclaration) {
                     if let Some(previous) = crate::context::with(|c| c.store.cell_equal_metric_candidate(&key, &domain))? {
-                        related = Some(vec![previous.metadata.related(None), Some(location.clone().into())]);
+                        related.extend(previous.metadata.related(None));
+                        related.push(location.clone().into());
                     }
                 }
                 return Err(error);
             }
-            let cell = complete_at(build(self, &key, domain)?, &location, None, &name)?;
+            let cell = complete_at(build(self, &key, domain)?, &location, Vec::new(), &name)?;
             crate::context::with(|c| {
-                let metadata = NameMetadata {
-                    kind: Some(NameKind::MetricDeclaration), declaration_ref: Some(reference.clone()), definition: Some(location.clone()),
-                    doc: c.store.name_documentation(&location, doc.as_deref())?,
-                    explicit_doc: if explicit_doc { doc.clone() } else { None }, ..Default::default()
-                };
-                c.store.cell_bind(&key.namespace, &key.storage_name(), &CellName {source: None, cell: cell.clone(), metadata})
+                let metadata = NameMetadata::new(c.store.name_owner(Some(&location))?, NameProvenance::Declaration {
+                    kind: NameKind::MetricDeclaration, reference: reference.clone(), exported_at: None,
+                    publication: Publication { definition: location.clone(), doc: c.store.name_documentation(&location, doc.as_deref())?, explicit_doc: explicit_doc.then_some(doc).flatten() },
+                });
+                c.store.cell_put_name(&key.name_key(), &CellName {source: None, cell: cell.clone(), metadata})
             })?;
-            self.validate_family_at(&location, &key.namespace, &name)?;
+            self.validate_family_at(&location, &key.namespace, Some(&name))?;
             Ok(AddressValue::Published { cell, key: key.name_key() })
         };
         let value = match publish() {
@@ -82,8 +82,8 @@ impl Graph {
     fn default_metric_namespace(&self, path: &str) -> Result<String> {
         crate::context::with(|c| {
             let path = c.store.canonical_file_path(path);
-            let key = CellNameKey { domain: None, namespace: "@project/default-namespaces".into(), name: path };
-            let binding = c.store.cell_name(&key.namespace, &key.name)?.filter(|binding| {
+            let key = CellNameKey::Project(crate::storage::ProjectName::DefaultNamespace(path));
+            let binding = c.store.cell_get_name(&key)?.filter(|binding| {
                 !c.store.saved_name_context().is_some_and(|(owner, _)| {
                     binding.metadata.owner() == owner && c.store.cell_declaration_retiring(&owner, &key)
                 })

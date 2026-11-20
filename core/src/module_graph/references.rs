@@ -112,14 +112,10 @@ impl Graph {
             DimensionInput::Bound { bound: SetBound::Empty } => Ok(Type::empty()),
             DimensionInput::Bound { bound: SetBound::Any } => Ok(Type::any()),
             DimensionInput::Refinement(syntax) => {
-                let mut node = Type::syntax("refinement");
-                node.parent = self.declared_type(syntax.parent)?;
-                node.predicate = syntax.predicate.unwrap_or_default();
-                node.temporal = syntax.temporal.unwrap_or_default();
-                node.unit = syntax.unit.unwrap_or_default();
-                node.step = syntax.step;
-                node.base_union = true;
-                Ok(Type::from(node))
+                let predicate = crate::sets::Predicate::from_syntax(
+                    syntax.predicate.as_deref(), syntax.temporal.as_deref(), syntax.unit.as_deref(), syntax.step,
+                )?;
+                Ok(Type::refined(self.declared_type(syntax.parent)?, predicate))
             }
             DimensionInput::Literal { literal } => {
                 let carrier = self.declared_type(literal.dtype.clone().ok_or("literal has no carrier")?)?;

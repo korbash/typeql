@@ -9,7 +9,11 @@ pub(crate) enum DeclarationPhase {
 
 impl DeclarationPhase {
     pub(crate) fn from_factory(factory: bool) -> Self {
-        if factory { Self::Factory } else { Self::Module }
+        if factory {
+            Self::Factory
+        } else {
+            Self::Module
+        }
     }
 }
 
@@ -20,10 +24,6 @@ pub(crate) enum NameKind {
     MetricDeclaration,
     Export,
     Function,
-    PhysicalBinding,
-    ImplementationColumn,
-    ImplementationInput,
-    CallOutput,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -44,7 +44,10 @@ pub(crate) struct RelatedLocation {
 
 impl From<DeclarationLocation> for RelatedLocation {
     fn from(location: DeclarationLocation) -> Self {
-        Self { location, name: None }
+        Self {
+            location,
+            name: None,
+        }
     }
 }
 
@@ -58,13 +61,19 @@ pub(crate) struct DiagnosticSite {
     pub code: Option<DiagnosticCode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metric: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub related: Option<Vec<Option<RelatedLocation>>>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub related: Vec<RelatedLocation>,
 }
 
 impl From<DeclarationLocation> for DiagnosticSite {
     fn from(location: DeclarationLocation) -> Self {
-        Self { location, range: None, code: None, metric: None, related: None }
+        Self {
+            location,
+            range: None,
+            code: None,
+            metric: None,
+            related: Vec::new(),
+        }
     }
 }
 
@@ -78,7 +87,11 @@ pub struct CellDiagnostic {
 
 impl std::fmt::Display for CellDiagnostic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}: {}", self.site.location.path, self.site.location.line, self.message)
+        write!(
+            f,
+            "{}:{}: {}",
+            self.site.location.path, self.site.location.line, self.message
+        )
     }
 }
 
@@ -96,45 +109,485 @@ pub(crate) struct ImportLocation {
     pub definition: Option<DeclarationLocation>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct NameMetadata {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub definition: Option<DeclarationLocation>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub declared_by: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) declaration_phase: Option<DeclarationPhase>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub doc: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub explicit_doc: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) diagnostic: Option<DiagnosticSite>,
-    #[serde(flatten)]
-    pub(crate) subject: DiagnosticSubject,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) declaration_ref: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) import_locations: Vec<ImportLocation>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) export_definition: Option<DeclarationLocation>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) kind: Option<NameKind>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) description: Option<String>,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NameOwner {
+    pub(crate) declared_by: String,
+    phase: DeclarationPhase,
 }
 
-impl NameMetadata {
-    pub(crate) fn owner(&self) -> &str {
-        self.declared_by.as_deref().unwrap_or("")
+impl NameOwner {
+    pub(crate) fn new(declared_by: String, factory: bool) -> Self {
+        Self {
+            declared_by,
+            phase: DeclarationPhase::from_factory(factory),
+        }
+    }
+
+    pub(crate) fn from_module(declared_by: impl Into<String>) -> Self {
+        Self::new(declared_by.into(), false)
     }
 
     pub(crate) fn is_factory(&self) -> bool {
-        self.declaration_phase == Some(DeclarationPhase::Factory)
+        self.phase == DeclarationPhase::Factory
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameMetadata {
+    #[serde(flatten)]
+    origin: NameOwner,
+    pub(crate) provenance: NameProvenance,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) blocked_metric_key: Option<CellNameKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Publication {
+    pub definition: DeclarationLocation,
+    pub doc: Option<String>,
+    pub explicit_doc: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum NameProvenance {
+    Declaration {
+        kind: NameKind,
+        reference: String,
+        publication: Publication,
+        exported_at: Option<DeclarationLocation>,
+    },
+    Export {
+        kind: NameKind,
+        publication: Publication,
+    },
+    Diagnostic {
+        site: DiagnosticSite,
+        subject: DiagnosticSubject,
+    },
+    CallResult {
+        declaration: Option<Box<NameProvenance>>,
+    },
+    Scope {
+        definition: DeclarationLocation,
+        imports: Vec<ImportLocation>,
+    },
+    Namespace(DeclarationLocation),
+    DefaultNamespace(DeclarationLocation),
+    Include(DeclarationLocation),
+    MetricValidation(DeclarationLocation),
+    ModuleReturn(DeclarationLocation),
+    Composition,
+    PhysicalBinding,
+    ImplementationColumn,
+    ImplementationInput,
+    Builtin {
+        definition: Option<DeclarationLocation>,
+        description: Option<String>,
+    },
+    #[cfg(test)]
+    Fixture {
+        definition: Option<DeclarationLocation>,
+        doc: Option<String>,
+        explicit_doc: Option<String>,
+    },
+}
+
+#[derive(Serialize)]
+pub(super) struct ReportedNameMetadata<'a> {
+    declared_by: &'a str,
+    declaration_phase: DeclarationPhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    definition: Option<&'a DeclarationLocation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doc: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    explicit_doc: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic: Option<&'a DiagnosticSite>,
+    #[serde(flatten)]
+    subject: Option<&'a DiagnosticSubject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    declaration_ref: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    import_locations: &'a [ImportLocation],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    export_definition: Option<&'a DeclarationLocation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
+}
+
+impl NameMetadata {
+    /// The published build report predates the graph's provenance enum.
+    pub(super) fn report(&self) -> ReportedNameMetadata<'_> {
+        let mut provenance = &self.provenance;
+        while let NameProvenance::CallResult {
+            declaration: Some(declaration),
+        } = provenance
+        {
+            provenance = declaration;
+        }
+        let kind = match provenance {
+            NameProvenance::Declaration { kind, .. } | NameProvenance::Export { kind, .. } => {
+                Some(match kind {
+                    NameKind::DimensionDeclaration => "dimension-declaration",
+                    NameKind::MetricDeclaration => "metric-declaration",
+                    NameKind::Export => "export",
+                    NameKind::Function => "function",
+                })
+            }
+            NameProvenance::CallResult { .. } => Some("call-output"),
+            NameProvenance::PhysicalBinding => Some("physical-binding"),
+            NameProvenance::ImplementationColumn => Some("implementation-column"),
+            NameProvenance::ImplementationInput => Some("implementation-input"),
+            _ => None,
+        };
+        let (reference, export, explicit_doc) = match provenance {
+            NameProvenance::Declaration {
+                reference,
+                publication,
+                exported_at,
+                ..
+            } => (
+                Some(reference.as_str()),
+                exported_at.as_ref(),
+                publication.explicit_doc.as_deref(),
+            ),
+            NameProvenance::Export { publication, .. } => (
+                None,
+                Some(&publication.definition),
+                publication.explicit_doc.as_deref(),
+            ),
+            _ => (None, None, None),
+        };
+        ReportedNameMetadata {
+            declared_by: self.owner(),
+            declaration_phase: self.origin.phase,
+            definition: self.definition(),
+            doc: self.doc(),
+            explicit_doc,
+            diagnostic: self.diagnostic(),
+            subject: self.diagnostic_subject(),
+            declaration_ref: reference,
+            import_locations: self.imports(),
+            export_definition: export,
+            kind,
+            description: match provenance {
+                NameProvenance::Builtin { description, .. } => description.as_deref(),
+                _ => None,
+            },
+        }
+    }
+
+    pub(crate) fn new(origin: NameOwner, provenance: NameProvenance) -> Self {
+        Self {
+            origin,
+            provenance,
+            blocked_metric_key: None,
+        }
+    }
+
+    pub(crate) fn owner(&self) -> &str {
+        &self.origin.declared_by
+    }
+
+    pub(crate) fn with_owner(mut self, owner: NameOwner) -> Self {
+        self.origin = owner;
+        self
+    }
+
+    pub(crate) fn owner_origin(&self) -> NameOwner {
+        self.origin.clone()
+    }
+
+    pub(crate) fn is_factory(&self) -> bool {
+        self.origin.phase == DeclarationPhase::Factory
+    }
+
+    pub(crate) fn declaration_ref(&self) -> Option<&str> {
+        match &self.provenance {
+            NameProvenance::Declaration { reference, .. } => Some(reference),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_exported(&self) -> bool {
+        matches!(
+            &self.provenance,
+            NameProvenance::Declaration {
+                exported_at: Some(_),
+                ..
+            } | NameProvenance::Export { .. }
+        )
+    }
+
+    pub fn definition(&self) -> Option<&DeclarationLocation> {
+        self.provenance.definition()
+    }
+
+    pub fn doc(&self) -> Option<&str> {
+        self.provenance.doc()
+    }
+
+    pub(crate) fn explicit_doc(&self) -> Option<&str> {
+        match &self.provenance {
+            NameProvenance::Declaration { publication, .. }
+            | NameProvenance::Export { publication, .. } => publication.explicit_doc.as_deref(),
+            #[cfg(test)]
+            NameProvenance::Fixture { explicit_doc, .. } => explicit_doc.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_doc(&mut self, doc: Option<String>) {
+        self.provenance.set_doc(doc);
+    }
+
+    pub(crate) fn diagnostic(&self) -> Option<&DiagnosticSite> {
+        match &self.provenance {
+            NameProvenance::Diagnostic { site, .. } => Some(site),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn diagnostic_subject(&self) -> Option<&DiagnosticSubject> {
+        match &self.provenance {
+            NameProvenance::Diagnostic { subject, .. } => Some(subject),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn diagnostic_name(
+        origin: NameOwner,
+        site: DiagnosticSite,
+        subject: DiagnosticSubject,
+    ) -> Self {
+        Self::new(origin, NameProvenance::Diagnostic { site, subject })
+    }
+
+    pub(crate) fn imports(&self) -> &[ImportLocation] {
+        match &self.provenance {
+            NameProvenance::Scope { imports, .. } => imports,
+            _ => &[],
+        }
     }
 
     pub(crate) fn related(&self, name: Option<String>) -> Option<RelatedLocation> {
-        self.definition.clone().map(|location| RelatedLocation { location, name })
+        self.definition()
+            .cloned()
+            .map(|location| RelatedLocation { location, name })
+    }
+
+    pub(crate) fn attach_export(&mut self, publication: Publication) {
+        match &mut self.provenance {
+            NameProvenance::Declaration {
+                publication: declaration,
+                exported_at,
+                ..
+            } => {
+                *exported_at = Some(publication.definition);
+                declaration.doc = publication.doc;
+                declaration.explicit_doc = publication.explicit_doc;
+            }
+            _ => {
+                self.provenance = NameProvenance::Export {
+                    kind: NameKind::Export,
+                    publication,
+                }
+            }
+        }
+    }
+
+    pub(crate) fn cache_result(&mut self) {
+        let previous = std::mem::replace(
+            &mut self.provenance,
+            NameProvenance::CallResult { declaration: None },
+        );
+        self.provenance = NameProvenance::CallResult {
+            declaration: Some(Box::new(previous)),
+        };
+    }
+
+    pub(crate) fn restore_declaration(&mut self) -> Result<()> {
+        let NameProvenance::CallResult { declaration } = &mut self.provenance else {
+            return Err("memo declaration has invalid provenance".into());
+        };
+        self.provenance = *declaration
+            .take()
+            .ok_or("memo declaration has no publication")?;
+        Ok(())
+    }
+
+    pub(crate) fn refresh_from_publication(&mut self, current: &Self) {
+        self.provenance
+            .refresh_from_publication(&current.provenance);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(
+        owner: impl Into<String>,
+        definition: Option<DeclarationLocation>,
+        doc: Option<String>,
+    ) -> Self {
+        Self::new(
+            NameOwner::from_module(owner),
+            NameProvenance::Fixture {
+                definition,
+                explicit_doc: doc.clone(),
+                doc,
+            },
+        )
+    }
+}
+
+impl NameProvenance {
+    fn definition(&self) -> Option<&DeclarationLocation> {
+        match self {
+            Self::Declaration {
+                publication,
+                exported_at,
+                ..
+            } => Some(exported_at.as_ref().unwrap_or(&publication.definition)),
+            Self::Export { publication, .. } => Some(&publication.definition),
+            Self::Scope { definition, .. }
+            | Self::Namespace(definition)
+            | Self::DefaultNamespace(definition)
+            | Self::Include(definition)
+            | Self::MetricValidation(definition)
+            | Self::ModuleReturn(definition) => Some(definition),
+            Self::Builtin { definition, .. } => definition.as_ref(),
+            Self::CallResult { declaration } => declaration.as_deref().and_then(Self::definition),
+            #[cfg(test)]
+            Self::Fixture { definition, .. } => definition.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn doc(&self) -> Option<&str> {
+        match self {
+            Self::Declaration { publication, .. } | Self::Export { publication, .. } => {
+                publication.doc.as_deref()
+            }
+            Self::CallResult { declaration } => declaration.as_deref().and_then(Self::doc),
+            #[cfg(test)]
+            Self::Fixture { doc, .. } => doc.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn set_doc(&mut self, next: Option<String>) {
+        match self {
+            Self::Declaration { publication, .. } | Self::Export { publication, .. } => {
+                publication.doc = next
+            }
+            Self::CallResult {
+                declaration: Some(declaration),
+            } => declaration.set_doc(next),
+            #[cfg(test)]
+            Self::Fixture { doc, .. } => *doc = next,
+            _ => {}
+        }
+    }
+
+    fn refresh_from_publication(&mut self, current: &Self) {
+        match (self, current) {
+            (
+                Self::CallResult {
+                    declaration: Some(declaration),
+                },
+                current,
+            ) => declaration.refresh_from_publication(current),
+            (
+                Self::Declaration {
+                    publication,
+                    exported_at,
+                    ..
+                },
+                Self::Declaration {
+                    publication: current,
+                    exported_at: site,
+                    ..
+                },
+            ) => {
+                publication.clone_from(current);
+                exported_at.clone_from(site);
+            }
+            (
+                Self::Export { publication, .. },
+                Self::Export {
+                    publication: current,
+                    ..
+                },
+            ) => publication.clone_from(current),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn visit_locations(
+        &mut self,
+        visit: &mut impl FnMut(&mut DeclarationLocation) -> Result<()>,
+    ) -> Result<()> {
+        match self {
+            Self::Declaration {
+                publication,
+                exported_at,
+                ..
+            } => {
+                visit(&mut publication.definition)?;
+                if let Some(location) = exported_at {
+                    visit(location)?;
+                }
+            }
+            Self::Export { publication, .. } => visit(&mut publication.definition)?,
+            Self::Diagnostic { site, .. } => {
+                visit(&mut site.location)?;
+                for related in &mut site.related {
+                    visit(&mut related.location)?;
+                }
+            }
+            Self::Scope {
+                definition,
+                imports,
+            } => {
+                visit(definition)?;
+                for import in imports {
+                    if let Some(location) = &mut import.definition {
+                        visit(location)?;
+                    }
+                }
+            }
+            Self::Namespace(location)
+            | Self::DefaultNamespace(location)
+            | Self::Include(location)
+            | Self::MetricValidation(location)
+            | Self::ModuleReturn(location) => visit(location)?,
+            Self::Builtin {
+                definition: Some(location),
+                ..
+            } => visit(location)?,
+            Self::CallResult {
+                declaration: Some(declaration),
+            } => declaration.visit_locations(visit)?,
+            #[cfg(test)]
+            Self::Fixture {
+                definition: Some(location),
+                ..
+            } => visit(location)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl Store {
+    pub(crate) fn name_owner(&self, site: Option<&DeclarationLocation>) -> Result<NameOwner> {
+        if let Some((module, factory)) = self.saved_name_context() {
+            return Ok(NameOwner::new(module, factory));
+        }
+        site.map(|site| NameOwner::from_module(self.module_namespace(&site.path)))
+            .ok_or_else(|| {
+                crate::CoreError::Internal("name publication has no module owner".into())
+            })
     }
 }

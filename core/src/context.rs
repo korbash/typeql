@@ -124,7 +124,7 @@ mod script_context_tests {
             assert_eq!(root.store.saved_name_context(),Some(("script".into(),false)));
             let cell=root.store.cell_put(&crate::storage::CellFormula{operation: crate::storage::cell_operation::Operation::Error("cause".into()), inputs: vec![]}).unwrap();
             root.store.cell_complete(&cell,&crate::semantic_plan::values::Completed::new(crate::semantic_plan::values::Value::Error("cause".into()),crate::semantic_plan::values::StaticType::Error).unwrap()).unwrap();
-            root.store.cell_bind_error("failure",crate::storage::CellName{source:None,cell,metadata: crate::storage::NameMetadata { diagnostic: Some(crate::storage::DiagnosticSite::from(crate::storage::DeclarationLocation { path: "different-source.lua".into(), line: 4 })), ..Default::default() }}).unwrap();
+            root.store.cell_publish_error_at(&cell, crate::storage::DeclarationLocation { path: "different-source.lua".into(), line: 4 }.into(), None, "", "failure").unwrap();
             assert_eq!(root.store.cell_members("@error/script").unwrap().len(),1);
             assert!(root.store.cell_members("@error/different-source.lua").unwrap().is_empty());
             engine.command(finish).unwrap();
