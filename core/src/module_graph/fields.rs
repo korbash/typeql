@@ -72,12 +72,12 @@ impl Graph {
                 }
             };
             let domain = self.syntax_cell(domain)?;
-            crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
+            let owner = crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
                 .ok_or("metric domain must be a dimension")?;
             let key = MetricDeclKey {
                 namespace,
                 name: name.clone(),
-                domain,
+                domain: owner.key()?,
             };
             if let Err(error) =
                 crate::context::with(|c| c.store.cell_check_metric_declaration(&key, &domain))

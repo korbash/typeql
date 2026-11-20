@@ -1935,7 +1935,7 @@ local N,J=require('typeql.native'),require('typeql.json')
 local read={operation='storage',method='module_get',name='probe',path=arg[1]}
 assert(N.request(read).output.value=='previous')
 N.request{operation='storage',method='module_save',name='probe',path=arg[1],
-  output={kind='Scalar',value='uncommitted'},callables=J.object(),requires=J.array(),conservative=J.array()}
+  output={kind='Literal',value='uncommitted'},callables=J.object(),requires=J.array(),conservative=J.array()}
 assert(N.request(read).output.value=='uncommitted')
 local marker=assert(io.open('probe-written','w'));marker:close();while true do end
 "#).unwrap();

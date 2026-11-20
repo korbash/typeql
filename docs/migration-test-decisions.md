@@ -4313,8 +4313,8 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 - binary_graph_reopens_with_exact_alias_owners_and_compact_rows uses a typed metric domain and retains the binary row checks.
 - namespace_and_metric_ranges_separate_prefixes_domains_and_unicode compares exact variant membership by domain cell ID, without relying on their lexical hash order.
 - occupied_metric_key_waits_on_the_existing_names_users_index builds exact domain cells, retains the vacancy and refcount assertions.
-- changing_realization_does_not_invalidate_a_logical_member uses the declaration domain cell in the metric key.
-- namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue uses the saved declaration domain cell.
+- changing_realization_does_not_invalidate_a_logical_member uses the canonical exact population address in the metric key.
+- namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue resolves the canonical exact population from the saved declaration domain.
 - saved_metric_links_distinguish_domains_and_never_fall_back_after_removal uses exact serialized domain cell IDs for the two locators.
 - uses the embedded worker contract checks ABI 10 for the tagged Lua name-key representation.
 
@@ -4362,8 +4362,15 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 - one_walk_handles_branches_named_fields_and_source_dimensions — exercises the production reference mapper and visitor instead of a test-only walker.
 
 - c2_anonymous_factory_outputs_follow_graph_rewrites_and_survive_another_memo_hit — asserts the absence of the project CallOutput variant in formula inputs.
-- c2_named_factory_outputs_keep_the_original_symbolic_name — checks the exact object-name variant and excludes the project CallOutput variant.
+- c2_named_factory_outputs_keep_the_original_symbolic_name — checks the exact metric-name variant and excludes the project CallOutput variant.
 - namespace_memo_retained_second_caller_does_not_retain_the_first_nominal — finds the retained caller root through the project CallOutput variant.
 - saved_namespace_objects_share_structural_cells_without_a_lua_catalog_read — finds the exact first.Product object variant in reverse users.
 - d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_lua — checks the typed MetricFamily subscription.
 - public_dimension_product_sources_and_projections_rebind_without_consumer_lua — checks the typed object-name inputs for both operands and parent.
+
+- external_sigkill_does_not_publish_partial_work, embedded_runtime_preserves_data_debug_and_pure_lua_without_external_tools and the Lua raw module packet fixture use the shared literal and container encoding. Fault injection, exact values, distinct containers and worker limits remain covered.
+- explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces moves the original repeated, valid and nested callbacks in both namespaces to a fresh Rust SDK fixture. The executable still checks two explicit script namespaces and a failing project check.
+- logical_namespace_expression_documentation_spec runs the same three named specs as a separate fresh fixture in the Rust SDK runner. The complete Lua suite still runs all namespace specs.
+- d9_cached_return_keeps_its_live_name_when_a_consumer_is_replayed checks the exact object variant for the source alias.
+- h_catalog_lowers_exact_large_integer_ids_and_false keeps the compiled SQL and execution assertions. The CLI decodes the query fields it uses and emits the inspection payload directly from owner IPC.
+- HTTP saved Explorer opens the chosen declaration without physical bindings now sends a well-formed absent CellId for the stale domain. The stale-name response assertion is unchanged.

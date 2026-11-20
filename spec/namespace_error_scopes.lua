@@ -1,0 +1,15 @@
+local tq=require('typeql')
+local expect=require('spec.support')
+local first,second=tq.namespace('first'),tq.namespace('second')
+assert(first~=second,'independent namespace declarations must remain distinct')
+tq.use('first',{prefix='first_'});tq.use('second',{prefix='second_'})
+for _,ns in ipairs{first,second} do
+  ns.Row=tq.dimension(tq.Number);local Row=ns.Row.with_namespace(ns);Row:declare('text',tq.String)
+  expect.raises('no metric missing_one',function() return Row.text.missing_one end)
+  expect.raises('no metric missing_one',function() return Row.text.missing_one end)
+  expect.raises('expected callback to fail',function() expect.raises(nil,function() return Row.text end) end)
+  expect.raises('no metric missing_two',function() return Row.text.missing_two end)
+  expect.raises('expected callback to fail',function()
+    expect.raises(nil,function() expect.raises('no metric missing_three',function() return Row.text.missing_three end) end)
+  end)
+end

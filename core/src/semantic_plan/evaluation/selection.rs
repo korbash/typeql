@@ -166,7 +166,10 @@ impl Evaluator {
         let mut base = formula.clone();
         if let Operation::SourceField { key, .. } = &mut base.operation {
             if let Some(CellInput::Cell(domain)) = base.inputs.first() {
-                key.domain = *domain;
+                let (formula, value) = fetch(domain)?;
+                if let Some(domain) = Domain::dimension(&formula, &value, &mut fetch)? {
+                    key.domain = domain.key()?;
+                }
             }
         }
         if let Operation::Member(member) = &mut base.operation {

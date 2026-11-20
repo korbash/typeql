@@ -804,6 +804,11 @@ mod metric_retarget_tests {
             store.cell_complete(&cell, &completed).unwrap();
             cell
         };
+        let domain_key = |dtype: &Type| {
+            crate::semantic_plan::domains::Domain::typed(dtype.clone())
+                .key()
+                .unwrap()
+        };
         let metric = |domain: Type, value: i64| {
             let declaration = domain_cell(&domain);
             let formula = Formula {
@@ -811,7 +816,7 @@ mod metric_retarget_tests {
                     key: crate::semantic_plan::identity::MetricDeclKey {
                         namespace: "demo".into(),
                         name: format!("fixture{value}"),
-                        domain: declaration,
+                        domain: domain_key(&domain),
                     },
                     kind: operation::FieldKind::Source,
                     unique: false,
@@ -854,8 +859,8 @@ mod metric_retarget_tests {
         let original = metric(narrow.clone(), 1);
         let occupied = metric(broad.clone(), 2);
         let replacement = metric(broad.clone(), 3);
-        let previous = NameKey::metric("demo", "score", domain_cell(&narrow));
-        let target = NameKey::metric("demo", "score", domain_cell(&broad));
+        let previous = NameKey::metric("demo", "score", domain_key(&narrow));
+        let target = NameKey::metric("demo", "score", domain_key(&broad));
         for (key, cell, owner) in [
             (&previous, original, "consumer"),
             (&target, occupied, "provider"),

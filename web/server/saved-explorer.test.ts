@@ -48,7 +48,7 @@ return true
  }
  assert.equal(selectors[0].saved?.cell,selectors[1].saved?.cell);
  assert.equal(selectors[0].saved?.domain,selectors[1].saved?.domain);
- const staleDomain=await post('/explorer/open',{selector:{saved:{...selectors[0].saved,domain:'missing'}}});
+ const staleDomain=await post('/explorer/open',{selector:{saved:{...selectors[0].saved,domain:'0'.repeat(64)}}});
  assert.equal(staleDomain.status,422);assert.match(await staleDomain.text(),/удалено или изменено/);
  // The address is local to its owning Store. The full URL and capability bind
  // the same Cell/Name in another workspace to that workspace's own metadata.

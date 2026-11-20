@@ -537,15 +537,18 @@ impl Store {
         if matches!(namespace, NameNamespace::Columns { .. }) {
             return Ok(key.clone());
         }
-        let formula = self
-            .cell_formula(cell)?
-            .ok_or("missing candidate formula")?;
-        Ok(
-            match crate::semantic_plan::domains::Domain::declaration_cell(&formula) {
-                Some(domain) => NameKey::metric(namespace.clone(), name, domain),
-                None => key.clone(),
-            },
-        )
+        let mut fetch = |id: &CellId| {
+            Ok((
+                self.cell_formula(id)?.ok_or("missing candidate formula")?,
+                self.cell_result_required(id)?,
+            ))
+        };
+        let (formula, value) = fetch(cell)?;
+        let domain = crate::semantic_plan::domains::Domain::metric(&formula, &value, &mut fetch)?;
+        match domain {
+            Some(domain) => Ok(NameKey::metric(namespace.clone(), name, domain.key()?)),
+            None => Ok(key.clone()),
+        }
     }
 
     pub(crate) fn cell_retarget_candidate(

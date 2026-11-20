@@ -29,7 +29,10 @@ fn sdk_specs() {
     }
     // Each fixture runs in a clean process and VM. Require caches and script
     // state therefore cannot hide the construction of any model.
-    for case in std::iter::once("suite").chain(MODELS) {
+    for case in ["suite", "namespace-expressions", "namespace-error-scopes"]
+        .into_iter()
+        .chain(MODELS)
+    {
         let mut child = Command::new(std::env::current_exe().unwrap());
         workspace.configure(&mut child);
         let status = child
@@ -67,10 +70,11 @@ fn run_fixture(workspace: Workspace, case: &str) {
     let vm = Vm::new(transport, false).unwrap();
     install_assertions(&vm, &workspace, host, session, case).unwrap();
     let mut args = vec!["--run".into()];
-    if case == "suite" {
-        args.push("spec/run.lua".into());
-    } else {
-        args.extend(["spec/construction_barriers.lua".into(), case.into()]);
+    match case {
+        "suite" => args.push("spec/run.lua".into()),
+        "namespace-expressions" => args.push("spec/namespace_expressions.lua".into()),
+        "namespace-error-scopes" => args.push("spec/namespace_error_scopes.lua".into()),
+        _ => args.extend(["spec/construction_barriers.lua".into(), case.into()]),
     }
     assert_eq!(vm.run_script(&args).unwrap(), 0);
 }

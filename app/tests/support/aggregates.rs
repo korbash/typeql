@@ -317,17 +317,6 @@ fn expression_export_comments_are_authoritative_in_saved_inspection() {
 }
 
 #[test]
-fn logical_namespace_expression_documentation_spec() {
-    let model = Model::new(&[]);
-    let output=model.raw("function describe(_,f) f() end;it=setmetatable({skip=function() end},{__call=function(_,name,f) if name=='publishes logical dimensions and metrics to the catalog and imports' or name=='publishes compound-domain metrics independently of a row owner' or name=='shares registration with export and preserves the original binding' then f() end end});require('spec.namespaces_spec')");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[test]
 fn symbolic_operation_uses_the_method_receiver_without_a_construction_read() {
     let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);ns.Item.with_namespace(ns):declare('amount',tq.Number);return true";
     let reader="local tq=require('typeql');local ns=tq.use('core');local input=ns.Item;local out=tq.namespace('out');input.with_namespace(out).rounded=input.amount:floor();return true";

@@ -116,7 +116,21 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     append_fixture(&engine,super::identity_tests::proven_fixture(json!({"records":[
         {"kind":"field","ref":"@typeql:compound","domain":{"$typeql_cell":both},"name":"compound","returns":"number"}
     ]}))).unwrap();
-    let compound_key = crate::storage::CellNameKey::metric("fixture", "compound", both);
+    let compound_key = engine
+        .with(|| {
+            crate::context::with(|c| -> Result<_> {
+                let population = c
+                    .store
+                    .cell_dimension_domain(&both)?
+                    .expect("compound domain");
+                Ok(crate::storage::CellNameKey::metric(
+                    "fixture",
+                    "compound",
+                    population.key()?,
+                ))
+            })
+        })
+        .unwrap();
     let snapshot = |engine: &crate::Engine| {
         engine.with(||crate::context::with(|c|->Result<Value> {
         let binding=c.store.cell_get_name(&compound_key)?.unwrap();

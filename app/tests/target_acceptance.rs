@@ -693,6 +693,16 @@ fn c2_named_factory_outputs_keep_the_original_symbolic_name() {
     );
     let report = lsp.report();
     let selected = module_cell(&report, "demo.provider", "a");
+    let domain = report["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|entry| {
+            (entry[0] == "target" && entry[2]["cell"] == selected)
+                .then(|| entry[1].as_str()?.strip_prefix("a\0"))
+                .flatten()
+        })
+        .expect("saved metric domain");
     let total = module_cell(&report, "demo.model", "total");
     let formula = lsp.inspect(76, json!({"cell":total}))["formula"].clone();
     let read = lsp.inspect(78, json!({"cell":formula["inputs"][1]["Cell"]}));
@@ -700,7 +710,7 @@ fn c2_named_factory_outputs_keep_the_original_symbolic_name() {
     let inputs = read["formula"]["inputs"].as_array().unwrap();
     assert!(
         inputs.iter().any(|input| input["Name"]
-            == json!({"kind":"object","value":{"namespace":"target","name":"a"}})),
+            == json!({"kind":"metric","value":{"namespace":"target","name":"a","domain":domain}})),
         "{read}"
     );
     assert!(

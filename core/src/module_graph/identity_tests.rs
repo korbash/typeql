@@ -494,6 +494,11 @@ fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
                     .cell_get_name(&crate::storage::CellNameKey::object("models.a", "Status"))?
                     .expect("domain declaration")
                     .cell;
+                let domain = c
+                    .store
+                    .cell_dimension_domain(&domain)?
+                    .expect("domain population")
+                    .key()?;
                 let value_key = crate::storage::CellNameKey::metric("models.a", "value", domain);
                 let extra_key = crate::storage::CellNameKey::metric("models.a", "extra", domain);
                 for (key, owner) in [(&value_key, "one"), (&extra_key, "two")] {

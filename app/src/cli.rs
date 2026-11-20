@@ -141,7 +141,7 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
                 query["sql"] = json!(compiled.query.sql);
                 query["parameters"] = json!(compiled.query.parameters);
                 if query["shape"].is_object() {
-                    query["inspection"] = saved::wire(compiled.inspection)?;
+                    query["inspection"] = compiled.inspection;
                     query["grouping"] = json!(compiled.query.grouping);
                     query["dialect"] = json!(compiled.query.dialect);
                 }
@@ -201,10 +201,18 @@ fn specs(w: &Workspace, args: &[String]) -> Result<Value> {
     }
     Ok(json!({"tests":total,"failures":failed}))
 }
+#[derive(serde::Deserialize, serde::Serialize)]
+struct SavedSql {
+    #[serde(flatten)]
+    query: typeql_core::read_model::CompiledQuery,
+    version: u64,
+    inspection: Value,
+}
+
 fn compile_saved(
     model: &crate::model_builder::ModelBuilder,
     request: DisplayRequest,
-) -> Result<typeql_core::read_model::CompiledProjection> {
+) -> Result<SavedSql> {
     let request = SavedRequest::Explorer(Box::new(ExplorerRequest::Compile(request)));
     let SavedReply::Explorer(result) = model.execute_saved(request, || false)? else {
         return Err("Unexpected saved SQL response".into());

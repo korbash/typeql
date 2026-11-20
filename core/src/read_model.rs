@@ -32,6 +32,7 @@ pub struct PublishedModel {
 }
 mod request;
 pub use crate::dimension_display::{CompiledProjection, Projection};
+pub use crate::sql::CompiledQuery;
 pub use crate::storage::{CellName, CellUser};
 pub use request::*;
 pub use typeql_protocol::protocol::SavedSource;

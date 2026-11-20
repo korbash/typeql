@@ -24,7 +24,7 @@ describe('Rust core boundary',function()
     return definitions.module_result(output)
   end
   it('keeps false, Null, empty arrays and transport errors distinct',function()
-    local body={kind='Container',value={id=1,entries=json.array{{{String='flag'},{kind='Scalar',value=false}}}}}
+    local body={kind='Container',value={path=json.array(),entries=json.array{{{String='flag'},{kind='Literal',value=false}}}}}
     local result=native.request{operation='storage',method='module_save',name='spec_transport_markers',path=path,
       output=body,callables=json.object(),requires=json.array(),conservative=json.array()}
     expect.equal(result.value.entries[1][2].value,false)

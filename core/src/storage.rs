@@ -98,7 +98,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 59; // Shared module and memo values use paths for container aliases.
+const SCHEMA_VERSION: u32 = 60; // Metric keys address canonical exact populations.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 25; // Direct membership narrowing and named group keys.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");

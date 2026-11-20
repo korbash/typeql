@@ -56,7 +56,7 @@ local ran=false
 local nested,nested_error=pcall(N.command,function() ran=true end)
 assert(not nested and not ran and N.error_code(nested_error)=='invalid-request')
 local path=debug.getinfo(1,'S').source:sub(2)
-local output={kind='Container',value={id=1,entries=J.array{{{String='flag'},{kind='Scalar',value=false}}}}}
+local output={kind='Container',value={path=J.array(),entries=J.array{{{String='flag'},{kind='Literal',value=false}}}}}
 local saved=N.request{operation='storage',method='module_save',name='transport_fixture',path=path,
   output=output,callables=J.object(),requires=J.array(),conservative=J.array()}
 assert(saved.value.entries[1][2].value==false)
@@ -87,27 +87,21 @@ fn script_exit_code_and_stdout_pass_through_the_host() {
 }
 
 #[test]
-fn explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces() {
+fn explicit_scripts_keep_independent_namespaces_and_check_reports_semantic_errors() {
     let fixture = Fixture::new();
-    let output=fixture.run(r#"
+    let output = fixture.run(
+        r#"
 local tq=require('typeql')
-local expect=require('spec.support')
-local n=require('typeql.native')
 local first,second=tq.namespace('first'),tq.namespace('second')
 assert(first~=second,'independent namespace declarations must remain distinct')
 tq.use('first',{prefix='first_'});tq.use('second',{prefix='second_'})
 for _,ns in ipairs{first,second} do
  ns.Row=tq.dimension(tq.Number);local Row=ns.Row.with_namespace(ns);Row:declare('text',tq.String)
- expect.raises('no metric missing_one',function() return Row.text.missing_one end)
- expect.raises('no metric missing_one',function() return Row.text.missing_one end)
- expect.raises('expected callback to fail',function() expect.raises(nil,function() return Row.text end) end)
- expect.raises('no metric missing_two',function() return Row.text.missing_two end)
- expect.raises('expected callback to fail',function()
-  expect.raises(nil,function() expect.raises('no metric missing_three',function() return Row.text.missing_three end) end)
- end)
+ assert(tq.is_metric(Row.text))
 end
 io.write('script-errors-ready\n')
-"#);
+"#,
+    );
     assert!(
         output.status.success(),
         "{}",

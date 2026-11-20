@@ -12,7 +12,6 @@ use crate::{
         CellFormula, CellId, CellInput,
     },
 };
-use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::BTreeMap};
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
@@ -65,7 +64,7 @@ impl Domain {
         Self::resolve(upper, source, formula, fetch).map(Some)
     }
 
-    pub(crate) fn declaration_cell(formula: &CellFormula) -> Option<CellId> {
+    fn declaration_cell(formula: &CellFormula) -> Option<CellId> {
         match (&formula.operation, formula.inputs.first()) {
             (
                 Operation::Formula { .. } | Operation::LiftLiteral | Operation::SourceField { .. },
@@ -112,19 +111,13 @@ impl Domain {
         })
     }
 
-    /// Base declarations already have canonical identities. Other keys
-    /// address exact population recipes, whose equality still needs proof.
-    pub(crate) fn key(&self) -> Result<String> {
-        if let Source::Nominal {
-            domain: Type::Base(identity),
-        } = &self.source
-        {
-            return identity.key();
-        }
-        Ok(format!(
-            "{:x}",
-            Sha256::digest(crate::storage::canonical_key(&self.source)?)
-        ))
+    /// The canonical address of this population recipe. Lexical lookup
+    /// edges can change the declaration input cell without changing the
+    /// selected cells or predicate that define the population.
+    pub(crate) fn key(&self) -> Result<CellId> {
+        Ok(CellId::digest(&crate::storage::canonical_key(
+            &self.source,
+        )?))
     }
 
     pub(crate) fn covers(&self, receiver: &Self) -> Result<bool> {
@@ -427,7 +420,7 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
             },
         ) = (&value.r#type, &value.value)
         {
-            CellId::digest(Domain::typed(dtype.clone()).key()?.as_bytes())
+            Domain::typed(dtype.clone()).key()?
         } else {
             // Lexical resolution inputs are preconditions, not population identity.
             let operation = match formula.operation {

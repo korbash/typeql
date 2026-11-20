@@ -794,8 +794,10 @@ fn d9_cached_return_keeps_its_live_name_when_a_consumer_is_replayed() {
         .iter()
         .find(|row| row[0] == "out" && row[1] == "Saved")
         .unwrap();
-    assert_eq!(alias[2]["source"]["namespace"], "core");
-    assert_eq!(alias[2]["source"]["name"], "Selected");
+    assert_eq!(
+        alias[2]["source"],
+        json!({"kind":"object","value":{"namespace":"core","name":"Selected"}})
+    );
     let changed = model.save(
         "demo/provider.lua",
         &provider.replace("ns.Selected=ns.A", "ns.Selected=ns.B"),
