@@ -1,7 +1,8 @@
 //! Reconciliation uses declared addresses, carrier/literal identity and explicit
 //! snapshot references. Names alone never identify a local expression.
-use super::model::*;
+use super::{model::*, spelling};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 fn literal_key(l: &Link, paths: &HashMap<String, String>) -> Option<String> {
@@ -13,8 +14,11 @@ fn literal_key(l: &Link, paths: &HashMap<String, String>) -> Option<String> {
         .as_ref()
         .map(|p| paths.get(p).unwrap_or(p).as_str())
         .unwrap_or("");
-    let value = l.literal.clone().unwrap_or_else(|| json!(l.name));
-    Some(format!("literal:{base}:{}", value))
+    let value = l
+        .literal
+        .as_ref()
+        .map_or_else(|| spelling(&l.name), spelling);
+    Some(format!("literal:{base}:{value}"))
 }
 fn identity(
     l: &Link,
@@ -42,7 +46,7 @@ fn identity(
             .path
             .as_ref()
             .map(|p| paths.get(p).unwrap_or(p).clone())
-            .unwrap_or_else(|| json!([l.name, l.kind, l.definition]).to_string());
+            .unwrap_or_else(|| spelling(&(&l.name, &l.kind, &l.definition)));
     }
     let mut parts: Vec<_> = l
         .parts
@@ -55,7 +59,7 @@ fn identity(
     format!(
         "{}:{}({})",
         l.operator.as_deref().unwrap_or("parts"),
-        json!(l.field_names),
+        spelling(&l.field_names),
         parts.join(",")
     )
 }
@@ -228,10 +232,7 @@ impl<'a> Merge<'a> {
         id
     }
     fn metric(&mut self, source: &str, m: &Document, doc: &Document) {
-        if m.link.extra.contains_key("error")
-            || m.link.extra.get("identityReference") == Some(&json!(true))
-            || m.types.is_empty()
-        {
+        if m.link.error.is_some() || m.link.identity_reference == Some(true) || m.types.is_empty() {
             return;
         }
         let named = self
@@ -276,12 +277,7 @@ impl<'a> Merge<'a> {
                     }
                 }
         });
-        let member = m
-            .link
-            .extra
-            .get("member")
-            .and_then(Value::as_str)
-            .unwrap_or(&m.link.name);
+        let member = m.link.member.as_deref().unwrap_or(&m.link.name);
         let id = matching
             .map(|i| self.edges[i].id.clone())
             .unwrap_or_else(|| format!("application:{source}:{member}"));
@@ -300,14 +296,14 @@ impl<'a> Merge<'a> {
             link.path = link.path.or(e.link.path.clone());
             link.semantic_id = link.semantic_id.or(e.link.semantic_id.clone());
         }
-        link.extra.insert("status".into(), json!("selected"));
+        link.status = Some(EdgeStatus::Selected);
         let url = existing
             .as_ref()
             .and_then(|e| e.url.clone())
             .or_else(|| {
                 self.saved(
                     doc.link.reference.as_deref(),
-                    (!doc.link.extra.contains_key("saved")).then_some(member),
+                    (doc.link.saved.is_none()).then_some(member),
                 )
             })
             .or_else(|| link.path.as_ref().map(|p| model_url(p)));
@@ -528,7 +524,7 @@ pub fn groups(edges: &[Edge]) -> Vec<EdgeGroup> {
     let mut ids = HashMap::new();
     let mut result: Vec<EdgeGroup> = Vec::new();
     for edge in edges {
-        let id = format!("connection:{}", json!([edge.source, edge.target]));
+        let id = format!("connection:{}", spelling(&(&edge.source, &edge.target)));
         let i = *ids.entry(id.clone()).or_insert_with(|| {
             let i = result.len();
             result.push(EdgeGroup {
@@ -646,12 +642,7 @@ pub fn hierarchy(data: &Graph, declared: &[Edge], doc: &Document) -> Graph {
                 .into_iter()
                 .flatten()
                 .filter(|l| {
-                    l.nearest != Some(false)
-                        && l.link
-                            .extra
-                            .get("access")
-                            .or(l.extra.get("access"))
-                            .is_none_or(|a| a.as_array().is_none_or(|a| a.is_empty()))
+                    l.nearest != Some(false) && l.link.access.as_ref().is_none_or(Vec::is_empty)
                 })
             {
                 if let Some(n) = data.nodes.iter().find(|n| {

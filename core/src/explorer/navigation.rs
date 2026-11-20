@@ -2,9 +2,8 @@
 //! same formula/function contribute once, including across files and imports.
 use super::model::{source_path, Definition};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub name: String,
@@ -21,7 +20,7 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub metrics: Vec<Entry>,
 }
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Space {
     pub name: String,
     pub title: Option<String>,
@@ -29,7 +28,7 @@ pub struct Space {
     #[serde(default)]
     pub exports: Vec<Entry>,
 }
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Members {
     pub metrics: BTreeSet<String>,
     pub functions: BTreeSet<String>,
@@ -72,7 +71,7 @@ impl Members {
         }
     }
 }
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counts {
     pub metric_count: usize,
@@ -82,7 +81,7 @@ pub struct Counts {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graph_metric_count: Option<usize>,
 }
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Tree {
     pub key: String,
     pub name: String,
@@ -192,21 +191,14 @@ pub fn tree(space: &Space, visible: &Members, graph: Option<&BTreeSet<String>>) 
     summarize(&mut roots, visible, graph);
     roots
 }
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Navigation {
     pub visible: Members,
     pub counts: BTreeMap<String, Counts>,
     pub trees: BTreeMap<String, Vec<Tree>>,
 }
 impl Navigation {
-    pub fn new(namespaces: &[Value], order: &[String]) -> Self {
-        let spaces: Vec<Space> = namespaces
-            .iter()
-            .filter_map(|v| serde_json::from_value(v.clone()).ok())
-            .collect();
-        Self::from_spaces(&spaces, order)
-    }
-    pub fn from_spaces(spaces: &[Space], order: &[String]) -> Self {
+    pub fn new(spaces: &[Space], order: &[String]) -> Self {
         let mut members = BTreeMap::new();
         for s in spaces {
             let mut m = Members::default();
@@ -234,9 +226,6 @@ impl Navigation {
             counts,
             trees,
         }
-    }
-    pub fn payload(&self) -> Value {
-        json!({"visible":self.visible,"counts":self.counts,"trees":self.trees})
     }
     pub fn graph_counts(
         &self,

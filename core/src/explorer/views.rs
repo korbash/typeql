@@ -4,7 +4,6 @@ use super::{
     visibility::{self, Visibility},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -139,22 +138,18 @@ pub fn namespace_edges(edges: &[Edge], order: &[String]) -> Vec<Edge> {
     let mut items = Vec::new();
     for (i, e) in edges.iter().enumerate() {
         let mut l = e.link.clone();
-        l.extra.insert("__edge".into(), Value::from(i));
+        l.edge_index = i;
         items.push(l);
     }
     visibility::names(
         &items,
         order,
-        |l| edges[l.extra["__edge"].as_u64().unwrap() as usize].identity(),
-        |l| {
-            edges[l.extra["__edge"].as_u64().unwrap() as usize]
-                .source
-                .clone()
-        },
+        |l| edges[l.edge_index].identity(),
+        |l| edges[l.edge_index].source.clone(),
     )
     .into_iter()
-    .map(|mut l| {
-        let i = l.extra.remove("__edge").unwrap().as_u64().unwrap() as usize;
+    .map(|l| {
+        let i = l.edge_index;
         let mut e = edges[i].clone();
         e.link = l;
         e
@@ -229,7 +224,11 @@ impl Scoped {
                         .into_iter()
                         .chain(vis.resolutions.get(&e.target))
                         .flat_map(|r| r.candidates.iter())
-                        .find(|c| c.extra["typeId"] == e.source || c.extra["typeId"] == e.target)
+                        .find(|c| {
+                            c.type_id
+                                .as_ref()
+                                .is_some_and(|id| *id == e.source || *id == e.target)
+                        })
                         .and_then(|c| c.definition.as_ref())
                         .map(|d| d.path.as_str())
                         .unwrap_or(&e.file),
@@ -238,11 +237,7 @@ impl Scoped {
         }
         let mut previews = HashMap::new();
         if let Some(order) = order {
-            let names: Vec<String> = graph
-                .namespaces
-                .iter()
-                .filter_map(|ns| ns["name"].as_str().map(str::to_owned))
-                .collect();
+            let names: Vec<String> = graph.namespaces.iter().map(|ns| ns.name.clone()).collect();
             for name in &names {
                 if order.contains(name) {
                     continue;
@@ -276,10 +271,27 @@ impl Scoped {
             hierarchy,
         }
     }
-    pub fn payload(&self) -> Value {
-        serde_json::json!({"id":self.id,"document":self.document,"resolutions":self.visibility.resolutions,"declarations":self.visibility.declarations,"identities":self.visibility.identities,"navigation":self.navigation.payload()})
+    pub(super) fn into_payload(self) -> ScopePayload {
+        ScopePayload {
+            id: self.id,
+            document: self.document,
+            resolutions: self.visibility.resolutions.into_iter().collect(),
+            declarations: self.visibility.declarations.into_iter().collect(),
+            identities: self.visibility.identities.into_iter().collect(),
+            navigation: std::rc::Rc::unwrap_or_clone(self.navigation),
+        }
     }
 }
+#[derive(Serialize)]
+pub(super) struct ScopePayload {
+    id: String,
+    document: Document,
+    resolutions: BTreeMap<String, visibility::Resolution>,
+    declarations: BTreeMap<String, Vec<Link>>,
+    identities: BTreeMap<String, String>,
+    navigation: super::navigation::Navigation,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
@@ -496,7 +508,7 @@ pub fn view(original: &Graph, scope: &Scoped, options: &Options) -> View {
         let names: Vec<_> = original
             .namespaces
             .iter()
-            .filter_map(|ns| ns["name"].as_str().map(str::to_owned))
+            .map(|ns| ns.name.clone())
             .collect();
         if types {
             blocked_files = visibility::missing(&original.nodes, &blocked, order, &names)

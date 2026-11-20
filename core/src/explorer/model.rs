@@ -1,8 +1,11 @@
-//! Typed Explorer transport. Extra fields are opaque source/presentation data,
-//! never a second expression or type representation.
+//! Typed Explorer transport for a saved document and its graph.
+use crate::{
+    datum::Datum,
+    read_model::{Applicability, InspectedFormula, MethodDescription},
+};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::BTreeMap;
+use typeql_protocol::protocol::SavedAddress;
 #[derive(Clone, Default, Deserialize, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Link {
@@ -25,7 +28,7 @@ pub struct Link {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub field_names: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub literal: Option<Value>,
+    pub literal: Option<Datum>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub literal_base: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42,9 +45,45 @@ pub struct Link {
     pub display_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub type_alias: Option<bool>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub functions: Option<Vec<MethodDescription>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub common_functions: Option<Vec<MethodDescription>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved: Option<SavedAddress>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub cell_formula: Option<InspectedFormula>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nullable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invertible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applicability: Option<Applicability>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_id: Option<String>,
+    #[serde(rename = "id", skip_serializing_if = "Option::is_none")]
+    pub explicit_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<Vec<Datum>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Datum>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity_reference: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<EdgeStatus>,
+    #[serde(skip)]
+    pub edge_index: usize,
 }
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EdgeStatus {
+    Selected,
+}
+
 #[derive(Clone, Deserialize, Serialize, Debug)]
 pub struct Definition {
     #[serde(serialize_with = "serialize_source_path")]
@@ -65,8 +104,6 @@ pub struct Export {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
 }
 impl Export {
     pub fn identity(&self) -> String {
@@ -123,13 +160,12 @@ pub struct Edge {
     pub identity_reference: bool,
 }
 impl Edge {
-    pub fn identity(&self) -> String {
-        serde_json::to_string(&(
-            &self.source,
-            &self.target,
-            self.link.semantic_id.as_ref().unwrap_or(&self.id),
-        ))
-        .unwrap()
+    pub fn identity(&self) -> (String, String, String) {
+        (
+            self.source.clone(),
+            self.target.clone(),
+            self.link.semantic_id.as_ref().unwrap_or(&self.id).clone(),
+        )
     }
 }
 #[derive(Clone, Default, Deserialize, Serialize, Debug)]
@@ -142,11 +178,9 @@ pub struct Graph {
     #[serde(default)]
     pub type_edges: Vec<Edge>,
     #[serde(default)]
-    pub namespaces: Vec<Value>,
+    pub namespaces: Vec<super::navigation::Space>,
     #[serde(default)]
     pub root: String,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
 }
 #[derive(Clone, Default, Deserialize, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -178,8 +212,6 @@ pub struct Related {
     pub metrics: Vec<Link>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nearest: Option<bool>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
 }
 #[derive(Clone, Deserialize, Serialize, Debug)]
 pub struct ScopeGroup {
@@ -188,21 +220,6 @@ pub struct ScopeGroup {
     pub metrics: Vec<Link>,
 }
 impl Document {
-    pub fn strip_catalog(&mut self) {
-        self.link.extra.remove("namespaces");
-        for d in &mut self.metrics {
-            d.strip_catalog()
-        }
-        for d in self.references.values_mut() {
-            d.strip_catalog()
-        }
-        if let Some(ds) = &mut self.callables {
-            for d in ds {
-                d.strip_catalog()
-            }
-        }
-    }
-
     pub fn result(&self) -> Link {
         if self.types.len() == 1 {
             self.types[0].clone()

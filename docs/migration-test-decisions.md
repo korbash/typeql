@@ -4339,3 +4339,8 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 - examples.dimensions.builtins — the construction barrier assertion runs in a fresh Rust test process for this Lua fixture.
 - examples.reverse_sources — the construction barrier assertion runs in a fresh Rust test process for this Lua fixture.
 - spec.cube_support — the construction barrier assertion runs in a fresh Rust test process for this Lua fixture.
+- selected_document_is_graph_root_instead_of_its_parent_context serializes the typed Explorer packet before checking selected root and focus.
+- canonical_snapshot_keeps_applications_of_partial_metrics asserts the same partial edge and nullability in the typed packet.
+- reopen_restores_declaration_focus_and_falls_back_when_removed serializes the typed Explorer packet for the focus regression.
+- saved_revision_zero_and_one_are_presentation_strings_in_a_read_only_context builds the typed Explorer link metadata and keeps the same revision assertions.
+- The saved worker fixtures serialize the typed cell result in their JSON comparison helper.

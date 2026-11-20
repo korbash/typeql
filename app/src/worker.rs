@@ -894,7 +894,7 @@ mod tests {
         else {
             panic!("missing Cell {cell}");
         };
-        cell.result
+        serde_json::to_value(cell.result).unwrap()
     }
 
     struct Fixture {

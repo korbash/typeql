@@ -13,12 +13,13 @@ use crate::{
     CoreError,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
 };
 mod cell_formula;
+pub use cell_formula::{InspectedFormula, InspectedResult};
 mod description;
 pub use description::*;
 mod metrics;
@@ -37,7 +38,7 @@ pub use typeql_protocol::protocol::SavedSource;
 
 pub type CellInventory = BTreeMap<String, BTreeMap<String, String>>;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize)]
 #[serde(untagged)]
 pub enum Inspection {
     Cell(Option<CellInspection>),
@@ -45,10 +46,10 @@ pub enum Inspection {
     Candidates(Vec<NameCandidate>),
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize)]
 pub struct CellInspection {
-    pub formula: Value,
-    pub result: Value,
+    pub formula: InspectedFormula,
+    pub result: InspectedResult,
     pub users: Vec<crate::storage::CellUser>,
     pub refcount: u64,
 }
@@ -76,12 +77,12 @@ pub enum ModelInspection {
     Metric(ExpressionView),
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize)]
 #[serde(untagged)]
 pub enum ExplorerOutput {
     Compiled(Box<CompiledProjection>),
     Dimension(Box<Projection>),
-    Document(Value),
+    Document(Box<crate::explorer::ExplorerDocument>),
 }
 
 pub struct SavedDiagnostic {
@@ -112,9 +113,9 @@ pub(crate) fn saved_name_key(
 impl PublishedModel {
     pub fn explorer(&self, request: ExplorerRequest) -> Result<ExplorerOutput, CoreError> {
         self.with_reader(|store, engine| match request {
-            ExplorerRequest::Open(request) => {
-                open_saved(store, engine, request).map(ExplorerOutput::Document)
-            }
+            ExplorerRequest::Open(request) => open_saved(store, engine, request)
+                .map(Box::new)
+                .map(ExplorerOutput::Document),
             ExplorerRequest::Display(request) => {
                 crate::dimension_display::read(store, engine, request)
                     .map(Box::new)
@@ -186,8 +187,8 @@ impl PublishedModel {
                     return Ok(Inspection::Cell(None));
                 };
                 return Ok(Inspection::Cell(Some(CellInspection {
-                    formula: cell_formula::view(&formula),
-                    result: cell_formula::result(store.cell_result_required(&id)?),
+                    formula: InspectedFormula(formula),
+                    result: InspectedResult(store.cell_result_required(&id)?),
                     users: store.cell_users(&id)?,
                     refcount: store.cell_refcount(&id)?,
                 })));
@@ -457,7 +458,7 @@ fn open_saved(
     store: &Store,
     engine: &crate::Engine,
     request: SavedOpen,
-) -> Result<Value, CoreError> {
+) -> Result<crate::explorer::ExplorerDocument, CoreError> {
     use crate::explorer::model::{Definition, Document, Link};
     use crate::semantic_plan::values::{StaticType, Value as OwnedValue};
     let SavedOpen {
@@ -503,6 +504,7 @@ fn open_saved(
         .definition()
         .cloned()
         .map(Definition::from);
+    let version = store.read_revision().to_string();
     let mut doc = Document {
         link: Link {
             name: address.name.clone(),
@@ -513,6 +515,11 @@ fn open_saved(
             named: Some(true),
             definition,
             description: candidate.metadata.doc().map(str::to_owned),
+            version: Some(1),
+            functions: Some(Vec::new()),
+            common_functions: Some(Vec::new()),
+            saved: Some(address.clone()),
+            cell_formula: Some(InspectedFormula(formula)),
             ..Link::default()
         },
         type_label: result.name.clone(),
@@ -520,20 +527,9 @@ fn open_saved(
         source: domain.map(type_link).transpose()?,
         ..Document::default()
     };
-    doc.link.extra.insert("version".into(), json!(1));
-    doc.link.extra.insert("functions".into(), json!([]));
-    doc.link.extra.insert("commonFunctions".into(), json!([]));
-    doc.link.extra.insert("saved".into(), json!(address));
-    doc.link
-        .extra
-        .insert("cellFormula".into(), cell_formula::view(&formula));
     if let OwnedValue::Metric(plan) = &completed.value {
-        doc.link
-            .extra
-            .insert("nullable".into(), json!(plan.properties.nullable));
-        doc.link
-            .extra
-            .insert("invertible".into(), json!(plan.unique));
+        doc.link.nullable = Some(plan.properties.nullable);
+        doc.link.invertible = Some(plan.unique);
     } else if matches!(
         completed.r#type,
         StaticType::Set(crate::semantic_plan::Type::Cube(_))
@@ -561,13 +557,11 @@ fn open_saved(
                         definition: binding.definition.clone().map(Definition::from),
                         namespace: Some(binding.namespace.clone()),
                         description: binding.description.clone(),
-                        extra: BTreeMap::from([
-                            ("version".into(), json!(1)),
-                            ("nullable".into(), json!(column.nullable)),
-                            ("applicability".into(), json!(column.applicability)),
-                            ("functions".into(), json!([])),
-                            ("commonFunctions".into(), json!([])),
-                        ]),
+                        version: Some(1),
+                        nullable: Some(column.nullable),
+                        applicability: Some(column.applicability),
+                        functions: Some(Vec::new()),
+                        common_functions: Some(Vec::new()),
                         ..Link::default()
                     },
                     type_label: target.clone(),
@@ -583,10 +577,7 @@ fn open_saved(
             })
             .collect::<Result<Vec<_>, CoreError>>()?;
     }
-    let version = store.read_revision().to_string();
-    let mut opened = crate::explorer::open(doc, &address.url(), &version, document_url, options)?;
-    opened["document"]["generation"] = json!(version);
-    Ok(opened)
+    crate::explorer::open(doc, &address.url(), &version, document_url, options)
 }
 fn resolve_modules(store: &Store, reference: &mut Reference) -> Result<bool, CoreError> {
     fn resolve_namespace(store: &Store, namespace: &mut Namespace) -> Result<bool, CoreError> {
@@ -1212,11 +1203,9 @@ mod saved_explorer_tests {
                     link: crate::explorer::model::Link {
                         name: "logical".into(),
                         kind: Some("dimension".into()),
-                        extra: BTreeMap::from([
-                            ("version".into(), json!(1)),
-                            ("functions".into(), json!([])),
-                            ("commonFunctions".into(), json!([])),
-                        ]),
+                        version: Some(1),
+                        functions: Some(Vec::new()),
+                        common_functions: Some(Vec::new()),
                         ..Default::default()
                     },
                     type_label: "Number".into(),
@@ -1227,6 +1216,7 @@ mod saved_explorer_tests {
                     ..Default::default()
                 };
                 let opened = crate::explorer::open(document, "", version, None, None).unwrap();
+                let opened = serde_json::to_value(opened).unwrap();
                 assert_eq!(opened["version"], version);
                 assert_eq!(opened["resource"]["version"], version);
                 typeql_protocol::contract::validate("ExplorerOpened", &opened).unwrap();

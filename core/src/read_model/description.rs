@@ -105,7 +105,7 @@ pub struct FunctionDetails {
     pub documentation: Option<CallableDescription>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct MethodDescription {
     pub name: String,
     pub kind: MethodKind,
@@ -126,7 +126,7 @@ pub enum MethodKind {
     Operator,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct MethodSignature {
     pub result: String,
     pub min_arguments: usize,

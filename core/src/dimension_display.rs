@@ -1,8 +1,8 @@
 //! Request-local projection of a dimension. The returned set is the row source;
 //! scope selects columns, and never enters its CellId or changes its source.
-use crate::read_model::{BindingView, DisplayRequest, DisplayTarget, PresentedType};
+use crate::read_model::{Applicability, BindingView, DisplayRequest, DisplayTarget, PresentedType};
 use crate::semantic_plan::{
-    values::{Completed, StaticType, Value as OwnedValue},
+    values::{Completed, ExpressionPlan, SetPlan, Source, StaticType, Value as OwnedValue},
     Type,
 };
 use crate::{
@@ -14,25 +14,30 @@ use crate::{
     CoreError, Engine,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 type Result<T> = std::result::Result<T, CoreError>;
 
 #[derive(Deserialize, Serialize)]
 pub struct Projection {
     version: u64,
-    kind: String,
+    kind: ProjectionKind,
     dimension: ProjectedDimension,
     scope: DisplayScope,
     pub(crate) columns: Vec<ProjectedColumn>,
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ProjectionKind {
+    Dimension,
+}
+
+#[derive(Deserialize, Serialize)]
 struct ProjectedDimension {
     cell: CellId,
     r#type: PresentedType,
-    // These fields expose the historical semantic plan format as presentation data.
-    plan: Value,
-    source: Value,
+    plan: SetPlan,
+    source: Option<Source>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -41,16 +46,17 @@ pub(crate) struct ProjectedColumn {
     pub(crate) cell: CellId,
     pub(crate) r#type: PresentedType,
     pub(crate) nullable: bool,
-    pub(crate) applicability: String,
+    pub(crate) applicability: Applicability,
     pub(crate) binding: BindingView,
-    expression: Value,
+    expression: ExpressionPlan,
     value: ColumnType,
 }
 
 #[derive(Deserialize, Serialize)]
-struct ColumnType {
-    kind: String,
-    r#type: Value,
+#[serde(tag = "kind", content = "type", rename_all = "lowercase")]
+enum ColumnType {
+    Reference(Type),
+    Scalar(Type),
 }
 
 pub(crate) fn read(store: &Store, engine: &Engine, request: DisplayRequest) -> Result<Projection> {
@@ -233,7 +239,11 @@ pub(crate) fn project(
             cell: metric.clone(),
             r#type: result,
             nullable,
-            applicability: if entry.full { "full" } else { "partial" }.into(),
+            applicability: if entry.full {
+                Applicability::Full
+            } else {
+                Applicability::Partial
+            },
             binding: crate::read_model::binding_descriptor(
                 key,
                 metric,
@@ -241,28 +251,24 @@ pub(crate) fn project(
                 &binding.metadata,
                 scope.path.as_deref(),
             ),
-            expression: json!(metric_plan.expression),
-            value: ColumnType {
-                kind: if reference_type(&metric_type.result) {
-                    "reference"
-                } else {
-                    "scalar"
-                }
-                .into(),
-                r#type: json!(metric_type.result),
+            expression: metric_plan.expression.clone(),
+            value: if reference_type(&metric_type.result) {
+                ColumnType::Reference(metric_type.result.clone())
+            } else {
+                ColumnType::Scalar(metric_type.result.clone())
             },
         });
     }
     Ok(Projection {
         version: 1,
-        kind: "dimension".into(),
+        kind: ProjectionKind::Dimension,
         scope: scope.clone(),
         columns,
         dimension: ProjectedDimension {
             cell: cell.clone(),
             r#type: presentation.owned(engine, store, dtype)?,
-            plan: json!(plan),
-            source: json!(source),
+            plan: plan.clone(),
+            source: source.clone(),
         },
     })
 }

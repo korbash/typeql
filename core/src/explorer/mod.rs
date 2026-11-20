@@ -9,66 +9,130 @@ pub use views::Options;
 mod visibility;
 use crate::CoreError;
 use model::*;
-use serde_json::{json, Value};
+use serde::Serialize;
 use std::hash::{Hash, Hasher};
-fn key(v: &Value) -> String {
+
+fn key(value: &impl Hash) -> String {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    v.to_string().hash(&mut hash);
+    value.hash(&mut hash);
     format!("{:016x}", hash.finish())
 }
+
+// Wire spelling of Explorer IDs constructed from typed presentation fields.
+fn spelling(value: &impl Serialize) -> String {
+    serde_json::to_string(value).expect("Explorer identity serializes")
+}
+
+pub struct ExplorerDocument(DocumentPacket);
+
+impl Serialize for ExplorerDocument {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        budget::serialize(&self.0, serializer)
+    }
+}
+
+#[derive(Serialize)]
+struct DocumentPacket {
+    version: String,
+    root: String,
+    document: RootDocument,
+    resource: Resource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    view: Option<ViewPacket>,
+}
+
+#[derive(Serialize)]
+struct RootDocument {
+    #[serde(flatten)]
+    document: Document,
+    generation: String,
+}
+
+#[derive(Serialize)]
+struct Resource {
+    version: String,
+    namespaces: Vec<navigation::Space>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewPacket {
+    #[serde(flatten)]
+    view: views::View,
+    version: String,
+    scope_id: String,
+    scope: views::ScopePayload,
+    navigation_id: String,
+}
+
 pub(crate) fn open(
-    mut doc: Document,
+    doc: Document,
     snapshot: &str,
     version: &str,
     url: Option<String>,
     options: Option<Options>,
-) -> Result<Value, CoreError> {
-    doc.strip_catalog();
+) -> Result<ExplorerDocument, CoreError> {
     let graph = graph::merge(&doc, snapshot, &Graph::default(), None, url);
-    let mut opened = json!({"version":version,"root":graph.root,"document":doc,
-        "resource":{"version":version,"namespaces":graph.namespaces}});
-    if let Some(mut options) = options {
-        options.validate()?;
-        options.order.get_or_insert_with(Vec::new);
-        let scope_key = key(&json!([options.order, options.disabled]));
-        let order = options.order.as_deref().unwrap_or(&[]);
-        let navigation_id = format!("{}:{}", version, key(&json!(order)));
-        let navigation = std::rc::Rc::new(navigation::Navigation::new(&graph.namespaces, order));
-        let disabled = options
-            .disabled
-            .iter()
-            .map(|path| source_path(path))
-            .collect();
-        let scope = views::Scoped::with_navigation(
-            scope_key.clone(),
-            &graph,
-            &doc,
-            options.order.as_deref(),
-            &disabled,
-            navigation,
-        );
-        let mut view = json!(views::view(&graph, &scope, &options));
-        view["version"] = json!(version);
-        view["scopeId"] = json!(scope_key);
-        view["scope"] = scope.payload();
-        view["navigationId"] = json!(navigation_id);
-        opened["view"] = view;
-    }
-    budget::apply(&mut opened)?;
-    Ok(opened)
+    let view = options
+        .map(|mut options| -> Result<ViewPacket, CoreError> {
+            options.validate()?;
+            let order = options.order.get_or_insert_with(Vec::new);
+            let scope_id = key(&(order.as_slice(), &options.disabled));
+            let navigation_id = format!("{version}:{}", key(order));
+            let navigation =
+                std::rc::Rc::new(navigation::Navigation::new(&graph.namespaces, order));
+            let disabled = options
+                .disabled
+                .iter()
+                .map(|path| source_path(path))
+                .collect();
+            let scope = views::Scoped::with_navigation(
+                scope_id.clone(),
+                &graph,
+                &doc,
+                options.order.as_deref(),
+                &disabled,
+                navigation,
+            );
+            Ok(ViewPacket {
+                view: views::view(&graph, &scope, &options),
+                version: version.into(),
+                scope_id,
+                scope: scope.into_payload(),
+                navigation_id,
+            })
+        })
+        .transpose()?;
+    Ok(ExplorerDocument(DocumentPacket {
+        version: version.into(),
+        root: graph.root,
+        document: RootDocument {
+            document: doc,
+            generation: version.into(),
+        },
+        resource: Resource {
+            version: version.into(),
+            namespaces: graph.namespaces,
+        },
+        view,
+    }))
 }
 
 #[cfg(test)]
 mod saved_view_tests {
     use super::*;
+    use serde_json::{json, Value};
 
     fn saved_view(document: Value) -> Value {
-        open(
-            serde_json::from_value(document).unwrap(),
-            "/c/saved",
-            "42",
-            Some("/c/saved?inspect=1".into()),
-            Some(serde_json::from_value(json!({"kind": "graph"})).unwrap()),
+        serde_json::to_value(
+            open(
+                serde_json::from_value(document).unwrap(),
+                "/c/saved",
+                "42",
+                Some("/c/saved?inspect=1".into()),
+                Some(serde_json::from_value(json!({"kind": "graph"})).unwrap()),
+            )
+            .unwrap(),
         )
         .unwrap()
     }
@@ -137,12 +201,15 @@ mod saved_view_tests {
                 "contextLink": {"name": "Child", "path": path}
             }))
             .unwrap();
-            let opened = open(
-                serde_json::from_value(document.clone()).unwrap(),
-                "/c/saved",
-                "42",
-                None,
-                Some(options),
+            let opened = serde_json::to_value(
+                open(
+                    serde_json::from_value(document.clone()).unwrap(),
+                    "/c/saved",
+                    "42",
+                    None,
+                    Some(options),
+                )
+                .unwrap(),
             )
             .unwrap();
             assert_eq!(node(&opened, &opened["view"]["focus"])["name"], expected);

@@ -1,5 +1,16 @@
 //! Deterministic response limits. Only the presentation is shortened, never the model.
+use serde::{ser::Error, Serialize};
 use serde_json::{json, Value};
+
+pub(super) fn serialize<S: serde::Serializer>(
+    packet: &impl Serialize,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut output = serde_json::to_value(packet).map_err(S::Error::custom)?;
+    apply(&mut output).map_err(S::Error::custom)?;
+    output.serialize(serializer)
+}
+
 const NODES: usize = 512;
 const EDGES: usize = 2048;
 pub(super) const BYTES: usize = 2 * 1024 * 1024;

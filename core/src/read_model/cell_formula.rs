@@ -9,9 +9,30 @@ use crate::{
         CellFormula,
     },
 };
+use serde::Serialize;
 use serde_json::{json, Value};
 
-pub(super) fn view(formula: &CellFormula) -> Value {
+// These typed responses retain the saved recipe and result until the
+// browser or inspector serializes the historical presentation fields.
+#[derive(Clone, Debug)]
+pub struct InspectedFormula(pub(crate) CellFormula);
+
+impl Serialize for InspectedFormula {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        view(&self.0).serialize(serializer)
+    }
+}
+
+#[derive(Debug)]
+pub struct InspectedResult(pub(crate) Completed);
+
+impl Serialize for InspectedResult {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        result(&self.0).serialize(serializer)
+    }
+}
+
+fn view(formula: &CellFormula) -> Value {
     use Operation::*;
     let (operation, literals) = match &formula.operation {
         Set(recipe) => (
@@ -251,8 +272,8 @@ fn argument(value: &cell_operation::Argument) -> Value {
     }
 }
 
-pub(super) fn result(value: Completed) -> Value {
-    match value.value {
+fn result(value: &Completed) -> Value {
+    match &value.value {
         CellValue::Error(error) => json!({
             "value":{"Error":error.as_str()},"type":value.r#type,"type_hash":value.type_hash,
         }),

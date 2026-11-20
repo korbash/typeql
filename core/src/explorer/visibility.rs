@@ -1,5 +1,6 @@
 use super::model::*;
 use serde::Serialize;
+#[cfg(test)]
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -36,10 +37,10 @@ mod tests {
     }
 }
 
-pub fn names(
+pub fn names<K: Eq + std::hash::Hash>(
     items: &[Link],
     order: &[String],
-    identity: impl Fn(&Link) -> String,
+    identity: impl Fn(&Link) -> K,
     scope: impl Fn(&Link) -> String,
 ) -> Vec<Link> {
     let priority: HashMap<_, _> = order
@@ -211,7 +212,7 @@ impl Visibility {
                                     || d.exports.iter().any(|e| order.contains(&e.namespace))
                             })
                             .map(|mut d| {
-                                d.extra.insert("typeId".into(), json!(n.id));
+                                d.type_id = Some(n.id.clone());
                                 d
                             })
                     })
@@ -220,13 +221,13 @@ impl Visibility {
             let selected = names(
                 &all(false),
                 order,
-                |d| d.extra["typeId"].as_str().unwrap().into(),
+                |d| d.type_id.clone().unwrap(),
                 |_| String::new(),
             );
             for node in nodes {
                 let candidates = selected
                     .iter()
-                    .filter(|d| d.extra["typeId"] == node.id)
+                    .filter(|d| d.type_id.as_ref() == Some(&node.id))
                     .cloned()
                     .map(|mut d| {
                         d.name = d.label().into();
@@ -246,7 +247,7 @@ impl Visibility {
                 d.name = d.label().into();
                 result
                     .declarations
-                    .entry(d.extra["typeId"].as_str().unwrap().into())
+                    .entry(d.type_id.clone().unwrap())
                     .or_default()
                     .push(d);
             }
@@ -295,7 +296,7 @@ impl Visibility {
                             if let Some(path) = &d.path {
                                 if seen.insert(path.clone()) {
                                     let mut d = d.clone();
-                                    d.extra.insert("typeId".into(), json!(n.id));
+                                    d.type_id = Some(n.id.clone());
                                     selected.push(d);
                                 }
                             }
@@ -308,7 +309,7 @@ impl Visibility {
                 selected.sort_by(|a, b| a.path.cmp(&b.path));
                 let conflict = selected
                     .iter()
-                    .map(|d| d.extra["typeId"].as_str().unwrap())
+                    .map(|d| d.type_id.as_deref().unwrap())
                     .collect::<HashSet<_>>()
                     .len()
                     > 1;
@@ -330,7 +331,7 @@ impl Visibility {
                             ))
                         })
                         .map(|mut d| {
-                            d.extra.insert("typeId".into(), json!(node.id));
+                            d.type_id = Some(node.id.clone());
                             d
                         })
                         .collect(),
@@ -349,9 +350,8 @@ impl Visibility {
                     .and_then(|r| self.identities.get(&format!("ref:{r}")))
             })
             .or_else(|| {
-                link.extra
-                    .get("id")
-                    .and_then(|i| i.as_str())
+                link.explicit_id
+                    .as_ref()
                     .and_then(|i| self.identities.get(&format!("id:{i}")))
             })
     }
@@ -362,9 +362,12 @@ impl Visibility {
             .unwrap_or_default()
     }
     pub fn available(&self, id: &str) -> bool {
-        self.resolutions
-            .get(id)
-            .is_none_or(|r| !r.known || r.candidates.iter().any(|c| c.extra["typeId"] == id))
+        self.resolutions.get(id).is_none_or(|r| {
+            !r.known
+                || r.candidates
+                    .iter()
+                    .any(|c| c.type_id.as_deref() == Some(id))
+        })
     }
     pub fn node(&self, node: &Node, namespace: bool) -> Node {
         let mut out = node.clone();
@@ -374,7 +377,7 @@ impl Visibility {
         let candidate = r
             .candidates
             .iter()
-            .find(|c| c.extra["typeId"] == node.id)
+            .find(|c| c.type_id.as_ref() == Some(&node.id))
             .filter(|_| namespace || r.candidates.len() == 1);
         out.type_conflict = Some(r.conflict);
         out.declaration_count = Some(r.candidates.len());
@@ -444,7 +447,6 @@ pub fn filter(
     edges: &[Edge],
 ) -> Document {
     let mut out = doc.clone();
-    out.link.extra.remove("namespaces");
     let enabled = |l: &Link| {
         let file = l
             .definition
@@ -537,7 +539,7 @@ pub fn filter(
                         .iter()
                         .map(|c| {
                             if order.is_some() {
-                                c.extra["typeId"].as_str().unwrap_or("").to_owned()
+                                c.type_id.clone().unwrap_or_default()
                             } else {
                                 c.path.clone().unwrap_or_default()
                             }
