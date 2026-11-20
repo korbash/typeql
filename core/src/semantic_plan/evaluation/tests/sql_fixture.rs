@@ -204,7 +204,7 @@ fn bind(
         )?;
         target_fields.insert(identity.into(), cell);
     }
-    if binding.table.is_none() {
+    if matches!(binding.kind, crate::model::PlanKind::Values { .. }) {
         for field in &binding.schema {
             if target_fields.contains_key(&field.name) {
                 continue;
@@ -253,40 +253,43 @@ fn bind(
         represented.insert(column.to_owned(), id);
         decoded.insert(name.clone(), id);
     }
-    let storage = if let Some(table) = &binding.table {
-        let (database, table) = table.split_once('.').unwrap();
-        Storage::Table {
-            database: database.into(),
-            table: table.into(),
+    let storage = match binding.kind {
+        crate::model::PlanKind::Table { table } => {
+            let (database, table) = table.split_once('.').unwrap();
+            Storage::Table {
+                database: database.into(),
+                table: table.into(),
+            }
         }
-    } else {
-        let rows = binding
-            .rows
-            .into_iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let mut output = BTreeMap::new();
-                for (name, value) in row {
-                    use crate::datum::Datum;
-                    use crate::storage::bindings::PhysicalLiteral as L;
-                    let value = match value {
-                        Datum::Null => L::Null,
-                        Datum::String(value) => L::String(value),
-                        Datum::Boolean(value) => L::Bool(value),
-                        Datum::Integer(_) | Datum::Unsigned(_) | Datum::Number(_) => {
-                            L::Number(value.as_f64().unwrap())
-                        }
-                        other => panic!("unsupported test fixture cell {other}"),
-                    };
-                    output.insert(name, value);
-                }
-                output.entry(identity.to_owned()).or_insert(
-                    crate::storage::bindings::PhysicalLiteral::Unsigned(index as u64 + 1),
-                );
-                output
-            })
-            .collect();
-        Storage::Finite { rows }
+        crate::model::PlanKind::Values { rows } => {
+            let rows = rows
+                .into_iter()
+                .enumerate()
+                .map(|(index, row)| {
+                    let mut output = BTreeMap::new();
+                    for (name, value) in row {
+                        use crate::datum::Datum;
+                        use crate::storage::bindings::PhysicalLiteral as L;
+                        let value = match value {
+                            Datum::Null => L::Null,
+                            Datum::String(value) => L::String(value),
+                            Datum::Boolean(value) => L::Bool(value),
+                            Datum::Integer(_) | Datum::Unsigned(_) | Datum::Number(_) => {
+                                L::Number(value.as_f64().unwrap())
+                            }
+                            other => panic!("unsupported test fixture cell {other}"),
+                        };
+                        output.insert(name, value);
+                    }
+                    output.entry(identity.to_owned()).or_insert(
+                        crate::storage::bindings::PhysicalLiteral::Unsigned(index as u64 + 1),
+                    );
+                    output
+                })
+                .collect();
+            Storage::Finite { rows }
+        }
+        other => panic!("unsupported fixture plan {other:?}"),
     };
     let target_selection = selection(store, &format!("{key}:target"), &target_fields)?;
     let decoded_selection = selection(store, &format!("{key}:decoded"), &decoded)?;

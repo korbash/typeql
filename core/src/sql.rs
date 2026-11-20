@@ -1,9 +1,10 @@
 //! SQL lowering over a closed graph, with plan IDs for sources and semantic targets.
 use crate::formula::{Aggregate, ExpressionKind, FormulaSource, Window};
-use crate::model::{CubeCast, CubeProjection};
+use crate::model::{CubeCast, CubeProjection, StorageKind};
 use crate::operations::{ScalarCall, SqlSyntax};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod facts;
@@ -17,7 +18,7 @@ type Id = usize;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
 pub use crate::formula::Expression;
-pub use crate::model::{Column, Physical, Plan, PlanKind, Source, SourceKind};
+pub use crate::model::{Column, Physical, Plan, PlanKind, Source};
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Entry {
     pub name: String,
@@ -34,7 +35,7 @@ pub struct Graph {
     pub row_plan: Option<Id>,
     #[serde(default)]
     pub export_grouping: bool,
-    pub grouping: Option<Value>,
+    pub grouping: Option<Grouping>,
     #[serde(default = "dialect")]
     pub dialect: String,
 }
@@ -94,15 +95,16 @@ fn literal(value: &crate::datum::Datum) -> Result<String> {
         _ => return Err("unsupported SQL literal type".into()),
     })
 }
-fn sql_type(kind: &str) -> Result<&'static str> {
+fn sql_type(kind: StorageKind) -> Result<&'static str> {
+    use StorageKind::*;
     match kind {
-        "string" | "null" => Ok("VARCHAR"),
-        "number" => Ok("NUMBER"),
-        "boolean" => Ok("BOOLEAN"),
-        "date" => Ok("DATE"),
-        "datetime" => Ok("TIMESTAMP_TZ"),
-        "time" => Ok("TIME"),
-        "any" => Ok("VARIANT"),
+        String | Null => Ok("VARCHAR"),
+        Number => Ok("NUMBER"),
+        Boolean => Ok("BOOLEAN"),
+        Date => Ok("DATE"),
+        DateTime => Ok("TIMESTAMP_TZ"),
+        Time => Ok("TIME"),
+        Any => Ok("VARIANT"),
         _ => Err(format!("no SQL type for {kind}").into()),
     }
 }
@@ -195,14 +197,12 @@ impl Compiler {
         })
     }
     fn source_plan(&mut self, source: &Source) -> Option<Id> {
-        if let Some(plan) = source.plan() {
-            return Some(plan);
-        }
-        if source.tag != SourceKind::Unit {
-            return source
-                .input
-                .as_deref()
-                .and_then(|input| self.source_plan(input));
+        match source {
+            Source::Plan { id, .. } => return Some(*id),
+            Source::Group { input, .. } | Source::Filter { input, .. } => {
+                return self.source_plan(input)
+            }
+            Source::Unit => {}
         }
         let plan = *self.unit_plan.get_or_insert_with(|| {
             let id = self.plans.keys().max().copied().unwrap_or(0) + 1;
@@ -210,20 +210,13 @@ impl Compiler {
                 id,
                 Plan {
                     id,
-                    tag: PlanKind::Values,
+                    kind: PlanKind::Values {
+                        rows: vec![BTreeMap::new()],
+                    },
                     name: "Unit".into(),
                     schema: vec![],
                     identity: None,
                     fact_domain: None,
-                    table: None,
-                    input: None,
-                    left: None,
-                    right: None,
-                    branches: vec![],
-                    conditions: vec![],
-                    rows: vec![BTreeMap::new()],
-                    result_source: None,
-                    projections: BTreeMap::new(),
                 },
             );
             id
@@ -449,7 +442,7 @@ impl Compiler {
                             KEY => FACT.into(),
                             FACT => {
                                 let population = self.plan(plan)?;
-                                if population.tag == PlanKind::Union {
+                                if matches!(population.kind, PlanKind::Union { .. }) {
                                     names.insert(FACT.into());
                                 }
                                 population
@@ -649,12 +642,8 @@ impl Compiler {
                 if ids.len() == 1
                     && matches!(self.expr(ids[0])?.kind, ExpressionKind::Parameter { .. })
                 {
-                    let kind = if meta.value_kind.as_deref().unwrap_or("").is_empty() {
-                        "string"
-                    } else {
-                        meta.value_kind.as_deref().unwrap_or("")
-                    };
-                    let target = if kind == "number" {
+                    let kind = meta.value_kind.unwrap_or(StorageKind::String);
+                    let target = if kind == StorageKind::Number {
                         "DOUBLE"
                     } else {
                         sql_type(kind)?
@@ -745,11 +734,11 @@ impl Compiler {
                 match name {
                     Aggregate::Uniq => format!("NULLIF(COUNT(DISTINCT {value}), 0)"),
                     Aggregate::Count => format!("NULLIF(COUNT({value}), 0)"),
-                    Aggregate::Sum if meta.metric_type.as_deref() == Some("boolean") => {
+                    Aggregate::Sum if meta.metric_type == Some(StorageKind::Boolean) => {
                         format!("SUM(CASE {value} WHEN TRUE THEN 1 WHEN FALSE THEN 0 END)")
                     }
                     Aggregate::Min | Aggregate::Max
-                        if meta.metric_type.as_deref() == Some("boolean") =>
+                        if meta.metric_type == Some(StorageKind::Boolean) =>
                     {
                         let op = name.sql();
                         format!("CASE {op}(CASE {value} WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) WHEN 1 THEN TRUE WHEN 0 THEN FALSE END")
@@ -1060,9 +1049,9 @@ impl Compiler {
         else {
             return Err("expected a computed metric relation".into());
         };
-        let asof = meta.asof.as_deref().unwrap_or("");
+        let asof = meta.asof;
         let source = value_source.source();
-        let (parent, key_expression) = if asof.is_empty() {
+        let (parent, key_expression) = if asof.is_none() {
             self.fact_keys(*parent, *key, source)?
         } else {
             (*parent, *key)
@@ -1105,14 +1094,14 @@ impl Compiler {
             } else {
                 self.aggregate_stages(entries, plan, aggregates, false, Some(&source))?
             };
-            if !asof.is_empty() {
+            if asof.is_some() {
                 sql=format!("SELECT \"__key\", \"__value\", LEAD(\"__key\") OVER (ORDER BY \"__key\") AS \"__next\", ROW_NUMBER() OVER (ORDER BY \"__key\") AS \"__position\"\nFROM {}\nWHERE \"__key\" IS NOT NULL AND \"__value\" IS NOT NULL",self.cte(&sql,Some("asof_values")));
             }
             let target = format!("{}.", quote(&alias));
-            let condition = if asof.is_empty() {
+            let condition = if asof.is_none() {
                 format!("{parent} = {target}\"__key\"")
             } else {
-                format!("{parent} IS NOT NULL AND ({parent} >= {target}\"__key\"{}) AND ({parent} < {target}\"__next\" OR {target}\"__next\" IS NULL)",if asof=="next"{format!(" OR {target}\"__position\" = 1")}else{String::new()})
+                format!("{parent} IS NOT NULL AND ({parent} >= {target}\"__key\"{}) AND ({parent} < {target}\"__next\" OR {target}\"__next\" IS NULL)",if asof == Some(crate::formula::AsofFallback::Next){format!(" OR {target}\"__position\" = 1")}else{String::new()})
             };
             r.joins.push(Join::Sql(format!(
                 "LEFT JOIN {} AS {} ON {condition}",
@@ -1209,12 +1198,60 @@ fn sql_rejects_cyclic_expression_graphs() {
         .contains("cyclic"));
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Grouping {
+    // Retained in the query packet consumed by the Explorer.
+    pub branches: [(); 0],
+    pub cube: CubeGrouping,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CubeGrouping {
+    pub schema: String,
+    pub axes: Vec<CubeGroupingAxis>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CubeGroupingAxis {
+    pub role: String,
+    pub key: String,
+    pub grouping: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParameterRole {
+    Value,
+    RangeStart,
+    RangeEnd,
+    Set,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParameterEncoding {
+    JsonArray,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Parameter {
+    pub name: String,
+    pub binding: String,
+    pub value_type: Option<String>,
+    pub role: ParameterRole,
+    pub parameter: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<ParameterEncoding>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct CompiledQuery {
     pub dialect: String,
     pub sql: String,
-    pub parameters: Vec<Value>,
-    pub grouping: Option<Value>,
+    pub parameters: Vec<Parameter>,
+    pub grouping: Option<Grouping>,
 }
 
 pub(crate) fn compile_graph(graph: Graph) -> Result<CompiledQuery> {
@@ -1246,7 +1283,7 @@ impl Compiler {
         let p = self.plan(id)?;
         // A terminal implementation read has one execution-local row numbering
         // for this request. Different projections must share its complete CTE.
-        let required = if matches!(p.tag, PlanKind::Table | PlanKind::Values)
+        let required = if matches!(p.kind, PlanKind::Table { .. } | PlanKind::Values { .. })
             && p.identity.as_deref() == Some(crate::model::READ_IDENTITY)
         {
             None
@@ -1268,7 +1305,7 @@ impl Compiler {
             return Err(format!(
                 "cyclic SQL realization of {}",
                 if p.name.is_empty() {
-                    p.tag.name()
+                    p.kind.name()
                 } else {
                     &p.name
                 }
@@ -1276,8 +1313,8 @@ impl Compiler {
             .into());
         }
         let sql = {
-            match p.tag {
-                PlanKind::Result | PlanKind::Cube => {
+            match &p.kind {
+                PlanKind::Result { result_source } | PlanKind::Cube { result_source } => {
                     let entries = selected
                         .iter()
                         .map(|c| {
@@ -1287,16 +1324,15 @@ impl Compiler {
                             })
                         })
                         .collect::<Result<Vec<_>>>()?;
-                    let source = p.result_source.clone().ok_or("result plan has no source")?;
-                    if p.tag == PlanKind::Cube {
+                    let source = result_source.clone();
+                    if matches!(p.kind, PlanKind::Cube { .. }) {
                         self.compile_cube_rows(entries, source)?
                     } else {
                         self.compile_entries(entries, source)?
                     }
                 }
-                PlanKind::Cross => {
-                    let left = p.left.ok_or("cross plan has no left input")?;
-                    let right = p.right.ok_or("cross plan has no right input")?;
+                PlanKind::Cross { left, right } => {
+                    let (left, right) = (*left, *right);
                     let expressions = selected
                         .iter()
                         .filter_map(|c| c.expression)
@@ -1334,9 +1370,9 @@ impl Compiler {
                         quote(&r)
                     )
                 }
-                PlanKind::Values => {
+                PlanKind::Values { rows: values } => {
                     let mut rows = Vec::new();
-                    for (index, row) in p.rows.iter().enumerate() {
+                    for (index, row) in values.iter().enumerate() {
                         let mut columns = Vec::new();
                         for c in &selected {
                             if c.name == crate::model::READ_IDENTITY && c.physical.is_none() {
@@ -1350,9 +1386,11 @@ impl Compiler {
                             }
                             let value = row.get(&c.name).unwrap_or(&crate::datum::Datum::Null);
                             let value = if value.is_null()
-                                || matches!(c.kind.as_str(), "date" | "datetime" | "time")
-                            {
-                                format!("CAST({} AS {})", literal(value)?, sql_type(&c.kind)?)
+                                || matches!(
+                                    c.kind,
+                                    StorageKind::Date | StorageKind::DateTime | StorageKind::Time
+                                ) {
+                                format!("CAST({} AS {})", literal(value)?, sql_type(c.kind)?)
                             } else {
                                 literal(value)?
                             };
@@ -1368,7 +1406,7 @@ impl Compiler {
                         for c in &selected {
                             columns.push(format!(
                                 "CAST(NULL AS {}) AS {}",
-                                sql_type(&c.kind)?,
+                                sql_type(c.kind)?,
                                 quote(&c.name)
                             ));
                         }
@@ -1379,7 +1417,7 @@ impl Compiler {
                     }
                     rows.join("\nUNION ALL\n")
                 }
-                PlanKind::Table => {
+                PlanKind::Table { table } => {
                     let alias = label(&p.name);
                     let mut columns = Vec::new();
                     for c in &selected {
@@ -1408,13 +1446,16 @@ impl Compiler {
                     format!(
                         "SELECT\n  {}\nFROM {} AS {}",
                         columns.join(",\n  "),
-                        qualified(p.table.as_deref().ok_or("table plan has no address")?),
+                        qualified(table),
                         quote(&alias)
                     )
                 }
-                PlanKind::Filter => {
-                    let input = p.input.ok_or("filter has no input")?;
-                    let mut wanted = self.required(&p.conditions, input)?;
+                PlanKind::Filter {
+                    input,
+                    conditions: predicates,
+                } => {
+                    let input = *input;
+                    let mut wanted = self.required(predicates, input)?;
                     wanted.extend(names.iter().cloned());
                     let sql = self.compile_plan(input, Some(wanted))?;
                     let alias = self.alias(input, "p");
@@ -1429,7 +1470,7 @@ impl Compiler {
                         columns.push("1 AS \"__row\"".into());
                     }
                     let (mut conditions, mut windows) = (Vec::new(), Vec::new());
-                    for condition in &p.conditions {
+                    for condition in predicates {
                         let is_window = self.contains(*condition, |node| {
                             matches!(node, ExpressionKind::Window { .. })
                         })?;
@@ -1449,14 +1490,17 @@ impl Compiler {
                     }
                     self.select(columns, sql, &alias, &renderer, tail)?
                 }
-                PlanKind::Project => {
-                    let input = p.input.ok_or("projection has no input")?;
+                PlanKind::Project {
+                    input,
+                    conditions: predicates,
+                } => {
+                    let input = *input;
                     let expressions = selected
                         .iter()
                         .filter_map(|c| c.expression)
                         .collect::<Vec<_>>();
                     let mut wanted = self.required(&expressions, input)?;
-                    wanted.extend(self.required(&p.conditions, input)?);
+                    wanted.extend(self.required(predicates, input)?);
                     let sql = self.compile_plan(input, Some(wanted))?;
                     let alias = self.alias(input, "p");
                     let mut renderer = Renderer::at(input, alias.clone());
@@ -1476,7 +1520,7 @@ impl Compiler {
                     }
                     let mut conditions = Vec::new();
                     let mut windows = Vec::new();
-                    for condition in &p.conditions {
+                    for condition in predicates {
                         let rendered = self.render(*condition, &mut renderer)?;
                         if self.contains(*condition, |node| {
                             matches!(node, ExpressionKind::Window { .. })
@@ -1495,7 +1539,9 @@ impl Compiler {
                     }
                     self.select(columns, sql, &alias, &renderer, tail)?
                 }
-                PlanKind::Union => self.compile_fact_union(&p, &selected, false)?,
+                PlanKind::Union { branches } => {
+                    self.compile_fact_union(p.id, branches, &selected, false)?
+                }
             }
         };
         self.compiling.remove(&cache);
@@ -1503,7 +1549,7 @@ impl Compiler {
         self.sql_names.insert(
             sql.clone(),
             if p.name.is_empty() {
-                p.tag.name().into()
+                p.kind.name().into()
             } else {
                 p.name
             },
@@ -1562,7 +1608,7 @@ impl Compiler {
                 inputs.extend(dimensions);
                 if let Some(source) = metric_source.as_ref().map(|source| source.source()) {
                     if source.grouping().is_some() {
-                        inputs.extend(source.dimension_filter);
+                        inputs.extend(source.dimension_filter());
                         population = Some(source.clone());
                     }
                 }
@@ -1578,7 +1624,7 @@ impl Compiler {
             } = self.expr(*id)?.kind
             {
                 if source.source().grouping().is_some() {
-                    children.extend(source.source().dimension_filter);
+                    children.extend(source.source().dimension_filter());
                 }
             }
             for child in children {
@@ -1604,11 +1650,11 @@ impl Compiler {
             // (for example, counting facts of a previously grouped relation).
             let id = self.graph.expressions.add(Expression {
                 meta: crate::formula::Metadata {
-                    dimension_filter: group.dimension_filter,
+                    dimension_filter: group.dimension_filter(),
                     ..Default::default()
                 },
                 kind: ExpressionKind::Group {
-                    dimensions: group.dimensions.clone(),
+                    dimensions: group.dimensions().to_vec(),
                 },
             })?;
             aggregates.push(id);
@@ -1831,7 +1877,7 @@ impl Compiler {
             let group = population
                 .grouping()
                 .ok_or("aggregate branches need an explicit grouped result population")?;
-            if export || self.dimension_keys(&group.dimensions)? != shared_keys {
+            if export || self.dimension_keys(group.dimensions())? != shared_keys {
                 return Err("aggregate branches have no proven common group identity".into());
             }
             let alias = quote("__aggregate_rows");
@@ -2095,15 +2141,15 @@ impl Compiler {
             .ok_or("SQL query requires at least one physical or constructed source")?;
         let mut outer = self.aggregates(entries.iter().map(|entry| entry.expression))?;
         let group = source.grouping();
-        if source.dimension_filter.is_some() || (outer.is_empty() && group.is_some()) {
-            let dimensions = group.map_or(&source.dimensions, |group| &group.dimensions);
+        if source.dimension_filter().is_some() || (outer.is_empty() && group.is_some()) {
+            let dimensions = group.map_or(source.dimensions(), Source::dimensions);
             let id = self.graph.expressions.add(Expression {
                 meta: crate::formula::Metadata {
-                    dimension_filter: source.dimension_filter,
+                    dimension_filter: source.dimension_filter(),
                     ..Default::default()
                 },
                 kind: ExpressionKind::Group {
-                    dimensions: dimensions.clone(),
+                    dimensions: dimensions.to_vec(),
                 },
             })?;
             outer.push(id);
@@ -2125,13 +2171,13 @@ impl Compiler {
         })?;
         let expression = self.graph.expressions.add(Expression {
             meta: crate::formula::Metadata {
-                dimension_filter: source.dimension_filter,
+                dimension_filter: source.dimension_filter(),
                 ..Default::default()
             },
             kind: ExpressionKind::Aggregate {
                 name: Aggregate::Count,
                 metric,
-                dimensions: source.dimensions.clone(),
+                dimensions: source.dimensions().to_vec(),
                 metric_source: None,
             },
         })?;
@@ -2141,7 +2187,7 @@ impl Compiler {
         });
         self.compile_entries(entries, source)
     }
-    fn parameters(&mut self) -> Result<Vec<Value>> {
+    fn parameters(&mut self) -> Result<Vec<Parameter>> {
         let mut collector = Parameters {
             ordered: Vec::new(),
             by_name: HashMap::new(),
@@ -2165,7 +2211,9 @@ impl Compiler {
         for id in nodes {
             let e = self.expr(id)?;
             match &e.kind {
-                ExpressionKind::Parameter { name } => c.add(name, name, &e.meta, "value")?,
+                ExpressionKind::Parameter { name } => {
+                    c.add(name, name, &e.meta, ParameterRole::Value)?
+                }
                 ExpressionKind::Aggregate { .. } => {
                     if let Some(predicate) = e.meta.dimension_filter {
                         self.parameter_expression(predicate, c)?;
@@ -2179,8 +2227,13 @@ impl Compiler {
                     else {
                         return Err("range parameter must be a parameter expression".into());
                     };
-                    c.add(&format!("{name}_from"), &name, &meta, "range_start")?;
-                    c.add(&format!("{name}_to"), &name, &meta, "range_end")?;
+                    c.add(
+                        &format!("{name}_from"),
+                        &name,
+                        &meta,
+                        ParameterRole::RangeStart,
+                    )?;
+                    c.add(&format!("{name}_to"), &name, &meta, ParameterRole::RangeEnd)?;
                 }
                 ExpressionKind::In { candidates, .. } => {
                     if let [candidate] = candidates.as_slice() {
@@ -2189,7 +2242,7 @@ impl Compiler {
                             kind: ExpressionKind::Parameter { name },
                         } = self.expr(*candidate)?
                         {
-                            c.add(&name, &name, &meta, "set")?;
+                            c.add(&name, &name, &meta, ParameterRole::Set)?;
                         }
                     }
                 }
@@ -2271,11 +2324,17 @@ impl Compiler {
             return Ok(());
         }
         if self.fact_dependencies.contains_key(&id) {
-            if let Some(source) = &p.result_source {
+            if let PlanKind::Result {
+                result_source: source,
+            }
+            | PlanKind::Cube {
+                result_source: source,
+            } = &p.kind
+            {
                 for expression in source
-                    .dimensions
+                    .dimensions()
                     .iter()
-                    .chain(source.dimension_filter.iter())
+                    .chain(source.dimension_filter().iter())
                 {
                     self.parameter_expression(*expression, c)?;
                 }
@@ -2288,30 +2347,38 @@ impl Compiler {
                 self.parameter_expression(expr, c)?;
             }
         }
-        for condition in p.conditions {
-            expressions.push(condition);
-            self.parameter_expression(condition, c)?;
-        }
-        for input in [p.left, p.right].into_iter().flatten() {
-            let wanted = self.required(&expressions, input)?;
-            self.parameter_plan(input, Some(wanted), c)?;
-        }
-        if let Some(input) = p.input {
-            let mut wanted = self.required(&expressions, input)?;
-            if p.tag == PlanKind::Filter {
-                wanted.extend(names.iter().cloned());
+        let passthrough = matches!(p.kind, PlanKind::Filter { .. });
+        match p.kind {
+            PlanKind::Filter { input, conditions } | PlanKind::Project { input, conditions } => {
+                for condition in conditions {
+                    expressions.push(condition);
+                    self.parameter_expression(condition, c)?;
+                }
+                let mut wanted = self.required(&expressions, input)?;
+                if passthrough {
+                    wanted.extend(names.iter().cloned());
+                }
+                self.parameter_plan(input, Some(wanted), c)?;
             }
-            self.parameter_plan(input, Some(wanted), c)?;
-        }
-        for branch in p.branches {
-            self.parameter_plan(branch, Some(names.iter().cloned().collect()), c)?;
+            PlanKind::Cross { left, right } => {
+                for input in [left, right] {
+                    let wanted = self.required(&expressions, input)?;
+                    self.parameter_plan(input, Some(wanted), c)?;
+                }
+            }
+            PlanKind::Union { branches } => {
+                for branch in branches {
+                    self.parameter_plan(branch, Some(names.iter().cloned().collect()), c)?;
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
 }
 struct Parameters {
-    ordered: Vec<Value>,
-    by_name: HashMap<String, Value>,
+    ordered: Vec<Parameter>,
+    by_name: HashMap<String, usize>,
     visited: HashSet<(Id, String)>,
 }
 impl Parameters {
@@ -2320,25 +2387,28 @@ impl Parameters {
         name: &str,
         parameter: &str,
         meta: &crate::formula::Metadata,
-        role: &str,
+        role: ParameterRole,
     ) -> Result<()> {
-        let mut item = json!({"name":name,"binding":format!(":{name}"),"value_type":meta.value_type,"role":role,"parameter":parameter});
-        if let Some(description) = &meta.description {
-            item["description"] = json!(description);
-        }
-        if role == "set" {
-            item["encoding"] = json!("json_array");
-        }
-        if let Some(previous) = self.by_name.get(name) {
-            if previous["value_type"] != item["value_type"]
-                || previous["description"] != item["description"]
-                || previous["role"] != item["role"]
+        let item = Parameter {
+            name: name.into(),
+            binding: format!(":{name}"),
+            value_type: meta.value_type.clone(),
+            role,
+            parameter: parameter.into(),
+            description: meta.description.clone(),
+            encoding: (role == ParameterRole::Set).then_some(ParameterEncoding::JsonArray),
+        };
+        if let Some(index) = self.by_name.get(name) {
+            let previous = &self.ordered[*index];
+            if previous.value_type != item.value_type
+                || previous.description != item.description
+                || previous.role != item.role
             {
                 return Err(format!("parameter {name} has conflicting declarations").into());
             }
             return Ok(());
         }
-        self.by_name.insert(name.into(), item.clone());
+        self.by_name.insert(name.into(), self.ordered.len());
         self.ordered.push(item);
         Ok(())
     }

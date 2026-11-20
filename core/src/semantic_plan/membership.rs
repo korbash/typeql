@@ -109,7 +109,7 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
                 .find(|p| &p.target == target)
                 .ok_or("membership target has no logical population")?;
             let meta = Metadata {
-                value_kind: Some(population.kind.as_str().into()),
+                value_kind: Some(population.kind),
                 ..Default::default()
             };
             let value = raw.clone();

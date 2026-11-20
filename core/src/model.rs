@@ -1,56 +1,74 @@
 //! Closed expression and plan inputs to the Rust SQL compiler.
 use crate::datum::Datum;
+pub use crate::storage_kind::StorageKind;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub(crate) const FACT_IDENTITY: &str = "__typeql_fact_identity";
 pub(crate) const FACT_KEY: &str = "__typeql_fact_key";
 pub(crate) const READ_IDENTITY: &str = "__typeql_read_identity";
 type Id = usize;
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SourceKind {
-    #[default]
-    Plan,
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(tag = "tag", rename_all = "snake_case")]
+pub enum Source {
+    Plan {
+        id: Id,
+        key: Option<String>,
+    },
     Unit,
-    Group,
-    Filter,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
-pub struct Source {
-    #[serde(default)]
-    pub tag: SourceKind,
-    pub id: Option<Id>,
-    pub input: Option<Box<Source>>,
-    #[serde(default)]
-    pub dimensions: Vec<Id>,
-    pub dimension_filter: Option<Id>,
-    pub key: Option<String>,
-    #[serde(default)]
-    pub alternatives: Vec<Source>,
-    #[serde(default)]
-    pub branches: Vec<Source>,
+    Group {
+        input: Box<Source>,
+        dimensions: Vec<Id>,
+        dimension_filter: Option<Id>,
+        key: Option<String>,
+    },
+    Filter {
+        input: Box<Source>,
+        dimension_filter: Id,
+        key: String,
+    },
 }
 impl Source {
+    pub(crate) fn relation(id: Id) -> Self {
+        Self::Plan { id, key: None }
+    }
     pub(crate) fn plan(&self) -> Option<Id> {
-        self.id
-            .or_else(|| self.input.as_ref().and_then(|v| v.plan()))
+        match self {
+            Self::Plan { id, .. } => Some(*id),
+            Self::Group { input, .. } | Self::Filter { input, .. } => input.plan(),
+            Self::Unit => None,
+        }
     }
     pub(crate) fn grouping(&self) -> Option<&Self> {
-        match self.tag {
-            SourceKind::Group => Some(self),
-            SourceKind::Filter => self.input.as_deref()?.grouping(),
-            SourceKind::Plan | SourceKind::Unit => None,
+        match self {
+            Self::Group { .. } => Some(self),
+            Self::Filter { input, .. } => input.grouping(),
+            Self::Unit | Self::Plan { .. } => None,
+        }
+    }
+    pub(crate) fn dimensions(&self) -> &[Id] {
+        match self {
+            Self::Group { dimensions, .. } => dimensions,
+            _ => &[],
+        }
+    }
+    pub(crate) fn dimension_filter(&self) -> Option<Id> {
+        match self {
+            Self::Group {
+                dimension_filter, ..
+            } => *dimension_filter,
+            Self::Filter {
+                dimension_filter, ..
+            } => Some(*dimension_filter),
+            _ => None,
         }
     }
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct Column<T = String> {
+pub struct Column {
     pub name: String,
     #[serde(default)]
-    pub kind: String,
+    pub kind: StorageKind,
     #[serde(default)]
     pub nullable: bool,
     #[serde(default)]
@@ -61,7 +79,7 @@ pub struct Column<T = String> {
     #[serde(default)]
     pub unused: bool,
     pub value_type: Option<String>,
-    pub type_key: Option<T>,
+    pub type_key: Option<String>,
     pub description: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -71,64 +89,71 @@ pub struct Physical {
     pub source_name: Option<String>,
     pub unique: Option<bool>,
     pub nullable: Option<bool>,
-    pub grain: Option<Value>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "tag", rename_all = "snake_case")]
 pub enum PlanKind {
-    Result,
-    Cube,
-    Cross,
-    Values,
-    Table,
-    Filter,
-    Project,
-    Union,
+    Result {
+        result_source: Source,
+    },
+    Cube {
+        result_source: Source,
+    },
+    Cross {
+        left: Id,
+        right: Id,
+    },
+    Values {
+        #[serde(default)]
+        rows: Vec<BTreeMap<String, Datum>>,
+    },
+    Table {
+        table: String,
+    },
+    Filter {
+        input: Id,
+        #[serde(default)]
+        conditions: Vec<Id>,
+    },
+    Project {
+        input: Id,
+        #[serde(default)]
+        conditions: Vec<Id>,
+    },
+    Union {
+        branches: Vec<Id>,
+    },
 }
 
 impl PlanKind {
-    pub(crate) fn name(self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
-            Self::Result => "result",
-            Self::Cube => "cube",
-            Self::Cross => "cross",
-            Self::Values => "values",
-            Self::Table => "table",
-            Self::Filter => "filter",
-            Self::Project => "project",
-            Self::Union => "union",
+            Self::Result { .. } => "result",
+            Self::Cube { .. } => "cube",
+            Self::Cross { .. } => "cross",
+            Self::Values { .. } => "values",
+            Self::Table { .. } => "table",
+            Self::Filter { .. } => "filter",
+            Self::Project { .. } => "project",
+            Self::Union { .. } => "union",
         }
     }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Plan<T = String, S = Source> {
+pub struct Plan {
     pub id: Id,
-    pub tag: PlanKind,
+    #[serde(flatten)]
+    pub kind: PlanKind,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
-    pub schema: Vec<Column<T>>,
+    pub schema: Vec<Column>,
     pub identity: Option<String>,
     /// A newly declared dimension has its own fact identity, even when its
     /// fields are projected from another dimension. Views leave this unset.
-    #[serde(default)]
-    pub fact_domain: Option<T>,
-    pub table: Option<String>,
-    pub input: Option<Id>,
-    pub left: Option<Id>,
-    pub right: Option<Id>,
-    #[serde(default)]
-    pub branches: Vec<Id>,
-    #[serde(default)]
-    pub conditions: Vec<Id>,
-    #[serde(default)]
-    pub rows: Vec<BTreeMap<String, Datum>>,
-    pub result_source: Option<S>,
-    #[serde(default)]
-    pub projections: BTreeMap<String, BTreeMap<String, String>>,
+    pub fact_domain: Option<String>,
 }
-
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum MetricShape {

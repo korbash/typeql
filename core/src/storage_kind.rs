@@ -1,7 +1,24 @@
 //! Physical scalar carriers. Names are used at SQL and presentation boundaries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum StorageKind {
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Deserialize,
+    serde::Serialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum StorageKind {
+    #[default]
+    #[serde(rename = "")]
+    Unknown,
     Any,
+    Variant,
     Null,
     Boolean,
     Number,
@@ -33,7 +50,9 @@ impl StorageKind {
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
+            Self::Unknown => "",
             Self::Any => "any",
+            Self::Variant => "variant",
             Self::Null => "null",
             Self::Boolean => "boolean",
             Self::Number => "number",

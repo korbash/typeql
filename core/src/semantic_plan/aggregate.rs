@@ -76,7 +76,7 @@ pub(crate) fn apply(
     let plan = |value| {
         Expr::Node(Box::new(Expression {
             meta: Metadata {
-                metric_type: Some(kind.as_str().into()),
+                metric_type: Some(kind),
                 dimension_filter: group.filter.clone(),
                 ..Default::default()
             },

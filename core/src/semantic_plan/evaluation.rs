@@ -1450,7 +1450,7 @@ mod tests {
                 graph
                     .plans
                     .iter()
-                    .filter(|plan| plan.tag == crate::model::PlanKind::Table)
+                    .filter(|plan| matches!(plan.kind, crate::model::PlanKind::Table { .. }))
                     .count(),
                 1
             );
@@ -1762,7 +1762,7 @@ mod tests {
         })
         .unwrap();
         assert!(graph.plans.is_empty());
-        assert_eq!(graph.source.tag, crate::model::SourceKind::Unit);
+        assert_eq!(graph.source, crate::model::Source::Unit);
         let domain = domain(&mut cells, &item);
         for (value, carrier) in [
             (json!(false), "Bool"),

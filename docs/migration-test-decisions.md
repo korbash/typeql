@@ -4306,3 +4306,6 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 - storage_representation_does_not_create_semantic_inheritance checks the typed Number carrier and the same disjointness.
 - ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filtering_rows uses the shared Datum for its literal type fixtures.
 - compound_function_domain_guards_its_whole_population_on_a_wider_receiver builds its type union directly.
+- direct_input_saved_chain_compiles_like_the_flat_owned_plan_with_local_inputs selects the typed table variant and keeps the same SQL and read-count assertions.
+- universal_literal_formulas_are_source_free_and_nominal_formulas_retain_their_population checks the typed Unit source.
+- The SQL fixture adapter destructures typed table and finite-values plans. Fixture rows and assertions are preserved.

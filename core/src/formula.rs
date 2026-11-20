@@ -1,5 +1,5 @@
 //! Canonical typed formula nodes. JSON is a transport representation only.
-use crate::datum::Datum;
+use crate::{datum::Datum, storage_kind::StorageKind};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::json;
@@ -147,17 +147,30 @@ impl FormulaSource {
             s: &mut crate::model::Source,
             f: &mut impl FnMut(Id, &str) -> Result<Id, crate::CoreError>,
         ) -> Result<(), crate::CoreError> {
-            for id in &mut s.dimensions {
-                *id = f(*id, "dimensions")?;
-            }
-            if let Some(id) = &mut s.dimension_filter {
-                *id = f(*id, "dimension_filter")?;
-            }
-            if let Some(input) = &mut s.input {
-                source(input, f)?;
-            }
-            for s in s.alternatives.iter_mut().chain(&mut s.branches) {
-                source(s, f)?;
+            match s {
+                crate::model::Source::Group {
+                    input,
+                    dimensions,
+                    dimension_filter,
+                    ..
+                } => {
+                    for id in dimensions {
+                        *id = f(*id, "dimensions")?;
+                    }
+                    if let Some(id) = dimension_filter {
+                        *id = f(*id, "dimension_filter")?;
+                    }
+                    source(input, f)?;
+                }
+                crate::model::Source::Filter {
+                    input,
+                    dimension_filter,
+                    ..
+                } => {
+                    *dimension_filter = f(*dimension_filter, "dimension_filter")?;
+                    source(input, f)?;
+                }
+                _ => {}
             }
             Ok(())
         }
@@ -165,6 +178,13 @@ impl FormulaSource {
         source(s, f)
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AsofFallback {
+    None,
+    Next,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
 pub struct Metadata<E = Id, P = Id, S = FormulaSource> {
@@ -187,14 +207,12 @@ pub struct Metadata<E = Id, P = Id, S = FormulaSource> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub value_kind: Option<String>,
+    pub value_kind: Option<StorageKind>,
     /// Nominal identity of a scalar projection, attached during SQL lowering.
     #[serde(skip)]
     pub fact_domain: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub metric_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
+    pub metric_type: Option<StorageKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inverse: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,7 +220,7 @@ pub struct Metadata<E = Id, P = Id, S = FormulaSource> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nonfinite: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub asof: Option<String>,
+    pub asof: Option<AsofFallback>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_type: Option<S>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -414,7 +432,6 @@ impl<E, P, S> Default for Metadata<E, P, S> {
             value_kind: None,
             fact_domain: None,
             metric_type: None,
-            kind: None,
             inverse: None,
             negated: None,
             nonfinite: None,
@@ -457,7 +474,6 @@ impl<E, P, S> Metadata<E, P, S> {
             value_kind: self.value_kind,
             fact_domain: self.fact_domain,
             metric_type: self.metric_type,
-            kind: self.kind,
             inverse: self.inverse,
             negated: self.negated,
             nonfinite: self.nonfinite,
@@ -777,7 +793,6 @@ impl Expression {
             "value_type",
             "value_kind",
             "metric_type",
-            "kind",
             "inverse",
             "negated",
             "nonfinite",

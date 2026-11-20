@@ -57,7 +57,7 @@ impl View<'_> {
         let kind = dtype.result.storage_kind()?;
         Ok(model::Column {
             name: name.clone(),
-            kind: kind.as_str().into(),
+            kind,
             nullable: plan.properties.nullable,
             unique: plan.unique,
             physical: table.map(|table| model::Physical {
@@ -66,7 +66,6 @@ impl View<'_> {
                 source_name: None,
                 unique: Some(plan.unique),
                 nullable: Some(plan.properties.nullable),
-                grain: None,
             }),
             expression,
             formula: expression,
@@ -80,11 +79,7 @@ impl View<'_> {
     pub(super) fn physical_read(&mut self, key: &str) -> Result<model::Source> {
         let cache = format!("read:{key}");
         if let Some(id) = self.nominal_plans.get(&cache) {
-            return Ok(model::Source {
-                tag: model::SourceKind::Plan,
-                id: Some(*id),
-                ..Default::default()
-            });
+            return Ok(model::Source::relation(*id));
         }
         let store = self.physical;
         let binding = store
@@ -105,7 +100,7 @@ impl View<'_> {
         let identity = Some(crate::model::READ_IDENTITY.into());
         schema.push(model::Column {
             name: crate::model::READ_IDENTITY.into(),
-            kind: "any".into(),
+            kind: model::StorageKind::Any,
             nullable: false,
             unique: true,
             physical: None,
@@ -130,31 +125,17 @@ impl View<'_> {
         let id = self.plans.len() + 1;
         self.plans.push(model::Plan {
             id,
-            tag: if table.is_some() {
-                model::PlanKind::Table
-            } else {
-                model::PlanKind::Values
+            kind: match table {
+                Some(table) => model::PlanKind::Table { table },
+                None => model::PlanKind::Values { rows },
             },
             name: format!("read_{}", &key[..12.min(key.len())]),
             schema,
             identity,
             fact_domain: Some(format!("read:{key}")),
-            table,
-            rows,
-            input: None,
-            left: None,
-            right: None,
-            branches: vec![],
-            conditions: vec![],
-            result_source: None,
-            projections: BTreeMap::new(),
         });
         self.nominal_plans.insert(cache, id);
-        Ok(model::Source {
-            tag: model::SourceKind::Plan,
-            id: Some(id),
-            ..Default::default()
-        })
+        Ok(model::Source::relation(id))
     }
     pub(super) fn physical_population(
         &mut self,
@@ -163,11 +144,7 @@ impl View<'_> {
     ) -> Result<Option<model::Source>> {
         let cache = self.source_key(population, formula)?;
         if let Some(id) = self.nominal_plans.get(&cache) {
-            return Ok(Some(model::Source {
-                tag: model::SourceKind::Plan,
-                id: Some(*id),
-                ..Default::default()
-            }));
+            return Ok(Some(model::Source::relation(*id)));
         }
         let store = self.physical;
         let mut candidates = Vec::new();
@@ -243,20 +220,13 @@ impl View<'_> {
         let id = self.plans.len() + 1;
         self.plans.push(model::Plan {
             id,
-            tag: model::PlanKind::Result,
+            kind: model::PlanKind::Result {
+                result_source: source,
+            },
             name: "bound_dimension".into(),
             schema,
             identity,
             fact_domain: Some(fact_domain),
-            table: None,
-            rows: vec![],
-            input: None,
-            left: None,
-            right: None,
-            branches: vec![],
-            conditions: vec![],
-            result_source: Some(source),
-            projections: BTreeMap::new(),
         });
         for (cell, column) in projections {
             self.physical_columns
@@ -264,11 +234,7 @@ impl View<'_> {
         }
         self.nominal_plans.insert(cache, id);
         self.active_bindings.remove(&key);
-        Ok(Some(model::Source {
-            tag: model::SourceKind::Plan,
-            id: Some(id),
-            ..Default::default()
-        }))
+        Ok(Some(model::Source::relation(id)))
     }
 }
 
