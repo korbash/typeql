@@ -5,10 +5,7 @@ use crate::storage::CellInput;
 use cell_operation::{Argument, Datum, Method, Scalar};
 
 impl Graph {
-    pub(in crate::module_graph) fn call(&mut self, syntax: CallConstruction, foreign: bool) -> Result<()> {
-        if foreign {
-            return self.constructor_error(&syntax.site, "", "value belongs to another project".into());
-        }
+    pub(in crate::module_graph) fn call(&mut self, syntax: CallConstruction) -> Result<()> {
         let receiver = self.syntax_cell(syntax.callee.clone())?;
         let method = self.method_name(&syntax.callee)?;
         let mut arguments = syntax.arguments.iter().collect::<Vec<_>>();

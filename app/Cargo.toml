@@ -71,15 +71,8 @@ name = "typeql-lsp"
 path = "src/main.rs"
 
 [features]
-dev = []
 sql-check = ["dep:rusqlite", "dep:sqlparser"]
 
-[[bin]]
-name = "typeql-dev"
-path = "src/bin/typeql-dev.rs"
-required-features = ["dev"]
-test = false
-bench = false
 
 [[bin]]
 name = "typeql-check"

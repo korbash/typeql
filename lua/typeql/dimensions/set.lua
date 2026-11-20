@@ -51,11 +51,24 @@ M.product=function(a,b) return expression('product',a,b) end
 -- Named products have a canonical field order and a binary SQL representation.
 -- Names are part of set identity, not aliases for positional components.
 function M.product_entries(fields)
-  local entries=require('typeql.fields').new(fields):entries()
-  assert(#entries>=2,'named product expects at least two fields')
-  for _,entry in ipairs(entries) do
-    assert(entry.name:match('^[%a_][%w_]*$'),'product field name must be an identifier')
+  assert(type(fields)=='table','named product expects a table')
+  local entries,names={},{}
+  local function add(name,value)
+    assert(type(name)=='string' and name:match('^[%a_][%w_]*$'),'product field name must be an identifier')
+    assert(not names[name],'duplicate field name '..string.format('%q',name))
+    names[name]=true
+    if value~=nil then entries[#entries+1]={name=name,value=value} end
   end
+  if fields[1]==nil then
+    for name,value in pairs(fields) do add(name,value) end
+  else
+    for _,entry in ipairs(fields) do
+      assert(type(entry)=='table','product field entry must be a table')
+      if entry[2]~=nil then assert(entry[3]==nil or type(entry[3])=='string','product field description must be a string') end
+      add(entry[1],entry[2])
+    end
+  end
+  assert(#entries>=2,'named product expects at least two fields')
   table.sort(entries,function(a,b) return a.name<b.name end)
   return entries
 end

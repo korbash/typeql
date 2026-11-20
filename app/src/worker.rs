@@ -4,7 +4,7 @@ pub use crate::platform::file_uri;
 use crate::{
     engine_host::{Endpoint, Host},
     model_builder::ModelBuilder,
-    protocol::{read_message, write_message, Explorer},
+    protocol::{read_message, write_message},
     workspace::Workspace,
 };
 use serde_json::{json, Value};
@@ -102,7 +102,6 @@ struct Process {
     project: std::path::PathBuf,
     entrypoint: String,
     resources: std::collections::BTreeMap<std::path::PathBuf, Option<crate::inputs::Stamp>>,
-    environment: Value,
 }
 impl Drop for Process {
     fn drop(&mut self) {
@@ -127,7 +126,6 @@ impl Process {
         workspace: &Workspace,
         host: Host,
         restricted: bool,
-        explorer: Option<&Explorer>,
         cancellation: Option<&Arc<AtomicBool>>,
         deadline: Option<Deadline>,
         environment: Option<&Value>,
@@ -165,17 +163,7 @@ impl Process {
         command
             .env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string())
             .env("TYPEQL_LSP_RESTRICT", if restricted { "1" } else { "0" });
-        if let Some(explorer) = explorer {
-            command.env("TYPEQL_EXPLORER_URL", &explorer.url);
-            if let Some(token) = &explorer.access_token {
-                command.env("TYPEQL_EXPLORER_TOKEN", token);
-            }
-        }
         inherit(&mut command, &endpoint)?;
-        let environment = environment
-            .filter(|value| value["provider"].is_object())
-            .cloned()
-            .unwrap_or_else(|| command_environment_from(&command, environment));
         let mut child = command
             .arg("worker")
             .stdin(Stdio::piped())
@@ -206,24 +194,12 @@ impl Process {
             project: workspace.root.clone(),
             entrypoint: workspace.entrypoint.clone(),
             resources,
-            environment,
         })
     }
 }
 /// Snapshot the child's actual environment, including explicit removals.
 pub(crate) fn command_environment(command: &Command) -> Value {
-    command_environment_from(command, None)
-}
-fn command_environment_from(command: &Command, base: Option<&Value>) -> Value {
-    let mut environment: std::collections::BTreeMap<String, String> = if let Some(base) =
-        base.and_then(Value::as_object)
-    {
-        base.iter()
-            .filter_map(|(name, value)| value.as_str().map(|value| (name.clone(), value.into())))
-            .collect()
-    } else {
-        std::env::vars().collect()
-    };
+    let mut environment: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     for (name, value) in command.get_envs() {
         let name = name.to_string_lossy().into_owned();
         if let Some(value) = value {
@@ -334,9 +310,7 @@ pub fn run_remote(
 pub struct Worker {
     deadline: Option<Deadline>,
     retry_modules: std::collections::BTreeSet<String>,
-    last_progress: Option<Instant>,
     wave: std::collections::BTreeMap<String, u64>,
-    progress: Option<Arc<dyn Fn(usize, usize) + Send + Sync>>,
     environment: Option<Value>,
     restricted: bool,
     cancellation: Option<Arc<AtomicBool>>,
@@ -360,7 +334,6 @@ impl Worker {
         self.wave.clear();
         self.executed_modules.clear();
         self.retry_failed_modules();
-        self.last_progress = None;
         crate::journal::event(&workspace.root, "wave.begin", json!({}));
     }
     fn wave_end(&self, workspace: &Workspace) {
@@ -371,24 +344,6 @@ impl Worker {
         // Retry only when that module is needed; independent documents proceed.
         self.retry_modules
             .extend(std::mem::take(&mut self.module_failures).into_keys());
-    }
-    #[cfg(test)]
-    pub(crate) fn progress(&mut self, notify: Arc<dyn Fn(usize, usize) + Send + Sync>) {
-        self.progress = Some(notify);
-    }
-    fn report(&mut self, n: usize, m: usize) {
-        let now = Instant::now();
-        if n != m
-            && self
-                .last_progress
-                .is_some_and(|last| now.duration_since(last) < Duration::from_millis(100))
-        {
-            return;
-        }
-        self.last_progress = Some(now);
-        if let Some(notify) = &self.progress {
-            notify(n, m);
-        }
     }
     pub(crate) fn set_environment(&mut self, environment: Option<Value>) {
         if self.environment != environment {
@@ -438,7 +393,7 @@ impl Worker {
         Ok(self.runtime.as_ref().unwrap().clone())
     }
     #[cfg(test)]
-    pub fn prepare(&mut self, root: &Path, _explorer: Option<&Explorer>) {
+    pub fn prepare(&mut self, root: &Path) {
         let result = (|| {
             let workspace = Workspace::load(root)?;
             self.runtime(&workspace)?.wait(|| self.cancelled())
@@ -451,7 +406,6 @@ impl Worker {
         &mut self,
         workspace: &Workspace,
         host: &Host,
-        explorer: Option<&Explorer>,
     ) -> Result<bool, String> {
         if let Some(process) = &self.process {
             if process.project != workspace.root
@@ -467,7 +421,6 @@ impl Worker {
                 workspace,
                 host.clone(),
                 self.restricted,
-                explorer,
                 self.cancellation.as_ref(),
                 self.deadline,
                 self.environment.as_ref().or_else(|| {
@@ -479,20 +432,16 @@ impl Worker {
         }
         Ok(fresh)
     }
-    pub(crate) fn build_model(
-        &mut self,
-        workspace: &Workspace,
-        _force: bool,
-    ) -> Result<Value, String> {
+    pub(crate) fn build_model(&mut self, workspace: &Workspace) -> Result<Value, String> {
         self.wave_begin(workspace);
         let previous = self.deadline;
         self.deadline = Some(previous.unwrap_or_else(|| Deadline::new(Budget::Rebuild)));
         let result = (|| {
             let host = self.builder_host.as_ref().unwrap().clone();
-            self.modules(workspace, &host, None, true, false)?;
-            let mut response = self.raw(workspace, &host, "model", json!({}), None, true)?;
-            while response["ok"] == true && self.modules(workspace, &host, None, true, true)? {
-                response = self.raw(workspace, &host, "model", json!({}), None, true)?;
+            self.modules(workspace, &host, true, false)?;
+            let mut response = self.raw(workspace, &host, "model", json!({}), true)?;
+            while response["ok"] == true && self.modules(workspace, &host, true, true)? {
+                response = self.raw(workspace, &host, "model", json!({}), true)?;
             }
             if response["ok"] != true {
                 if matches!(
@@ -520,7 +469,6 @@ impl Worker {
                         &host,
                         "module_error",
                         json!({"name":workspace.entrypoint,"path":path,"message":error}),
-                        None,
                         true,
                     )?;
                     if recorded["ok"] != true {
@@ -536,7 +484,6 @@ impl Worker {
             }
             response["wave"] = json!(self.wave);
             response["modules_executed"] = json!(self.executed_modules);
-            response["module_failures"] = json!(self.module_failures);
             Ok(response)
         })();
         self.deadline = previous;
@@ -552,7 +499,6 @@ impl Worker {
         &mut self,
         workspace: &Workspace,
         host: &Host,
-        explorer: Option<&Explorer>,
         builder: bool,
         finalize: bool,
     ) -> Result<bool, String> {
@@ -568,7 +514,6 @@ impl Worker {
             host,
             "module_work",
             json!({"roots":modules,"finalize":finalize}),
-            explorer,
             builder,
         )?;
         if work["ok"] != true {
@@ -580,13 +525,9 @@ impl Worker {
         let mut rows: Vec<typeql_core::lua_boundary::ModuleWork> =
             serde_json::from_value(work["result"].clone())
                 .map_err(|error| format!("Invalid module work: {error}"))?;
-        let mut total = rows.len();
         let mut failed = std::collections::BTreeMap::<String, String>::new();
         let mut completed = std::collections::BTreeSet::new();
         while !rows.is_empty() {
-            let done = completed.len() + failed.len();
-            total = total.max(done + rows.len());
-            self.report(done, total);
             let mut selected = 0;
             let mut seen = std::collections::BTreeSet::new();
             while seen.insert(selected) {
@@ -613,7 +554,6 @@ impl Worker {
                     host,
                     "module",
                     json!({"name":name,"path":module.path,"model":true}),
-                    explorer,
                     builder,
                 ) {
                     Ok(result) if result["ok"] == true => None,
@@ -644,7 +584,6 @@ impl Worker {
                     host,
                     "module_error",
                     json!({"name":name,"path":module.path,"message":error,"dependency":blocked.map(|(name, _)| name),"code":"module_failure"}),
-                    explorer,
                     builder,
                 )?;
                 if recorded["ok"] != true {
@@ -675,7 +614,6 @@ impl Worker {
                 host,
                 "module_work",
                 json!({"roots":modules,"exclude":excluded}),
-                explorer,
                 builder,
             )?;
             if work["ok"] != true {
@@ -691,7 +629,6 @@ impl Worker {
             rows = serde_json::from_value(work["result"].clone())
                 .map_err(|error| format!("Invalid module work: {error}"))?;
         }
-        self.report(total, total);
         Ok(did_work)
     }
     fn saved_runtime(&mut self, root: &Path) -> Result<Arc<ModelBuilder>, String> {
@@ -790,7 +727,7 @@ impl Worker {
         } else {
             Deadline::for_operation("cli")
         });
-        let response = self.raw(workspace, host, "cli", request, None, false);
+        let response = self.raw(workspace, host, "cli", request, false);
         self.deadline = previous;
         let response = response?;
         if response["ok"] != true {
@@ -808,7 +745,6 @@ impl Worker {
         host: &Host,
         operation: &str,
         request: Value,
-        explorer: Option<&Explorer>,
         builder: bool,
     ) -> Result<Value, String> {
         let previous = self.deadline;
@@ -824,7 +760,7 @@ impl Worker {
                     }
                 },
             ));
-        let result = self.raw_inner(workspace, host, operation, request, explorer, builder);
+        let result = self.raw_inner(workspace, host, operation, request, builder);
         self.deadline = previous;
         result
     }
@@ -835,7 +771,6 @@ impl Worker {
         host: &Host,
         operation: &str,
         request: Value,
-        explorer: Option<&Explorer>,
         builder: bool,
     ) -> Result<Value, String> {
         let unit_started = Instant::now();
@@ -847,11 +782,11 @@ impl Worker {
         if self.cancelled() {
             return Err(REQUEST_CANCELLED.into());
         }
-        self.warm(workspace, host, explorer)?;
+        self.warm(workspace, host)?;
         let mut process = self.process.take().unwrap();
         process.asynchronous_close = false;
         let session = process.session;
-        let binding = host.bind_environment(session, builder, process.environment.clone());
+        let binding = host.bind(session, builder);
         let result = (|| {
             let engine = loop {
                 if self.cancelled() {
@@ -957,6 +892,7 @@ fn trace(operation: &str, response: &Value, elapsed: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::Explorer;
     use crate::{
         saved::EditorOperation,
         syntax::{self, Position},
@@ -1583,24 +1519,6 @@ return true
         );
     }
 
-    #[test]
-    fn progress_is_rate_limited_and_keeps_the_final_count() {
-        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let collected = events.clone();
-        let mut worker = Worker::default();
-        worker.progress(Arc::new(move |n, m| collected.lock().unwrap().push((n, m))));
-        for n in 0..=34_077 {
-            worker.report(n, 34_077);
-        }
-        let events = events.lock().unwrap();
-        assert_eq!(events.first(), Some(&(0, 34_077)));
-        assert_eq!(events.last(), Some(&(34_077, 34_077)));
-        assert!(
-            events.len() < 100,
-            "{} progress messages for one tight loop",
-            events.len()
-        );
-    }
 
     #[test]
     fn restricted_background_model_times_out_and_the_queue_can_continue() {
@@ -1621,7 +1539,7 @@ return true
             reason: "Lua worker timed out",
         });
         assert_eq!(
-            worker.build_model(&workspace, false).unwrap_err(),
+            worker.build_model(&workspace).unwrap_err(),
             "Lua worker timed out"
         );
         host.rebuild_finish(false, Default::default()).unwrap();
@@ -1633,7 +1551,7 @@ return true
         host.rebuild_begin().unwrap();
         host.refresh(workspace.clone()).recv().unwrap().unwrap();
         worker.deadline = None;
-        let response = worker.build_model(&workspace, false).unwrap();
+        let response = worker.build_model(&workspace).unwrap();
         assert_eq!(response["ok"], true, "{response}");
         host.rebuild_finish(true, Default::default()).unwrap();
     }
@@ -1821,7 +1739,7 @@ return true
         let mut worker = Worker::default();
         fixture.hover(&mut worker, SOURCE, json!([]));
         let model = worker.runtime.as_ref().unwrap().clone();
-        let before = model.host.stats().unwrap();
+        let before = model.host.published().unwrap();
         let cancel = Arc::new(AtomicBool::new(true));
         worker.set_cancellation(cancel.clone());
         let path = fixture.root.join("consumer.lua");
@@ -1843,8 +1761,8 @@ return true
         cancel.store(false, Ordering::Release);
         fixture.hover(&mut worker, SOURCE, json!([]));
         assert_eq!(
-            before["saved_database_opens"],
-            model.host.stats().unwrap()["saved_database_opens"]
+            before.cells().unwrap(),
+            model.host.published().unwrap().cells().unwrap()
         );
         assert_eq!(rebuild_report(&worker)["modules_executed"], 0);
     }
@@ -1853,7 +1771,7 @@ return true
     fn reuses_transport_and_module_functions_without_rebuilding_model() {
         let fixture = Fixture::new();
         let mut worker = Worker::default();
-        worker.prepare(&fixture.root, None);
+        worker.prepare(&fixture.root);
         worker.runtime.as_ref().unwrap().wait(|| false).unwrap();
         let request = fixture.model_hover();
         let result = request
@@ -1866,7 +1784,7 @@ return true
             .contains("String"));
         // Cached module implementations remain available in the worker VM.
         assert_eq!(fixture.builds(), 1);
-        worker.prepare(&fixture.root, None);
+        worker.prepare(&fixture.root);
         assert!(worker.process.is_none());
         let repeated = request
             .evaluate(&mut worker, &fixture.root, EditorOperation::Hover, None)
@@ -2166,7 +2084,6 @@ return true
             crate::requests::Document {
                 text: edited.clone(),
                 version: Some(1),
-                probe_offsets: syntax::probe_offsets(&edited).unwrap(),
             },
         )]);
         save_and_rebuild(&mut worker, &fixture.root, &documents).unwrap();
@@ -2187,7 +2104,6 @@ return true
             let documents = std::collections::HashMap::from([(
                 file_uri(&path),
                 crate::requests::Document {
-                    probe_offsets: syntax::probe_offsets(&text).unwrap(),
                     text,
                     version: Some(version),
                 },
@@ -2228,7 +2144,6 @@ return true
             crate::requests::Document {
                 text: edited.clone(),
                 version: Some(1),
-                probe_offsets: syntax::probe_offsets(&edited).unwrap(),
             },
         )]);
         save_and_rebuild(&mut worker, &fixture.root, &documents).unwrap();

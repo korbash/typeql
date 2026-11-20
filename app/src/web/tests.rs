@@ -241,7 +241,6 @@ async fn http_request_after_recorded_save_does_not_share_older_work() {
         settings,
         Arc::new(Fixture),
         4310,
-        CancellationToken::new(),
         ACCESS.into(),
     )
     .unwrap();

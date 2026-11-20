@@ -10,20 +10,19 @@ impl Graph {
         crate::context::with(|c|c.store.cell_bind(&format!("@metric-validation/{}",c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default()),&format!("{namespace}.{name}"),&CellName{source:None,cell,metadata: NameMetadata { definition: Some(location.clone()), subject: crate::storage::DiagnosticSubject { name: Some(name.into()), scope: None }, ..Default::default() }}))
     }
 
-    pub(crate) fn name_fact(&mut self, fact: crate::lua_boundary::NameFact, foreign: bool) -> Result<()> {
+    pub(crate) fn name_fact(&mut self, fact: crate::lua_boundary::NameFact) -> Result<()> {
         use crate::lua_boundary::NameFact;
         match fact {
-            NameFact::Project(declaration) => self.project(declaration),
-            NameFact::Dimension(declaration) => self.dimension(declaration, foreign),
-            NameFact::Binary(binary) => self.binary(binary, foreign),
-            NameFact::Unary(unary) => self.unary(unary, foreign),
-            NameFact::Member(member) => self.member(member, foreign),
-            NameFact::Call(call) => self.call(call, foreign),
-            NameFact::Sdk(construction) => self.sdk(construction, foreign),
-            NameFact::Export(declaration) => self.export(declaration, foreign),
+            NameFact::Dimension(declaration) => self.dimension(declaration),
+            NameFact::Binary(binary) => self.binary(binary),
+            NameFact::Unary(unary) => self.unary(unary),
+            NameFact::Member(member) => self.member(member),
+            NameFact::Call(call) => self.call(call),
+            NameFact::Sdk(construction) => self.sdk(construction),
+            NameFact::Export(declaration) => self.export(declaration),
             NameFact::Namespace(declaration) => self.namespace(declaration),
-            NameFact::Field(field) => self.publish_field(field, foreign),
-            NameFact::Formula(formula) => self.publish_formula(formula, foreign),
+            NameFact::Field(field) => self.publish_field(field),
+            NameFact::Formula(formula) => self.publish_formula(formula),
             NameFact::FileScope { path, scope } => self.file_scope(path, scope),
             NameFact::DefaultNamespace { path, namespace, location } => {
                 let path = crate::context::with(|c| c.store.canonical_file_path(&path));
@@ -81,9 +80,6 @@ impl Graph {
             })
         })
     }
-    fn project(&mut self, declaration: crate::lua_boundary::ProjectDeclaration) -> Result<()> {
-        self.register_builtins(declaration.builtins)
-    }
     fn namespace(&mut self, declaration: crate::lua_boundary::NamespaceDeclaration) -> Result<()> {
         let name = declaration.name;
         self.values.insert(declaration.reference, AddressValue::Namespace(name.clone()));
@@ -127,7 +123,7 @@ impl Graph {
         let (names, _) = self.file_scope_names(&scope)?;
         Ok(names.into_iter().map(|(_, name)| name).collect::<std::collections::BTreeSet<_>>().into_iter().collect())
     }
-    fn export(&mut self, declaration: crate::lua_boundary::ExportDeclaration, foreign: bool) -> Result<()> {
+    fn export(&mut self, declaration: crate::lua_boundary::ExportDeclaration) -> Result<()> {
         let reference = declaration.reference.clone();
         let location = declaration.location.clone();
         let name = declaration.name.clone().unwrap_or_default();
@@ -135,7 +131,7 @@ impl Graph {
             Some(AddressValue::Namespace(name)) => Some(name.clone()),
             _ => None,
         };
-        match self.bind_export(declaration, foreign, &location) {
+        match self.bind_export(declaration, &location) {
             Err(error) if !error.invalidates_command() => {
                 let previous = if let Some(namespace) = namespace.filter(|_| matches!(&error, CoreError::Semantic(error) if error.kind == crate::error::SemanticErrorKind::DuplicateDeclaration)) {
                     crate::context::with(|c| c.store.cell_name(&namespace, &name))?
@@ -150,12 +146,11 @@ impl Graph {
         }
     }
     fn bind_export(
-        &mut self, declaration: crate::lua_boundary::ExportDeclaration, foreign: bool, location: &DeclarationLocation,
+        &mut self, declaration: crate::lua_boundary::ExportDeclaration, location: &DeclarationLocation,
     ) -> Result<()> {
         use crate::lua_boundary::DimensionInput;
         use crate::storage::{CellInput, CellNameKey};
 
-        if foreign { return Err("value belongs to another project".into()); }
         let AddressValue::Namespace(namespace) = self.address_value(&declaration.namespace)? else {
             return Err("unknown export namespace".into());
         };

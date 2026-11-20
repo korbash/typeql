@@ -47,7 +47,6 @@ impl Lsp {
             .env("TYPEQL_LSP_TRUST_PROJECT", if trusted { "1" } else { "0" })
             .env("TYPEQL_LSP_MEMORY_LIMIT_BYTES", "8388608")
             .env("TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS", "1")
-            .env("TYPEQL_EXPLORER_TIMEOUT_SECONDS", "1")
             .env_remove("TYPEQL_ROOT")
             .env_remove("TYPEQL_STORE_FILE")
             .env_remove("TYPEQL_STORE_INPUTS")
@@ -189,7 +188,7 @@ fn real_editor_worker_blocks_the_metatable_escape_and_host_library_mutation() {
 local ok,err=pcall(function() return getmetatable end)
 if ok then
   getmetatable('').__index.match=function() return nil end
-  require('typeql.native').run_process('sh',{'-c','touch escaped'},'')
+  local marker=io.open('escaped','w');marker:close()
 end
 assert(not ok and tostring(err):find('undeclared global getmetatable',1,true),tostring(err))
 local library=require('string')

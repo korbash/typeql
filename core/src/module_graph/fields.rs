@@ -5,8 +5,8 @@ use crate::semantic_plan::identity::MetricDeclKey;
 use crate::storage::{CellInput, CellNameKey};
 
 impl Graph {
-    pub(super) fn publish_field(&mut self, field: FieldPublication, foreign: bool) -> Result<()> {
-        self.publish_metric(field.declaration, foreign, true, |graph, key, domain| {
+    pub(super) fn publish_field(&mut self, field: FieldPublication) -> Result<()> {
+        self.publish_metric(field.declaration, true, |graph, key, domain| {
             let mut result = graph.syntax_cell(field.returns)?;
             if field.nullable { result = graph.nullable_type_input(result)?; }
             use cell_operation::FieldKind;
@@ -18,8 +18,8 @@ impl Graph {
         })
     }
 
-    pub(super) fn publish_formula(&mut self, formula: FormulaPublication, foreign: bool) -> Result<()> {
-        self.publish_metric(formula.declaration, foreign, false, |graph, _, domain| {
+    pub(super) fn publish_formula(&mut self, formula: FormulaPublication) -> Result<()> {
+        self.publish_metric(formula.declaration, false, |graph, _, domain| {
             let body = graph.syntax_cell(formula.formula.reference)?;
             let mut inputs = vec![CellInput::Cell(domain), CellInput::Cell(body)];
             if let Some(returns) = formula.returns {
@@ -32,14 +32,13 @@ impl Graph {
     fn publish_metric(
         &mut self,
         declaration: MetricPublication,
-        foreign: bool,
         explicit_doc: bool,
         build: impl FnOnce(&Self, &MetricDeclKey, CellId) -> Result<CellFormula>,
     ) -> Result<()> {
         let MetricPublication { reference, namespace, name, domain, doc, location, access_path } = declaration;
         let mut related = None;
         let publish = || -> Result<_> {
-            if foreign { return Err("value belongs to another project".into()); }
+
             let namespace = match namespace {
                 Some(namespace) => namespace,
                 None => self.default_metric_namespace(access_path.as_deref().unwrap_or(&location.path))?,

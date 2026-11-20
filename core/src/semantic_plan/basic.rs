@@ -1,5 +1,4 @@
-//! The scalar operation body shared by native declaration adapters and saved
-//! cells. Leaves, sources and guard targets belong to the calling adapter.
+//! Scalar operation typing and expression construction.
 use super::{BinaryValue, Expr, Operand, SourceKey, Type};
 use crate::formula::{Expression, Metadata, Operator};
 use crate::{storage::cell_operation::Method as Verb, temporal::Builtins};
@@ -14,7 +13,6 @@ pub(crate) enum Operation {
     Compare(Operator),
     Unary(Operator),
     Boolean(Operator),
-    NullCheck(bool),
     Call(ScalarFunction),
 }
 #[derive(Clone, Copy)]
@@ -109,29 +107,8 @@ pub(crate) fn method(method: Verb, kind: &str, argument_count: usize) -> Option<
         default_zero: method == Verb::Round,
     })
 }
-#[derive(Clone)]
-pub(crate) struct Guard<G> {
-    pub target: G,
-    pub subtype: Type,
-    pub preserve_null: bool,
-}
-#[derive(Clone)]
-pub(crate) struct Guards<G> {
-    pub yes: Vec<Guard<G>>,
-    pub no: Vec<Guard<G>>,
-}
-impl<G> Default for Guards<G> {
-    fn default() -> Self {
-        Self {
-            yes: vec![],
-            no: vec![],
-        }
-    }
-}
-pub(crate) struct Input<I, S, K, G> {
+pub(crate) struct Input<I, S, K> {
     pub value: Operand<I, S, K>,
-    pub guards: Guards<G>,
-    pub target: Option<G>,
     pub literal_value: Value,
 }
 /// Literal anchoring belongs to the same typed operation as its validation.
@@ -161,12 +138,8 @@ pub(crate) struct Public {
     pub method: Verb,
     pub precision: Option<f64>,
 }
-pub(crate) struct Output<I, S, P, F, G> {
-    pub value: BinaryValue<I, S, P, F>,
-    pub guards: Guards<G>,
-}
-fn kind<I, S, K, G>(
-    m: &Input<I, S, K, G>,
+fn kind<I, S, K>(
+    m: &Input<I, S, K>,
     accepted: &str,
     name: &str,
 ) -> Result<()> {
@@ -174,13 +147,13 @@ fn kind<I, S, K, G>(
     let actual = m.value.dtype.storage_kind()?;
     crate::metrics::require_kind(&actual, &[accepted], &actual, name)
 }
-pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
+pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey>(
     operation: &Operation,
-    receiver: Input<I, S, K, G>,
-    arguments: Vec<Input<I, S, K, G>>,
+    receiver: Input<I, S, K>,
+    arguments: Vec<Input<I, S, K>>,
     types: &crate::temporal::Types,
     public: Option<Public>,
-) -> Result<Output<I, S, P, F, G>> {
+) -> Result<BinaryValue<I, S, P, F>> {
     use Operation::*;
     let name = match operation {
         Date(_) => "temporal method",
@@ -189,7 +162,6 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
         Compare(_) => "compare",
         Unary(_) => "unary",
         Boolean(_) => "boolean",
-        NullCheck(_) => "null_check",
         Call(_) => "call",
     };
     crate::metrics::require_scalar(receiver.value.shape, name)?;
@@ -207,7 +179,6 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
     }
     let mut returns = receiver.value.dtype.clone();
     let mut nullable = receiver.value.nullable || arguments.iter().any(|a| a.value.nullable);
-    let mut guards = Guards::default();
     let mut compare_date = (false, false);
     let date_plan = if let Date(op)=operation {Some(super::dates::plan(op,&receiver,&arguments,types)?)}else{None};
     match operation {
@@ -241,9 +212,6 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
                 )?;
             }
             nullable = receiver.value.nullable && arguments.iter().all(|a| a.value.nullable);
-            if !receiver.value.nullable {
-                guards = receiver.guards.clone();
-            }
         }
         Compare(operator) => {
             let b = arguments.first().ok_or("missing comparison operand")?;
@@ -273,49 +241,6 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
                 let right_date = b.value.dtype.subtype(day)?;
                 compare_date = (left_date && !right_date, right_date && !left_date);
             }
-            if let Some(mut value) = b
-                .literal_value
-                .as_bool()
-                .filter(|_| matches!(operator, Operator::Equal | Operator::NotEqual))
-            {
-                if *operator == Operator::NotEqual {
-                    value = !value;
-                }
-                guards = receiver.guards.clone();
-                if !value {
-                    std::mem::swap(&mut guards.yes, &mut guards.no);
-                }
-            }
-            for m in [&receiver, b] {
-                if let Some(target) = &m.target {
-                    let constraint = Guard {
-                        target: target.clone(),
-                        subtype: m.value.dtype.clone(),
-                        preserve_null: false,
-                    };
-                    guards.yes.push(constraint.clone());
-                    guards.no.push(constraint);
-                }
-            }
-            if *operator == Operator::Equal && !b.literal_value.is_null() {
-                let carrier = types.require(if b.literal_value.is_string() {
-                    "String"
-                } else if b.literal_value.is_boolean() {
-                    "Bool"
-                } else {
-                    "Number"
-                })?;
-                let exact = carrier.literal(&b.literal_value)?;
-                if !receiver.value.dtype.disjoint(&exact)? {
-                    if let Some(target) = &receiver.target {
-                        guards.yes.push(Guard {
-                            target: target.clone(),
-                            subtype: exact,
-                            preserve_null: false,
-                        });
-                    }
-                }
-            }
             returns = types.require("Bool")?.clone();
         }
         Unary(operator) => match operator {
@@ -331,8 +256,6 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
             Operator::Not => {
                 kind( &receiver, "boolean", "not")?;
                 returns = types.require("Bool")?.clone();
-                guards = receiver.guards.clone();
-                std::mem::swap(&mut guards.yes, &mut guards.no);
             }
             _ => return Err("invalid unary operator".into()),
         },
@@ -340,35 +263,10 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
             kind( &receiver, "boolean", name)?;
             let b = arguments.first().ok_or("missing boolean operand")?;
             kind( b, "boolean", name)?;
-            guards = receiver.guards.clone();
-            match operator {
-                Operator::And => {
-                    guards.yes.extend(b.guards.yes.clone());
-                    guards.no.clear();
-                }
-                Operator::Or => {
-                    guards.no.extend(b.guards.no.clone());
-                    guards.yes.clear();
-                }
-                _ => return Err("invalid boolean operator".into()),
+            if !matches!(operator, Operator::And | Operator::Or) {
+                return Err("invalid boolean operator".into());
             }
             returns = types.require("Bool")?.clone();
-        }
-        NullCheck(negated) => {
-            returns = types.require("Bool")?.clone();
-            nullable = false;
-            if let Some(target) = &receiver.target {
-                let constraint = Guard {
-                    target: target.clone(),
-                    subtype: receiver.value.dtype.clone(),
-                    preserve_null: false,
-                };
-                if *negated {
-                    guards.yes.push(constraint)
-                } else {
-                    guards.no.push(constraint)
-                }
-            }
         }
         Call(function) => {
             let (name, result, min, max) = function.signature();
@@ -387,7 +285,7 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
         }
     }
     let plan = |formula: bool| {
-        let leaf = |m: &Input<I, S, K, G>| {
+        let leaf = |m: &Input<I, S, K>| {
             Expr::Input(if formula {
                 m.value.formula.clone()
             } else {
@@ -425,13 +323,6 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
                 left: a,
                 right: leaf(&arguments[0]),
             },
-            NullCheck(negated) => Expression::NullCheck {
-                meta: Metadata {
-                    negated: Some(*negated),
-                    ..Default::default()
-                },
-                value: a,
-            },
             Call(function) => Expression::Call {
                 meta: Metadata::default(),
                 name: function.signature().0.into(),
@@ -442,32 +333,24 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
         };
         Expr::Node(Box::new(node))
     };
-    Ok(Output {
-        value: BinaryValue {
-            expression: plan(false),
-            formula: plan(true),
-            source: receiver.value.source,
-            returns,
-            nullable,
-        },
-        guards,
+    Ok(BinaryValue {
+
+        expression: plan(false),
+        formula: plan(true),
+        source: receiver.value.source,
+        returns,
+        nullable,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-    type In = Input<String, String, String, String>;
-    type Out = Output<String, String, (), (), String>;
+    type In = Input<String, String, String>;
+    type Out = BinaryValue<String, String, (), ()>;
     fn input(name: &str, dtype: &str, source: &str) -> In {
         use crate::semantic_plan::identity::BuiltinKind::*;
         let dtype = Type::builtin(match dtype { "null" => Null, "boolean" => Bool, "number" => Number, _ => unreachable!() });
-        let guard = |suffix: &str| Guard {
-            target: format!("{name}-{suffix}"),
-            subtype: dtype.clone(),
-            preserve_null: false,
-        };
         Input {
             value: Operand {
                 expression: name.into(),
@@ -483,16 +366,11 @@ mod tests {
                 literal: false,
                 literal_integral: None,
             },
-            guards: Guards {
-                yes: vec![guard("yes")],
-                no: vec![guard("no")],
-            },
-            target: Some(name.into()),
             literal_value: Value::Null,
         }
     }
     #[test]
-    fn comparison_boolean_and_null_guards_and_source_validation_use_one_body() {
+    fn comparisons_distinguish_literal_nil_and_validate_sources() {
         use crate::semantic_plan::identity::BuiltinKind::*;
         let types = [Number, Bool, Null].into_iter().map(|kind| (kind.name().into(), Type::builtin(kind))).collect();
         for (operator, hint) in [(Operator::Equal, "x:is()"), (Operator::NotEqual, "x:is_not()")] {
@@ -504,82 +382,8 @@ mod tests {
             let mut nullable = input("nullable", "number", "Item");
             nullable.value.nullable = true;
             let compared: Out = apply(&Operation::Compare(operator), input("a", "number", "Item"), vec![nullable], &types, None).unwrap();
-            assert!(compared.value.nullable, "nullable expressions remain comparison operands");
+            assert!(compared.nullable, "nullable expressions remain comparison operands");
         }
-        let literal = || {
-            let mut m = input("false", "boolean", "unit");
-            m.target = None;
-            m.literal_value = json!(false);
-            m
-        };
-        let compared: Out = apply(
-            &Operation::Compare(Operator::Equal),
-            input("a", "boolean", "Item"),
-            vec![literal()],
-            &types,
-            None,
-        )
-        .unwrap();
-        assert_eq!(compared.guards.yes[0].target, "a-no");
-        assert_eq!(compared.guards.no[0].target, "a-yes");
-        let ordered: Out = apply(
-            &Operation::Compare(Operator::Less),
-            input("a", "boolean", "Item"),
-            vec![literal()],
-            &types,
-            None,
-        )
-        .unwrap();
-        assert_eq!(ordered.guards.yes.len(), 1);
-        assert_eq!(ordered.guards.yes[0].target, "a");
-        let and: Out = apply(
-            &Operation::Boolean(Operator::And),
-            input("a", "boolean", "Item"),
-            vec![input("b", "boolean", "Item")],
-            &types,
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            and.guards
-                .yes
-                .iter()
-                .map(|g| g.target.as_str())
-                .collect::<Vec<_>>(),
-            vec!["a-yes", "b-yes"]
-        );
-        assert!(and.guards.no.is_empty());
-        let or: Out = apply(
-            &Operation::Boolean(Operator::Or),
-            input("a", "boolean", "Item"),
-            vec![input("b", "boolean", "Item")],
-            &types,
-            None,
-        )
-        .unwrap();
-        assert!(or.guards.yes.is_empty());
-        assert_eq!(or.guards.no.len(), 2);
-        let not: Out = apply(
-            &Operation::Unary(Operator::Not),
-            input("a", "boolean", "Item"),
-            vec![],
-            &types,
-            None,
-        )
-        .unwrap();
-        assert_eq!(not.guards.yes[0].target, "a-no");
-        assert_eq!(not.guards.no[0].target, "a-yes");
-        let check: Out = apply(
-            &Operation::NullCheck(false),
-            input("a", "boolean", "Item"),
-            vec![],
-            &types,
-            None,
-        )
-        .unwrap();
-        assert!(check.guards.yes.is_empty());
-        assert_eq!(check.guards.no[0].target, "a");
-        assert!(!check.value.nullable);
         let mismatch: Result<Out> = apply(
             &Operation::Compare(Operator::Equal),
             input("a", "number", "Item"),

@@ -6,10 +6,9 @@ use crate::lua_boundary::{
 use crate::storage::CellInput;
 
 impl Graph {
-    pub(in crate::module_graph) fn sdk(&mut self, syntax: SdkConstruction, foreign: bool) -> Result<()> {
+    pub(in crate::module_graph) fn sdk(&mut self, syntax: SdkConstruction) -> Result<()> {
         let SdkConstruction { site, scope, operation } = syntax;
         let name = operation.name();
-        if foreign { return self.constructor_error(&site, name, "value belongs to another project".into()); }
         match self.sdk_operation(&site, &scope, operation, name) {
             Err(error) if !error.invalidates_command() => self.constructor_error(&site, name, error.to_string()),
             result => result,

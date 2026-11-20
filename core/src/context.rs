@@ -4,9 +4,7 @@ use std::rc::Rc;
 pub(crate) struct CoreContext {
     pub store: Rc<crate::storage::Store>,
     pub stats: crate::diagnostics::Stats,
-    pub explorer: RefCell<crate::explorer::State>,
     pub module_graph: RefCell<crate::module_graph::Graph>,
-    pub project_stores: crate::project_stores::Stores,
     command: std::cell::Cell<bool>,
     failure: RefCell<Option<crate::error::CoreError>>,
     poisoned: std::cell::Cell<bool>,
@@ -20,20 +18,12 @@ impl CoreContext {
     pub(crate) fn new(store: Rc<crate::storage::Store>) -> Self {
         Self {
             stats: crate::diagnostics::Stats::default(),
-            explorer: RefCell::new(crate::explorer::State::default()),
             module_graph: RefCell::new(crate::module_graph::Graph::default()),
-            project_stores: Default::default(),
             command: std::cell::Cell::new(false),
             failure: RefCell::new(None),
             poisoned: std::cell::Cell::new(false),
             store,
         }
-    }
-    pub(crate) fn flush(&self) -> Result<(), crate::CoreError> {
-        self.project_stores.flush()
-    }
-    pub(crate) fn clear_decoded(&self) {
-        *self.explorer.borrow_mut() = crate::explorer::State::default();
     }
     pub(crate) fn command(&self, command: crate::Transaction) -> Result<(), crate::CoreError> {
         use crate::Transaction;
@@ -50,7 +40,6 @@ impl CoreContext {
                 self.failure.borrow_mut().take();
                 self.store.start_command()?;
                 self.command.set(true);
-                self.project_stores.begin()?;
                 Ok(())
             }
             Transaction::Commit => {
@@ -60,20 +49,15 @@ impl CoreContext {
                 if !self.command.get() {
                     return Err("no active semantic command".into());
                 }
-                self.flush()?;
-                self.project_stores.finish(Transaction::Commit)?;
                 self.store.commit()?;
                 self.command.set(false);
                 self.store.finish_command()?;
-                self.clear_decoded();
                 self.store.saved_names_end();
                 Ok(())
             }
             Transaction::Abort => {
                 self.poisoned.set(true);
-                self.clear_decoded();
                 self.command.set(false);
-                self.project_stores.finish(Transaction::Abort)?;
                 self.store.abort()?;
                 self.store.finish_command()
             }
@@ -121,4 +105,47 @@ pub(crate) fn enter<T>(context: Rc<CoreContext>, f: impl FnOnce() -> T) -> T {
     }
     let _restore = Restore(CURRENT.with(|c| c.replace(Some(context))));
     f()
+}
+
+#[cfg(test)]
+mod script_context_tests {
+    use crate::{CoreError, Transaction};
+    #[test]
+    fn script_module_owns_errors_until_the_command_ends() {
+        for finish in [Transaction::Commit, Transaction::Abort] {
+            let directory=std::env::temp_dir().join(format!("typeql-script-context-{}-{:?}",std::process::id(),std::time::SystemTime::now()));
+            std::fs::create_dir_all(&directory).unwrap();
+            let script=directory.join("script.lua");std::fs::write(&script,"return true").unwrap();
+            let mut engine=crate::Engine::memory().unwrap();
+            engine.configure(crate::EngineInputs{root:directory.clone(),engine_hash:crate::ENGINE_HASH.into(),..Default::default()}).unwrap();
+            engine.command(crate::Transaction::Begin).unwrap();
+            engine.script_module_begin(script.to_str().unwrap()).unwrap();
+            let root = &engine.0;
+            assert_eq!(root.store.saved_name_context(),Some(("script".into(),false)));
+            let cell=root.store.cell_put(&crate::storage::CellFormula{operation: crate::storage::cell_operation::Operation::Error("cause".into()), inputs: vec![]}).unwrap();
+            root.store.cell_complete(&cell,&crate::semantic_plan::values::Completed::new(crate::semantic_plan::values::Value::Error("cause".into()),crate::semantic_plan::values::StaticType::Error).unwrap()).unwrap();
+            root.store.cell_bind_error("failure",crate::storage::CellName{source:None,cell,metadata: crate::storage::NameMetadata { diagnostic: Some(crate::storage::DiagnosticSite::from(crate::storage::DeclarationLocation { path: "different-source.lua".into(), line: 4 })), ..Default::default() }}).unwrap();
+            assert_eq!(root.store.cell_members("@error/script").unwrap().len(),1);
+            assert!(root.store.cell_members("@error/different-source.lua").unwrap().is_empty());
+            engine.command(finish).unwrap();
+            assert!(engine.0.store.saved_name_context().is_none());
+            if finish == Transaction::Abort {
+                std::fs::remove_dir_all(directory).unwrap();
+                continue;
+            }
+            engine.command(crate::Transaction::Begin).unwrap();
+            assert!(engine.0.store.saved_name_context().is_none(),"a plain command must not inherit the script owner");
+            let unowned=engine.module_failure(crate::lua_boundary::ModuleFailure {
+                path: "unowned.lua".into(),
+                name: None,
+                message: Some("unowned failure".into()),
+                code: None,
+                dependency: None,
+            }).unwrap_err();
+            assert!(matches!(unowned,CoreError::Internal(_)),"{unowned}");
+            assert_eq!(engine.command(crate::Transaction::Commit).unwrap_err(),unowned,"an Internal failure must remain sticky until rollback");
+            engine.command(crate::Transaction::Abort).unwrap();
+            std::fs::remove_dir_all(directory).unwrap();
+        }
+    }
 }

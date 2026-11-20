@@ -23,7 +23,7 @@ local report = project:derive {
 expressions, or a mixture. A tuple of constants is a value without a row source.
 `tq.pair`, result fields, assignments, conditional expressions and metric formulas
 use the same value conversion. `tq.product` describes dimensions, so its inputs
-remain dimensions; `tq.returns` declares a return dimension, not a value.
+remain dimensions.
 
 In a computed declaration, constants become constant functions on the input
 dimension. The input is inferred from the other metrics. If none provides rows,

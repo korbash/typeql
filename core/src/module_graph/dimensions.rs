@@ -2,12 +2,12 @@
 use super::*;
 
 impl Graph {
-    pub(super) fn dimension(&mut self, declaration: crate::lua_boundary::DimensionDeclaration, foreign: bool) -> Result<()> {
+    pub(super) fn dimension(&mut self, declaration: crate::lua_boundary::DimensionDeclaration) -> Result<()> {
         let location = declaration.location.clone();
         let token = declaration.reference.clone();
         let name = declaration.name.clone();
         let namespace = declaration.namespace.clone();
-        match self.install_dimension(declaration, foreign, &location) {
+        match self.install_dimension(declaration, &location) {
             Err(error) if !error.invalidates_command() => {
                 let previous = if matches!(&error, CoreError::Semantic(error) if error.kind == crate::error::SemanticErrorKind::DuplicateDeclaration) {
                     crate::context::with(|c| c.store.cell_name(&namespace, &name))?
@@ -22,12 +22,11 @@ impl Graph {
         }
     }
 
-    fn install_dimension(&mut self, declaration: crate::lua_boundary::DimensionDeclaration, foreign: bool, location: &DeclarationLocation) -> Result<()> {
+    fn install_dimension(&mut self, declaration: crate::lua_boundary::DimensionDeclaration, location: &DeclarationLocation) -> Result<()> {
         use crate::storage::CellInput;
 
-        if foreign { return Err("value belongs to another project".into()); }
         let crate::lua_boundary::DimensionDeclaration {
-            reference: token, name, namespace, representation, representation_project: _, parent, view,
+            reference: token, name, namespace, representation, parent, view,
             location: _, identity_name, has_identity, doc,
         } = declaration;
         crate::context::with(|c| c.store.cell_check_dimension_declaration(&namespace,&name,&token))?;

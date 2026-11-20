@@ -28,10 +28,7 @@ pub(crate) enum Field {
     Limit,
     InputSource,
     Values,
-    Alternatives,
     Parent,
-    Identity,
-    Target,
     Key,
     ValueSource,
     Description,
@@ -355,22 +352,6 @@ pub enum Expression<E = Id, P = Id, S = FormulaSource> {
         #[serde(default)]
         values: Vec<E>,
     },
-    #[serde(rename = "value_union")]
-    ValueUnion {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
-        #[serde(default)]
-        alternatives: Vec<E>,
-    },
-    #[serde(rename = "relation")]
-    Relation {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
-        parent: E,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        identity: Option<crate::model::Physical>,
-        target: crate::model::Physical,
-    },
     #[serde(rename = "metric_relation")]
     MetricRelation {
         #[serde(flatten)]
@@ -380,34 +361,11 @@ pub enum Expression<E = Id, P = Id, S = FormulaSource> {
         value: E,
         value_source: S,
     },
-    #[serde(rename = "record")]
-    Record {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
-        plan: P,
-    },
     #[serde(rename = "property")]
     Property {
         #[serde(flatten)]
         meta: Metadata<E, P, S>,
         parent: E,
-        name: String,
-    },
-    #[serde(rename = "result")]
-    Result {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
-    },
-    #[serde(rename = "struct")]
-    Struct {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
-        name: String,
-    },
-    #[serde(rename = "unused")]
-    Unused {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         name: String,
     },
     #[serde(rename = "group")]
@@ -696,24 +654,6 @@ impl<E, P, S> Expression<E, P, S> {
                     .map(&mut *expression)
                     .collect::<Result<Vec<_>, _>>()?,
             },
-            Expression::ValueUnion { meta, alternatives } => Expression::ValueUnion {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                alternatives: alternatives
-                    .into_iter()
-                    .map(&mut *expression)
-                    .collect::<Result<Vec<_>, _>>()?,
-            },
-            Expression::Relation {
-                meta,
-                parent,
-                identity,
-                target,
-            } => Expression::Relation {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                parent: expression(parent)?,
-                identity: identity,
-                target: target,
-            },
             Expression::MetricRelation {
                 meta,
                 parent,
@@ -727,24 +667,9 @@ impl<E, P, S> Expression<E, P, S> {
                 value: expression(value)?,
                 value_source: source(value_source)?,
             },
-            Expression::Record { meta, plan } => Expression::Record {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                plan: map_plan(plan)?,
-            },
             Expression::Property { meta, parent, name } => Expression::Property {
                 meta: meta.try_map_refs(expression, map_plan, source)?,
                 parent: expression(parent)?,
-                name: name,
-            },
-            Expression::Result { meta } => Expression::Result {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-            },
-            Expression::Struct { meta, name } => Expression::Struct {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                name: name,
-            },
-            Expression::Unused { meta, name } => Expression::Unused {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
                 name: name,
             },
             Expression::Group { meta, dimensions } => Expression::Group {
@@ -964,18 +889,6 @@ impl<E, P, S> Expression<E, P, S> {
                     expression(value)?;
                 }
             }
-            Expression::ValueUnion {
-                meta, alternatives, ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                for value in alternatives {
-                    expression(value)?;
-                }
-            }
-            Expression::Relation { meta, parent, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(parent)?;
-            }
             Expression::MetricRelation {
                 meta,
                 parent,
@@ -990,22 +903,9 @@ impl<E, P, S> Expression<E, P, S> {
                 expression(value)?;
                 source(value_source)?;
             }
-            Expression::Record { meta, plan, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                map_plan(plan)?;
-            }
             Expression::Property { meta, parent, .. } => {
                 meta.visit_refs(expression, map_plan, source)?;
                 expression(parent)?;
-            }
-            Expression::Result { meta, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
-            }
-            Expression::Struct { meta, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
-            }
-            Expression::Unused { meta, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
             }
             Expression::Group {
                 meta, dimensions, ..
@@ -1044,14 +944,8 @@ impl Expression {
             Self::GroupingFlag { .. } => "grouping_flag",
             Self::Top { .. } => "top",
             Self::Pair { .. } => "pair",
-            Self::ValueUnion { .. } => "value_union",
-            Self::Relation { .. } => "relation",
             Self::MetricRelation { .. } => "metric_relation",
-            Self::Record { .. } => "record",
             Self::Property { .. } => "property",
-            Self::Result { .. } => "result",
-            Self::Struct { .. } => "struct",
-            Self::Unused { .. } => "unused",
             Self::Group { .. } => "group",
         }
     }
@@ -1078,14 +972,8 @@ impl Expression {
             | Self::GroupingFlag { meta, .. }
             | Self::Top { meta, .. }
             | Self::Pair { meta, .. }
-            | Self::ValueUnion { meta, .. }
-            | Self::Relation { meta, .. }
             | Self::MetricRelation { meta, .. }
-            | Self::Record { meta, .. }
             | Self::Property { meta, .. }
-            | Self::Result { meta, .. }
-            | Self::Struct { meta, .. }
-            | Self::Unused { meta, .. }
             | Self::Group { meta, .. } => meta,
         }
     }
@@ -1120,14 +1008,8 @@ impl Expression {
             "grouping_flag" => &["value"],
             "top" => &["value", "by", "other", "limit", "input_source"],
             "pair" => &["values"],
-            "value_union" => &["alternatives"],
-            "relation" => &["parent", "identity", "target"],
             "metric_relation" => &["parent", "key", "value", "value_source"],
-            "record" => &["plan"],
             "property" => &["parent", "name"],
-            "result" => &[],
-            "struct" => &["name", "named_fields"],
-            "unused" => &["name"],
             "group" => &["dimensions"],
             _ => return Err(format!("unknown formula variant {tag}").into()),
         };
@@ -1259,20 +1141,13 @@ impl Expression {
             (Self::Top { limit, .. }, Field::Limit) => json!(limit),
             (Self::Top { input_source, .. }, Field::InputSource) => json!(input_source),
             (Self::Pair { values, .. }, Field::Values) => json!(values),
-            (Self::ValueUnion { alternatives, .. }, Field::Alternatives) => json!(alternatives),
-            (Self::Relation { parent, .. }, Field::Parent) => json!(parent),
-            (Self::Relation { identity, .. }, Field::Identity) => json!(identity),
-            (Self::Relation { target, .. }, Field::Target) => json!(target),
             (Self::MetricRelation { parent, .. }, Field::Parent) => json!(parent),
             (Self::MetricRelation { key, .. }, Field::Key) => json!(key),
             (Self::MetricRelation { value, .. }, Field::Value) => json!(value),
             (Self::MetricRelation { value_source, .. }, Field::ValueSource) => json!(value_source),
-            (Self::Record { plan, .. }, Field::Plan) => json!(plan),
             (Self::Property { parent, .. }, Field::Parent) => json!(parent),
             (Self::Property { name, .. }, Field::Name) => json!(name),
-            (Self::Struct { name, .. }, Field::Name) => json!(name),
 
-            (Self::Unused { name, .. }, Field::Name) => json!(name),
             (Self::Group { dimensions, .. }, Field::Dimensions) => json!(dimensions),
             _ => match key {
                 Field::Plan => json!(self.meta().plan),
@@ -1309,11 +1184,9 @@ impl Expression {
             (Self::Top { value, .. }, Field::Value) => Some(*value),
             (Self::Top { by, .. }, Field::By) => Some(*by),
             (Self::Top { other, .. }, Field::Other) => Some(*other),
-            (Self::Relation { parent, .. }, Field::Parent) => Some(*parent),
             (Self::MetricRelation { parent, .. }, Field::Parent) => Some(*parent),
             (Self::MetricRelation { key, .. }, Field::Key) => Some(*key),
             (Self::MetricRelation { value, .. }, Field::Value) => Some(*value),
-            (Self::Record { plan, .. }, Field::Plan) => Some(*plan),
             (Self::Property { parent, .. }, Field::Parent) => Some(*parent),
             _ => match key {
                 Field::Plan => self.meta().plan,
@@ -1335,7 +1208,6 @@ impl Expression {
             (Self::Window { partition_by, .. }, Field::PartitionBy) => partition_by.clone(),
             (Self::Window { order_by, .. }, Field::OrderBy) => order_by.clone(),
             (Self::Pair { values, .. }, Field::Values) => values.clone(),
-            (Self::ValueUnion { alternatives, .. }, Field::Alternatives) => alternatives.clone(),
             (Self::Group { dimensions, .. }, Field::Dimensions) => dimensions.clone(),
             _ => Vec::new(),
         }
@@ -1352,8 +1224,6 @@ impl Expression {
             (Self::Aggregate { name, .. }, Field::Name) => Some(name.as_str()),
             (Self::Window { name, .. }, Field::Name) => Some(name.as_str()),
             (Self::Property { name, .. }, Field::Name) => Some(name.as_str()),
-            (Self::Struct { name, .. }, Field::Name) => Some(name.as_str()),
-            (Self::Unused { name, .. }, Field::Name) => Some(name.as_str()),
             _ => match key {
                 Field::Description => Some(self.meta().description.as_deref().unwrap_or("")),
                 Field::ValueType => Some(self.meta().value_type.as_deref().unwrap_or("")),
@@ -1389,52 +1259,9 @@ impl Expression {
             | Self::GroupingFlag { meta, .. }
             | Self::Top { meta, .. }
             | Self::Pair { meta, .. }
-            | Self::ValueUnion { meta, .. }
-            | Self::Relation { meta, .. }
             | Self::MetricRelation { meta, .. }
-            | Self::Record { meta, .. }
             | Self::Property { meta, .. }
-            | Self::Result { meta, .. }
-            | Self::Struct { meta, .. }
-            | Self::Unused { meta, .. }
             | Self::Group { meta, .. } => meta,
-        }
-    }
-    pub fn mark_origin(&mut self, id: Id) {
-        let meta = match self {
-            Self::Field { meta, .. }
-            | Self::Literal { meta, .. }
-            | Self::Null { meta, .. }
-            | Self::Parameter { meta, .. }
-            | Self::Binary { meta, .. }
-            | Self::Compare { meta, .. }
-            | Self::Boolean { meta, .. }
-            | Self::Unary { meta, .. }
-            | Self::Call { meta, .. }
-            | Self::Coalesce { meta, .. }
-            | Self::Case { meta, .. }
-            | Self::In { meta, .. }
-            | Self::InQuery { meta, .. }
-            | Self::NullCheck { meta, .. }
-            | Self::RangeContains { meta, .. }
-            | Self::Aggregate { meta, .. }
-            | Self::Window { meta, .. }
-            | Self::Cube { meta, .. }
-            | Self::GroupingFlag { meta, .. }
-            | Self::Top { meta, .. }
-            | Self::Pair { meta, .. }
-            | Self::ValueUnion { meta, .. }
-            | Self::Relation { meta, .. }
-            | Self::MetricRelation { meta, .. }
-            | Self::Record { meta, .. }
-            | Self::Property { meta, .. }
-            | Self::Result { meta, .. }
-            | Self::Struct { meta, .. }
-            | Self::Unused { meta, .. }
-            | Self::Group { meta, .. } => meta,
-        };
-        if meta.origin.is_none() {
-            meta.origin = Some(id);
         }
     }
     pub fn map_links(
@@ -1571,14 +1398,6 @@ impl Expression {
                     *id = f(*id, "values")?;
                 }
             }
-            Self::ValueUnion { alternatives, .. } => {
-                for id in alternatives {
-                    *id = f(*id, "alternatives")?;
-                }
-            }
-            Self::Relation { parent, .. } => {
-                *parent = f(*parent, "parent")?;
-            }
             Self::MetricRelation {
                 parent,
                 key,
@@ -1593,13 +1412,9 @@ impl Expression {
                     value_source.map_links(f)?;
                 }
             }
-            Self::Record { .. } => {}
             Self::Property { parent, .. } => {
                 *parent = f(*parent, "parent")?;
             }
-            Self::Result { .. } => {}
-            Self::Struct { .. } => {}
-            Self::Unused { .. } => {}
             Self::Group { dimensions, .. } => {
                 for id in dimensions {
                     *id = f(*id, "dimensions")?;
@@ -1718,7 +1533,7 @@ mod tests {
         .unwrap();
         assert_eq!(links, vec![1, 2, 3]);
         let mut e = Expression::from_value(
-            json!({"tag":"struct","name":"s","named_fields":[{"name":"x","value":4}]}),
+            json!({"tag":"call","name":"tuple","arguments":[],"named_fields":[{"name":"x","value":4}]}),
         )
         .unwrap();
         let mut links = Vec::new();

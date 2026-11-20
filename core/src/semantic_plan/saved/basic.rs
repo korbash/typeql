@@ -1,14 +1,14 @@
 //! Saved scalar operands adapt current immutable inputs into the shared kernel.
 use super::*;
 use cell_operation::{Argument as Syntax, Datum, Scalar};
-use crate::semantic_plan::basic as kernel;
+use crate::semantic_plan::{basic as kernel, BinaryValue};
 use crate::temporal::Builtins;
 impl Evaluator {
     pub(super) fn basic_input(
         &self,
         input: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey, CellId>>
+    ) -> Result<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey>>
     {
         if let (Value::Literal { expression }, StaticType::Literal(dtype)) = (&input.value.value, &input.value.r#type) {
             let scalar = crate::semantics::scalar(dtype, self.owned_builtins.require("Null")?, false)?;
@@ -28,8 +28,6 @@ impl Evaluator {
                     literal: false,
                     literal_integral: None,
                 },
-                guards: kernel::Guards::default(),
-                target: None,
                 literal_value: match expression {
                     Expr::Node(node) => match node.as_ref() {
                         Expression::Literal { value, .. } => value.clone(),
@@ -67,8 +65,6 @@ impl Evaluator {
                 literal: false,
                 literal_integral: None,
             },
-            guards: kernel::Guards::default(),
-            target: Some(input.cell.clone()),
             literal_value: match &plan.expression {
                 Expr::Node(n) => match n.as_ref() {
                     Expression::Literal { value, .. } => value.clone(),
@@ -82,7 +78,7 @@ impl Evaluator {
         &mut self,
         literal: &Syntax,
         expected: Option<&Type>,
-    ) -> Result<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey, CellId>>
+    ) -> Result<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey>>
     {
         let Scalar { kind, value } = literal.scalar().ok_or("unsupported TypeQL literal type ")?;
         let (kind, json) = (*kind, serde_json::Value::from(value.clone()));
@@ -116,8 +112,6 @@ impl Evaluator {
                 literal: true,
                 literal_integral: None,
             },
-            guards: kernel::Guards::default(),
-            target: None,
             literal_value: json,
         })
     }
@@ -213,7 +207,7 @@ impl Evaluator {
                 }
             }
         }
-        let mut operands: Vec<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey, CellId>> = Vec::new();
+        let mut operands: Vec<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey>> = Vec::new();
         for (position, argument) in arguments.iter().enumerate() {
             let expected = kernel::argument_type(
                 &operation, &receiver.value.dtype, position,
@@ -231,7 +225,7 @@ impl Evaluator {
             });
         }
         let precision = operands.first().and_then(|operand| operand.literal_value.as_f64());
-        let mut output: kernel::Output<_, _, Source, Source, _> = kernel::apply(
+        let mut output: BinaryValue<_, _, Source, Source> = kernel::apply(
 
             &operation,
             receiver,
@@ -245,23 +239,23 @@ impl Evaluator {
         if matches!(operation, kernel::Operation::Coalesce | kernel::Operation::Choose) {
             let initial = crate::semantics::scalar(
 
-                &output.value.returns,
+                &output.returns,
                 self.owned_builtins.require("Null")?,
-                output.value.nullable,
+                output.nullable,
             )?
             .returns;
-            let plan = expression(output.value.formula.clone())?;
-            output.value.returns = self.infer_formula(&plan, &initial, fetch)?;
-            output.value.nullable = !output.value.returns.disjoint(self.owned_builtins.require("Null")?)?;
+            let plan = expression(output.formula.clone())?;
+            output.returns = self.infer_formula(&plan, &initial, fetch)?;
+            output.nullable = !output.returns.disjoint(self.owned_builtins.require("Null")?)?;
         }
-        let result = output.value.returns;
+        let result = output.returns;
         let scalar = crate::semantics::scalar(
 
             &result,
             self.owned_builtins.require("Null")?,
-            output.value.nullable,
+            output.nullable,
         )?;
-        let domain = match &output.value.source {
+        let domain = match &output.source {
             Source::Input(id) => metric(
                 inputs
                     .iter()
@@ -305,9 +299,9 @@ impl Evaluator {
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
-                source: output.value.source,
-                expression: expression(output.value.expression)?,
-                formula: expression(output.value.formula)?,
+                source: output.source,
+                expression: expression(output.expression)?,
+                formula: expression(output.formula)?,
                 properties,
                 unique: false,
             }),

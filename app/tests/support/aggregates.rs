@@ -125,7 +125,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     );
     // Two explicit reads: core.Deal and out.total. Saved changes recreate
     // only out.total; each read creation/deletion writes five graph rows.
-    counters(&first, 3, 87, 633, 0);
+    counters(&first, 3, 89, 641, 0);
     counters(&changed, 1, 29, 381, 29);
     // The ready queue orders cells by the digest of their recipe. With the
     // typed recipe digest, this edit stages one transient cell and commits 35.
@@ -133,8 +133,8 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     counters(&failed, 1, 30, 416, 30);
     counters(&repaired, 1, 31, 416, 30);
     assert_eq!(first["attempt"]["write_tables"], json!({
-        "cells.formulas":87,"cells.refcount":87,"cells.results":87,"cells.users":173,
-        "files":39,"meta":2,"modules":3,"names":67,"names.users":51,
+        "cells.formulas":89,"cells.refcount":89,"cells.results":89,"cells.users":177,
+        "files":35,"meta":2,"modules":3,"names":69,"names.users":51,
         "regions":17,"regions.by_file":17,"scopes":3
     }));
     assert_eq!(changed["attempt"]["write_tables"], json!({

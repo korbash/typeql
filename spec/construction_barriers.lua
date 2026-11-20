@@ -5,15 +5,14 @@ local json=require('typeql.json')
 local name=assert(arg[1],'expected example module name')
 local before=native.transport_totals()
 native.construction_scope(function()
-  native.model_factory(function()
-    local value=require(name)
-    if name=='spec.cube_support' then
-      local rows=value('barrier_input')
-      local by={day=rows.day:cube(),country=rows.country:cube()}
-      local ns=tq.file_namespace('barrier_cube')
-      tq.cube{namespace=ns,by=by,metrics={total=rows.amount:sum{by=by}}}
-    end
-  end)
+  local value=require(name)
+  if name=='spec.cube_support' then
+    local rows=value('barrier_input')
+    local by={day=rows.day:cube(),country=rows.country:cube()}
+    local ns=tq.file_namespace('barrier_cube')
+    tq.cube{namespace=ns,by=by,metrics={total=rows.amount:sum{by=by}}}
+  end
+  require('typeql.runtime.declarations').flush()
 end)
 local after=native.transport_totals()
 local methods=json.object()

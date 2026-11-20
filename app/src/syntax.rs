@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 use tree_sitter::{Node, Parser, Tree};
 use typeql_core::{
     read_model::{BinaryOperator, Literal, Namespace, Reference, SdkCallable},
@@ -48,32 +47,21 @@ pub enum HoverRole {
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct HoverSyntax {
-    pub lexical_scopes: Vec<LexicalScope>,
     pub identifier: Identifier,
     pub role: HoverRole,
-    pub line_start_offset: usize,
     pub expression: Option<String>,
     pub receiver: Option<String>,
-    pub call: Option<String>,
     pub runtime_expression: Option<String>,
-    pub evaluation_line: usize,
     pub bindings: Vec<Binding>,
     pub probe_offset: Option<usize>,
-    pub probe_offsets: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct CompletionSyntax {
     pub method_access: bool,
-    pub lexical_scopes: Vec<LexicalScope>,
     pub receiver: String,
     pub prefix: String,
-    pub line_start_offset: usize,
-    pub evaluation_line: usize,
-    pub bindings: Vec<Binding>,
     pub probe_offset: Option<usize>,
-    pub probe_offsets: Vec<usize>,
-    pub runtime_source: Option<String>,
 }
 
 // Byte boundaries, not line numbers: declarations can share a line, contain
@@ -89,117 +77,17 @@ fn statement(node: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-fn collect_probe_offsets(node: Node<'_>, offsets: &mut BTreeSet<usize>, functions: bool) {
-    if !functions && matches!(node.kind(), "function_definition" | "function_declaration") {
-        return;
-    }
-    if matches!(node.kind(), "block" | "chunk") {
-        for child in named_children(node) {
-            if matches!(child.kind(), "comment" | "hash_bang_line")
-                || child.is_error()
-                || child.is_missing()
-            {
-                continue;
-            }
-            offsets.insert(child.start_byte());
-            if matches!(
-                child.kind(),
-                "variable_declaration"
-                    | "assignment_statement"
-                    | "function_call"
-                    | "function_declaration"
-            ) {
-                offsets.insert(child.end_byte());
-            }
+#[cfg(test)]
+pub(crate) fn function_starts_on_line(source: &str, line: usize) -> Result<bool, String> {
+    fn visit(node: Node<'_>, line: usize) -> bool {
+        if line < node.start_position().row + 1 || line > node.end_position().row + 1 {
+            return false;
         }
+        (matches!(node.kind(), "function_definition" | "function_declaration")
+            && node.start_position().row + 1 == line)
+            || named_children(node).into_iter().any(|child| visit(child, line))
     }
-    for child in named_children(node) {
-        collect_probe_offsets(child, offsets, functions);
-    }
-}
-
-fn tree_probe_offsets(tree: &Tree) -> Vec<usize> {
-    let mut offsets = BTreeSet::new();
-    collect_probe_offsets(tree.root_node(), &mut offsets, true);
-    offsets.into_iter().collect()
-}
-
-pub fn probe_offsets(source: &str) -> Result<Vec<usize>, String> {
-    Ok(tree_probe_offsets(&parse(source)?))
-}
-
-pub fn module_probe_offsets(source: &str) -> Result<Vec<usize>, String> {
-    let mut offsets = BTreeSet::new();
-    collect_probe_offsets(parse(source)?.root_node(), &mut offsets, false);
-    Ok(offsets.into_iter().collect())
-}
-
-#[derive(Serialize)]
-pub struct CallableBinding {
-    body_start: usize,
-    first: usize,
-    last: usize,
-    start: usize,
-    end: usize,
-    offset: usize,
-    method: bool,
-    expression: String,
-}
-pub fn callable_bindings(source: &str) -> Result<Vec<CallableBinding>, String> {
-    fn visit(source: &str, node: Node<'_>, bindings: &mut Vec<CallableBinding>) {
-        if matches!(node.kind(), "function_definition" | "function_declaration") {
-            if let (Some(parameters), Some(statement)) =
-                (node.child_by_field_name("parameters"), statement(node))
-            {
-                let after = matches!(
-                    statement.kind(),
-                    "variable_declaration"
-                        | "assignment_statement"
-                        | "function_call"
-                        | "function_declaration"
-                );
-                let method = node
-                    .child_by_field_name("name")
-                    .is_some_and(|name| name.kind() == "method_index_expression");
-                let expression = if method {
-                    let has_arguments = named_children(parameters)
-                        .into_iter()
-                        .any(|p| matches!(p.kind(), "identifier" | "vararg_expression"));
-                    format!(
-                        "function(self{}{}",
-                        if has_arguments { "," } else { "" },
-                        &source[parameters.start_byte() + 1..node.end_byte()]
-                    )
-                } else {
-                    format!(
-                        "function{}",
-                        &source[parameters.start_byte()..node.end_byte()]
-                    )
-                };
-                bindings.push(CallableBinding {
-                    body_start: parameters.end_byte(),
-                    first: node.start_position().row + 1,
-                    last: node.end_position().row + 1,
-                    start: parameters.start_byte(),
-                    end: node.end_byte(),
-                    offset: if after {
-                        statement.end_byte()
-                    } else {
-                        statement.start_byte()
-                    },
-                    method,
-                    expression,
-                });
-            }
-        }
-        for child in named_children(node) {
-            visit(source, child, bindings)
-        }
-    }
-    let tree = parse(source)?;
-    let mut bindings = Vec::new();
-    visit(source, tree.root_node(), &mut bindings);
-    Ok(bindings)
+    Ok(visit(parse(source)?.root_node(), line))
 }
 
 fn parser() -> Result<Parser, String> {
@@ -290,12 +178,6 @@ pub fn byte_offset(source: &str, position: Position) -> Result<usize, String> {
     } else {
         Err("position character is outside the line".to_string())
     }
-}
-
-fn line_start_offset(source: &str, byte_offset: usize) -> usize {
-    source[..byte_offset]
-        .rfind('\n')
-        .map_or(1, |index| index + 2)
 }
 
 fn node_at(root: Node<'_>, source_len: usize, offset: usize) -> Option<Node<'_>> {
@@ -504,23 +386,16 @@ fn constructor_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSy
         .map(|(target, _, _)| text(source, target))
         .or_else(|| constructed_metric(source, call));
     Some(HoverSyntax {
-        lexical_scopes: tree_lexical_scopes(tree),
         identifier: Identifier {
             name: text(source, token).trim_matches(['\'', '"']).to_string(),
             range: range(source, token),
         },
         role: HoverRole::Identifier,
-        line_start_offset: line_start_offset(source, call.start_byte()),
         expression: runtime.clone(),
         receiver: None,
-        call: None,
         runtime_expression: runtime,
-        evaluation_line: assignment.map_or(call.end_position().row + 2, |(_, _, st)| {
-            st.end_position().row + 2
-        }),
         bindings: bindings(source, tree, token, token.start_byte()),
         probe_offset: statement(call).map(|st| st.end_byte()),
-        probe_offsets: tree_probe_offsets(tree),
     })
 }
 
@@ -1000,25 +875,18 @@ fn model_name_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSyn
     }
     let assignment = enclosing_value_assignment(call);
     Some(HoverSyntax {
-        lexical_scopes: tree_lexical_scopes(tree),
         identifier: Identifier {
             name: text(source, token).trim_matches(['\'', '"']).to_string(),
             range: range(source, token),
         },
         role: HoverRole::Identifier,
-        line_start_offset: line_start_offset(source, call.start_byte()),
         expression: Some(text(source, assignment.map_or(call, |(_, value, _)| value))),
         receiver: None,
-        call: None,
         runtime_expression: assignment.map(|(target, _, _)| text(source, target)),
-        evaluation_line: assignment.map_or(call.end_position().row + 2, |(_, _, statement)| {
-            statement.end_position().row + 2
-        }),
         bindings: bindings(source, tree, token, token.start_byte()),
         probe_offset: assignment
             .map(|(_, _, statement)| statement.end_byte())
             .or_else(|| statement(call).map(|node| node.start_byte())),
-        probe_offsets: tree_probe_offsets(tree),
     })
 }
 
@@ -1045,11 +913,8 @@ pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, St
         .map(|(_, value, _)| text(source, value))
         .or_else(|| Some(name.clone()));
     let mut receiver = None;
-    let mut call = None;
+
     let mut runtime_expression = assignment.map(|(target, _, _)| text(source, target));
-    let mut evaluation_line = assignment.map_or(position.line + 1, |(_, _, statement)| {
-        statement.end_position().row + 2
-    });
     let mut probe_offset = assignment
         .map(|(_, _, statement)| statement.end_byte())
         .or_else(|| statement(identifier_node).map(|node| node.start_byte()));
@@ -1083,7 +948,7 @@ pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, St
                 receiver = parent
                     .child_by_field_name("table")
                     .map(|node| text(source, node));
-                call = Some(text(source, function_call));
+
                 expression = None;
                 runtime_expression = enclosing_value_assignment(function_call)
                     .map(|(target, _, _)| text(source, target))
@@ -1102,7 +967,6 @@ pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, St
                             ))
                 }) {
                     probe_offset = Some(st.end_byte());
-                    evaluation_line = st.end_position().row + 2;
                 }
             }
         } else if let Some(domain) = native_metrics_receiver(source, identifier_node) {
@@ -1112,19 +976,17 @@ pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, St
             expression = None;
             if let Some(st) = statement(identifier_node) {
                 probe_offset = Some(st.end_byte());
-                evaluation_line = st.end_position().row + 2;
+
             }
-        } else if let Some(assign_call) = enclosing_assign_call(source, identifier_node)
-            .or_else(|| enclosing_schema_field_call(source, identifier_node))
+        } else if enclosing_assign_call(source, identifier_node).is_some()
+            || enclosing_schema_field_call(source, identifier_node).is_some()
         {
             role = HoverRole::MetricField;
             expression = None;
-            call = Some(assign_call);
             if let Some((target, _, statement)) = enclosing_value_assignment(identifier_node) {
                 let target_expression = text(source, target);
                 receiver = Some(target_expression.clone());
                 runtime_expression = Some(target_expression);
-                evaluation_line = statement.end_position().row + 2;
                 probe_offset = Some(statement.end_byte());
             }
         }
@@ -1143,18 +1005,13 @@ pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, St
     }
 
     Ok(Some(HoverSyntax {
-        lexical_scopes: tree_lexical_scopes(&tree),
         identifier,
         role,
-        line_start_offset: line_start_offset(source, identifier_node.start_byte()),
         expression,
         receiver,
-        call,
         runtime_expression,
-        evaluation_line,
         bindings: bindings(source, &tree, identifier_node, identifier_node.start_byte()),
         probe_offset,
-        probe_offsets: tree_probe_offsets(&tree),
     }))
 }
 
@@ -1243,45 +1100,20 @@ pub fn completion(source: &str, position: Position) -> Result<Option<CompletionS
     let needs_repair = original_tree.root_node().has_error();
     Ok(Some(CompletionSyntax {
         method_access,
-        lexical_scopes: tree_lexical_scopes(&original_tree),
         receiver: text(&completed, table),
         prefix,
-        line_start_offset: line_start_offset(source, offset),
-        evaluation_line: position.line + 1,
-        bindings: bindings(source, &original_tree, cursor_node, offset),
         probe_offset: statement(if needs_repair {
             identifier
         } else {
             cursor_node
         })
         .map(|node| node.start_byte()),
-        probe_offsets: tree_probe_offsets(if needs_repair {
-            &completed_tree
-        } else {
-            &original_tree
-        }),
-        runtime_source: needs_repair.then_some(completed),
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn callable_source_uses_parsed_method_parameters_and_preserves_comments() {
-        for source in [
-            "function t:run(a, ...) return a end",
-            "function t:run(-- note\n) return self end",
-        ] {
-            let bindings = callable_bindings(source).unwrap();
-            assert_eq!(bindings.len(), 1);
-            assert!(bindings[0].expression.starts_with("function(self"));
-            assert!(!parse(&format!("return {}", bindings[0].expression))
-                .unwrap()
-                .root_node()
-                .has_error());
-        }
-    }
 
     fn at(source: &str, needle: &str, inside: usize) -> Position {
         let offset = source.find(needle).unwrap() + inside;
@@ -1323,7 +1155,7 @@ model:named("DealAttempt", "doc")
         let filter = hover(source, at(source, "filter", 3)).unwrap().unwrap();
         assert_eq!(filter.role, HoverRole::Method);
         assert_eq!(filter.receiver.as_deref(), Some("rows"));
-        assert_eq!(filter.call.as_deref(), Some("rows:filter(rows.ok)"));
+
     }
 
     #[test]
@@ -1340,13 +1172,13 @@ local selected = union.price
             Some("rows:assign {\n  price = rows.amount + 1,\n}")
         );
         assert_eq!(union.runtime_expression.as_deref(), Some("union"));
-        assert_eq!(union.evaluation_line, 5);
+
         let price = hover(source, at(source, "price =", 2)).unwrap().unwrap();
         assert_eq!(price.role, HoverRole::MetricField);
-        assert!(price.call.as_deref().unwrap().starts_with("rows:assign"));
+
         assert_eq!(price.receiver.as_deref(), Some("union"));
         assert_eq!(price.runtime_expression.as_deref(), Some("union"));
-        assert_eq!(price.evaluation_line, 5);
+
         let selected = hover(source, at(source, "union.price", 8))
             .unwrap()
             .unwrap();
@@ -1374,7 +1206,7 @@ local selected = union.price
         let source = "local f = function(user)\n  return user.name:upper()\nend\n";
         let syntax = hover(source, at(source, "upper", 1)).unwrap().unwrap();
         assert_eq!(syntax.probe_offset, source.find("return"));
-        assert!(syntax.probe_offsets.contains(&syntax.probe_offset.unwrap()));
+
     }
 
     #[test]
@@ -1389,8 +1221,6 @@ local selected = union.price
         assert_eq!(field.role, HoverRole::MetricField);
         assert_eq!(field.receiver.as_deref(), Some("goods"));
         assert_eq!(field.runtime_expression.as_deref(), Some("goods"));
-        assert_eq!(field.evaluation_line, 6);
-        assert!(field.call.as_deref().unwrap().starts_with("project:derive"));
     }
 
     #[test]
@@ -1400,7 +1230,7 @@ local selected = union.price
             let model = hover(source, at(source, token, 2)).unwrap().unwrap();
             assert_eq!(model.role, HoverRole::Identifier);
             assert_eq!(model.runtime_expression.as_deref(), Some("goods"));
-            assert_eq!(model.evaluation_line, 5);
+
             assert!(model
                 .expression
                 .as_deref()
@@ -1471,16 +1301,6 @@ local outside = value.metric
         }
     }
 
-    #[test]
-    fn module_probes_include_branches_without_claiming_uncalled_function_bodies() {
-        let source = "if false then print('branch') end\nlocal function f() local n=1;return n end\nreturn function() print('body') end\n";
-        let probes = module_probe_offsets(source).unwrap();
-        assert!(probes.contains(&source.find("print('branch')").unwrap()));
-        assert!(!probes.contains(&source.find("local n").unwrap()));
-        assert!(!probes.contains(&source.find("print('body')").unwrap()));
-        let all = probe_offsets(source).unwrap();
-        assert!(probes.iter().all(|offset| all.contains(offset)));
-    }
 
     #[test]
     fn completion_does_not_treat_concatenation_or_varargs_as_member_access() {
@@ -1521,7 +1341,7 @@ local outside = value.metric
             assert_eq!(syntax.receiver, "row");
             assert_eq!(syntax.prefix, prefix);
             assert_eq!(syntax.method_access, method);
-            assert!(syntax.runtime_source.is_none());
+
             let member = hover(source, at(source, needle, 4)).unwrap().unwrap();
             assert_eq!(
                 member.identifier.name,
@@ -1620,94 +1440,6 @@ local model = source.rows
     }
 }
 
-/// Lexical block intervals used by the Lua runtime as well as editor analysis.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-pub struct LexicalScope {
-    pub id: usize,
-    pub parent: Option<usize>,
-    pub start_line: usize,
-    pub end_line: usize,
-    pub start_byte: usize,
-    pub end_byte: usize,
-}
-
-pub fn lexical_scopes(source: &str) -> Result<Vec<LexicalScope>, String> {
-    Ok(tree_lexical_scopes(&parse(source)?))
-}
-
-/// Declaration-only navigation is available before the semantic owner starts.
-pub fn lexical_definition(source: &str, position: Position) -> Result<Option<Range>, String> {
-    let Some(context) = hover(source, position)? else {
-        return Ok(None);
-    };
-    if context.role != HoverRole::Identifier {
-        return Ok(None);
-    }
-    let Some(binding) = context
-        .bindings
-        .iter()
-        .rev()
-        .find(|b| b.name == context.identifier.name)
-    else {
-        let tree = parse(source)?;
-        let offset = byte_offset(source, position)?;
-        let Some(mut cursor) = identifier_at(tree.root_node(), source.len(), offset) else {
-            return Ok(None);
-        };
-        loop {
-            if let Some(parameters) = cursor.child_by_field_name("parameters") {
-                if let Some(parameter) = named_children(parameters)
-                    .into_iter()
-                    .find(|n| text(source, *n) == context.identifier.name)
-                {
-                    return Ok(Some(range(source, parameter)));
-                }
-            }
-            if matches!(cursor.kind(), "block" | "chunk") {
-                let declaration = named_children(cursor)
-                    .into_iter()
-                    .rev()
-                    .filter(|n| n.start_byte() < offset && n.kind() == "function_declaration")
-                    .filter_map(|n| n.child_by_field_name("name"))
-                    .find(|n| text(source, *n) == context.identifier.name);
-                if let Some(name) = declaration {
-                    return Ok(Some(range(source, name)));
-                }
-            }
-            let Some(parent) = cursor.parent() else { break };
-            cursor = parent;
-        }
-        return Ok(None);
-    };
-    let start = binding.declaration_start_offset.saturating_sub(1);
-    let tree = parse(source)?;
-    let Some(statement) = tree
-        .root_node()
-        .named_descendant_for_byte_range(start, start + 1)
-    else {
-        return Ok(None);
-    };
-    let mut node = statement;
-    while node.kind() != "variable_declaration" {
-        let Some(parent) = node.parent() else {
-            return Ok(None);
-        };
-        node = parent;
-    }
-    let Some(assignment) = named_children(node)
-        .into_iter()
-        .find(|n| n.kind() == "assignment_statement")
-    else {
-        return Ok(None);
-    };
-    let Some((variables, _)) = assignment_parts(assignment) else {
-        return Ok(None);
-    };
-    Ok(named_children(variables)
-        .into_iter()
-        .find(|n| text(source, *n) == binding.name)
-        .map(|n| range(source, n)))
-}
 pub fn document_symbols(source: &str) -> Result<serde_json::Value, String> {
     fn indexed_range(source: &str, lines: &[usize], n: Node<'_>) -> Range {
         let point = |offset: usize| {
@@ -1835,96 +1567,14 @@ pub fn semantic_tokens(source: &str) -> Result<serde_json::Value, String> {
     }
     Ok(serde_json::json!({"data":result}))
 }
-fn tree_lexical_scopes(tree: &Tree) -> Vec<LexicalScope> {
-    fn walk(node: Node<'_>, parent: Option<usize>, scopes: &mut Vec<LexicalScope>) {
-        let parent = if matches!(node.kind(), "chunk" | "block") {
-            let id = scopes.len();
-            scopes.push(LexicalScope {
-                id,
-                parent,
-                start_line: node.start_position().row + 1,
-                end_line: node.end_position().row + 1,
-                start_byte: node.start_byte(),
-                end_byte: node.end_byte(),
-            });
-            Some(id)
-        } else {
-            parent
-        };
-        for child in named_children(node) {
-            walk(child, parent, scopes);
-        }
-    }
-    let mut scopes = Vec::new();
-    walk(tree.root_node(), None, &mut scopes);
-    scopes
-}
-
-pub fn diagnostics(source: &str) -> Result<Vec<serde_json::Value>, String> {
-    fn visit(node: Node<'_>, source: &str, items: &mut Vec<serde_json::Value>) {
-        if node.is_error() || node.is_missing() {
-            items.push(serde_json::json!({"range":range(source,node),"severity":1,"source":"TypeQL","message":if node.is_missing(){format!("Expected {}",node.kind())}else{"Invalid Lua syntax".into()}}));
-        } else {
-            for child in named_children(node) {
-                visit(child, source, items);
-            }
-        }
-    }
-    let mut items = Vec::new();
-    visit(parse(source)?.root_node(), source, &mut items);
-    Ok(items)
-}
-
 #[cfg(test)]
 mod cold_start_tests {
     use super::*;
     #[test]
-    fn navigation_symbols_and_highlighting_do_not_need_a_model() {
+    fn document_symbols_and_highlighting_do_not_need_a_model() {
         let source =
             "local value=1\nlocal function f(argument)\n  return argument + value\nend\nf(value)\n";
         let start = std::time::Instant::now();
-        assert_eq!(
-            lexical_definition(
-                source,
-                Position {
-                    line: 4,
-                    character: 4
-                }
-            )
-            .unwrap()
-            .unwrap()
-            .start
-            .line,
-            0
-        );
-        assert_eq!(
-            lexical_definition(
-                source,
-                Position {
-                    line: 2,
-                    character: 10
-                }
-            )
-            .unwrap()
-            .unwrap()
-            .start
-            .line,
-            1
-        );
-        assert_eq!(
-            lexical_definition(
-                source,
-                Position {
-                    line: 4,
-                    character: 0
-                }
-            )
-            .unwrap()
-            .unwrap()
-            .start
-            .line,
-            1
-        );
         assert!(document_symbols(source).unwrap().as_array().unwrap().len() >= 2);
         assert!(!semantic_tokens(source).unwrap()["data"]
             .as_array()

@@ -34,7 +34,7 @@ function M.evaluate(message)
       elseif operation=='module_error' then result=N.request{operation='module_graph',method='module_failure',name=request.name,path=request.path,message=request.message,code=request.code,dependency=request.dependency}
       elseif operation=='module' then
         local run=function() return session.module(request.name,request.force==true) end
-        N.model_factory(run,false)
+        N.model_factory(run)
         result=true
       elseif operation=='model' then session.project();result=true
       else error('unknown saved operation: '..tostring(operation)) end

@@ -39,9 +39,9 @@ return Rows
     let metric = read(&["inspect","core.amount","--json"]);
     assert_eq!(metric["type"]["name"], "Number");
     assert_eq!(metric["description"], "Verified amount");
-    let obsolete = run(&["inspect","core.Rows","--filter","amount=5"]);
-    assert!(!obsolete.status.success());
-    assert!(String::from_utf8_lossy(&obsolete.stderr).contains("The --filter option was removed"));
+    let invalid = run(&["inspect","core.Rows","--unknown-option"]);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("usage: typeql inspect FILE.lua|NAMESPACE.NAME [--json]"));
     let workspace = typeql_lsp::workspace::Workspace::load(&dir).unwrap();
     typeql_lsp::workspace_owner::stop(&workspace).unwrap();
     assert_eq!(first, read(&["preview","core.Rows","--inspect"]));

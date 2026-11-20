@@ -235,7 +235,6 @@ typeql inspect project.lua
 typeql inspect core.Item --json
 typeql preview core.Item --inspect
 typeql schema
-typeql schema-check --expected expected.lua --catalog observed.json
 typeql test
 typeql-check spec.sql_suite
 typeql --run examples/dimensions/main.lua

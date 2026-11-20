@@ -8,11 +8,11 @@ import { AgGridAngular } from 'ag-grid-angular';
 import { AllCommunityModule, ModuleRegistry, themeQuartz } from 'ag-grid-community';
 import type { ColDef, GetRowIdParams, SizeColumnsToFitGridStrategy, ValueFormatterParams } from 'ag-grid-community';
 import { Api } from './api';
-import type { Preview, CatalogItem, Result, Parameter } from './api';
+import type { Preview, Result, Parameter } from './api';
 import { ChartComponent } from './chart';
 import { InspectionCard } from './inspection-card';
 import { RelationshipGraph } from './relationship-graph';
-import type { Definition, Inspection, NamespaceCatalog } from '../../shared/inspection';
+import type { Definition, Inspection } from '../../shared/inspection';
 import { CodePanel } from './code-panel';
 import { CodeBrowser } from './code-browser';
 import { ExplorerState, sourcePath } from './explorer-state';
@@ -89,8 +89,8 @@ export class AppComponent implements OnDestroy {
     if(this.inspection() && (mode!=='description' || this.explorer.matchesLocation(url.href))) {history.pushState({},'',url.pathname+url.search);this.restoreSessionLocation(true);}
     else this.navigate(url.pathname+url.search);
   }
-  browse(item:CatalogItem) {
-    const url=new URL('/m/'+encodeURIComponent(item.name),location.origin);
+  browse(name:string) {
+    const url=new URL('/m/'+encodeURIComponent(name),location.origin);
     url.searchParams.set('inspect','1');
     if(this.mode()!=='description') url.searchParams.set('view',this.mode());
     if(this.graphVisible()) for(const key of ['direction','depth','technical']) { const value=new URL(location.href).searchParams.get(key); if(value) url.searchParams.set(key,value); }
@@ -106,8 +106,6 @@ export class AppComponent implements OnDestroy {
   resizeSidebarKey(event: KeyboardEvent) { if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();this.setSidebarWidth(this.sidebarWidth()+(event.key==='ArrowLeft'?-20:20));} }
   setSidebarWidth(width:number) { this.sidebarWidth.set(Math.max(220,Math.min(width,620,window.innerWidth-100)));localStorage.setItem('typeql.sidebar.width',String(this.sidebarWidth())); }
   codeBrowser = inject(CodeBrowser);
-  catalog = signal<CatalogItem[]>([]);
-  catalogNamespaces = signal<NamespaceCatalog[]>([]);
   inspection = signal<Inspection | null>(null);
   inspectionError = signal('');
   graphRequested = signal(locationView()==='graph'||locationView()==='types');
@@ -194,8 +192,8 @@ export class AppComponent implements OnDestroy {
 
   constructor(private api: Api) {
     effect(() => {
-      const document = this.inspection(), context = this.objectUrl(), catalog=this.catalog(), namespaces=this.catalogNamespaces();
-      untracked(() => { if(document) void this.explorer.load(document,context).catch(()=>{}); else { if(!/^\/(m|e|c)\//.test(location.pathname)) this.explorer.clear(); if(location.pathname==='/' || location.pathname==='/code') this.explorer.showCatalog(catalog,namespaces); } });
+      const document = this.inspection(), context = this.objectUrl();
+      untracked(() => { if(document) void this.explorer.load(document,context).catch(()=>{}); else if(!/^\/(m|e|c)\//.test(location.pathname)) this.explorer.clear(); });
     });
     this.codeBrowser.onOpen = file => {
       this.selectedView.set('code');
@@ -212,10 +210,7 @@ export class AppComponent implements OnDestroy {
   async initialize() {
     try {
       await this.api.session();
-      const location=this.openLocation();
-      const [catalog,resource]=await Promise.all([this.api.request<CatalogItem[]>('/catalog'),this.explorer.loadResource()]);
-      this.explorer.installResource(resource);this.catalogNamespaces.set(resource.namespaces || []);this.catalog.set(catalog);
-      await location;
+      await Promise.all([this.openLocation(),this.explorer.loadResource().catch(()=>{})]);
     } catch (error) { this.error.set(this.message(error)); this.loading.set(false); }
   }
   message(error: unknown) { return error instanceof Error ? error.message : 'Не удалось загрузить данные'; }
@@ -261,7 +256,7 @@ export class AppComponent implements OnDestroy {
     this.objectUrl.set(expression ? location.pathname : '');
     this.preview.set(null); this.values = {}; this.view.set('table'); this.sqlVisible.set(false);
     if (location.pathname === '/code') { const params=new URLSearchParams(location.search);this.codeBrowser.open(params.get('file')||params.get('path')||undefined,Number(params.get('line'))||1,params.get('context')||undefined,1,false); }
-    if(oldContext){this.error.set('Сохранённые ссылки больше не поддерживаются. Откройте актуальную модель из каталога или создайте ссылку в редакторе.');this.loading.set(false);return;}
+    if(oldContext){this.error.set('Сохранённые ссылки больше не поддерживаются. Создайте актуальную ссылку в редакторе.');this.loading.set(false);return;}
     if (!expression && !modelPath) { this.loading.set(false); return; }
     const controller = new AbortController(); this.controller = controller;
     this.loading.set(true);
@@ -289,7 +284,6 @@ export class AppComponent implements OnDestroy {
       this.restoreCodeLocation();
     } }
   }
-  async choose(item:CatalogItem,defaults=false) { this.navigate('/m/'+encodeURIComponent(item.name)+(defaults?'?defaults=1':'')); }
   async configure(configuration:{arguments:Record<string,any>}) {
     const url=new URL(location.href);
     url.searchParams.set('arguments',JSON.stringify(configuration.arguments));

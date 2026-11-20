@@ -60,14 +60,6 @@ pub fn serve<W: Write + Send + 'static>(
     input: &mut impl BufRead,
     output: W,
 ) -> Result<i32, String> {
-    serve_with_failure_handler(root, input, output, None)
-}
-pub fn serve_with_failure_handler<W: Write + Send + 'static>(
-    root: PathBuf,
-    input: &mut impl BufRead,
-    output: W,
-    _fatal: Option<Arc<dyn Fn(&str) + Send + Sync>>,
-) -> Result<i32, String> {
     let output = Arc::new(Mutex::new(output));
     let pending: Pending = Default::default();
     let model: Arc<Mutex<Option<Arc<ModelBuilder>>>> = Default::default();

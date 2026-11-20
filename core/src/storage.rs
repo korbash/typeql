@@ -107,8 +107,6 @@ struct Project {
     schema_version: u32,
     #[serde(default)]
     codec_hash: String,
-    next_id: u64,
-    model_revision: u64,
     #[serde(default)]
     storage_revision: u64,
     #[serde(default)]
@@ -142,7 +140,6 @@ struct FileRecord {
     locations_source: Option<String>,
     #[serde(default)]
     syntax: Vec<typeql_protocol::lua::SyntaxError>,
-    revision: u64,
 }
 fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
     rmp_serde::to_vec_named(value)
@@ -189,13 +186,11 @@ pub(crate) struct Store {
     saved_name_owner: RefCell<Option<(String, bool)>>,
     call_frames: RefCell<Vec<calls::Frame>>,
     pub(crate) explicit_inputs: RefCell<Option<crate::EngineInputs>>,
-    pub(crate) database_opens: std::cell::Cell<u64>,
     database: RefCell<Option<std::sync::Arc<Database>>>,
     read_only: bool,
     pub(crate) cache_epoch: std::cell::Cell<u64>,
     pub(crate) saved_rebuild: std::cell::Cell<bool>,
     completed_pending: RefCell<std::collections::BTreeMap<String, Option<String>>>,
-    shared_path: Option<std::path::PathBuf>,
     configuration: RefCell<Option<(String, String)>>,
     input_snapshot: RefCell<Option<crate::inputs::Snapshot>>,
     transaction: RefCell<Option<WriteTransaction>>,
@@ -274,10 +269,10 @@ impl Store {
         )
     }
     fn new(database: Database) -> Result<Rc<Self>> {
-        Self::new_owner(database, None)
+        Self::new_owner(database)
     }
     pub(crate) fn shared(path: &Path) -> Result<Rc<Self>> {
-        Self::new_owner(Self::database(path)?, Some(path.to_owned()))
+        Self::new_owner(Self::database(path)?)
     }
     fn database(path: &Path) -> Result<Database> {
         if let Some(parent) = path.parent() {
@@ -289,8 +284,8 @@ impl Store {
             .create(path)
             .map_err(|e| crate::CoreError::Storage(format!("{}: {e}", path.display())))
     }
-    fn new_owner(database: Database, shared_path: Option<std::path::PathBuf>) -> Result<Rc<Self>> {
-        let store = Self::state(std::sync::Arc::new(database), shared_path, false);
+    fn new_owner(database: Database) -> Result<Rc<Self>> {
+        let store = Self::state(std::sync::Arc::new(database), false);
         store.begin()?;
         store.initialize_schema()?;
         Ok(store)
@@ -304,12 +299,11 @@ impl Store {
                 .as_ref()
                 .ok_or("database closed")?
                 .clone(),
-            explorer: None,
             configuration: self.configuration.borrow().clone(),
         })
     }
     pub(crate) fn reader(model: &crate::PublishedModel) -> Result<Rc<Self>> {
-        let store = Self::state(model.database.clone(), None, true);
+        let store = Self::state(model.database.clone(), true);
         *store.configuration.borrow_mut() = model.configuration.clone();
         store.begin()?;
         store.ensure_project()?;
@@ -317,7 +311,6 @@ impl Store {
     }
     fn state(
         database: std::sync::Arc<Database>,
-        shared_path: Option<std::path::PathBuf>,
         read_only: bool,
     ) -> Rc<Self> {
         let store = Rc::new(Self {
@@ -326,13 +319,11 @@ impl Store {
             saved_name_owner: Default::default(),
             call_frames: Default::default(),
             explicit_inputs: RefCell::new(None),
-            database_opens: std::cell::Cell::new(1),
             database: RefCell::new(Some(database)),
             read_only,
             cache_epoch: Default::default(),
             saved_rebuild: Default::default(),
             completed_pending: Default::default(),
-            shared_path,
             configuration: RefCell::new(None),
             input_snapshot: RefCell::new(None),
             transaction: RefCell::new(None),
@@ -422,8 +413,6 @@ impl Store {
                 let bytes = encode(&Project {
                     schema_version: SCHEMA_VERSION,
                     codec_hash: codec_hash(),
-                    next_id: 1,
-                    model_revision: 0,
                     storage_revision: 0,
                     semantic_revision: 0,
                     sdk_semantics_hash: String::new(),
@@ -546,24 +535,6 @@ impl Store {
             .strip_suffix("/init")
             .unwrap_or(relative)
             .replace('/', ".")
-    }
-    pub(crate) fn checkpoint(&self, path: &Path) -> Result<()> {
-        self.start_command()?;
-        // Publish prepare() changes before copying, while retaining our OS lock.
-        let result = self.commit().and_then(|()| {
-            self.shared_path
-                .as_ref()
-                .ok_or(crate::CoreError::Invalid(
-                    "memory database cannot be copied".into(),
-                ))
-                .and_then(|source| {
-                    std::fs::copy(source, path)
-                        .map(|_| ())
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))
-                })
-        });
-        let ended = self.finish_command();
-        result.and(ended)
     }
     fn artifacts(&self) -> Vec<std::path::PathBuf> {
         if let Some(inputs) = self.explicit_inputs.borrow().as_ref() {
@@ -697,11 +668,6 @@ pub(crate) fn commit(&self) -> Result<()> {
         if before != transaction.write_epoch() { self.cache_epoch.set(self.cache_epoch.get().wrapping_add(1)); }
         result
     }
-    #[cfg(test)]
-    pub(crate) fn next_id(&self) -> Result<u64> {
-        self.ensure_project()?;
-        Ok(self.project.borrow().as_ref().unwrap().next_id)
-    }
     fn ensure_project(&self) -> Result<()> {
         if self.project.borrow().is_some() {
             return Ok(());
@@ -719,21 +685,6 @@ pub(crate) fn commit(&self) -> Result<()> {
         *self.project.borrow_mut() = Some(project);
         Ok(())
     }
-    pub(crate) fn allocate(&self) -> Result<u64> {
-        self.ensure_project()?;
-        let mut project = self.project.borrow_mut();
-        let project = project.as_mut().unwrap();
-        let id = project.next_id;
-        project.next_id = id.checked_add(1).ok_or("object ID space exhausted")?;
-        self.changed.set(true);
-        Ok(id)
-    }
-    pub(crate) fn inherit_inputs(&self, parent: &Store) {
-        *self.configuration.borrow_mut() = parent.configuration.borrow().clone();
-        *self.explicit_inputs.borrow_mut() = parent.explicit_inputs.borrow().clone();
-        *self.input_snapshot.borrow_mut() = parent.input_snapshot.borrow().clone();
-    }
-
     pub(crate) fn stats(&self) -> StorageStats {
         let (writes, deleted) = self
             .transaction
@@ -780,7 +731,6 @@ pub(crate) fn commit(&self) -> Result<()> {
                         source: None,
                         locations_source: None,
                         syntax: vec![],
-                        revision: 0,
                     })
                 })
                 .collect()
@@ -1120,7 +1070,6 @@ pub(crate) fn commit(&self) -> Result<()> {
                 self.changed.set(true);
             }
             if source_changed {
-                self.project.borrow_mut().as_mut().unwrap().model_revision += 1;
                 self.project
                     .borrow_mut()
                     .as_mut()
@@ -1177,7 +1126,6 @@ pub(crate) fn commit(&self) -> Result<()> {
             }
             let mut project = self.project.borrow_mut();
             let project = project.as_mut().unwrap();
-            project.model_revision += 1;
             project.semantic_revision += 1;
             project.environment.clear();
         }
@@ -1312,10 +1260,6 @@ pub(crate) fn commit(&self) -> Result<()> {
                 "source changed during a semantic command; restart its owner ({path})"
             )));
         }
-        let revision = old.as_ref().map_or_else(
-            || self.project.borrow().as_ref().unwrap().model_revision,
-            |file| file.revision,
-        );
         let syntax = source.as_deref().filter(|_| semantic_hash.as_deref().is_some_and(|hash| hash.starts_with("invalid:")))
             .map(typeql_protocol::lua::syntax_errors).unwrap_or_default();
         let file = FileRecord {
@@ -1330,7 +1274,6 @@ pub(crate) fn commit(&self) -> Result<()> {
                 .or_else(|| source.clone()),
             syntax,
             source,
-            revision,
         };
         self.changed.set(true);
         self.write(|tx| {
@@ -1464,7 +1407,6 @@ mod tests {
             Ok(())
         }).unwrap();
         assert!(store.cell_names().unwrap().is_empty());
-        assert_eq!(store.next_id().unwrap(),1);
         Ok(())
     }
     #[test]
@@ -1476,16 +1418,22 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("model.redb");
-        {
+        let formula = CellFormula {
+            operation: crate::storage::cell_operation::Operation::Literal(
+                crate::storage::cell_operation::Datum::Integer(1),
+            ),
+            inputs: vec![],
+        };
+        let id = {
             let store = Store::shared(&path).unwrap();
-            assert_eq!(store.allocate().unwrap(), 1);
+            let id = store.cell_put(&formula).unwrap();
             store.abort().unwrap();
-        }
-        {
-            let store = Store::shared(&path).unwrap();
-            assert_eq!(store.next_id().unwrap(), 1);
-            store.abort().unwrap();
-        }
+            id
+        };
+        let store = Store::shared(&path).unwrap();
+        assert!(store.cell_formula(&id).unwrap().is_none());
+        store.abort().unwrap();
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1500,7 +1448,7 @@ mod tests {
         drop(Database::create(&path).unwrap());
         {
             let store = Store::shared(&path).unwrap();
-            assert_eq!(store.next_id().unwrap(), 1);
+            assert!(store.cell_names().unwrap().is_empty());
             store.abort().unwrap();
         }
         std::fs::remove_dir_all(root).unwrap();
@@ -1519,7 +1467,6 @@ mod tests {
             store.commit().unwrap();
             store.finish_command().unwrap();
         }
-        assert_eq!(store.database_opens.get(), 1);
         assert!(Store::shared(&path).is_err());
         drop(store);
         assert!(Store::shared(&path).is_ok());
@@ -1566,10 +1513,6 @@ mod tests {
                 .prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
                 .unwrap();
             assert!(store.cell_formula(&id).unwrap().is_some());
-            assert_eq!(
-                store.project.borrow().as_ref().unwrap().model_revision,
-                0
-            );
             store
                 .file(root.join("lua/new_module.lua").to_str().unwrap())
                 .unwrap();
@@ -1721,18 +1664,14 @@ mod tests {
     }
 
     fn set_test_imports(engine: &crate::Engine, path: &str, namespaces: &[&str]) {
-        use crate::lua_boundary::{DeclarationBatch, ExecutedScope, ImportFact, NameFact, NameUpdate};
+        use crate::lua_boundary::{DeclarationBatch, ExecutedScope, ImportFact, NameFact};
         let imports = namespaces.iter().map(|namespace| ImportFact {
             definition: None,
             view: crate::scope::Import { namespace: (*namespace).into(), views: vec![] },
         }).collect();
         engine.name_facts(DeclarationBatch {
-            records: vec![NameUpdate {
-                store: None,
-                seed_sdk: false,
-                fact: NameFact::FileScope { path: path.into(), scope: ExecutedScope { imports } },
-            }],
-            builtin_context: None,
+            records: vec![NameFact::FileScope { path: path.into(), scope: ExecutedScope { imports } }],
+            builtins: vec![],
         }, false).unwrap();
     }
 

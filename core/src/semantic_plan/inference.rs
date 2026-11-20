@@ -1,4 +1,4 @@
-//! Interpret formulas over declared source alternatives and branch conditions.
+//! Infer scalar formula types using the conditions of reachable branches.
 //! Unknown facts retain their declared types; only reachable values contribute.
 use crate::formula::{Expression as E, Operator as O};
 use crate::semantic_plan::Type;
@@ -7,66 +7,20 @@ use std::collections::{BTreeMap, HashMap};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 /// Indices are local to this analysis. They never identify stored cells.
 pub(crate) type Node = E<usize, usize, ()>;
-#[derive(Clone, Default)]
-pub(crate) struct Field {
-    pub name: String,
-    pub dtype: Option<Type>,
-    pub nullable: bool,
-    pub formula: Option<usize>,
-}
-#[derive(Clone, Default)]
-pub(crate) struct Plan {
-    pub tag: String,
-    pub branches: Vec<usize>,
-    pub input: Option<usize>,
-    pub schema: Vec<Field>,
-}
-pub(crate) type GuardBranches = [Vec<(usize, Type, bool)>; 2];
-/// Typed read-only input boundary. No catalog, Arena, bindings or JSON replay.
 pub(crate) trait Provider {
     fn node(&self, id: usize) -> Result<Option<Node>>;
     fn alias(&self, _id: usize) -> Option<usize> {
         None
     }
     fn dtype(&self, id: usize) -> Option<&Type>;
-    fn guards(&self, id: usize) -> GuardBranches;
-    fn plan(&self, id: usize) -> Result<Option<Plan>>;
 }
-#[derive(Clone, Default, PartialEq, Eq, Hash)]
-struct World {
-    choices: BTreeMap<usize, usize>,
-    fields: BTreeMap<(usize, String), Type>,
-    facts: BTreeMap<usize, Type>,
-}
-fn worlds(plan: usize, provider: &impl Provider, world: World, depth: usize) -> Result<Vec<World>> {
-    if depth > 64 {
-        return Ok(vec![world]);
-    }
-    let Some(p) = provider.plan(plan)? else {
-        return Ok(vec![world]);
-    };
-    if p.tag == "union" {
-        let mut result = Vec::new();
-        for (i, branch) in p.branches.iter().enumerate() {
-            let mut w = world.clone();
-            w.choices.insert(plan, i);
-            result.extend(worlds(*branch, provider, w, depth + 1)?);
-        }
-        return Ok(result);
-    }
-    // Grouped values describe whole groups, not individual input alternatives.
-    if matches!(p.tag.as_str(), "project" | "filter") {
-        if let Some(input) = p.input {
-            return worlds(input, provider, world, depth + 1);
-        }
-    }
-    Ok(vec![world])
-}
+type Assumptions = BTreeMap<usize, Type>;
+
 struct Analysis<'a, P> {
     null: &'a Type,
     builtins: &'a BTreeMap<String, Type>,
     provider: &'a P,
-    cache: HashMap<(usize, World), Type>,
+    cache: HashMap<(usize, Assumptions), Type>,
 }
 impl<P: Provider> Analysis<'_, P> {
     fn builtin(&self, name: &str) -> Result<&Type> {
@@ -179,53 +133,7 @@ impl<P: Provider> Analysis<'_, P> {
         };
         self.builtin(carrier)?.literal(value)
     }
-    fn field(&mut self, plan: usize, name: &str, w: &World, depth: usize) -> Result<Type> {
-        if let Some(t) = w.fields.get(&(plan, name.into())) {
-            return Ok(t.clone());
-        }
-        let Some(p) = self.provider.plan(plan)? else {
-            return Ok(Type::any());
-        };
-        if p.tag == "union" {
-            let branches: Vec<_> = if let Some(i) = w.choices.get(&plan) {
-                p.branches.get(*i).copied().into_iter().collect()
-            } else {
-                p.branches
-            };
-            let mut t = Type::empty();
-            for branch in branches {
-                let v = self.field(branch, name, w, depth + 1)?;
-                t = self.union(&t, &v)?;
-            }
-            return Ok(t);
-        }
-        let Some(c) = p.schema.iter().find(|c| c.name == name) else {
-            return Ok(self.null.clone());
-        };
-        if let Some(id) = c.formula {
-            let n = self.provider.node(id)?;
-            if !matches!(&n, Some(E::Field { plan: p, name: n, .. }) if *p == plan && n == name) {
-                return self.eval(id, w, depth + 1);
-            }
-        }
-        let mut t = c.dtype.clone().unwrap_or_else(|| Type::any());
-        if c.nullable {
-            t = self.union(&t, self.null)?;
-        }
-        Ok(t)
-    }
-    fn assume(&mut self, id: usize, truth: bool, w: &mut World, depth: usize) -> Result<()> {
-        {
-            let branches = self.provider.guards(id);
-            for (value, target, preserve_null) in &branches[usize::from(truth)] {
-                let actual = self.eval(*value, w, depth + 1)?;
-                let mut narrowed = actual.intersection(target)?;
-                if *preserve_null && !actual.disjoint(self.null)? {
-                    narrowed = self.union(&narrowed, self.null)?;
-                }
-                w.facts.insert(*value, narrowed);
-            }
-        }
+    fn assume(&mut self, id: usize, truth: bool, w: &mut Assumptions, depth: usize) -> Result<()> {
         if let Some(alias) = self.provider.alias(id) {
             return self.assume(alias, truth, w, depth + 1);
         }
@@ -241,7 +149,7 @@ impl<P: Provider> Analysis<'_, P> {
                 } else {
                     self.null.clone()
                 };
-                w.facts.insert(id, t);
+                w.insert(id, t);
             }
             E::Boolean {
                 left,
@@ -268,16 +176,16 @@ impl<P: Provider> Analysis<'_, P> {
                 let a = self.eval(left, w, depth + 1)?;
                 let b = self.eval(right, w, depth + 1)?;
                 if truth {
-                    w.facts.insert(left, self.clean(&a)?);
-                    w.facts.insert(right, self.clean(&b)?);
+                    w.insert(left, self.clean(&a)?);
+                    w.insert(right, self.clean(&b)?);
                     if *operator == O::Equal && !a.disjoint(&b)? {
                         let t = a.intersection(&b)?;
-                        w.facts.insert(left, t);
+                        w.insert(left, t);
                     }
                 }
                 if *operator == O::Equal && !truth && b.node().tag == "literal" {
                     let not_b = b.negate();
-                    w.facts.insert(left, a.intersection(&not_b)?);
+                    w.insert(left, a.intersection(&not_b)?);
                 }
             }
             _ => {}
@@ -288,7 +196,7 @@ impl<P: Provider> Analysis<'_, P> {
         let literal = self.literal(&json!(value))?;
         Ok(!t.disjoint(&literal)?)
     }
-    fn eval(&mut self, id: usize, w: &World, depth: usize) -> Result<Type> {
+    fn eval(&mut self, id: usize, w: &Assumptions, depth: usize) -> Result<Type> {
         let key = (id, w.clone());
         if let Some(t) = self.cache.get(&key) {
             return Ok(t.clone());
@@ -297,8 +205,8 @@ impl<P: Provider> Analysis<'_, P> {
         self.cache.insert(key, t.clone());
         Ok(t)
     }
-    fn eval_uncached(&mut self, id: usize, w: &World, depth: usize) -> Result<Type> {
-        if let Some(t) = w.facts.get(&id) {
+    fn eval_uncached(&mut self, id: usize, w: &Assumptions, depth: usize) -> Result<Type> {
+        if let Some(t) = w.get(&id) {
             return Ok(t.clone());
         }
         let fallback = self.provider.dtype(id).cloned().unwrap_or_else(Type::any);
@@ -325,11 +233,6 @@ impl<P: Provider> Analysis<'_, P> {
                 self.literal(value)
             }
             E::Null { .. } => Ok(self.null.clone()),
-            E::Field { plan, name, .. } => {
-                let t = self.field(*plan, name.as_str(), w, depth + 1)?;
-                // A filtered view can narrow a field while retaining its formula.
-                self.narrow(&t, &fallback)
-            }
             E::NullCheck { value, meta, .. } => {
                 let t = self.eval(*value, w, depth + 1)?;
                 let yes = !t.disjoint(self.null)?;
@@ -561,26 +464,16 @@ impl<P: Provider> Analysis<'_, P> {
 pub(crate) fn result(
     id: usize,
     provider: &impl Provider,
-    source_plan: Option<usize>,
     builtins: &BTreeMap<String, Type>,
 ) -> Result<Type> {
     let null = builtins.get("Null").ok_or("missing Null type")?;
-    let scenarios = source_plan
-        .map(|p| worlds(p, provider, World::default(), 0))
-        .transpose()?
-        .unwrap_or_else(|| vec![World::default()]);
     let mut analysis = Analysis {
         null,
         builtins,
         provider,
         cache: HashMap::new(),
     };
-    let mut out = Type::empty();
-    for world in scenarios {
-        let t = analysis.eval(id, &world, 0)?;
-        out = analysis.union(&out, &t)?;
-    }
-    Ok(out)
+    analysis.eval(id, &Assumptions::new(), 0)
 }
 
 #[cfg(test)]
@@ -591,8 +484,6 @@ mod tests {
     struct Inputs {
         nodes: HashMap<usize, Node>,
         types: HashMap<usize, Type>,
-        plans: HashMap<usize, Plan>,
-        guards: HashMap<usize, GuardBranches>,
     }
     impl Provider for Inputs {
         fn node(&self, id: usize) -> Result<Option<Node>> {
@@ -600,12 +491,6 @@ mod tests {
         }
         fn dtype(&self, id: usize) -> Option<&Type> {
             self.types.get(&id)
-        }
-        fn guards(&self, id: usize) -> GuardBranches {
-            self.guards.get(&id).cloned().unwrap_or_default()
-        }
-        fn plan(&self, id: usize) -> Result<Option<Plan>> {
-            Ok(self.plans.get(&id).cloned())
         }
     }
     fn setup() -> BTreeMap<String, Type> {
@@ -648,7 +533,7 @@ mod tests {
                     ]),
                     ..Default::default()
                 };
-                let actual = result(i(3), &inputs, None, &types).unwrap();
+                let actual = result(i(3), &inputs, &types).unwrap();
                 let carrier = types
                     .get(if value.is_boolean() {
                         "Bool"
@@ -666,7 +551,7 @@ mod tests {
             nodes: HashMap::from([(0, literal(Value::Null)), (1, coalesce(vec![0, 0]))]),
             ..Default::default()
         };
-        let actual = result(1, &inputs, None, &types).unwrap();
+        let actual = result(1, &inputs, &types).unwrap();
         equivalent(&actual, &types["Null"]);
     }
     #[test]
@@ -698,7 +583,7 @@ mod tests {
             },
         );
         inputs.nodes.insert(4, coalesce(vec![3, 0]));
-        let actual = result(4, &inputs, None, &types).unwrap();
+        let actual = result(4, &inputs, &types).unwrap();
         equivalent(&actual, &types["Number"]);
         // A nullable condition leaves the ELSE reachable, including its Null.
         inputs
@@ -716,7 +601,7 @@ mod tests {
                 default: 0,
             },
         );
-        let actual = result(4, &inputs, None, &types).unwrap();
+        let actual = result(4, &inputs, &types).unwrap();
         equivalent(&actual, &optional);
     }
 }

@@ -154,6 +154,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -242,6 +248,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -414,12 +426,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -440,12 +446,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -748,6 +748,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -836,6 +842,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -1008,12 +1020,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -1034,12 +1040,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -1576,6 +1576,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -1664,6 +1670,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -1836,12 +1848,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -1862,12 +1868,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -1922,12 +1922,6 @@
       {
         "isIncomplete": false,
         "items": [
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
-          },
           {
             "detail": "Lua function",
             "kind": 3,
@@ -2221,6 +2215,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -2309,6 +2309,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -2481,12 +2487,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -2507,12 +2507,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -3087,6 +3081,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -3175,6 +3175,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -3347,12 +3353,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -3373,12 +3373,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -4072,6 +4066,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -4160,6 +4160,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -4332,12 +4338,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -4358,12 +4358,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -5624,6 +5618,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -5712,6 +5712,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -5884,12 +5890,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -5910,12 +5910,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -6587,6 +6581,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -6675,6 +6675,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -6847,12 +6853,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -6873,12 +6873,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -7562,6 +7556,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -7650,6 +7650,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -7822,12 +7828,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -7848,12 +7848,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -8537,6 +8531,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -8625,6 +8625,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -8797,12 +8803,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -8823,12 +8823,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -9520,6 +9514,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -9608,6 +9608,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -9780,12 +9786,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -9806,12 +9806,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -10495,6 +10489,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -10583,6 +10583,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -10755,12 +10761,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -10781,12 +10781,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -11779,6 +11773,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -11867,6 +11867,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -12039,12 +12045,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -12065,12 +12065,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -13398,6 +13392,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -13486,6 +13486,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -13658,12 +13664,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -13684,12 +13684,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -16945,6 +16939,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -17033,6 +17033,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -17205,12 +17211,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -17231,12 +17231,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -18356,6 +18350,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -18444,6 +18444,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -18616,12 +18622,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -18642,12 +18642,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -18985,6 +18979,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -19073,6 +19073,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -19245,12 +19251,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -19271,12 +19271,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -20548,6 +20542,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -20636,6 +20636,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -20808,12 +20814,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -20834,12 +20834,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -28627,6 +28621,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -28715,6 +28715,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -28887,12 +28893,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -28913,12 +28913,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -33805,6 +33799,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -33893,6 +33893,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -34065,12 +34071,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -34091,12 +34091,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -36821,6 +36815,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -36909,6 +36909,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -37081,12 +37087,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -37107,12 +37107,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -39188,6 +39182,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -39276,6 +39276,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -39448,12 +39454,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -39474,12 +39474,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -40147,6 +40141,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -40235,6 +40235,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -40407,12 +40413,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -40433,12 +40433,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -40810,6 +40804,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -40898,6 +40898,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -41070,12 +41076,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -41096,12 +41096,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -43390,6 +43384,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -43478,6 +43478,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -43650,12 +43656,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -43676,12 +43676,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -43736,12 +43730,6 @@
       {
         "isIncomplete": false,
         "items": [
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
-          },
           {
             "detail": "Lua function",
             "kind": 3,
@@ -43882,6 +43870,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -43970,6 +43964,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -44142,12 +44142,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -44168,12 +44162,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -44228,12 +44216,6 @@
       {
         "isIncomplete": false,
         "items": [
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
-          },
           {
             "detail": "Lua function",
             "kind": 3,
@@ -44398,6 +44380,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -44486,6 +44474,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -44658,12 +44652,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -44684,12 +44672,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -46678,6 +46660,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -46766,6 +46754,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -46938,12 +46932,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -46964,12 +46952,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -47478,6 +47460,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -47566,6 +47554,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -47738,12 +47732,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -47764,12 +47752,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -50056,6 +50038,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -50144,6 +50132,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -50316,12 +50310,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -50342,12 +50330,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",
@@ -53894,6 +53876,12 @@
             "sortText": "1_Empty"
           },
           {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
             "detail": "Hour",
             "kind": 7,
             "label": "Hour",
@@ -53982,6 +53970,12 @@
             "kind": 7,
             "label": "TimeOfDay",
             "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
           },
           {
             "detail": "Unit",
@@ -54154,12 +54148,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "returns",
-            "sortText": "1_returns"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "second",
             "sortText": "1_second"
           },
@@ -54180,12 +54168,6 @@
             "kind": 3,
             "label": "tuple",
             "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "undefined",
-            "sortText": "1_undefined"
           },
           {
             "detail": "Lua function",

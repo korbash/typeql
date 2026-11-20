@@ -209,7 +209,7 @@ local ns=tq.namespace('input')
 ns.Row=tq.dimension(tq.Number)
 local Row=ns.Row.with_namespace(ns)
 for name,dtype in pairs{value=tq.Number|nil,other=tq.Number,flag=tq.Bool|nil,text=tq.String|nil,
-  null_input=tq.returns(nil).returns} do Row:declare(name,dtype) end
+  null_input=(tq.Empty|nil)} do Row:declare(name,dtype) end
 local out=Row.with_namespace(tq.namespace('observed'))
 local positive=Row.value:gt(0)
 out.narrowed=positive:choose(Row.value*2,0)
@@ -305,7 +305,7 @@ local tagged=A*tq.Number
 tagged.with_namespace(obs).tagged=tagged.left.is_null
 local builtin=tq.Number*tq.String
 builtin.with_namespace(obs).floored=builtin.left:floor()
-local static=tq.product{flag=tq.Bool,missing=tq.returns(nil).returns}
+local static=tq.product{flag=tq.Bool,missing=(tq.Empty|nil)}
 static.with_namespace(obs).static_flag=static.flag
 static.with_namespace(obs).static_missing=static.missing
 local equal=tq.product{left=tq.String,right=tq.String,stamp=tq.Hour}

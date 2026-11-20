@@ -13,7 +13,6 @@ use typeql_protocol::protocol::SavedAddress;
 pub struct Document {
     pub text: String,
     pub version: Option<i64>,
-    pub probe_offsets: Vec<usize>,
 }
 
 /// Check a saved document against the workspace revision.
@@ -147,7 +146,6 @@ pub(crate) fn explorer_contract(request: &ExplorerRequest) -> Option<&'static st
     match request {
         ExplorerRequest::Open(_) => Some("ExplorerOpened"),
         ExplorerRequest::Graph(request) => match **request {
-            ExplorerRead::Graph => Some("RelationshipGraph"),
             ExplorerRead::Resource { .. } => Some("ExplorerResource"),
             ExplorerRead::Navigation { .. } => Some("Navigation"),
             _ => None,
@@ -167,9 +165,6 @@ pub(crate) fn explorer_wire(contract: Option<&str>, reply: SavedReply) -> Result
 
 pub(crate) fn explorer_args(args: &[String]) -> Result<ExplorerRequest, String> {
     let mode = args.first().map(String::as_str);
-    if mode == Some("--graph") {
-        return Ok(ExplorerRequest::Graph(Box::new(ExplorerRead::Graph)));
-    }
     if !matches!(mode, Some("--explorer" | "--compile")) {
         return Err(EXPLORER_NEEDS_SAVED.into());
     }

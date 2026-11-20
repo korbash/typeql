@@ -172,7 +172,6 @@ impl Client {
                         "TYPEQL_STORAGE_TRACE",
                         "TYPEQL_WORKER_TIMEOUT_SECONDS",
                         "TYPEQL_REBUILD_TIMEOUT_SECONDS",
-                        "TYPEQL_EXPLORER_TIMEOUT_SECONDS",
                         "TYPEQL_PREVIEW_DIR",
                         "SNOWFLAKE_ACCOUNT",
                         "SNOWFLAKE_USER",
@@ -236,9 +235,6 @@ impl Client {
         local_transport::verify(&stream, self.pid)?;
         stream
             .set_read_timeout(match method {
-                // A subscription can be silent throughout a large publication.
-                // Its lifetime is the connection, not an ordinary RPC deadline.
-                "subscribe" => None,
                 "rebuild" | "wait" | "execute_saved" => None,
                 _ => Some(Duration::from_secs(30)),
             })
@@ -573,27 +569,8 @@ fn handle(
         return write(&stream, &json!({"error":"Client context closed"}));
     }
     let params = &request["params"];
-    if method == "subscribe" {
-        let (send, receive) = std::sync::mpsc::channel();
-        let _subscription = model.subscribe(Arc::new(move |value| {
-            let _ = send.send(value);
-        }));
-        stream.set_nonblocking(true).map_err(|e| e.to_string())?;
-        loop {
-            if matches!(local_transport::peek(&stream, &mut [0]), Ok(0))
-                || !owners.lock().unwrap().contains_key(owner)
-            {
-                return Ok(());
-            }
-            if let Ok(value) = receive.recv_timeout(Duration::from_millis(20)) {
-                stream.set_nonblocking(false).map_err(|e| e.to_string())?;
-                write(&stream, &value)?;
-                stream.set_nonblocking(true).map_err(|e| e.to_string())?;
-            }
-        }
-    }
     let session = params["session"].as_u64().unwrap_or(0);
-    if matches!(method, "bind" | "disconnect" | "script" | "observed")
+    if matches!(method, "disconnect" | "script")
         && !owners
             .lock()
             .unwrap()
@@ -652,15 +629,6 @@ fn handle(
             }
             return Ok(Value::Null);
         }
-        "bind" => {
-            let environment = params["environment"].clone();
-            model
-                .host
-                .bind_environment(session, false, environment)
-                .recv()
-                .map_err(|e| e.to_string())?
-                .map(|id| json!(id))
-        }
         "disconnect" => {
             model.host.disconnect(session);
             if let Some(context) = owners.lock().unwrap().get_mut(owner) {
@@ -688,9 +656,7 @@ fn handle(
         }
         "stats" => model.host.stats(),
 
-        "module_failures" => model.module_failures().map(|failures| json!(failures)),
         "environment_names" => model.host.environment_names().map(|names| json!(names)),
-        "observed" => model.host.observed_inputs(session),
         "script" => {
             let environment = params["environment"].clone();
             model
@@ -755,7 +721,7 @@ pub fn stop(workspace: &Workspace) -> Result<(), String> {
         &fs::read(directory.join("workspace-owner.json")).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let address=info["address"].as_str().filter(|s|is_local_address(s)).ok_or("Legacy TCP owner: close its clients and stop that owner process explicitly before upgrading")?;
+    let address=info["address"].as_str().filter(|s|is_local_address(s)).ok_or("Workspace owner has an invalid local endpoint")?;
     let stream = Stream::connect(address).map_err(|e| e.to_string())?;
     local_transport::verify(
         &stream,

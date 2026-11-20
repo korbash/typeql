@@ -39,7 +39,6 @@ mod explorer;
 mod formula;
 mod metric_properties;
 mod module_graph;
-mod project_stores;
 mod semantic_plan;
 mod type_presentation;
 
@@ -63,7 +62,6 @@ impl Engine {
     }
     pub fn save_module_return(&self, result: lua_boundary::ModuleSave) -> Result<lua_boundary::ModuleOutput, CoreError> {
         self.with(|| {
-            self.0.flush()?;
             let graph = self.0.module_graph.borrow();
             self.0.store.save_module_return(result, |input| graph.returned_reference(input), |input| graph.physical_binding_key(input))
         })
@@ -72,7 +70,16 @@ impl Engine {
         self.0.store.module_callable(key)
     }
     pub fn name_facts(&self, batch: lua_boundary::DeclarationBatch, notification: bool) -> Result<(), CoreError> {
-        let result = project_stores::name_facts(&self.0, batch);
+        let result: Result<(), CoreError> = self.with(|| {
+            let mut graph = self.0.module_graph.borrow_mut();
+            if !batch.builtins.is_empty() {
+                graph.register_builtins(batch.builtins)?;
+            }
+            for fact in batch.records {
+                graph.name_fact(fact)?;
+            }
+            Ok(())
+        });
         if let Err(error) = &result {
             self.0.fail(error.clone());
             if notification { self.notification_failed(error.clone()); }
@@ -99,7 +106,6 @@ impl Engine {
     }
     pub fn start_exported_call(&self, request: lua_boundary::CallStart) -> Result<lua_boundary::CallMemo, CoreError> {
         self.with(|| {
-            self.0.flush()?;
             let graph = self.0.module_graph.borrow();
             self.0.store.start_exported_call(request, |input| graph.returned_reference(input))
         })
@@ -109,7 +115,6 @@ impl Engine {
     }
     pub fn finish_exported_call(&self, request: lua_boundary::CallFinish) -> Result<(), CoreError> {
         self.with(|| {
-            self.0.flush()?;
             let graph = self.0.module_graph.borrow();
             self.0.store.finish_exported_call(request, |input| graph.returned_reference(input))
         })
@@ -122,15 +127,10 @@ impl Engine {
     }
 
     pub fn published(&self) -> Result<PublishedModel, CoreError> {
-        let mut model = self.0.store.published()?;
-        model.explorer = self.0.explorer.borrow().snapshot();
-        Ok(model)
+        self.0.store.published()
     }
     pub fn environment_names(&self) -> Result<Vec<String>, CoreError> {
         self.0.store.environment_names()
-    }
-    pub fn input_environment_hash(&self, name: &str) -> Option<String> {
-        self.0.store.environment_hash(name)
     }
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, CoreError> {
         let store = if path.as_ref() == std::path::Path::new(":memory:") {
@@ -243,47 +243,24 @@ impl Engine {
         self.0.store.saved_names_end();
         self.finish_names()
     }
-    pub fn reset_runtime(&mut self) {
-        self.0.project_stores.reset();
-    }
-    /// Discard transient source addresses when the Lua executor changes.
-    pub fn reset_query_runtime(&mut self) {
-        self.0.project_stores.reset_active();
-    }
-    pub fn checkpoint(&self, path: &std::path::Path) -> Result<(), CoreError> {
-        self.0.store.checkpoint(path)
-    }
-    pub fn project_store(&self) -> u16 {
-        self.0.project_stores.active()
-    }
-    pub fn database_opens(&self) -> u64 {
-        self.0.store.database_opens.get()
-    }
     pub fn memory() -> Result<Self, crate::CoreError> {
         Ok(Self(std::rc::Rc::new(context::CoreContext::new(
             storage::Store::memory()?,
         ))))
     }
-    pub fn flush(&self) -> Result<(), CoreError> {
-        self.in_active_store("storage:flush", context::CoreContext::flush)
-    }
-
     pub fn storage_stats(&self) -> Result<StorageStats, CoreError> {
-        self.in_active_store("storage:stats", |c| Ok(c.store.stats()))
+        self.attempt("storage:stats", || Ok(self.0.store.stats()))
     }
 
     pub fn engine_diagnostics(&self, enabled: Option<bool>) -> Result<EngineDiagnostics, CoreError> {
-        self.in_active_store("diagnostics:", |c| {
+        self.attempt("diagnostics:", || {
             if let Some(enabled) = enabled {
-                c.stats.enabled.set(enabled);
+                self.0.stats.enabled.set(enabled);
             }
-            Ok(c.stats.snapshot(c.store.stats()))
+            Ok(self.0.stats.snapshot(self.0.store.stats()))
         })
     }
 
-    pub fn allocate_id(&self) -> Result<u64, CoreError> {
-        self.attempt("allocate:", || self.0.store.allocate())
-    }
 
     pub fn semantic_revision(&self) -> u64 {
         self.0.store.semantic_revision()
@@ -297,7 +274,7 @@ impl Engine {
         use lua_boundary::CodeFileMode;
         match mode {
             CodeFileMode::Bytes => self.attempt("storage:file_bytes", || self.0.store.observe_code_file(path, mode)),
-            CodeFileMode::Source => self.in_active_store("storage:lua_code_file", |c| c.store.observe_code_file(path, mode)),
+            CodeFileMode::Source => self.attempt("storage:lua_code_file", || self.0.store.observe_code_file(path, mode)),
         }
     }
 
@@ -321,14 +298,7 @@ impl Engine {
     }
 
     pub fn input_versions(&self) -> Result<BTreeMap<String, Option<String>>, CoreError> {
-        self.in_active_store("storage:input_versions", |c| c.store.input_versions())
-    }
-
-    pub fn begin_names(&self) -> Result<(), CoreError> {
-        self.attempt("module_graph:names_begin", || {
-            self.0.store.cell_names_begin();
-            Ok(())
-        })
+        self.attempt("storage:input_versions", || self.0.store.input_versions())
     }
 
     pub fn finish_names(&self) -> Result<(), CoreError> {
@@ -336,51 +306,24 @@ impl Engine {
     }
 
     pub fn module_failure(&self, failure: lua_boundary::ModuleFailure) -> Result<(), CoreError> {
-        self.in_active_store("module_graph:module_failure", |c| module_graph::module_failure(c, failure))
+        self.attempt("module_graph:module_failure", || module_graph::module_failure(&self.0, failure))
     }
 
     pub fn check_references(&self, references: &[String]) -> Result<(), CoreError> {
-        self.attempt("module_graph:check", || {
-            module_graph::check_references(references)?;
-            self.0.project_stores.for_each(|child| {
-                context::enter(child.clone(), || module_graph::check_references(references))
-            })
-        })
+        self.attempt("module_graph:check", || module_graph::check_references(references))
     }
 
-    pub fn declaration_diagnostics(&self, path: Option<&str>, all: bool) -> Result<Vec<CellDiagnostic>, CoreError> {
-        if all {
-            self.attempt("module_graph:diagnostics", || self.all_diagnostics(path))
-        } else {
-            self.in_active_store("module_graph:diagnostics", |c| c.store.cell_errors(path))
-        }
+    pub fn declaration_diagnostics(&self, path: Option<&str>) -> Result<Vec<CellDiagnostic>, CoreError> {
+        self.attempt("module_graph:diagnostics", || self.0.store.cell_errors(path))
     }
 
     pub fn validate_declarations(&self) -> Result<(), CoreError> {
         self.attempt("module_graph:validate", || {
-            let diagnostics = self.all_diagnostics(None)?;
+            let diagnostics = self.0.store.cell_errors(None)?;
             if diagnostics.is_empty() {
                 return Ok(());
             }
             Err(diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n").into())
-        })
-    }
-
-    fn all_diagnostics(&self, path: Option<&str>) -> Result<Vec<CellDiagnostic>, CoreError> {
-        self.0.flush()?;
-        let mut diagnostics = self.0.store.cell_errors(path)?;
-        self.0.project_stores.for_each(|child| {
-            diagnostics.extend(child.store.cell_errors(path)?);
-            Ok(())
-        })?;
-        Ok(diagnostics)
-    }
-
-    fn in_active_store<T>(&self, label: &'static str, run: impl FnOnce(&context::CoreContext) -> Result<T, CoreError>) -> Result<T, CoreError> {
-        self.attempt(label, || {
-            let active = self.0.project_stores.active();
-            let store = self.0.project_stores.context(&self.0, active)?;
-            context::enter(store.clone(), || run(&store))
         })
     }
 
@@ -406,7 +349,6 @@ impl Engine {
     }
 }
 
-pub mod conformance;
 mod dimensions;
 use typeql_protocol::inputs;
 mod membership;

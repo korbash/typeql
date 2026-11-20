@@ -224,7 +224,6 @@ impl Compiler {
             ("candidates", crate::formula::Field::Candidates),
             ("partition_by", crate::formula::Field::PartitionBy),
             ("order_by", crate::formula::Field::OrderBy),
-            ("alternatives", crate::formula::Field::Alternatives),
             ("values", crate::formula::Field::Values),
         ] {
             if data.contains_key(name) {
@@ -269,7 +268,7 @@ impl Compiler {
                 || name == "field_parent"
                 || tag == "group"
                 || matches!(tag, "in_query" | "range_contains") && name != "value"
-                || matches!(tag, "property" | "relation" | "metric_relation") && name != "parent"
+                || matches!(tag, "property" | "metric_relation") && name != "parent"
                 || tag == "in" && name == "candidates" && self.expr(child)?.tag() == "parameter";
             if child > 0 && !exclude {
                 out.push(child);
@@ -440,42 +439,7 @@ impl Compiler {
                     if let Some(name) = self.local_property(id, plan)? {
                         names.insert(name);
                     }
-                } else if e.tag() == "relation" {
-                    let parent = self.expr(e.id(crate::formula::Field::Parent)?)?;
-                    if parent.tag() == "field" && parent.id(crate::formula::Field::Plan)? == plan {
-                        let p = self.plan(plan)?;
-                        let parent_name = parent.text(crate::formula::Field::Name)?;
-                        let physical = p
-                            .schema
-                            .iter()
-                            .find(|c| c.name == parent_name)
-                            .and_then(|c| c.physical.as_ref());
-                        if physical.is_some_and(|v| {
-                            v.table
-                                == e.value(crate::formula::Field::Identity)["table"]
-                                    .as_str()
-                                    .unwrap_or("")
-                                && v.column
-                                    == e.value(crate::formula::Field::Identity)["column"]
-                                        .as_str()
-                                        .unwrap_or("")
-                        }) {
-                            for c in p.schema {
-                                if c.physical.is_some_and(|v| {
-                                    v.table
-                                        == e.value(crate::formula::Field::Target)["table"]
-                                            .as_str()
-                                            .unwrap_or("")
-                                        && v.column
-                                            == e.value(crate::formula::Field::Target)["column"]
-                                                .as_str()
-                                                .unwrap_or("")
-                                }) {
-                                    names.insert(c.name);
-                                }
-                            }
-                        }
-                    }
+
                 }
             }
         }
@@ -694,7 +658,6 @@ impl Compiler {
                 format!("COALESCE((({value} >= :{name}_from) AND ({value} < :{name}_to)), FALSE)")
             }
             Expression::Property { .. } => self.property(id, &e, r)?,
-            Expression::Relation { .. } => self.relation(&e, r)?,
             Expression::MetricRelation { .. } => self.metric_relation(id, &e, r)?,
             Expression::Aggregate {
                 metric, name, meta, ..
@@ -761,15 +724,7 @@ impl Compiler {
             }
             Expression::Cube { value, .. } => self.render(*value, r)?,
             Expression::Top { .. } => self.top(&e, r, false)?,
-            Expression::ValueUnion { alternatives, .. } => format!(
-                "COALESCE({})",
-                self.render_list(alternatives.clone(), r)?.join(", ")
-            ),
             Expression::Pair { .. }
-            | Expression::Record { .. }
-            | Expression::Result { .. }
-            | Expression::Struct { .. }
-            | Expression::Unused { .. }
             | Expression::Group { .. } => {
                 return Err(format!("unsupported SQL expression tag {}", e.tag()).into())
             }
@@ -967,61 +922,6 @@ impl Compiler {
         } else {
             Err("invalid semantic join".into())
         }
-    }
-    fn relation(&mut self, e: &Expression, r: &mut Renderer) -> Result<String> {
-        let parent = self.expr(e.id(crate::formula::Field::Parent)?)?;
-        let identity: Physical =
-            serde_json::from_value(e.value(crate::formula::Field::Identity).clone())
-                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-        let target: Physical =
-            serde_json::from_value(e.value(crate::formula::Field::Target).clone())
-                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-        if parent.tag() == "field" {
-            if let Some(alias) = r.context.get(&parent.id(crate::formula::Field::Plan)?) {
-                let p = self.plan(parent.id(crate::formula::Field::Plan)?)?;
-                let parent_name = parent.text(crate::formula::Field::Name)?;
-                let physical = p
-                    .schema
-                    .iter()
-                    .find(|c| c.name == parent_name)
-                    .and_then(|c| c.physical.as_ref());
-                if physical
-                    .is_some_and(|v| v.table == identity.table && v.column == identity.column)
-                {
-                    if let Some(column) = p.schema.iter().find(|c| {
-                        c.physical
-                            .as_ref()
-                            .is_some_and(|v| v.table == target.table && v.column == target.column)
-                    }) {
-                        return Ok(format!("{}.{}", quote(alias), quote(&column.name)));
-                    }
-                }
-            }
-        }
-        let parent = self.render(e.id(crate::formula::Field::Parent)?, r)?;
-        let key = format!("{parent}->{}:{}", target.table, identity.column);
-        let alias = if let Some(alias) = r.join_by_key.get(&key) {
-            alias.clone()
-        } else {
-            let base = target
-                .source_name
-                .as_deref()
-                .unwrap_or(&target.table)
-                .rsplit('.')
-                .next()
-                .unwrap_or("relation");
-            let alias = format!("{}_{}", label(base), r.joins.len() + 1);
-            r.join_by_key.insert(key, alias.clone());
-            r.joins.push(Join::Sql(format!(
-                "LEFT JOIN {} AS {} ON {parent} = {}.{}",
-                qualified(&target.table),
-                quote(&alias),
-                quote(&alias),
-                quote(&identity.column)
-            )));
-            alias
-        };
-        Ok(format!("{}.{}", quote(&alias), quote(&target.column)))
     }
     fn metric_relation(&mut self, id: Id, e: &Expression, r: &mut Renderer) -> Result<String> {
         let source: Source = serde_json::from_value(e.value(crate::formula::Field::ValueSource).clone())
@@ -1319,13 +1219,6 @@ impl Compiler {
                         rows.push(format!("SELECT {} WHERE FALSE", columns.join(", ")));
                     }
                     rows.join("\nUNION ALL\n")
-                }
-                "model" => {
-                    return Err(format!(
-                    "logical dimension {} requires an explicit physical binding",
-                    p.name
-                )
-                    .into())
                 }
                 "table" => {
                     let alias = label(&p.name);

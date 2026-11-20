@@ -156,13 +156,13 @@ pub(crate) struct Plan {
     pub milliseconds: bool,
 }
 impl Plan {
-    pub fn expression<I: Clone, P, S, F, K: SourceKey, G>(
+    pub fn expression<I: Clone, P, S, F, K: SourceKey>(
         &self,
-        receiver: &Input<I, S, K, G>,
-        args: &[Input<I, S, K, G>],
+        receiver: &Input<I, S, K>,
+        args: &[Input<I, S, K>],
         formula: bool,
     ) -> Expr<I, P, F> {
-        let leaf = |v: &Input<I, S, K, G>| {
+        let leaf = |v: &Input<I, S, K>| {
             Expr::Input(if formula {
                 v.value.formula.clone()
             } else {
@@ -194,10 +194,10 @@ impl Plan {
 fn instant(kind: &str) -> bool {
     matches!(kind, "datetime" | "date" | "month" | "year")
 }
-pub(crate) fn plan<I, S, K: SourceKey, G>(
+pub(crate) fn plan<I, S, K: SourceKey>(
     operation: &Operation,
-    receiver: &Input<I, S, K, G>,
-    args: &[Input<I, S, K, G>],
+    receiver: &Input<I, S, K>,
+    args: &[Input<I, S, K>],
     types: &crate::temporal::Types,
 ) -> Result<Plan> {
     let kind = receiver.value.dtype.storage_kind()?;

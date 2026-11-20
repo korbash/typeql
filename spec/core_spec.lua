@@ -41,7 +41,7 @@ describe('Canonical dimension representation',function()
   end)
 
   it('does not expose removed constructors or a compatibility entry point',function()
-    for _,name in ipairs{'project','base','model','schema','types','semantic_type','semantic_relation','semantic_sum','finite_relation','bind_type','bind_relation','extend_type','register_capability','conversion','source','sources','diagnostics','type_of','is_subtype'} do expect.equal(tq[name],nil,name) end
+    for _,name in ipairs{'project','base','model','schema','types','semantic_type','semantic_relation','semantic_sum','finite_relation','bind_type','bind_relation','extend_type','register_capability','conversion','source','sources','diagnostics','type_of','is_subtype','returns','undefined'} do expect.equal(tq[name],nil,name) end
     expect.equal(package.searchpath('typeql.internal',package.path),nil)
     expect.equal(type(tq.namespace),'function');expect.equal(tq.import,nil);expect.equal(tq.result,nil);expect.equal(tq.metric,nil);expect.equal(type(tq.set_default_namespace),'function')
   end)

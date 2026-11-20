@@ -46,7 +46,7 @@ fn rejected_records_without_project_keep_the_cause_and_clear_after_repair() {
     engine.saved_names_begin("model").unwrap();
     engine.saved_name_scope("model", false, true).unwrap();
     engine.saved_names_finish().unwrap();
-    assert!(engine.declaration_diagnostics(Some("/model.lua"), false).unwrap().is_empty());
+    assert!(engine.declaration_diagnostics(Some("/model.lua")).unwrap().is_empty());
     engine
         .validate_declarations()
         .unwrap();
@@ -56,8 +56,8 @@ fn saved_type_projection_reads_its_cell_without_publication() {
     let mut owner = crate::Engine::memory().unwrap();
     owner.command(crate::Transaction::Begin).unwrap();
     append_fixture(&owner, super::identity_tests::proven_fixture(json!({"records":[
-        {"kind":"project","ref":"@typeql:p","model":true},
-        {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","location":{"path":"/virtual/cold-type.lua","line":1}}
+
+        {"kind":"dimension","ref":"@typeql:d","name":"Row","representation":"number","location":{"path":"/virtual/cold-type.lua","line":1}}
     ]}))).unwrap();
     owner.command(crate::Transaction::Commit).unwrap();
 
@@ -81,9 +81,9 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command(crate::Transaction::Begin).unwrap();
     append_fixture(&engine,super::identity_tests::proven_fixture(json!({"records":[
-            {"kind":"project","ref":"@typeql:p","model":true},
-            {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","location":{"path":"/virtual/cell-model.lua","line":1}},
-            {"kind":"field","ref":"@typeql:f","project":"@typeql:p","domain":"@typeql:d","name":"value","returns":"number","null":"null","location":{"path":"/virtual/cell-model.lua","line":2}}
+
+            {"kind":"dimension","ref":"@typeql:d","name":"Row","representation":"number","location":{"path":"/virtual/cell-model.lua","line":1}},
+            {"kind":"field","ref":"@typeql:f","domain":"@typeql:d","name":"value","returns":"number","null":"null","location":{"path":"/virtual/cell-model.lua","line":2}}
         ]}))).unwrap();
     let both=engine.with(||crate::context::with(|c| {
         let graph=c.module_graph.borrow();
@@ -93,7 +93,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         type_cell_for(&dtype.union(&null)?,&mut complete)
     })).unwrap();
     append_fixture(&engine,super::identity_tests::proven_fixture(json!({"records":[
-        {"kind":"field","ref":"@typeql:compound","domain":{"$typeql_cell":both},"name":"compound","project":"@typeql:p","returns":"number","null":"null"}
+        {"kind":"field","ref":"@typeql:compound","domain":{"$typeql_cell":both},"name":"compound","returns":"number","null":"null"}
     ]}))).unwrap();
     let compound_key = engine.with(|| crate::context::with(|c| -> Result<crate::storage::CellNameKey> {
         let domain = both.clone();
@@ -128,9 +128,6 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         assert_eq!(c.store.stats().cells_created, before);
         Ok(())
     })).unwrap();
-    engine
-        .flush()
-        .unwrap();
     assert_eq!(snapshot(&engine),original);
     engine.command(crate::Transaction::Commit).unwrap();
     let reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
@@ -144,12 +141,12 @@ fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command(crate::Transaction::Begin).unwrap();
     append_fixture(&engine, super::identity_tests::proven_fixture(json!({"records":[
-        {"kind":"project","ref":"@typeql:p","model":true},
-        {"kind":"dimension","ref":"@typeql:a","project":"@typeql:p","name":"A","representation":"number"},
-        {"kind":"dimension","ref":"@typeql:b","project":"@typeql:p","name":"B","representation":"number"},
-        {"kind":"field","ref":"@typeql:general","project":"@typeql:p","namespace":"general","name":"value",
+
+        {"kind":"dimension","ref":"@typeql:a","name":"A","representation":"number"},
+        {"kind":"dimension","ref":"@typeql:b","name":"B","representation":"number"},
+        {"kind":"field","ref":"@typeql:general","namespace":"general","name":"value",
             "domain":{"$typeql_set":"union","left":"@typeql:a","right":"@typeql:b"},"returns":"number"},
-        {"kind":"field","ref":"@typeql:specific","project":"@typeql:p","namespace":"specific","name":"value",
+        {"kind":"field","ref":"@typeql:specific","namespace":"specific","name":"value",
             "domain":"@typeql:a","returns":"number"},
         {"kind":"file_scope","path":"hidden.lua","scope":{"imports":[
             {"namespace":"general"},{"namespace":"specific","views":[{"hide":["value"]}]}

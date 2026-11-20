@@ -76,7 +76,6 @@ function M.new(failures,retry_modules,read_only)
       if type(source)~='string' then local input=assert(source_open(path,'rb'));source=input:read('*a');input:close() end
       native.observe(path,source)
       local environment=self.environment()
-      require('typeql.dimensions.scope').set_source(path,source)
       local chunk=assert(load(source,'@'..path,'t',environment))
       if self.builder then native.emit{operation='transport',method='module_executing',name=name,path=path};executing=true end
       require('typeql.namespaces').begin_file(path)

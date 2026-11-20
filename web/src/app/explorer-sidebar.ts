@@ -2,8 +2,6 @@ import { Component, computed, inject, input, output, signal } from '@angular/cor
 import { NgTemplateOutlet } from '@angular/common';
 import { ExplorerState, sourcePath } from './explorer-state';
 import { CodeBrowser } from './code-browser';
-import type { NamespaceCatalog } from '../../shared/inspection';
-import type { CatalogItem } from './api';
 import { groupNamespacesByLayer, filterNamespaceTree, type NamespaceTreeNode } from './namespace-tree';
 
 type Branch = { path: string; name: string; file: boolean; children: Branch[]; files: string[] };
@@ -74,7 +72,7 @@ type NamespaceSort = 'available'|'total'|'name'|'layer';
             </nav>
           }
           @if(mode() === 'code' || !graphMode() && !state.namespaces().length) {
-          <input class="explorer-search" type="search" aria-label="Найти файл" placeholder="Файл или объявление…" [value]="search()" (input)="setSearch($any($event.target).value)">
+          <input class="explorer-search" type="search" aria-label="Найти файл" placeholder="Файл…" [value]="search()" (input)="setSearch($any($event.target).value)">
           <div class="explorer-file-toolbar"><strong>Файлы <small>@if(!state.namespaces().length) { {{enabledCount()}} / }{{allFiles().length}}</small></strong><button [attr.aria-pressed]="showAll()" (click)="showAll.set(!showAll())">Все файлы</button></div>
           @if(!state.namespaces().length) {
           <div class="explorer-file-actions"><button (click)="state.setFiles(allFiles(),true)">Включить все</button><button (click)="state.setFiles(allFiles(),false)">Убрать все</button></div>
@@ -99,7 +97,7 @@ type NamespaceSort = 'available'|'total'|'name'|'layer';
                 <button class="namespace-disclosure" [attr.aria-expanded]="namespaceExpanded(node.key)" [attr.aria-label]="(namespaceExpanded(node.key)?'Свернуть ':'Раскрыть ') + node.name" (click)="toggleNamespaceTree(node.key)">{{namespaceExpanded(node.key)?'▾':'▸'}}</button>
               }
               @if(node.entry) {
-                <button class="explorer-declaration" [title]="node.entry.path || node.name" (click)="chooseNamespaceEntry(namespace,node)">{{node.name}}{{node.entry.kind === 'function' ? '()' : ''}}</button>
+                <button class="explorer-declaration" [title]="node.entry.path || node.name" (click)="chooseNamespaceEntry(node)">{{node.name}}{{node.entry.kind === 'function' ? '()' : ''}}</button>
               } @else {
                 <button class="namespace-tree-name" [title]="node.source || node.name" (click)="toggleNamespaceTree(node.key)">{{node.name}}</button>
               }
@@ -142,10 +140,7 @@ type NamespaceSort = 'available'|'total'|'name'|'layer';
               </button>
               <small class="explorer-counts" [attr.aria-label]="'Входящих: ' + count(node.files,'incoming') + ', исходящих: ' + count(node.files,'outgoing')">@if((mode() === 'graph' || mode() === 'types') && !count(node.files,'incoming') && !count(node.files,'outgoing') && node.files.some(isGraphFile)) { <span title="Метрики на следующих уровнях графа">далее</span> } @else { ←{{count(node.files,'incoming')}} · {{count(node.files,'outgoing')}}→ }</small>
             </div>
-            @if(expanded(node.path)) {
-              @if(!node.file) { <ng-container *ngTemplateOutlet="branch; context: {$implicit: node.children, depth: depth + 1}" /> }
-              @else { <div class="explorer-declarations">@for(item of declarations(node.path); track item.name) { <button class="explorer-declaration" (click)="choose.emit(item)">{{item.title || item.name}}</button> }</div> }
-            }
+            @if(!node.file && expanded(node.path)) { <ng-container *ngTemplateOutlet="branch; context: {$implicit: node.children, depth: depth + 1}" /> }
           </li>
         }
       </ul>
@@ -155,8 +150,8 @@ type NamespaceSort = 'available'|'total'|'name'|'layer';
 export class ExplorerSidebar {
   state = inject(ExplorerState); code = inject(CodeBrowser);
   busy = input(false);
-  catalog = input<CatalogItem[]>([]); mode = input<'description'|'graph'|'types'|'code'>('description'); collapsed = input(false); graphAvailable = input(false);
-  choose = output<CatalogItem>();
+  mode = input<'description'|'graph'|'types'|'code'>('description'); collapsed = input(false); graphAvailable = input(false);
+  choose = output<string>();
   modeChange = output<'description'|'graph'|'types'|'code'>(); collapse = output<void>();
   tabs = [{id:'description' as const,name:'Описание',icon:'≡'}, {id:'graph' as const,name:'Граф связей',icon:'⋈'}, {id:'types' as const,name:'Типы и подтипы',icon:'⊆'}, {id:'code' as const,name:'Код',icon:'‹›'}];
   search = signal(''); showAll = signal(false); closed = signal(new Set<string>()); open = signal(new Set<string>());
@@ -204,14 +199,8 @@ export class ExplorerSidebar {
     if(this.namespaceSearch().trim()) { this.searchExpansion.update(map=>new Map(map).set('namespace:'+key,expanded));return; }
     this.namespaceOpen.update(values=>{const next=new Set(values);expanded?next.add(key):next.delete(key);return next;});
   }
-  chooseNamespaceEntry(namespace:string,node:NamespaceTreeNode) {
-    if(!node.entry) return;
-    if(node.kind==='export') { this.chooseExport(namespace,node.entry);return; }
-    this.choose.emit({name:node.entry.path!,title:node.name,group:namespace,sourcePath:node.entry.definition?.path || ''});
-  }
-  chooseExport(namespace:string, item:NamespaceCatalog['exports'][number]) {
-    const match=this.catalog().find(c=>c.exports?.some(e=>e.namespace===namespace && e.name===item.name));
-    this.choose.emit(match || {name:item.path!,title:item.name,group:namespace,sourcePath:item.definition?.path || ''});
+  chooseNamespaceEntry(node:NamespaceTreeNode) {
+    if(node.entry?.path) this.choose.emit(node.entry.path);
   }
 
   counts = this.state.counts;
@@ -220,19 +209,16 @@ export class ExplorerSidebar {
 
   isGraphFile = (file: string) => this.state.graphFiles().has(file);
   allFiles = computed(() => {
-    const declared = this.catalog().filter(i=>i.group!=='types').map(i=>sourcePath(i.sourcePath || '')).filter(Boolean);
-    const directories = [...new Set(declared.map(file=>file.match(/^(?:lua\/)?[^/]+\//)?.[0] || ''))];
     return [...new Set([
       ...this.state.files(),
       ...(this.mode()==='types'?this.state.typeData()?.edges.map(e=>e.file)||[]:[]),
-      ...this.code.files(), ...declared,
-    ].map(sourcePath).filter(file=>file.endsWith('.lua') && !file.startsWith('lua/typeql/') &&
-      directories.some(directory=>file.startsWith(directory))))].sort();
+      ...this.code.files(),
+    ].map(sourcePath).filter(file=>file.endsWith('.lua') && !file.startsWith('lua/typeql/')))].sort();
   });
   related(file:string) { const c=this.counts().get(file); return !!(c?.incoming || c?.outgoing) || ((this.mode()==='graph'||this.mode()==='types') && this.state.graphFiles().has(file)) || file===sourcePath(this.state.selection()?.definition?.path) || file===sourcePath(this.code.selected()?.path) && this.mode()==='code'; }
   visibleFiles = computed(() => this.allFiles().filter(file => {
     const q=this.search().trim().toLowerCase();
-    return q ? (file+' '+this.declarations(file).map(i=>i.name+' '+i.title).join(' ')).toLowerCase().includes(q) : this.showAll() || !this.state.data() || this.related(file);
+    return q ? file.toLowerCase().includes(q) : this.showAll() || !this.state.data() || this.related(file);
   }));
   enabledCount = computed(() => this.allFiles().filter(file => !this.state.disabled().has(file)).length);
   hiddenCount = computed(()=>this.allFiles().length-this.visibleFiles().length);
@@ -259,7 +245,6 @@ export class ExplorerSidebar {
       });
     return compact(roots);
   });
-  declarations(file:string) { return this.catalog().filter(i=>sourcePath(i.sourcePath || '')===file); }
   setSearch(value:string) { if(value.trim().toLowerCase()!==this.search().trim().toLowerCase()) this.searchExpansion.set(new Map()); this.search.set(value); }
   setNamespaceSearch(value:string) { if(value.trim().toLowerCase()!==this.namespaceSearch().trim().toLowerCase()) this.searchExpansion.set(new Map()); this.namespaceSearch.set(value); }
   searching(path:string) { return (this.state.namespaces().some(ns=>ns.name===path) ? this.namespaceSearch() : this.search()).trim(); }

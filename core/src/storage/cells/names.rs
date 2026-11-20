@@ -266,6 +266,7 @@ impl Store {
     pub(crate) fn saved_names_end(&self) {
         self.saved_name_owner.borrow_mut().take();
     }
+    #[cfg(test)]
     pub(crate) fn cell_names_begin(&self) {
         let mut current = self.name_draft.borrow_mut();
         current.get_or_insert_with(Draft::default).depth += 1;

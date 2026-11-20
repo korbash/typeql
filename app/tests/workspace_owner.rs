@@ -114,7 +114,7 @@ fn knowing_the_http_port_does_not_grant_workspace_access() {
     let launch: Value = serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
     let origin = launch["url"].as_str().unwrap();
     let anonymous = reqwest::blocking::Client::new();
-    for path in ["/api/session", "/api/catalog", "/api/code/files"] {
+    for path in ["/api/session", "/api/explorer/resource", "/api/code/files"] {
         assert_eq!(
             anonymous
                 .get(format!("{origin}{path}"))

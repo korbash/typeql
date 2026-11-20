@@ -72,8 +72,6 @@ pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<Failure>,
     pub host_ns: u64,
-    #[serde(default)]
-    pub project_store: u16,
 }
 impl Reply {
     pub fn value(value: Value, host_ns: u64) -> Self {
@@ -82,7 +80,6 @@ impl Reply {
             value,
             error: None,
             host_ns,
-            project_store: 0,
         }
     }
     pub fn failure(code: impl Into<String>, message: impl Into<String>, host_ns: u64) -> Self {
@@ -94,7 +91,6 @@ impl Reply {
                 message: message.into(),
             }),
             host_ns,
-            project_store: 0,
         }
     }
 }

@@ -56,15 +56,15 @@ local ran=false
 local nested,nested_error=pcall(N.command,function() ran=true end)
 assert(not nested and not ran and N.error_code(nested_error)=='invalid-request')
 N.request{operation='diagnostics',enabled=true}
-local id=N.request{operation='allocate'}
-assert(N.request{operation='diagnostics'}.rust_allocations>0)
 local path=debug.getinfo(1,'S').source:sub(2)
 local output={kind='Container',value={id=1,entries=J.array{{{String='flag'},{kind='Scalar',value=false}}}}}
 local saved=N.request{operation='storage',method='module_save',name='transport_fixture',path=path,
   output=output,callables=J.object(),requires=J.array(),conservative=J.array()}
+assert(saved.value.entries[1][2].value==false)
+N.request{operation='storage',method='stats'}
+assert(N.request{operation='diagnostics'}.rust_allocations>0)
 local caught=pcall(N.request,{operation='invalid-fixture-operation'})
 assert(not caught)
-assert(saved.value.entries[1][2].value==false)
 assert(N.request{operation='storage',method='module_callable',key={module='transport_fixture',selector='absent'}}==J.null)
 assert(J.encode(J.array())=='[]' and J.encode(J.object())=='{}')
 local cyclic={};cyclic.self=cyclic
@@ -119,6 +119,7 @@ io.write('script-errors-ready\n')
 #[test]
 fn semantic_commands_keep_their_protected_call_after_global_replacement() {
     let fixture = Fixture::new();
+    fs::write(fixture.0.join("project.lua"), "return true").unwrap();
     fs::write(
         fixture.0.join("lua/third_party/protected.lua"),
         r#"
@@ -130,24 +131,20 @@ return {
 "#,
     )
     .unwrap();
+    fs::write(fixture.0.join("lua/third_party/spec.lua"), r#"
+local protected=require('third_party.protected')
+it('replaces pcall',function() assert(protected.replace()==42) end)
+it('keeps invoking callbacks',function() assert(protected.answer()==43) end)
+it('reports failed callbacks',function() protected.fail() end)
+"#).unwrap();
     let workspace = typeql_lsp::workspace::Workspace::load(&fixture.0).unwrap();
     let mut bridge = typeql_lsp::tool_bridge::Bridge::new(&workspace).unwrap();
-    assert_eq!(
-        bridge
-            .invoke("third_party.protected", "replace", vec![])
-            .unwrap(),
-        42
-    );
-    assert_eq!(
-        bridge
-            .invoke("third_party.protected", "answer", vec![])
-            .unwrap(),
-        43
-    );
-    assert!(bridge
-        .invoke("third_party.protected", "fail", vec![])
-        .unwrap_err()
-        .contains("expected callback failure"));
+    assert_eq!(load_specs(&mut bridge), json!(["replaces pcall", "keeps invoking callbacks", "reports failed callbacks"]));
+    assert_eq!(run_spec(&mut bridge, 1)["ok"], true);
+    assert_eq!(run_spec(&mut bridge, 2)["ok"], true);
+    let failure = run_spec(&mut bridge, 3);
+    assert_eq!(failure["ok"], false);
+    assert!(failure["error"].as_str().unwrap().contains("expected callback failure"));
 }
 #[test]
 fn engine_identity_is_a_stable_build_constant() {
@@ -179,8 +176,8 @@ for _,v in ipairs(invalid) do
 end
 for _,request in ipairs({
  {operation='storage',method='syntax_state',path=path,extra='unexpected'},
- {operation='allocate',extra='unexpected'},
- {operation='module_graph',method='names_begin',extra='unexpected'},
+ {operation='diagnostics',extra='unexpected'},
+ {operation='module_graph',method='validate',extra='unexpected'},
  {operation='storage',method='module_callable',key={module='missing',selector='absent',extra='unexpected'}},
 }) do
  local ok,e=pcall(N.request,request)
@@ -328,111 +325,82 @@ assert(coroutine.resume(co))
     );
 }
 
-#[test]
-fn cli_commands_isolate_user_modules_globals_files_and_specs() {
-    let fixture = Fixture::new();
-    // A valid saved entrypoint keeps the executor alive; a missing configured
-    // model repeatedly fails rebuilding and tests process loss instead of handles.
-    fs::write(fixture.0.join("typeql.json"), json!({"library":std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),"entrypoint":"third_party.project"}).to_string()).unwrap();
-    fs::write(
-        fixture.0.join("lua/third_party/project.lua"),
-        "local tq=require('typeql');local schema=tq.namespace('fixture');schema.Item=tq.dimension(tq.Number);return schema.Item",
-    )
-    .unwrap();
-    fs::write(
-        fixture.0.join("lua/third_party/state.lua"),
-        r#"
-local count=0
-return {
- bump=function() count=count+1;return count end,
- set=function() _G.command_leak='private';return true end,
- get=function() local ok,value=pcall(function() return _G.command_leak end);if ok then return value end;assert(value:find('undeclared global command_leak',1,true),value);return 'clean' end,
- pid=function() local file=assert(io.open('/proc/self/stat'));local line=file:read('*l');file:close();return tonumber(line:match('^%d+')) end,
-}
-"#,
-    )
-    .unwrap();
-    fs::write(
-        fixture.0.join("lua/third_party/spec.lua"),
-        "describe('private',function() it('works',function() assert(true) end) end)",
-    )
-    .unwrap();
-    let file = fixture.0.join("command.lua");
-    fs::write(
-        &file,
-        "local ok,value=pcall(function() return _G.file_leak end);assert(not ok and value:find('undeclared global file_leak',1,true),tostring(value));_G.file_leak='private';return 'clean'",
-    )
-    .unwrap();
-    let workspace = typeql_lsp::workspace::Workspace::load(&fixture.0).unwrap();
-    let mut first = typeql_lsp::tool_bridge::Bridge::new(&workspace).unwrap();
-    let first_module = first.module("third_party.state").unwrap();
-    let first_counter = first.get(&first_module, "bump").unwrap();
-    assert_eq!(first.call(&first_counter, vec![]).unwrap(), 1);
-    assert_eq!(
-        first.invoke("third_party.state", "set", vec![]).unwrap(),
-        true
-    );
-    assert_eq!(
-        first.request(json!({"op":"file","path":file})).unwrap(),
-        "clean"
-    );
-    let names = first
-        .request(json!({"op":"spec_load","module":"third_party.spec"}))
-        .unwrap();
-    assert_eq!(names, json!(["private / works"]));
-    let mut second = typeql_lsp::tool_bridge::Bridge::new(&workspace).unwrap();
-    let second_module = second.module("third_party.state").unwrap();
-    let second_counter = second.get(&second_module, "bump").unwrap();
-    assert_eq!(second.call(&second_counter, vec![]).unwrap(), 1);
-    assert_eq!(
-        second.invoke("third_party.state", "get", vec![]).unwrap(),
-        "clean"
-    );
-    assert_eq!(
-        second.request(json!({"op":"file","path":file})).unwrap(),
-        "clean"
-    );
-    assert_eq!(
-        second
-            .request(json!({"op":"spec_load","module":"third_party.spec"}))
-            .unwrap(),
-        names
-    );
-    // A still-live transport keeps its genuine closures and module bindings.
-    assert_eq!(first.call(&first_counter, vec![]).unwrap(), 2);
-    assert_eq!(
-        first.invoke("third_party.state", "get", vec![]).unwrap(),
-        "private"
-    );
-    assert_eq!(
-        first.request(json!({"op":"spec_run","index":1})).unwrap()["ok"],
-        true
-    );
-    drop(first);
-    drop(second);
-    let mut third = typeql_lsp::tool_bridge::Bridge::new(&workspace).unwrap();
-    assert_eq!(
-        third.invoke("third_party.state", "bump", vec![]).unwrap(),
-        1
-    );
-    assert_eq!(
-        third.invoke("third_party.state", "get", vec![]).unwrap(),
-        "clean"
-    );
-    #[cfg(target_os = "linux")]
-    {
-        let module = third.module("third_party.state").unwrap();
-        let stale = third.get(&module, "bump").unwrap();
-        let pid = third
-            .invoke("third_party.state", "pid", vec![])
-            .unwrap()
-            .as_i64()
-            .unwrap();
-        assert!(pid > 1);
-        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) }, 0);
-        assert!(third.call(&stale, vec![]).is_err());
-        let error = third.call(&stale, vec![]).unwrap_err();
-        assert!(error.contains("unknown object"), "{error}");
-    }
+fn load_specs(bridge: &mut typeql_lsp::tool_bridge::Bridge) -> serde_json::Value {
+    bridge.request(json!({"op":"spec_load","module":"third_party.spec"})).unwrap()
 }
 
+fn run_spec(bridge: &mut typeql_lsp::tool_bridge::Bridge, index: usize) -> serde_json::Value {
+    bridge.request(json!({"op":"spec_run","index":index})).unwrap()
+}
+
+#[test]
+fn cli_spec_commands_isolate_modules_and_globals_and_reject_stale_indices() {
+    let fixture = Fixture::new();
+    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    fs::write(fixture.0.join("typeql.json"), json!({"library":sdk,"entrypoint":"third_party.project"}).to_string()).unwrap();
+    fs::write(fixture.0.join("lua/third_party/project.lua"), "return true").unwrap();
+    fs::write(fixture.0.join("lua/third_party/state.lua"), r#"
+local count=0
+return function(expected)
+  count=count+1
+  assert(count==expected)
+end
+"#).unwrap();
+    fs::write(fixture.0.join("lua/third_party/file.lua"), r#"
+local ok,message=pcall(function() return _G.command_leak end)
+assert(not ok and message:find('undeclared global command_leak',1,true),tostring(message))
+_G.command_leak='private'
+return true
+"#).unwrap();
+    fs::write(fixture.0.join("lua/third_party/spec.lua"), r#"
+local bump=require('third_party.state')
+describe('private',function()
+  it('starts with clean state',function()
+    bump(1)
+    local ok,message=pcall(function() return _G.command_leak end)
+    assert(not ok and message:find('undeclared global command_leak',1,true),tostring(message))
+    assert(require('third_party.file'))
+    _G.command_leak='private'
+  end)
+  it('retains live closures',function()
+    bump(2)
+    assert(_G.command_leak=='private')
+  end)
+  it('writes the worker pid',function()
+    local info=assert(io.open('/proc/self/stat'))
+    local pid=info:read('*l'):match('^%d+')
+    info:close()
+    local file=assert(io.open('spec-pid','w'))
+    file:write(pid)
+    file:close()
+  end)
+end)
+"#).unwrap();
+    let workspace = typeql_lsp::workspace::Workspace::load(&fixture.0).unwrap();
+    let mut first = typeql_lsp::tool_bridge::Bridge::new(&workspace).unwrap();
+    let names = load_specs(&mut first);
+    assert_eq!(names, json!(["private / starts with clean state", "private / retains live closures", "private / writes the worker pid"]));
+    assert_eq!(run_spec(&mut first, 1)["ok"], true);
+    let mut second = typeql_lsp::tool_bridge::Bridge::new(&workspace).unwrap();
+    assert_eq!(load_specs(&mut second), names);
+    assert_eq!(run_spec(&mut second, 1)["ok"], true);
+    let continued = run_spec(&mut first, 2);
+    assert_eq!(continued["ok"], true, "{continued}");
+    drop((first, second));
+    let mut third = typeql_lsp::tool_bridge::Bridge::new(&workspace).unwrap();
+    assert_eq!(load_specs(&mut third), names);
+    assert_eq!(run_spec(&mut third, 1)["ok"], true);
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(run_spec(&mut third, 3)["ok"], true);
+        let pid = fs::read_to_string(fixture.0.join("spec-pid")).unwrap().parse::<libc::pid_t>().unwrap();
+        assert!(pid > 1);
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        let request = || json!({"op":"spec_run","index":2});
+        assert!(third.request(request()).is_err());
+        let error = third.request(request()).unwrap_err();
+        assert!(error.contains("unknown specification index"), "{error}");
+        assert_eq!(load_specs(&mut third), names);
+        assert_eq!(run_spec(&mut third, 1)["ok"], true);
+    }
+}

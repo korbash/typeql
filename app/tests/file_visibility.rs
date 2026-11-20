@@ -314,7 +314,7 @@ fn saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports() {
 }
 #[test]
 fn saved_type_aliases_format_exact_nullable_and_shortest_union_covers() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension(tq.Number);ns.A=tq.String;ns.B=tq.Number;ns.C=tq.Time;ns.D=tq.Duration;ns.N=tq.returns(nil).returns\nns.Good=tq.String|tq.Number|tq.Time\nlocal item=ns.Input.with_namespace(ns);item:declare('nullable',tq.String|tq.Number|tq.Time|nil)\nns.Input.with_namespace(ns):declare('narrow',tq.String|tq.Number)\nns.Input.with_namespace(ns):declare('all',tq.String|tq.Number|tq.Time|tq.Duration)\ntq.use('demo',{only={'A','B','C','D','N','Good'}})\nlocal nullable=item.nullable;local narrow=item.narrow;local all=item.all\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension(tq.Number);ns.A=tq.String;ns.B=tq.Number;ns.C=tq.Time;ns.D=tq.Duration;ns.N=(tq.Empty|nil)\nns.Good=tq.String|tq.Number|tq.Time\nlocal item=ns.Input.with_namespace(ns);item:declare('nullable',tq.String|tq.Number|tq.Time|nil)\nns.Input.with_namespace(ns):declare('narrow',tq.String|tq.Number)\nns.Input.with_namespace(ns):declare('all',tq.String|tq.Number|tq.Time|tq.Duration)\ntq.use('demo',{only={'A','B','C','D','N','Good'}})\nlocal nullable=item.nullable;local narrow=item.narrow;local all=item.all\nreturn true\n";
     let model=Model::new(&[("demo/model.lua",source)]);let first=model.rebuild();assert_eq!(first["errors"],json!([]));
     assert_eq!(hover_type(&model,"demo/model.lua",source,"item.nullable").0,"Good | N");
     assert_eq!(hover_type(&model,"demo/model.lua",source,"item.narrow").0,"A | B");
@@ -409,7 +409,6 @@ return true
 "#;
     let view = r#"local tq=require('typeql')
 local builtin=tq.Bool
-local contract=tq.returns
 local effect=assert(io.open('inspection-executed','w'))
 effect:close()
 error('inspection must never execute this file')
@@ -422,8 +421,6 @@ error('inspection must never execute this file')
     for retired in ["isin", "is_null", "is_not_null", "semantic_subtype", "in_", "not_in", "interface", "metrics", "storage_fields", "members", "operations", "descriptions"] {
         assert!(!builtin.1.contains(&format!("`{retired}()`")), "{}", builtin.1);
     }
-    let (_, contract) = hover_type(&model, "view.lua", view, "tq.returns");
-    assert!(contract.contains("returns"), "{contract}");
     assert!(!model.0.join("inspection-executed").exists());
     let unchanged = model.rebuild();
     assert_eq!(unchanged["attempt"]["modules_executed"], 0);

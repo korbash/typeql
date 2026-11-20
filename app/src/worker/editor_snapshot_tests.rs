@@ -84,15 +84,9 @@ fn canonical_sdk_function(text: &str, root: Option<&str>) -> String {
     let text = links.replace_all(text, |capture: &regex::Captures<'_>| {
         if let Some(root) = root {
             let source = fs::read_to_string(Path::new(root).join(&capture[2])).unwrap();
-            let line = capture[3].parse::<u64>().unwrap();
-            let bindings =
-                serde_json::to_value(syntax::callable_bindings(&source).unwrap()).unwrap();
+            let line = capture[3].parse::<usize>().unwrap();
             assert!(
-                bindings
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|binding| binding["first"] == line),
+                syntax::function_starts_on_line(&source, line).unwrap(),
                 "SDK function link is not a callable start: {capture:?}"
             );
         }

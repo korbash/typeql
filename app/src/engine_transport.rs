@@ -66,8 +66,6 @@ impl std::io::Read for Counted {
     }
 }
 pub struct Transport {
-    pub project_store: u16,
-    inventory_epoch: u64,
     pub binding_generation: u64,
     node_sequence: u64,
     input: BufReader<Counted>,
@@ -100,14 +98,6 @@ impl Transport {
         }
         self.binding_generation += 1;
         self.engine = engine;
-        self.project_created();
-    }
-    pub fn inventory(&self) -> (u64, u16) {
-        (self.inventory_epoch, self.project_store)
-    }
-    pub fn project_created(&mut self) {
-        self.inventory_epoch += 1;
-        self.project_store = u16::MAX;
     }
     pub fn request(&mut self, call: Value, construction: bool) -> Result<Value, CoreError> {
         // Keep rejected semantic reads visible in the migration counters.
@@ -156,8 +146,6 @@ impl Transport {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         let mut transport = Self {
-            project_store: 0,
-            inventory_epoch: 0,
             binding_generation: 0,
             node_sequence: 0,
             input: BufReader::new(Counted { file, bytes: 0 }),
@@ -259,7 +247,6 @@ impl Transport {
         self.totals.calls += 1;
         self.totals.synchronous_exchanges += 1;
         self.totals.exchange_ns += start.elapsed().as_nanos() as u64;
-        self.project_store = reply.project_store;
         self.totals.host_ns += reply.host_ns;
         let write = matches!(
             key.as_str(),

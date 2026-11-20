@@ -300,7 +300,7 @@ tq.use(ns,{only={'id','amount','missing'},rename={amount='total'}})
 Rows:declare('id',tq.Number,{inverse=true})
 Rows:declare('secret',tq.String)
 Rows:declare('amount',tq.Number|nil,{doc='Recorded amount'})
-Rows:declare('missing',tq.returns(nil).returns)
+Rows:declare('missing',(tq.Empty|nil))
 Rows.with_namespace(ns:only{'id'}):materialized_as{database='main',table='zeta'}
 ns.Rows:materialized_as{database='main',table='alpha'}
 tq.catalog{schema=ns.Rows.with_namespace(ns:only{'id'}),rows={{id=1}}}
@@ -325,30 +325,6 @@ return true
     ]));
     fs::write(model.0.join("demo/model.lua"), source.replace("amount='total'", "amount='sum_value'")).unwrap();
     assert_eq!(schema()[0]["fields"][2]["column"], "SUM_VALUE");
-}
-
-#[test]
-fn schema_check_compares_supplied_lua_and_json_contracts() {
-    let expected = r#"return {{table='ANALYTICS.EVENTS',fields={
-        {column='ID',type='number',nullable=false,unique=true},{column='USER_ID',type='string'}
-    }}}"#;
-    let catalog = json!([{"name":"events","grain":["ID"],"columns":[
-        {"name":"ID","data_type":"NUMBER(38, 0)","nullable":false},
-        {"name":"USER_ID","data_type":"VARCHAR","nullable":true}
-    ]}]);
-    let model = Model::new(&[("demo/model.lua", "return true"), ("expected.lua", expected)]);
-    let path = model.0.join("observed.json");
-    fs::write(&path, catalog.to_string()).unwrap();
-    let run = || model.command(&["schema-check", "--expected", "expected.lua", "--catalog", "observed.json", "--schema", "analytics"]);
-    let good = run();
-    assert!(good.status.success(), "{}", String::from_utf8_lossy(&good.stderr));
-    fs::write(&path, json!([{"name":"events","grain":["ID"],"fields":[{"name":"ID","type":"VARCHAR"}]}]).to_string()).unwrap();
-    let bad = run();
-    assert!(!bad.status.success());
-    let errors = String::from_utf8_lossy(&bad.stderr);
-    for issue in ["type_mismatch at ANALYTICS.EVENTS.ID", "nullable_mismatch at ANALYTICS.EVENTS.ID", "missing_column at ANALYTICS.EVENTS.USER_ID"] {
-        assert!(errors.contains(issue), "{errors}");
-    }
 }
 
 #[test]
@@ -1245,7 +1221,7 @@ fn model_code_cannot_read_inferred_types_or_semantic_proofs() {
     assert!(rejected["errors"].to_string().contains("no metric returns"), "{rejected}");
     assert_eq!(rejected["attempt"]["barriers"], 0, "{rejected}");
 
-    let current = model.save("demo/model.lua", &format!("{source} ns.NullType=tq.returns(nil).returns;return Row"));
+    let current = model.save("demo/model.lua", &format!("{source} ns.NullType=(tq.Empty|nil);return Row"));
     assert_eq!(current["errors"], json!([]), "{current}");
     let result = model.rpc("typeql/inspect", json!({"cell":metric(&current,"core","result")}));
     assert_eq!(result["result"]["type"]["Metric"]["result"], json!({"Base":{"Builtin":"Number"}}), "{result}");

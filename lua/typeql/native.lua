@@ -12,26 +12,11 @@ end
 M.execute_code=native.execute_code
 M.source_open=native.source_open
 M.node_reference=native.node_reference;M.reference_generation=native.reference_generation
-function M.model_factory(factory,publication)
-  if publication==false then return native.model_factory(factory) end
-  local declarations=package.loaded['typeql.runtime.declarations'];if declarations then declarations.flush() end
-  if publication==true then M.emit{operation='transport',method='factory_executing'} end
-  M.emit{operation='module_graph',method='names_begin'}
-  local result=table.pack(pcall(function()
-    local values=table.pack(native.model_factory(factory))
-    if declarations then declarations.flush() end
-    return table.unpack(values,1,values.n)
-  end))
-  if publication==true then M.emit{operation='transport',method='factory_finished',success=result[1]} end
-  if not result[1] then if declarations then declarations.discard_pending() end;error(result[2],0) end
-  M.emit{operation='module_graph',method='names_finish'}
-  return table.unpack(result,2,result.n)
-end
+M.model_factory=native.model_factory
 M.file_use=native.file_use
 M.file_context=native.file_context
 M.file_access=native.file_access
 M.construction_scope=native.construction_scope
-M.transmissions=native.transmissions;M.same_store=native.same_store
 M.transport_totals=native.transport_totals
 function M.emit(request)
   local success,message,code=native.emit(request)
@@ -42,8 +27,6 @@ function M.observe(path,loaded_source)
   path=paths.normalize(path)
   M.request{operation='storage',method='file',path=path,loaded_source=loaded_source}
 end
-function M.scope_index(binary,path,bindings,source) return native.scope_index(path,bindings==true,source) end
-function M.run_process(binary,args,input) return native.run_process(binary,args,input or '') end
 function M.scalar(value)
   if type(value)=='number' and (value~=value or math.abs(value)==math.huge) then return {nonfinite=true} end
   return value

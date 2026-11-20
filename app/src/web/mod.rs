@@ -15,7 +15,7 @@ mod start;
 mod tests;
 use crate::{
     protocol::Explorer,
-    requests::{EXPLORER_LOCATOR, EXPLORER_NEEDS_SAVED},
+    requests::EXPLORER_LOCATOR,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
@@ -99,14 +99,12 @@ struct App {
     queries: Arc<tokio::sync::Semaphore>,
     sql_tasks: tokio_util::task::TaskTracker,
     revision: String,
-    shutdown: CancellationToken,
 }
 impl App {
     fn new(
         settings: Settings,
         backend: Arc<dyn QueryBackend>,
         port: u16,
-        shutdown: CancellationToken,
         token: String,
     ) -> ApiResult<Arc<Self>> {
         if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -134,7 +132,6 @@ impl App {
             queries: Arc::new(tokio::sync::Semaphore::new(3)),
             sql_tasks: tokio_util::task::TaskTracker::new(),
             revision,
-            shutdown,
         }))
     }
     fn request_key(&self, key: impl serde::Serialize) -> ApiResult<String> {
@@ -316,20 +313,6 @@ async fn route(
         json!({})
     };
     let result = match (get, post, path) {
-        (_, true, "/api/service/stop") => {
-            if input["workspace"] != app.settings.identity()
-                || input["revision"] != app.revision
-                || input["pid"] != std::process::id()
-            {
-                return Err(ApiError::new(409, "Состояние сервиса изменилось"));
-            }
-            let stop = app.shutdown.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                stop.cancel();
-            });
-            return Ok(json_response(202, json!({"stopping":true})));
-        }
         (true, _, "/api/session") => {
             json!({"token":app.token,"defaultDatabaseId":if app.settings.snowflake.database.is_empty(){Value::Null}else{json!(app.settings.snowflake.database)}})
         }
@@ -350,30 +333,6 @@ async fn route(
             app.queue
                 .run(key, move |contexts| editor.execute(contexts))
                 .await?
-        }
-        (true, _, "/api/databases") => app.databases()?,
-        (true, _, "/api/catalog" | "/api/namespaces") => {
-            return Err(ApiError::new(422, EXPLORER_NEEDS_SAVED));
-        }
-        (true, _, "/api/graph") => {
-            app.explore(ExplorerRequest::Graph(Box::new(ExplorerRead::Graph)))
-                .await?
-        }
-        (true, _, "/api/inspect") => {
-            if !valid_path(&query("path")) {
-                return Err(ApiError::new(400, "Некорректный путь модели или метрики"));
-            }
-            let dimension = param("dimension").unwrap_or("");
-            let component = param("component").unwrap_or("");
-            if !dimension.is_empty() && dimension != "result" && dimension != "domain" {
-                return Err(ApiError::new(400, "Некорректная размерность"));
-            }
-            if !component.is_empty()
-                && (component.len() > 128 || !matches(r"^[1-9]\d*(\.[1-9]\d*)*$", component))
-            {
-                return Err(ApiError::new(400, "Некорректный компонент множества"));
-            }
-            return Err(ApiError::new(422, EXPLORER_NEEDS_SAVED));
         }
         (true, _, "/api/explorer/resource") => {
             let order = param("order")
@@ -553,9 +512,6 @@ async fn route(
             }
         }
         _ => {
-            if path.starts_with("/api/previews/") {
-                return Err(ApiError::new(410,"Сохранённые ссылки больше не поддерживаются. Откройте актуальную модель из каталога или создайте ссылку в редакторе."));
-            }
             if path.starts_with("/api/") {
                 return Err(ApiError::new(404, "API route не найден"));
             }
@@ -593,8 +549,6 @@ async fn route(
         }
     };
     let contract = match path {
-        "/api/catalog" => Some("Catalog"),
-        "/api/databases" => Some("Databases"),
         "/api/compile" => Some("Preview"),
         "/api/execute" => Some("Result"),
         "/api/session" => Some("ApiSession"),
@@ -624,7 +578,7 @@ pub(crate) async fn serve_owned(
     access_token: String,
 ) -> ApiResult<()> {
     let port = listener.local_addr().map_err(ApiError::internal)?.port();
-    let app = match App::new(settings, backend, port, shutdown.clone(), access_token) {
+    let app = match App::new(settings, backend, port, access_token) {
         Ok(app) => app,
         Err(error) => {
             if let Some(ready) = ready {

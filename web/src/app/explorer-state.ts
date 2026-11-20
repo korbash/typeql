@@ -1,6 +1,6 @@
 import { selectorFromUrl } from '../../shared/address';
 import { Injectable, computed, inject, signal, effect, untracked } from '@angular/core';
-import { Api, type CatalogItem } from './api';
+import { Api } from './api';
 import type { Inspection, InspectionLink, RelatedModel, NamespaceCatalog, NamespaceExport } from '../../shared/inspection';
 import type { GraphData, GraphNode, GraphEdge, ExplorerView, ExplorerScope, ExplorerSession, ExplorerResource, Resolution, ViewOptions, Navigation, ExplorerOpened } from '../../shared/explorer';
 
@@ -99,22 +99,14 @@ export class ExplorerState {
   loadResource():Promise<ExplorerResource> {
     const generation=this.generation,key=JSON.stringify([generation]);
     if(this.resourcePending?.key===key)return this.resourcePending.promise;
-    const pending=this.api.request<ExplorerResource>('/explorer/resource?order='+encodeURIComponent(JSON.stringify(this.savedNamespaceOrder()))).then(resource=>{if(generation===this.generation)this.installResource(resource);return resource;});
+    const order=this.savedNamespaceOrder();
+    const path=order===null?'/explorer/resource':'/explorer/resource?order='+encodeURIComponent(JSON.stringify(order));
+    const pending=this.api.request<ExplorerResource>(path).then(resource=>{if(generation===this.generation)this.installResource(resource);return resource;});
     this.resourcePending={key,promise:pending};
     void pending.finally(()=>{if(this.resourcePending?.promise===pending)this.resourcePending=undefined;}).catch(()=>{});
     return pending;
   }
   installResource(resource:ExplorerResource) {if(resource.navigation && resource.navigationId)this.cacheNavigation(resource.navigationId,resource.navigation);this.resourceVersion=resource.version;if(resource.namespaces)this.resourceNamespaces=resource.namespaces;this.namespaces.set(this.resourceNamespaces);}
-  showCatalog(items: CatalogItem[], namespaces:NamespaceCatalog[] = []) {
-    if(namespaces.length) { this.namespaces.set(namespaces);void this.loadNavigation().catch(()=>{});return; }
-    const spaces=new Map<string,NamespaceCatalog>();
-    for(const item of items) for(const exp of item.exports || []) {
-      const ns=spaces.get(exp.namespace) || {name:exp.namespace,exports:[]};
-      if(!ns.exports.some(e=>e.name===exp.name)) ns.exports.push({...exp,path:exp.path || item.name});
-      spaces.set(ns.name,ns);
-    }
-    this.namespaces.set([...spaces.values()]);
-  }
   setNamespaces(names: string[], enabled: boolean) {
     const order=this.namespaceOrder().filter(n=>enabled || !names.includes(n));
     if(enabled) for(const name of names) if(!order.includes(name)) order.push(name);

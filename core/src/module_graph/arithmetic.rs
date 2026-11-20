@@ -4,8 +4,8 @@ use crate::lua_boundary::{ArithmeticOperand, BinaryConstruction, ExpressionSite,
 use crate::storage::CellInput;
 
 impl Graph {
-    pub(super) fn binary(&mut self, syntax: BinaryConstruction, foreign: bool) -> Result<()> {
-        self.arithmetic(syntax.site, foreign, |graph| {
+    pub(super) fn binary(&mut self, syntax: BinaryConstruction) -> Result<()> {
+        self.arithmetic(syntax.site, |graph| {
             let mut inputs = Vec::new();
             let mut literals = Vec::new();
             for operand in [syntax.left, syntax.right] {
@@ -27,16 +27,15 @@ impl Graph {
         })
     }
 
-    pub(super) fn unary(&mut self, syntax: UnaryConstruction, foreign: bool) -> Result<()> {
-        self.arithmetic(syntax.site, foreign, |graph| Ok(CellFormula {
+    pub(super) fn unary(&mut self, syntax: UnaryConstruction) -> Result<()> {
+        self.arithmetic(syntax.site, |graph| Ok(CellFormula {
             operation: Operation::Unary(syntax.operator),
             inputs: vec![CellInput::Cell(graph.syntax_cell(syntax.value)?)],
         }))
     }
 
-    fn arithmetic(&mut self, site: ExpressionSite, foreign: bool, build: impl FnOnce(&Self) -> Result<CellFormula>) -> Result<()> {
-        let outcome = if foreign { Err("value belongs to another project".into()) } else { build(self) };
-        let formula = match outcome {
+    fn arithmetic(&mut self, site: ExpressionSite, build: impl FnOnce(&Self) -> Result<CellFormula>) -> Result<()> {
+        let formula = match build(self) {
             Ok(formula) => formula,
             Err(error) if !error.invalidates_command() => CellFormula { operation: Operation::Error(error.to_string()), inputs: vec![] },
             Err(error) => return Err(error),

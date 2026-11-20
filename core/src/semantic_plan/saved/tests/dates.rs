@@ -178,14 +178,14 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
                 .unwrap();
             let operation =
                 kernel::Operation::Date(dates::decode(Method::from_name(method).unwrap(), "datetime", &mut vec![]).unwrap().unwrap());
-            let direct: kernel::Output<_, _, Source, Source, _> =
+            let direct: crate::semantic_plan::BinaryValue<_, _, Source, Source> =
                 kernel::apply(&operation, receiver, vec![], &e.owned_builtins, None).unwrap();
             let Value::Metric(plan) = &result.value else {
                 panic!("metric")
             };
             assert_eq!(
                 serde_json::to_value(&plan.expression).unwrap(),
-                serde_json::to_value(expression(direct.value.expression).unwrap()).unwrap()
+                serde_json::to_value(expression(direct.expression).unwrap()).unwrap()
             );
             assert!(matches!(&plan.source,Source::Input(id) if id==&time));
         }

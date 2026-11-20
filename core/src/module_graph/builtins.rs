@@ -23,10 +23,7 @@ impl Graph {
         }
         Ok(())
     }
-    pub(crate) fn seed_sdk(&self, seed: &crate::lua_boundary::SdkSeed) -> Result<()> {
-        self.register_builtins(seed.builtins.clone())
-    }
-    pub(super) fn register_builtins(&self, entries: Vec<crate::lua_boundary::BuiltinDeclaration>) -> Result<()> {
+    pub(crate) fn register_builtins(&self, entries: Vec<crate::lua_boundary::BuiltinDeclaration>) -> Result<()> {
         self.load_builtins()?;
         let mut cached = self.builtins.borrow_mut();
         let metadata = cached.as_mut().unwrap();

@@ -13,7 +13,7 @@ use tokio::{
     sync::mpsc as channel,
 };
 use typeql_core::lua_boundary::{
-    CallMemo, CodeFileMode, EnvironmentObservation, GraphRequest, LuaRequest, StorageRequest,
+    CallMemo, CodeFileMode, GraphRequest, LuaRequest, StorageRequest,
 };
 use typeql_core::{CoreError, Engine, EngineInputs, Transaction};
 use typeql_protocol::engine::{Call, Codec, Reply, VERSION};
@@ -42,7 +42,6 @@ enum Message {
     RebuildFinish(bool, BTreeMap<String, Option<String>>, Answer<RebuildOutcome>),
     Refresh(Workspace, crate::inputs::Snapshot, Answer<()>),
     Stats(Answer<Value>),
-    Observed(u64, Answer<Value>),
     EnvironmentNames(Answer<BTreeSet<String>>),
     Stop,
 }
@@ -165,7 +164,6 @@ impl Host {
                                 let _ = answer.send(Ok(stats));
                             }
                             Some(Message::EnvironmentNames(answer)) => { let mut names=BTreeSet::new();for engine in state.engines.values() { if let Ok(found)=engine.engine.environment_names() { names.extend(found); } } let _=answer.send(Ok(names)); }
-                            Some(Message::Observed(session,answer)) => { let value=state.sessions.get(&session).map(Session::observed).or_else(||state.recent_inputs.remove(&session)).unwrap_or(Value::Null);let _=answer.send(Ok(value)); }
                             Some(Message::Stop) => break,
                             None => {}
                         }
@@ -253,7 +251,9 @@ impl Host {
         session: u64,
         builder: bool,
     ) -> mpsc::Receiver<Result<EngineBinding, String>> {
-        self.bind_environment(session, builder, Value::Null)
+        let (send, receive) = mpsc::channel();
+        let _ = self.sender.send(Message::Bind(session, builder, send));
+        receive
     }
     pub(crate) fn environment_projection(&self, environment: &Value) -> Result<Value, String> {
         use sha2::{Digest, Sha256};
@@ -321,37 +321,6 @@ impl Host {
             .map_err(|e| e.to_string())?;
         receive.recv().map_err(|e| e.to_string())?
     }
-    pub(crate) fn bind_environment(
-        &self,
-        session: u64,
-        builder: bool,
-        environment: Value,
-    ) -> mpsc::Receiver<Result<EngineBinding, String>> {
-        let (send, receive) = mpsc::channel();
-        if let Some(remote) = &self.remote {
-            let environment = match self.environment_projection(&environment) {
-                Ok(value) => value,
-                Err(error) => {
-                    let _ = send.send(Err(error));
-                    return receive;
-                }
-            };
-            let remote = remote.clone();
-            std::thread::spawn(move || {
-                let result = remote
-                    .call("bind", json!({"session":session,"environment":environment}))
-                    .and_then(|value| serde_json::from_value(value).map_err(|e| e.to_string()));
-                let _ = send.send(result);
-            });
-        } else {
-            let _ = self.sender.send(Message::Bind(
-                session,
-                builder,
-                send,
-            ));
-        }
-        receive
-    }
     pub fn disconnect(&self, session: u64) {
         if let Some(remote) = &self.remote {
             let _ = remote.call("disconnect", json!({"session":session}));
@@ -403,16 +372,7 @@ impl Host {
             .recv_timeout(std::time::Duration::from_secs(3))
             .map_err(|e| e.to_string())?
     }
-    pub fn observed_inputs(&self, session: u64) -> Result<Value, String> {
-        if let Some(remote) = &self.remote {
-            return remote.call("observed", json!({"session":session}));
-        }
-        let (send, receive) = mpsc::channel();
-        self.sender
-            .send(Message::Observed(session, send))
-            .map_err(|e| e.to_string())?;
-        receive.recv().map_err(|e| e.to_string())?
-    }
+
 }
 
 struct OwnedEngine {
@@ -428,54 +388,12 @@ struct Session {
     handshake: bool,
     aborted: bool,
     cancel: Arc<std::sync::atomic::AtomicBool>,
-    files: BTreeMap<String, Option<String>>,
-    file_modes: BTreeMap<String, CodeFileMode>,
-    environment: BTreeMap<String, Option<String>>,
 }
 impl Session {
     fn saved_script(&self) -> bool {
         self.script && self.engine == Some(1)
     }
-    fn observe_source(
-        &mut self,
-        digests: &mut BTreeMap<(String, CodeFileMode), (Option<String>, Option<String>)>,
-        path: &str,
-        mode: CodeFileMode,
-        source: Option<&str>,
-    ) {
-        use sha2::{Digest, Sha256};
-        if mode == CodeFileMode::Source && self.file_modes.get(path) == Some(&CodeFileMode::Bytes) {
-            return;
-        }
-        let content = source
-            .map(|s| s.as_bytes().to_vec())
-            .or_else(|| std::fs::read(path).ok());
-        // Reuse tokenization only for identical observed bytes. The core
-        // commit guard still validates these inputs.
-        let raw = content
-            .as_ref()
-            .map(|content| format!("{:x}", Sha256::digest(content)));
-        let key = (path.to_owned(), mode);
-        let hash =
-            if let Some((_, hash)) = digests.get(&key).filter(|(previous, _)| previous == &raw) {
-                hash.clone()
-            } else {
-                content.map(|content| {
-                    if mode == CodeFileMode::Source && path.ends_with(".lua") {
-                        typeql_protocol::lua::fingerprint(&String::from_utf8_lossy(&content))
-                    } else {
-                        raw.clone().unwrap()
-                    }
-                })
-            };
-        digests.insert(key, (raw, hash.clone()));
-        self.files.insert(path.into(), hash);
-        self.file_modes.insert(path.into(), mode);
-    }
 
-    fn observed(&self) -> Value {
-        json!({"files":self.files,"file_modes":self.file_modes,"environment":self.environment})
-    }
 }
 enum ScriptEnvironment {
     Inherited,
@@ -534,10 +452,6 @@ enum TransportRequest {
     },
     ModuleFinished {
         name: String,
-        success: Option<bool>,
-    },
-    FactoryExecuting {},
-    FactoryFinished {
         success: Option<bool>,
     },
 }
@@ -599,7 +513,6 @@ struct State {
     workspace: Workspace,
     engines: HashMap<u64, OwnedEngine>,
     sessions: HashMap<u64, Session>,
-    recent_inputs: BTreeMap<u64, Value>,
     pending: VecDeque<Batch>,
     bindings: VecDeque<(u64, bool, Answer<EngineBinding>)>,
     sequence: u64,
@@ -607,7 +520,6 @@ struct State {
     aborts: u64,
     commits: u64,
     methods: BTreeMap<String, (u64, u64)>,
-    source_digests: BTreeMap<(String, CodeFileMode), (Option<String>, Option<String>)>,
     engine_hash: String,
     snapshot: crate::inputs::Snapshot,
     refreshes: VecDeque<(Workspace, crate::inputs::Snapshot, Answer<()>)>,
@@ -638,9 +550,6 @@ impl State {
                 .engine
                 .configure_snapshot(inputs, self.snapshot.clone())
                 .map_err(|e| e.to_string())?;
-            // A durable script owns runtime aliases across all its commands.
-            // Do not reset them after its first commit or reuse another VM's.
-            engine.engine.reset_runtime();
             engine.executor_session = Some(session);
             engine.engine.command(Transaction::Begin).map_err(|e| e.to_string())?;
             engine.owner = Some(session);
@@ -788,7 +697,6 @@ impl State {
             workspace,
             engines: HashMap::new(),
             sessions: HashMap::new(),
-            recent_inputs: BTreeMap::new(),
             pending: VecDeque::new(),
             bindings: VecDeque::new(),
             sequence: 1,
@@ -796,7 +704,6 @@ impl State {
             aborts: 0,
             commits: 0,
             methods: BTreeMap::new(),
-            source_digests: BTreeMap::new(),
             engine_hash,
             snapshot,
             refreshes: VecDeque::new(),
@@ -832,9 +739,6 @@ impl State {
                 handshake: false,
                 aborted: false,
                 cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                files: BTreeMap::new(),
-                file_modes: BTreeMap::new(),
-                environment: BTreeMap::new(),
             },
         );
         #[cfg(unix)]
@@ -865,12 +769,6 @@ impl State {
     }
     fn disconnect(&mut self, session: u64) {
         if let Some(entry) = self.sessions.remove(&session) {
-            if !entry.files.is_empty() || !entry.environment.is_empty() {
-                self.recent_inputs.insert(session, entry.observed());
-            }
-            while self.recent_inputs.len() > 64 {
-                self.recent_inputs.pop_first();
-            }
             entry
                 .cancel
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -915,7 +813,6 @@ impl State {
             let saved = self.engines.get_mut(&1).unwrap();
             let reset = saved.executor_session != Some(session);
             if reset {
-                saved.engine.reset_query_runtime();
                 saved.executor_session = Some(session);
             }
             Ok(EngineBinding { engine: 1, reset })
@@ -1138,16 +1035,10 @@ impl State {
         let entry = self.methods.entry(label).or_default();
         entry.0 += 1;
         entry.1 += ns;
-        let mut reply = match result {
+        match result {
             Ok(value) => Reply::value(value, ns),
             Err(error) => Reply::failure(error.code(), error.to_string(), ns),
-        };
-        reply.project_store = self
-            .engines
-            .get(&engine)
-            .map(|engine| engine.engine.project_store())
-            .unwrap_or(0);
-        reply
+        }
     }
 
     fn execute(
@@ -1201,38 +1092,6 @@ impl State {
             },
             _ => None,
         };
-        // Input observations also feed the executor's ordinary dependency
-        // inventory, even when reading the semantic store fails.
-        if let Ok(IncomingRequest::Lua(LuaRequest::Storage(request))) = &incoming {
-            match request {
-                StorageRequest::File {
-                    path,
-                    loaded_source,
-                } => entry.observe_source(
-                    &mut self.source_digests,
-                    path,
-                    CodeFileMode::Source,
-                    loaded_source.as_deref(),
-                ),
-                StorageRequest::FileBytes { path } => {
-                    entry.observe_source(&mut self.source_digests, path, CodeFileMode::Bytes, None)
-                }
-                StorageRequest::LuaCodeFile { path } => {
-                    entry.observe_source(&mut self.source_digests, path, CodeFileMode::Source, None)
-                }
-                StorageRequest::Environment { name, hash } => {
-                    let digest = match hash {
-                        EnvironmentObservation::Digest(digest) => digest.clone(),
-                        EnvironmentObservation::Current => self
-                            .engines
-                            .get(&engine_id)
-                            .and_then(|engine| engine.engine.input_environment_hash(name)),
-                    };
-                    entry.environment.insert(name.clone(), digest);
-                }
-                _ => {}
-            }
-        }
         if entry.aborted
             && !transaction.is_some_and(|(command, _)| {
                 matches!(command, Transaction::Begin | Transaction::Abort)
@@ -1245,7 +1104,6 @@ impl State {
         }
         let engine = self.engines.get_mut(&engine_id).ok_or("unknown engine")?;
         if engine.owner.is_none() && engine.executor_session != Some(session) {
-            engine.engine.reset_query_runtime();
             engine.executor_session = Some(session);
         }
         if let Some((command, script)) = transaction {
@@ -1256,7 +1114,6 @@ impl State {
                 match command {
                     Transaction::Begin => engine.owner = Some(session),
                     Transaction::Commit => {
-                        engine.engine.flush()?;
                         engine.owner = None;
                     }
                     Transaction::Abort => {
@@ -1357,14 +1214,8 @@ impl State {
             TransportRequest::ModuleExecuting { name, .. } => {
                 self.enter_declaration_scope(name, false)?
             }
-            TransportRequest::FactoryExecuting {} => {
-                self.enter_declaration_scope(self.workspace.entrypoint.clone(), true)?
-            }
             TransportRequest::ModuleFinished { name, success } => {
                 self.leave_declaration_scope(Some(&name), success)?
-            }
-            TransportRequest::FactoryFinished { success } => {
-                self.leave_declaration_scope(None, success)?
             }
             TransportRequest::Handshake { .. } => unreachable!("handshake handled before binding"),
         }
@@ -1413,7 +1264,7 @@ impl State {
     }
 
     fn stats(&self) -> Value {
-        json!({"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"database_opens":self.engines.values().map(|e|e.engine.database_opens()).sum::<u64>(),"saved_database_opens":self.engines[&1].engine.database_opens(),"methods":self.methods})
+        json!({"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"methods":self.methods})
     }
     fn shutdown(&mut self) {
         self.published.write().unwrap().take();
@@ -1477,7 +1328,6 @@ fn wire_value(value: impl serde::Serialize) -> Result<Value, CoreError> {
 
 fn execute_lua(engine: &Engine, request: LuaRequest) -> Result<Value, CoreError> {
     match request {
-        LuaRequest::Allocate {} => wire_value(engine.allocate_id()?),
         LuaRequest::Diagnostics { enabled } => wire_value(engine.engine_diagnostics(enabled)?),
         LuaRequest::Storage(request) => match request {
             StorageRequest::File {
@@ -1521,7 +1371,6 @@ fn execute_lua(engine: &Engine, request: LuaRequest) -> Result<Value, CoreError>
             StorageRequest::ExportedCallFinish(request) => {
                 engine.finish_exported_call(request).map(acknowledge)
             }
-            StorageRequest::Flush {} => engine.flush().map(acknowledge),
             StorageRequest::Stats {} => wire_value(engine.storage_stats()?),
             StorageRequest::Begin { .. }
             | StorageRequest::Commit {}
@@ -1532,11 +1381,9 @@ fn execute_lua(engine: &Engine, request: LuaRequest) -> Result<Value, CoreError>
         },
         LuaRequest::ModuleGraph(request) => match request {
             GraphRequest::Append(batch) => engine.name_facts(batch, false).map(acknowledge),
-            GraphRequest::NamesBegin {} => engine.begin_names().map(acknowledge),
-            GraphRequest::NamesFinish {} => engine.finish_names().map(acknowledge),
             GraphRequest::ModuleFailure(failure) => engine.module_failure(failure).map(acknowledge),
-            GraphRequest::Diagnostics { path, all } => {
-                wire_value(engine.declaration_diagnostics(path.as_deref(), all)?)
+            GraphRequest::Diagnostics { path } => {
+                wire_value(engine.declaration_diagnostics(path.as_deref())?)
             }
             GraphRequest::Validate {} => engine.validate_declarations().map(acknowledge),
             GraphRequest::Check { references } => {
@@ -1720,6 +1567,24 @@ mod tests {
         .unwrap();
         (root, host)
     }
+    fn save_probe(path: &std::path::Path, value: &str) -> Value {
+        json!({
+            "operation":"storage","method":"module_save","name":"probe","path":path,
+            "output":{"kind":"Scalar","value":value},
+            "callables":{},"requires":[],"conservative":[]
+        })
+    }
+
+    fn read_probe(path: &std::path::Path) -> Value {
+        json!({"operation":"storage","method":"module_get","name":"probe","path":path})
+    }
+
+    fn probe_path(root: &std::path::Path) -> PathBuf {
+        let path = root.join("probe.lua");
+        std::fs::write(&path, "return true").unwrap();
+        path
+    }
+
     #[test]
     fn repeated_binding_preserves_references_but_executor_rebind_resets_them() {
         let (root, host) = fixture();
@@ -1758,64 +1623,66 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn disconnected_writer_aborts_and_unblocks_another_session_without_reopening() {
+    fn disconnected_writer_aborts_and_unblocks_another_session() {
         let (root, host) = fixture();
+        let path = probe_path(&root);
         let mut first = Client::new(&host);
         let mut second = Client::new(&host);
         first.command("begin");
-        let allocated = first.call(json!({"operation":"allocate"}));
-        assert!(allocated.ok);
-        let before = host.stats().unwrap();
+        assert!(first.call(read_probe(&path)).ok);
+        assert!(first.call(save_probe(&path, "aborted")).ok);
+        let read = read_probe(&path);
+        let save = save_probe(&path, "committed");
         let (send, receive) = mpsc::channel();
         let waiter = std::thread::spawn(move || {
-            let result = second.call(json!({"operation":"allocate"}));
+            let result = second.call(read);
+            assert!(second.call(save).ok);
             second.command("commit");
             send.send(result).unwrap();
         });
         assert!(receive.recv_timeout(Duration::from_millis(20)).is_err());
         drop(first);
-        let result = receive.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert!(result.ok);
-        assert_eq!(result.value, allocated.value);
+        let received = receive.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(received.ok, "{:?}", received.error);
+        assert!(received.value["output"].is_null(), "{}", received.value);
         waiter.join().unwrap();
-        let after = host.stats().unwrap();
-        assert_eq!(
-            before["saved_database_opens"],
-            after["saved_database_opens"]
-        );
-        assert_eq!(after["aborts"], 1);
+        assert_eq!(host.stats().unwrap()["aborts"], 1);
         let mut third = Client::new(&host);
-        let next = third.call(json!({"operation":"allocate"}));
-        assert!(next.ok);
-        assert_eq!(next.value.as_u64(), allocated.value.as_u64().map(|v| v + 1));
+        let saved = third.call(read_probe(&path));
+        assert!(saved.ok, "{:?}", saved.error);
+        assert_eq!(saved.value["output"]["value"], "committed");
         third.command("commit");
-        drop(third);
-        drop(host);
+        drop((third, host));
         std::fs::remove_dir_all(root).unwrap();
     }
+
     #[test]
     fn batches_preserve_order_and_session_ownership() {
         let (root, host) = fixture();
+        let path = probe_path(&root);
         let mut client = Client::new(&host);
         let replies = client.batch(vec![
             json!({"operation":"storage","method":"begin"}),
-            json!({"operation":"allocate"}),
-            json!({"operation":"allocate"}),
+            read_probe(&path),
+            save_probe(&path, "first"),
+            save_probe(&path, "second"),
             json!({"operation":"storage","method":"commit"}),
         ]);
         assert!(replies.iter().all(|r| r.ok));
-        assert_eq!(
-            replies[2].value.as_u64(),
-            replies[1].value.as_u64().map(|v| v + 1)
-        );
+        assert_eq!(replies[2].value["value"], "first");
+        assert_eq!(replies[3].value["value"], "second");
+        let saved = client.call(read_probe(&path));
+        assert!(saved.ok, "{:?}", saved.error);
+        assert_eq!(saved.value["output"]["value"], "second");
+        client.command("commit");
         client.session += 100;
-        let rejected = client.call(json!({"operation":"allocate"}));
+        let rejected = client.call(read_probe(&path));
         assert!(!rejected.ok);
         assert_eq!(rejected.error.unwrap().code, "invalid-request");
-        drop(client);
-        drop(host);
+        drop((client, host));
         std::fs::remove_dir_all(root).unwrap();
     }
+
     #[test]
     fn failed_write_is_reported_at_its_boundary_and_rolls_back_the_callback() {
         for synchronous in [true, false] {
@@ -1838,12 +1705,12 @@ local invalid=SYNCHRONOUS and {operation='storage',method='module_save',name='fa
   output={kind='Symbolic',value={shape='Dimension',input='@typeql:missing-fault-fixture'}},
   callables=J.object(),requires=J.array(),conservative=J.array()} or {operation='module_graph',method='invalid-fault-fixture'}
 assert(pcall(SYNCHRONOUS and N.request or N.emit,invalid)==not SYNCHRONOUS,'only synchronous writes fail at the call')
-assert(pcall(N.request,{operation='allocate'})==not SYNCHRONOUS)
+assert(pcall(N.request,{operation='storage',method='input_versions'})==not SYNCHRONOUS)
 local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
     "#.replace("SYNCHRONOUS", if synchronous { "true" } else { "false" })).unwrap();
             let mut probe = Client::new(&baseline);
             probe.command("begin");
-            assert!(probe.call(json!({"operation":"allocate"})).ok);
+            assert!(probe.call(json!({"operation":"storage","method":"input_versions"})).ok);
             probe.command("abort");
             drop(probe);
             drop(baseline);
@@ -1862,7 +1729,7 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
             let host = Host::start(workspace).unwrap();
             let mut client = Client::new(&host);
             client.command("begin");
-            assert!(client.call(json!({"operation":"allocate"})).ok);
+            assert!(client.call(json!({"operation":"storage","method":"input_versions"})).ok);
             let published = host.published.read().unwrap();
             let exported = published
                 .as_ref()
@@ -1885,14 +1752,18 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
     #[test]
     fn aborted_sessions_reject_implicit_work_until_explicit_begin() {
         let (root, host) = fixture();
+        let path = probe_path(&root);
         let mut c = Client::new(&host);
         c.command("begin");
-        let id = c.call(json!({"operation":"allocate"})).value;
+        assert!(c.call(read_probe(&path)).ok);
+        assert!(c.call(save_probe(&path, "aborted")).ok);
         c.command("abort");
-        assert!(!c.call(json!({"operation":"allocate"})).ok);
+        assert!(!c.call(read_probe(&path)).ok);
         assert!(!c.call(json!({"operation":"storage","method":"commit"})).ok);
         c.command("begin");
-        assert_eq!(c.call(json!({"operation":"allocate"})).value, id);
+        let probe = c.call(read_probe(&path));
+        assert!(probe.ok, "{:?}", probe.error);
+        assert!(probe.value["output"].is_null());
         c.command("commit");
         drop((c, host));
         std::fs::remove_dir_all(root).unwrap();
@@ -1925,20 +1796,30 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn external_sigkill_rolls_back_without_reopening_the_saved_database() {
+    fn external_sigkill_rolls_back_an_uncommitted_module_result() {
         let (root, host) = fixture();
         let script = root.join("killed.lua");
-        std::fs::write(&script,"local n=require('typeql.native');local id=n.request{operation='allocate'};local f=assert(io.open('allocated','w'));f:write(id);f:close();while true do end").unwrap();
+        let path = probe_path(&root);
+        std::fs::write(&script, r#"
+local N,J=require('typeql.native'),require('typeql.json')
+local read={operation='storage',method='module_get',name='probe',path=arg[1]}
+assert(N.request(read).output.value=='previous')
+N.request{operation='storage',method='module_save',name='probe',path=arg[1],
+  output={kind='Scalar',value='uncommitted'},callables=J.object(),requires=J.array(),conservative=J.array()}
+assert(N.request(read).output.value=='uncommitted')
+local marker=assert(io.open('probe-written','w'));marker:close();while true do end
+"#).unwrap();
         // Script binding records its input inventory before opening the command.
         // Take the rollback baseline after that startup, as for the killed run.
         let startup = host.connect().unwrap();
         host.bind_script(startup.session).unwrap();
         drop(startup);
-        let mut probe = Client::new(&host);
-        probe.command("begin");
-        let expected = probe.call(json!({"operation":"allocate"})).value;
-        probe.command("abort");
-        drop(probe);
+        let mut before = Client::new(&host);
+        before.command("begin");
+        assert!(before.call(read_probe(&path)).ok);
+        assert!(before.call(save_probe(&path, "previous")).ok);
+        before.command("commit");
+        drop(before);
         let endpoint = host.connect().unwrap();
         let engine = host.bind_script(endpoint.session).unwrap();
         let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1955,6 +1836,7 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         command
             .args(["worker", "--run"])
             .arg(script)
+            .arg(&path)
             .env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string())
             .env("TYPEQL_ENGINE_ID", engine.to_string())
             .stdin(std::process::Stdio::null())
@@ -1967,12 +1849,12 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         // Startup validates SDK inputs and can contend with parallel builds.
         // Measure crash recovery separately from that readiness wait.
         let startup_deadline = Instant::now() + Duration::from_secs(30);
-        while !root.join("allocated").exists() {
+        while !root.join("probe-written").exists() {
             if child.try_wait().unwrap().is_some() || Instant::now() >= startup_deadline {
                 let _ = child.kill();
                 let output = child.wait_with_output().unwrap();
                 panic!(
-                    "allocation worker did not become ready: {}",
+                    "module save worker did not become ready: {}",
                     String::from_utf8_lossy(&output.stderr)
                 );
             }
@@ -1988,13 +1870,11 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert_eq!(
-            before["saved_database_opens"],
-            host.stats().unwrap()["saved_database_opens"]
-        );
         let mut c = Client::new(&host);
         c.command("begin");
-        assert_eq!(c.call(json!({"operation":"allocate"})).value, expected);
+        let probe = c.call(read_probe(&path));
+        assert!(probe.ok, "{:?}", probe.error);
+        assert_eq!(probe.value["output"]["value"], "previous");
         c.command("abort");
         drop((c, host));
         std::fs::remove_dir_all(root).unwrap();

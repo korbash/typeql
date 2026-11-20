@@ -1,6 +1,6 @@
 import {captureAccess} from './access';
 import { Injectable } from '@angular/core';
-export type {Parameter, Preview, Database, CatalogItem, Column, Result} from '../../shared/wire.generated';
+export type {Parameter, Preview, Database, Column, Result} from '../../shared/wire.generated';
 @Injectable({ providedIn: 'root' })
 export class Api {
   private token = captureAccess();

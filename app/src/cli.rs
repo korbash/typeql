@@ -4,18 +4,12 @@ use crate::{
     workspace::Workspace,
 };
 use serde_json::{json, Map, Value};
-use std::{fs, path::Path};
+use std::fs;
 use typeql_core::read_model::{
     DisplayRequest, DisplayTarget, ExplorerOutput, ExplorerRequest, InspectSelector,
     SavedDisplayScope,
 };
 use typeql_protocol::protocol::SavedAddress;
-fn next<'a>(args: &'a [String], i: &mut usize) -> Result<&'a str> {
-    *i += 1;
-    args.get(*i)
-        .map(String::as_str)
-        .ok_or_else(|| "missing option value".into())
-}
 fn inspect_saved(w: Workspace, name: &str, as_json: bool) -> Result<Value> {
     let selector = if name.ends_with(".lua") {
         InspectSelector::File {
@@ -62,9 +56,6 @@ fn inspect(w: Workspace, args: &[String]) -> Result<Value> {
     match args {
         [name] => inspect_saved(w, name, false),
         [name, option] if option == "--json" => inspect_saved(w, name, true),
-        _ if args.iter().any(|option| option == "--filter") => {
-            Err("The --filter option was removed. Inspect a filtered dimension returned by a saved Lua file.".into())
-        }
         _ => Err("usage: typeql inspect FILE.lua|NAMESPACE.NAME [--json]".into()),
     }
 }
@@ -164,46 +155,6 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
     Ok(json!(result))
 }
 
-fn schema_check(w: &Workspace, args: &[String]) -> Result<Value> {
-    let mut expected = None;
-    let mut catalog = None;
-    let mut schema = "DEFAULT";
-    let mut i = 0;
-    while i < args.len() {
-        let option = &args[i];
-        let value = next(args, &mut i)?;
-        match option.as_str() {
-            "--expected" => expected = Some(value),
-            "--catalog" => catalog = Some(value),
-            "--schema" => schema = value,
-            _ => return Err(format!("unknown option: {option}")),
-        }
-        i += 1;
-    }
-    let read = |path: &str| {
-        if Path::new(path).extension().is_some_and(|s| s == "json") {
-            serde_json::from_slice(&fs::read(w.root.join(path)).map_err(|error| error.to_string())?)
-                .map_err(|error| error.to_string())
-        } else {
-            let mut bridge = Bridge::new(w)?;
-            let result = bridge.request(json!({"op":"file","path":path,"data_only":true}))?;
-            bridge.data(&result)
-        }
-    };
-    let expected = read(expected.ok_or("--expected required")?)?;
-    let catalog = read(catalog.ok_or("--catalog required")?)?;
-    let issues = typeql_core::conformance::compare(&expected, &catalog, schema)
-        .map_err(|error| error.to_string())?;
-    if !issues.is_empty() {
-        return Err(format!(
-            "physical schema does not conform:\n{}",
-            issues.join("\n")
-        ));
-    }
-    Ok(json!(
-        "physical schema conforms to the TypeQL storage contract"
-    ))
-}
 fn specs(w: &Workspace, args: &[String]) -> Result<Value> {
     let modules = if args.is_empty() {
         let mut ms = vec![];
@@ -332,9 +283,6 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         println!("{result}");
         return Ok(0);
     }
-    if command == "benchmark" {
-        return Err("The legacy Explorer benchmark has been removed.".into());
-    }
     if command == "doctor" {
         let read_json = |path| {
             fs::read(path)
@@ -353,8 +301,6 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         specs(&w, args)?
     } else if command == "fixtures" {
         fixtures(&w, args.first().ok_or("fixtures requires MODULE")?)?
-    } else if command == "schema-check" {
-        schema_check(&w, args)?
     } else if command == "schema" {
         let model = crate::model_builder::ModelBuilder::shared(w)?;
         model

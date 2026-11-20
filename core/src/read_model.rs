@@ -20,7 +20,6 @@ use owned_metrics::owned_metric_packet;
 #[derive(Clone)]
 pub struct PublishedModel {
     pub(crate) database: Arc<redb::Database>,
-    pub(crate) explorer: Option<Arc<crate::explorer::Store>>,
     pub(crate) configuration: Option<(String, String)>,
 }
 mod request;
@@ -87,8 +86,7 @@ pub struct SavedDiagnostic {
 impl ExplorerRead {
     /// The fixture binary supplies its own graph at the CLI boundary.
     pub fn evaluate_fixture(self) -> Result<Value, CoreError> {
-        let engine = crate::Engine::memory()?;
-        engine.with(|| crate::explorer::read(self))
+        crate::explorer::read(self)
     }
 }
 
@@ -108,14 +106,8 @@ impl PublishedModel {
                     .map(Box::new)
                     .map(ExplorerOutput::Compiled)
             }
-            ExplorerRequest::Graph(request) => {
-                let Some(snapshot) = &self.explorer else {
-                    return Err("Explorer requires a saved Name, Cell or returned dimension".into());
-                };
-                *engine.0.explorer.borrow_mut() =
-                    crate::explorer::State::from_snapshot(snapshot.clone());
-                crate::explorer::read(*request).map(ExplorerOutput::Document)
-            }
+            ExplorerRequest::Graph(_) =>
+                Err("Explorer requires a saved Name, Cell or returned dimension".into()),
         })
     }
 
@@ -552,8 +544,7 @@ fn open_saved(
             .collect::<Result<Vec<_>, CoreError>>()?;
     }
     let version = store.read_revision().to_string();
-    *engine.0.explorer.borrow_mut() = crate::explorer::State::for_revision(version.clone());
-    let mut opened = crate::explorer::open(doc, None, &address.url(), None, document_url, options)?;
+    let mut opened = crate::explorer::open(doc, &address.url(), &version, document_url, options)?;
     opened["document"]["generation"] = json!(version);
     Ok(opened)
 }
@@ -1142,8 +1133,6 @@ mod saved_explorer_tests {
         engine.with(|| {
             let before = reader.stats();
             for version in ["0", "1"] {
-                *engine.0.explorer.borrow_mut() =
-                    crate::explorer::State::for_revision(version.into());
                 let document = crate::explorer::model::Document {
                     link: crate::explorer::model::Link {
                         name: "logical".into(),
@@ -1162,7 +1151,7 @@ mod saved_explorer_tests {
                     }],
                     ..Default::default()
                 };
-                let opened = crate::explorer::open(document, None, "", None, None, None).unwrap();
+                let opened = crate::explorer::open(document, "", version, None, None).unwrap();
                 assert_eq!(opened["version"], version);
                 assert_eq!(opened["resource"]["version"], version);
                 typeql_protocol::contract::validate("ExplorerOpened", &opened).unwrap();

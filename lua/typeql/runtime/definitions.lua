@@ -3,7 +3,6 @@ local N=require('typeql.native')
 local J=require('typeql.json')
 local D=require('typeql.dimensions.core')
 local S=D.sets
-local P=require('typeql.project')
 local NS=require('typeql.namespaces')
 local M={}
 local module_loader
@@ -18,7 +17,7 @@ local function traceback(err)
 end
 function M.begin_request()
   module_wrappers={}
-  P.begin_request();NS.begin_request();require('typeql.runtime.declarations').begin_request();D.scope.begin_request()
+  NS.begin_request();require('typeql.runtime.declarations').begin_request();D.scope.begin_request()
 end
 -- Weak facade metadata belongs to its live object (including CLI transport
 -- handles); command environments and registries must not retain those objects.
@@ -62,11 +61,7 @@ end
 function M.function_info(value) return functions[value] end
 function M.callable_key(value) return named_functions[value] or functions[value] and functions[value].code end
 function M.load(module,loader)
-  return N.model_factory(function()
-    (loader or require)(module)
-    local project=P.implicit()
-    return {project=project,namespaces=NS.project(project).spaces}
-  end,false)
+  return N.model_factory(function() return (loader or require)(module) end)
 end
 
 local function module_function(key,code,target,source)
@@ -200,7 +195,7 @@ function M.module_result(output,tables)
     if kind=='Scalar' then return value end
     if kind=='Callable' then return module_function(value) end
     if kind=='Namespace' then return NS.restore_view(value) end
-    if kind=='Physical' then return require('typeql.source').new(P.implicit(),value) end
+    if kind=='Physical' then return require('typeql.source').new(value) end
     if kind=="Fact" then return restore_fact(value) end
     if kind=="Symbolic" then return restore_logical(value) end
     if kind=='Alias' then return assert(tables[value],'missing Lua module table alias') end
@@ -311,7 +306,6 @@ function M.invoke(fn,...)
         target=assert(spec.bound,'module implementation is unavailable')
       end
       if spec.compiled_source then
-        D.scope.set_source(spec.path,spec.compiled_source)
         N.request{operation='storage',method='runtime_source',path=spec.path,source=spec.compiled_source}
       end
       local values=table.pack(execute_code(function(...)

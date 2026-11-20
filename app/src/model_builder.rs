@@ -15,7 +15,6 @@ use std::{
     },
     thread::JoinHandle,
 };
-type Listener = Arc<dyn Fn(Value) + Send + Sync>;
 #[derive(Default)]
 struct Status {
     generation: u64,
@@ -26,9 +25,7 @@ struct Status {
     completed_generation: u64,
     error: Option<String>,
     builds: u64,
-    module_failures: BTreeMap<String, String>,
     report: Value,
-    listeners: HashMap<u64, Listener>,
     operations: VecDeque<SavedOperation>,
     active_operation: Option<Arc<AtomicBool>>,
 }
@@ -55,22 +52,6 @@ pub struct ModelBuilder {
     model_inputs: Option<Value>,
 }
 static PROJECTS: OnceLock<Mutex<HashMap<PathBuf, Weak<ModelBuilder>>>> = OnceLock::new();
-pub struct Subscription {
-    shared: Weak<Shared>,
-    id: u64,
-    remote: Option<(crate::local_transport::Stream, JoinHandle<()>)>,
-}
-impl Drop for Subscription {
-    fn drop(&mut self) {
-        if let Some(shared) = self.shared.upgrade() {
-            shared.status.lock().unwrap().listeners.remove(&self.id);
-        }
-        if let Some((stream, thread)) = self.remote.take() {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-            let _ = thread.join();
-        }
-    }
-}
 impl ModelBuilder {
     pub fn shared(workspace: Workspace) -> Result<Arc<Self>, String> {
         let mut projects = PROJECTS.get_or_init(Default::default).lock().unwrap();
@@ -189,41 +170,6 @@ impl ModelBuilder {
             .unwrap()
             .insert(self.workspace.root.clone(), Arc::downgrade(self));
     }
-    pub fn subscribe(&self, listener: Listener) -> Subscription {
-        if let Some(remote) = &self.remote {
-            let connection = remote
-                .open("subscribe", Value::Null)
-                .and_then(|stream| {
-                    let mut reader =
-                        std::io::BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
-                    let thread = std::thread::spawn(move || {
-                        while let Ok(Some(message)) = crate::protocol::read_message(&mut reader) {
-                            listener(message)
-                        }
-                    });
-                    Ok((stream, thread))
-                })
-                .ok();
-            return Subscription {
-                shared: Weak::new(),
-                id: 0,
-                remote: connection,
-            };
-        }
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        self.shared
-            .status
-            .lock()
-            .unwrap()
-            .listeners
-            .insert(id, listener);
-        Subscription {
-            shared: Arc::downgrade(&self.shared),
-            id,
-            remote: None,
-        }
-    }
     pub fn wait(&self, cancel: impl Fn() -> bool) -> Result<(), String> {
         if let Some(remote) = &self.remote {
             return remote.wait(cancel);
@@ -311,13 +257,6 @@ impl ModelBuilder {
         Ok(
             json!({"revision":files.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":status.running.is_some(),"builds":status.builds,"attempt":status.report,"parse_work":typeql_protocol::lua::parse_work(),"cells":published.cells().map_err(|error|error.to_string())?,"names":published.names().map_err(|error|error.to_string())?}),
         )
-    }
-    pub(crate) fn module_failures(&self) -> Result<BTreeMap<String, String>, String> {
-        if let Some(remote) = &self.remote {
-            return serde_json::from_value(remote.call("module_failures", Value::Null)?)
-                .map_err(|e| e.to_string());
-        }
-        Ok(self.shared.status.lock().unwrap().module_failures.clone())
     }
     pub fn did_save(&self, path: &Path) {
         self.record_saved(vec![path.to_path_buf()]);
@@ -444,19 +383,6 @@ fn discover(root: &Path, directory: &Path, out: &mut BTreeSet<PathBuf>) {
         }
     }
 }
-fn publish(shared: &Shared, value: Value) {
-    let listeners: Vec<_> = shared
-        .status
-        .lock()
-        .unwrap()
-        .listeners
-        .values()
-        .cloned()
-        .collect();
-    for listener in listeners {
-        listener(value.clone());
-    }
-}
 fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<Value>) {
     let mut worker = Worker::builder(host.clone());
     worker.set_environment(inputs);
@@ -517,10 +443,6 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                 );
             }
             did_build = true;
-            publish(
-                &shared,
-                json!({"jsonrpc":"2.0","method":"$/progress","params":{"token":"typeql-model","value":{"kind":"begin","title":"TypeQL: build saved model","cancellable":false}}}),
-            );
             let current = Workspace::load(&workspace.root)?;
             current.verify()?;
             host.rebuild_begin()?;
@@ -532,7 +454,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                 attempted_storage = host.rebuild_finish(false, pending.clone())?;
                 return Err(error);
             }
-            let built = worker.build_model(&current, false);
+            let built = worker.build_model(&current);
             let successful = built.as_ref().is_ok_and(|v| v["ok"] == true);
             let storage = host.rebuild_finish(successful, pending)?;
             attempted_storage = storage.clone();
@@ -550,9 +472,6 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                     .unwrap_or("Saved model rebuild failed")
                     .into());
             }
-            let mut status = shared.status.lock().unwrap();
-            status.module_failures =
-                serde_json::from_value(response["module_failures"].clone()).unwrap_or_default();
             Ok(
                 json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"barriers":storage.barriers,"parsed":typeql_protocol::lua::parse_work()-parsed,"factory_calls":response["wave"]["factories_executed"].as_u64().unwrap_or(0),"constructor_calls":response["wave"]["constructors_executed"].as_u64().unwrap_or(0)}),
             )
@@ -579,12 +498,6 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                 }
             };
             shared.wake.notify_all();
-        }
-        if did_build {
-            publish(
-                &shared,
-                json!({"jsonrpc":"2.0","method":"$/progress","params":{"token":"typeql-model","value":{"kind":"end"}}}),
-            );
         }
     }
 }

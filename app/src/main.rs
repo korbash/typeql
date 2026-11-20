@@ -1,14 +1,6 @@
-use serde::Deserialize;
 use std::env;
-use std::io::{self, Read};
+use std::io;
 use std::path::PathBuf;
-use typeql_lsp::syntax::{self, Position};
-
-#[derive(Deserialize)]
-struct SyntaxInput {
-    source: String,
-    position: Position,
-}
 
 fn project_root() -> Result<PathBuf, String> {
     Ok(typeql_lsp::workspace::Workspace::discover()?.root)
@@ -28,37 +20,7 @@ fn run_lua(arguments: &[String]) -> Result<i32, String> {
 }
 
 fn run_stdio() -> Result<i32, String> {
-    typeql_lsp::lsp::serve_with_failure_handler(
-        project_root()?,
-        &mut io::stdin().lock(),
-        io::stdout(),
-        Some(std::sync::Arc::new(|reason| {
-            eprintln!("typeql-lsp: {reason}");
-            std::process::exit(1);
-        })),
-    )
-}
-
-fn run_syntax(operation: &str) -> Result<i32, String> {
-    let mut input = String::new();
-    io::stdin()
-        .read_to_string(&mut input)
-        .map_err(|failure| failure.to_string())?;
-    let request: SyntaxInput =
-        serde_json::from_str(&input).map_err(|failure| failure.to_string())?;
-    let value = match operation {
-        "hover" => serde_json::to_value(syntax::hover(&request.source, request.position)?),
-        "completion" => {
-            serde_json::to_value(syntax::completion(&request.source, request.position)?)
-        }
-        _ => return Err(format!("unknown syntax operation: {operation}")),
-    }
-    .map_err(|failure| failure.to_string())?;
-    println!(
-        "{}",
-        serde_json::to_string(&value).map_err(|failure| failure.to_string())?
-    );
-    Ok(0)
+    typeql_lsp::lsp::serve(project_root()?, &mut io::stdin().lock(), io::stdout())
 }
 
 #[global_allocator]
@@ -101,7 +63,7 @@ fn main() {
     if !arguments.get(1).is_some_and(|a| {
         matches!(
             a.as_str(),
-            "--scope-index" | "--binding-index" | "--syntax" | "--help" | "--version"
+            "--help" | "--version"
         )
     }) {
         if let Ok(w) = typeql_lsp::workspace::Workspace::discover() {
@@ -136,13 +98,13 @@ fn main() {
         return;
     }
     if arguments.get(1).is_some_and(|a| a == "--help") {
-        println!("typeql rebuild|check|sql|inspect|preview|schema|schema-check|fixtures|test|doctor [ARGS]\ntypeql lock [--check] | owner stop\ntypeql --run SCRIPT [ARGS] | --stdio | --web | --web-start");
+        println!("typeql rebuild|check|sql|inspect|preview|schema|fixtures|test|doctor [ARGS]\ntypeql lock [--check] | owner stop\ntypeql --run SCRIPT [ARGS] | --stdio | --web | --web-start");
         return;
     }
     if !arguments.get(1).is_some_and(|a| {
         matches!(
             a.as_str(),
-            "--syntax" | "--scope-index" | "--binding-index" | "lock"
+            "lock"
         )
     }) {
         if let Err(e) = typeql_lsp::workspace::Workspace::discover().and_then(|w| w.verify()) {
@@ -157,8 +119,6 @@ fn main() {
         "inspect",
         "preview",
         "schema",
-        "schema-check",
-        "benchmark",
         "fixtures",
         "test",
         "doctor",
@@ -186,37 +146,12 @@ fn main() {
                 println!("{}", serde_json::json!({"url":explorer.browser_url(),"origin":explorer.url,"directory":explorer.directory,"access_token":explorer.access_token}));
                 0
             })
-    } else if arguments
-        .get(1)
-        .is_some_and(|a| a == "--scope-index" || a == "--binding-index")
-    {
-        (|| {
-            let path = arguments
-                .get(2)
-                .ok_or("--scope-index requires a Lua file")?;
-            let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-            let scopes = if arguments[1] == "--binding-index" {
-                serde_json::json!({"scopes":syntax::lexical_scopes(&source)?,"offsets":syntax::probe_offsets(&source)?,"module_offsets":syntax::module_probe_offsets(&source)?,"functions":syntax::callable_bindings(&source)?})
-            } else {
-                serde_json::to_value(syntax::lexical_scopes(&source)?).map_err(|e| e.to_string())?
-            };
-            println!(
-                "{}",
-                serde_json::to_string(&scopes).map_err(|e| e.to_string())?
-            );
-            Ok(0)
-        })()
-    } else if arguments.get(1).map(String::as_str) == Some("--syntax") {
-        arguments
-            .get(2)
-            .ok_or_else(|| "usage: typeql --syntax hover|completion".to_string())
-            .and_then(|operation| run_syntax(operation))
     } else if arguments.get(1).is_none() || arguments.get(1).map(String::as_str) == Some("--stdio")
     {
         run_stdio()
     } else {
         Err(
-            "usage: typeql [--stdio] | --run SCRIPT [ARGS] | --web | --web-start | --syntax hover|completion"
+            "usage: typeql [--stdio] | --run SCRIPT [ARGS] | --web | --web-start"
                 .to_string(),
         )
     };

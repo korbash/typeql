@@ -79,7 +79,7 @@ mod allocator_tests {
             .engine_diagnostics(Some(true))
             .unwrap();
         engine
-            .allocate_id()
+            .storage_stats()
             .unwrap();
         let stats = engine
             .engine_diagnostics(None)

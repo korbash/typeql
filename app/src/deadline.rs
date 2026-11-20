@@ -9,7 +9,6 @@ pub(crate) struct Deadline {
 #[derive(Clone, Copy)]
 pub(crate) enum Budget {
     Editor,
-    Explorer,
     Rebuild,
     Worker,
 }
@@ -19,17 +18,11 @@ struct Policy {
     maximum: u64,
     reason: &'static str,
 }
-const POLICIES: [Policy; 4] = [
+const POLICIES: [Policy; 3] = [
     Policy {
         environment: "TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS",
         milliseconds: 5000,
         maximum: 60000,
-        reason: "Lua worker timed out",
-    },
-    Policy {
-        environment: "TYPEQL_EXPLORER_TIMEOUT_SECONDS",
-        milliseconds: 600000,
-        maximum: 600000,
         reason: "Lua worker timed out",
     },
     Policy {
@@ -64,7 +57,6 @@ impl Deadline {
             // The saved rebuild has its own budget; Explorer and editor query
             // limits never apply to it.
             "module" | "module_work" | "model" => Budget::Rebuild,
-            "explorer" => Budget::Explorer,
             _ => Budget::Worker,
         })
     }

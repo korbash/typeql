@@ -2,6 +2,7 @@
 //! Only explicit exports and literal require aliases are followed. Dynamic
 //! exports and calls remain unknown; this does not introduce metric visibility.
 use super::*;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 fn string(source: &str, node: Node<'_>) -> Option<String> {

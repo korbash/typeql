@@ -1,8 +1,6 @@
 //! Reconciliation uses declared addresses, carrier/literal identity and explicit
 //! snapshot references. Names alone never identify a local expression.
 use super::model::*;
-#[cfg(test)]
-use crate::semantic_plan::Type;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -106,7 +104,6 @@ struct Merge<'a> {
     paths: HashMap<String, String>,
     literals: HashMap<String, String>,
     snapshot: &'a str,
-    canonical_document: bool,
 }
 impl<'a> Merge<'a> {
     fn saved(&self, reference: Option<&str>, metric: Option<&str>) -> Option<String> {
@@ -242,7 +239,7 @@ impl<'a> Merge<'a> {
             .iter()
             .any(|n| n.id == source && self.project_ids.contains(source) && n.link.path.is_some());
         if !self.snapshot.is_empty()
-            && (named && !self.canonical_document
+            && (named
                 || self
                     .edges
                     .iter()
@@ -307,11 +304,6 @@ impl<'a> Merge<'a> {
         let url = existing
             .as_ref()
             .and_then(|e| e.url.clone())
-            .or_else(|| {
-                (self.canonical_document && named)
-                    .then(|| link.path.as_ref().map(|p| model_url(p)))
-                    .flatten()
-            })
             .or_else(|| {
                 self.saved(
                     doc.link.reference.as_deref(),
@@ -435,56 +427,12 @@ pub fn component_url(url: &str, index: usize) -> String {
     }
     format!("{path}?{}", params.join("&"))
 }
-/// Only explicitly addressed declarations may gain missing current relations.
-/// Local references and frozen source/formula metadata retain their own context.
-pub fn enrich(frozen: &Document, current: &Document) -> Document {
-    let mut out = frozen.clone();
-    if frozen.link.path.is_none() || frozen.link.path != current.link.path {
-        return out;
-    }
-    if out.related.is_none() {
-        out.related = current.related.clone();
-    }
-    for child in &mut out.metrics {
-        if let Some(path) = child.link.path.as_ref() {
-            if let Some(live) = current
-                .metrics
-                .iter()
-                .find(|m| m.link.path.as_ref() == Some(path))
-            {
-                *child = enrich(child, live);
-            }
-        }
-    }
-    out
-}
 pub fn merge(
     doc: &Document,
     snapshot: &str,
     project: &Graph,
     reference: Option<&str>,
     url: Option<String>,
-) -> Graph {
-    merge_document(doc, snapshot, project, reference, url, false)
-}
-// Only a fresh inspection from this generation may add applications to a named
-// snapshot entry. Frozen declarations still cannot replace current project data.
-pub fn merge_current(
-    doc: &Document,
-    snapshot: &str,
-    project: &Graph,
-    reference: Option<&str>,
-    url: Option<String>,
-) -> Graph {
-    merge_document(doc, snapshot, project, reference, url, true)
-}
-fn merge_document(
-    doc: &Document,
-    snapshot: &str,
-    project: &Graph,
-    reference: Option<&str>,
-    url: Option<String>,
-    canonical_document: bool,
 ) -> Graph {
     let mut m = Merge {
         nodes: project.nodes.clone(),
@@ -498,7 +446,6 @@ fn merge_document(
         paths: HashMap::new(),
         literals: HashMap::new(),
         snapshot,
-        canonical_document,
     };
     for n in &mut m.nodes {
         n.url = n.link.path.as_ref().map(|p| model_url(p));
@@ -614,15 +561,6 @@ impl Adjacency {
             s.outgoing.entry(e.source.clone()).or_default().push(i)
         }
         s
-    }
-    pub fn walk(
-        &self,
-        graph: &Graph,
-        focus: &str,
-        depth: usize,
-        direction: &str,
-    ) -> (Vec<Node>, Vec<Edge>, HashMap<String, usize>) {
-        self.walk_parts(&graph.nodes, &graph.edges, focus, depth, direction)
     }
     pub fn walk_parts(
         &self,
@@ -840,102 +778,6 @@ pub fn hierarchy(data: &Graph, declared: &[Edge], doc: &Document) -> Graph {
         ..Graph::default()
     }
 }
-pub fn saved_dimension(link: &Link, doc: &Document) -> Document {
-    if let Some(saved) = link.reference.as_ref().and_then(|r| doc.references.get(r)) {
-        let mut out = saved.clone();
-        out.references = doc.references.clone();
-        return out;
-    }
-    fn structure(l: &Link) -> Value {
-        let children: Vec<_> = l
-            .parts
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let mut child = structure(p);
-                if let Some(field) = l.field_names.get(i) {
-                    child["field"] = json!(field)
-                }
-                child
-            })
-            .collect();
-        json!({"dimension":l,"operation":l.operator.as_ref().or(l.kind.as_ref()).map(|s|s.as_str()).unwrap_or("dimension"),"literal":l.literal,"children":children})
-    }
-    let mut out = Document {
-        link: link.clone(),
-        types: vec![link.clone()],
-        type_label: link.name.clone(),
-        references: doc.references.clone(),
-        ..Document::default()
-    };
-    out.link.kind = Some("dimension".into());
-    out.link.extra.extend([
-        ("version".into(), json!(1)),
-        ("functions".into(), json!([])),
-        ("commonFunctions".into(), json!([])),
-        ("scope".into(), json!({"coverage":"expression-signature"})),
-        ("structure".into(), structure(link)),
-    ]);
-    out.link.description=out.link.description.or_else(||Some("Тип текущего выражения. Для полного описания можно открыть его объявление в текущем проекте.".into()));
-    out
-}
-pub fn select(
-    doc: &Document,
-    reference: Option<&str>,
-    member: Option<&str>,
-    dimension: Option<&str>,
-    component: Option<&str>,
-) -> Result<Document, crate::CoreError> {
-    let mut target = reference
-        .map(|r| {
-            doc.references
-                .get(r)
-                .cloned()
-                .ok_or("Связанный объект недоступен. Откройте исходное выражение заново.")
-        })
-        .transpose()?
-        .unwrap_or_else(|| doc.clone());
-    if let Some(member) = member {
-        fn find(d: &Document, m: &str) -> Option<Document> {
-            if d.link.extra.get("member").and_then(Value::as_str) == Some(m) {
-                return Some(d.clone());
-            }
-            d.metrics.iter().find_map(|d| find(d, m))
-        }
-        target = find(&target, member).ok_or("Описание этой метрики не найдено")?;
-    }
-    target.references = doc.references.clone();
-    if let Some(part) = dimension {
-        let link = match part {
-            "result" => target.result(),
-            "domain" => target
-                .source
-                .clone()
-                .ok_or("Тип размерности недоступен. Откройте исходное выражение заново.")?,
-            _ => return Err("Некорректная размерность метрики".into()),
-        };
-        target = saved_dimension(&link, &target)
-    }
-    if let Some(component) = component {
-        let mut link = target.result();
-        for index in component.split('.') {
-            let i = index
-                .parse::<usize>()
-                .map_err(|_| "Некорректный компонент множества")?;
-            if i == 0 {
-                return Err("Некорректный компонент множества".into());
-            }
-            link = link
-                .parts
-                .get(i - 1)
-                .cloned()
-                .ok_or("Компонент множества недоступен. Откройте исходное выражение заново.")?;
-        }
-        target = saved_dimension(&link, &target)
-    }
-    Ok(target)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -977,246 +819,5 @@ mod tests {
             .nodes
             .iter()
             .any(|node| node.link.name == "0 | Number"));
-    }
-    #[test]
-    fn canonical_snapshot_keeps_applications_of_partial_metrics() {
-        let project: Graph = serde_json::from_value(json!({
-            "root":"A", "nodes":[
-                {"id":"A","name":"A","path":"A"},
-                {"id":"B","name":"B","path":"B"},
-                {"id":"C","name":"C","path":"C"}
-            ], "edges":[{"id":"decl:C.value","name":"value","path":"C.value","source":"C","target":"B"}]
-        })).unwrap();
-        let doc: Document = serde_json::from_value(json!({
-            "name":"A","path":"A","kind":"dimension","types":[{"name":"A","path":"A"}],
-            "metrics":[{"name":"value","path":"A.value","kind":"metric","applicability":"partial","types":[{"name":"B","path":"B"}]}]
-        })).unwrap();
-        let frozen = merge(&doc, "/q/frozen", &project, None, None);
-        assert!(!frozen
-            .edges
-            .iter()
-            .any(|e| e.source == "A" && e.target == "B"));
-        let current = merge_current(&doc, "/q/frozen", &project, None, None);
-        let application = current
-            .edges
-            .iter()
-            .find(|e| e.source == "A" && e.target == "B")
-            .unwrap();
-        assert_eq!(application.url.as_deref(), Some("/m/A.value?inspect=1"));
-        assert!(current
-            .edges
-            .iter()
-            .any(|e| e.id == "decl:C.value" && e.source == "C"));
-        assert_eq!(current.nodes.iter().filter(|n| n.id == "A").count(), 1);
-    }
-}
-
-#[cfg(test)]
-fn equal(a: &Type, b: &Type) -> Result<bool, crate::CoreError> {
-    Ok(a.subtype(b)? && b.subtype(a)?)
-}
-
-#[derive(Default)]
-#[cfg(test)]
-pub(super) struct Topology {
-    pub(super) nodes: Vec<(Type, String)>,
-    pub(super) mapping: HashMap<Type, String>,
-}
-
-// Canonicalize equal aliases and close set structure before drawing graph cards.
-#[cfg(test)]
-pub(super) fn graph_nodes(
-    roots: &[Type],
-    paths: &HashMap<Type, String>,
-) -> Result<Topology, crate::CoreError> {
-    let mut topology = Topology::default();
-    let mut atoms = Vec::new();
-    let mut pending = roots.to_vec();
-    let mut visited = HashSet::new();
-    while let Some(dtype) = pending.pop() {
-        if matches!(dtype, Type::Absent | Type::Storage(_)) || !visited.insert(dtype.clone()) {
-            continue;
-        }
-        let node = dtype.node();
-        if node.tag == "atom" {
-            atoms.push(dtype.clone());
-        }
-        pending.extend(
-            [&node.primitive, &node.parent, &node.left, &node.right]
-                .into_iter()
-                .cloned(),
-        );
-        pending.extend(node.parts.iter().cloned());
-        pending.extend(node.fields.iter().map(|field| field.dtype.clone()));
-    }
-    let mut buckets: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
-    fn add(
-        original: &Type,
-        paths: &HashMap<Type, String>,
-        topology: &mut Topology,
-        atoms: &[Type],
-        buckets: &mut HashMap<Option<usize>, Vec<usize>>,
-    ) -> Result<(), crate::CoreError> {
-        let Topology { nodes, mapping } = topology;
-        if mapping.contains_key(original) {
-            return Ok(());
-        }
-        let mut dtype = original.clone();
-        while !paths.contains_key(&dtype) && dtype.tag() == "union" {
-            let mut equivalent = None;
-            for part in &dtype.node().parts {
-                if equal(&dtype, part)? {
-                    equivalent = Some(part.clone());
-                    break;
-                }
-            }
-            if let Some(part) = equivalent {
-                dtype = part;
-            } else {
-                break;
-            }
-        }
-        if let Some(id) = mapping.get(&dtype).cloned() {
-            mapping.insert(original.clone(), id);
-            return Ok(());
-        }
-        let mut discriminator = None;
-        for (index, atom) in atoms.iter().enumerate() {
-            if !dtype.disjoint(atom)? {
-                discriminator = Some(index);
-                break;
-            }
-        }
-        for index in buckets.get(&discriminator).into_iter().flatten() {
-            let (candidate, id) = &nodes[*index];
-            if equal(&dtype, candidate)? {
-                mapping.insert(original.clone(), id.clone());
-                mapping.insert(dtype, id.clone());
-                return Ok(());
-            }
-        }
-        let id = paths
-            .get(&dtype)
-            .cloned()
-            .unwrap_or_else(|| format!("type:{}", nodes.len() + 1));
-        mapping.insert(original.clone(), id.clone());
-        mapping.insert(dtype.clone(), id.clone());
-        buckets.entry(discriminator).or_default().push(nodes.len());
-        nodes.push((dtype, id));
-        Ok(())
-    }
-    for root in roots {
-        add(root, paths, &mut topology, &atoms, &mut buckets)?;
-    }
-    let mut index = 0;
-    while let Some((dtype, _)) = topology.nodes.get(index) {
-        let node = dtype.node();
-        let parts = match node.tag.as_str() {
-            "union" | "intersection" => node.parts.clone(),
-            "product" if node.fields.is_empty() => vec![node.left.clone(), node.right.clone()],
-            "product" => node
-                .fields
-                .iter()
-                .map(|field| field.dtype.clone())
-                .collect(),
-            "refinement" | "not" => vec![node.parent.clone()],
-            "literal" => vec![node.primitive.clone()],
-            _ => Vec::new(),
-        };
-        for part in parts {
-            add(&part, paths, &mut topology, &atoms, &mut buckets)?;
-        }
-        index += 1;
-    }
-    Ok(topology)
-}
-
-#[cfg(test)]
-pub(super) fn lattice(types: &[Type]) -> Result<Vec<(usize, usize)>, crate::CoreError> {
-    // Outgoing/incoming bitsets make the intermediate-node test wordwise.
-    // Each relation is evaluated once; reverse inclusion shares the result.
-    let words = types.len().div_ceil(64);
-    let mut outgoing = vec![vec![0u64; words]; types.len()];
-    let mut incoming = vec![vec![0u64; words]; types.len()];
-    for a in 0..types.len() {
-        for b in a + 1..types.len() {
-            let (left, right) = (&types[a], &types[b]);
-            let ab = left.subtype(right)?;
-            let ba = right.subtype(left)?;
-            let edge = if ab && !ba {
-                Some((a, b))
-            } else if ba && !ab {
-                Some((b, a))
-            } else {
-                None
-            };
-            if let Some((from, to)) = edge {
-                outgoing[from][to / 64] |= 1 << (to % 64);
-                incoming[to][from / 64] |= 1 << (from % 64);
-            }
-        }
-    }
-    let mut edges = Vec::new();
-    for a in 0..types.len() {
-        for b in 0..types.len() {
-            if outgoing[a][b / 64] & (1 << (b % 64)) != 0
-                && !outgoing[a]
-                    .iter()
-                    .zip(&incoming[b])
-                    .any(|(out, input)| out & input != 0)
-            {
-                edges.push((a, b));
-            }
-        }
-    }
-    Ok(edges)
-}
-
-#[cfg(test)]
-mod type_graph_tests {
-    use super::*;
-    use crate::semantic_plan::{
-        identity::{BaseIdentity, NominalDeclKey},
-        Type,
-    };
-    #[test]
-    fn graph_index_does_not_treat_storage_primitive_names_as_type_edges() {
-        let dtype = crate::semantic_plan::Type::builtin(
-            crate::semantic_plan::identity::BuiltinKind::Number,
-        );
-        let paths = HashMap::from([(dtype.clone(), "base.A".to_owned())]);
-        let result = graph_nodes(&[dtype], &paths).unwrap();
-        assert_eq!(result.nodes.len(), 1);
-    }
-    #[test]
-    fn lattice_reduces_transitive_edges() {
-        let nominal = |name: &str| {
-            Type::Base(BaseIdentity::Declared(NominalDeclKey {
-                namespace: "lattice".into(),
-                name: name.into(),
-            }))
-        };
-        let a = nominal("A");
-        let ab = a.union(&nominal("B")).unwrap();
-        let edges = lattice(&[a, ab, Type::any()]).unwrap();
-        assert_eq!(edges, [(0, 1), (1, 2)]);
-    }
-    #[test]
-    fn bitset_lattice_crosses_word_boundaries_and_retains_only_immediate_edges() {
-        let mut types = Vec::new();
-        let mut previous = Type::empty();
-        for i in 0..70 {
-            let atom = Type::Base(BaseIdentity::Declared(NominalDeclKey {
-                namespace: "lattice".into(),
-                name: format!("a{i}"),
-            }));
-            previous = previous.union(&atom).unwrap();
-            types.push(previous.clone());
-        }
-        let edges = lattice(&types).unwrap();
-        assert_eq!(edges.len(), 69);
-        for (i, edge) in edges.into_iter().enumerate() {
-            assert_eq!(edge, (i, i + 1));
-        }
     }
 }

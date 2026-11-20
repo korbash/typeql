@@ -17,7 +17,7 @@
 </header>
 <div class="explorer-shell" [class.sidebar-collapsed]="sidebarCollapsed()" [style.--sidebar-width]="(sidebarCollapsed() ? 56 : sidebarWidth()) + 'px'">
   <aside class="shared-sidebar" aria-label="Панель проекта">
-    <explorer-sidebar [busy]="preparing()" [catalog]="catalog()" [mode]="mode()" [collapsed]="sidebarCollapsed()" [graphAvailable]="loading() || !!inspection() && ['dimension','metric'].includes(inspection()!.kind)" (choose)="browse($event)" (modeChange)="changeMode($event)" (collapse)="collapseSidebar()" />
+    <explorer-sidebar [busy]="preparing()" [mode]="mode()" [collapsed]="sidebarCollapsed()" [graphAvailable]="loading() || !!inspection() && ['dimension','metric'].includes(inspection()!.kind)" (choose)="browse($event)" (modeChange)="changeMode($event)" (collapse)="collapseSidebar()" />
   </aside>
   @if(!sidebarCollapsed()) { <div class="sidebar-resizer" role="separator" tabindex="0" aria-label="Ширина панели" aria-orientation="vertical" [attr.aria-valuenow]="sidebarWidth()" aria-valuemin="220" aria-valuemax="620" (pointerdown)="resizeSidebar($event)" (keydown)="resizeSidebarKey($event)"></div> }
   <div class="explorer-content" [class.is-preparing]="preparing()" [attr.aria-busy]="preparing()">
@@ -100,7 +100,7 @@
       </section>
     } @else if (loading()) { <p class="result-placeholder">Загрузка…</p> }
     @else if (!inspection() && !inspectionError() && !error()) {
-      <section class="welcome-card"><div class="welcome-symbol">▦<span>↗</span></div><h2>Dimensions, метрики и данные</h2><p>Откройте ссылку из подсказки в редакторе<br>или выберите готовый запрос ниже.</p><div class="starter-queries">@for (item of catalog(); track item.name) { @if (item.group === 'queries') { <button (click)="choose(item, true)"><span>▦</span><strong>{{ item.title }}</strong><span>→</span></button> } }</div><div class="welcome-note">Dimension → SQL → Snowflake → результат</div></section>
+      <section class="welcome-card"><div class="welcome-symbol">▦<span>↗</span></div><h2>Dimensions, метрики и данные</h2><p>Откройте ссылку из подсказки в редакторе.</p><div class="welcome-note">Dimension → SQL → Snowflake → результат</div></section>
     }
   </main>
     </div>

@@ -1,19 +1,7 @@
--- Object handles for one CLI command; framing and process ownership are Rust.
+-- Lua SDK specifications execute through the saved owner.
 local J=require("typeql.json")
 local function new()
 require('typeql.runtime.definitions').begin_request()
-local objects={}
-local handles=setmetatable({}, {__mode="k"})
-local function pack(v)
- if v==nil then return J.null end
- if type(v)=='table' or type(v)=='function' or type(v)=='userdata' then local id=handles[v];if not id then objects[#objects+1]=v;id=#objects;handles[v]=id end;return {ref=id} end
- return v
-end
-local function unpack_value(v)
- if v==J.null then return nil end
- if type(v)=='table' and v.ref then return assert(objects[v.ref],'unknown object') end
- return v
-end
 local tests={}
 local suite
 local session
@@ -33,24 +21,12 @@ local function command_session()
 end
 local function execute(r)
  local active=command_session()
- local v=unpack_value(r.object)
- local args={};for i,a in ipairs(r.args or {}) do args[i]=unpack_value(a) end
- if r.op=='module' then return pack(active.module(r.name))
- elseif r.op=='invoke' then
-  local result=require('typeql.runtime.definitions').call(active.module(r.module)[r.name],table.unpack(args,1,#(r.args or {})))
-  return pack(result)
- elseif r.op=='file' then return pack(assert(loadfile(r.path,'t',r.data_only and {} or active.environment()))())
- elseif r.op=='get' then return pack(v[r.key])
- elseif r.op=='call' then return pack(require('typeql.runtime.definitions').call(v,table.unpack(args,1,#(r.args or {}))))
- elseif r.op=='method' then return pack(v[r.name](v,table.unpack(args,1,#(r.args or {}))))
- elseif r.op=='keys' then local keys=J.array();for k in pairs(v) do keys[#keys+1]=k end;return keys
- elseif r.op=='json' then return J.decode(J.encode(v))
- elseif r.op=='length' then return #v
- elseif r.op=='type' then return type(v)
- elseif r.op=='spec_load' then
+ if r.op=='spec_load' then
   active.module(r.module);local names=J.array();for i,t in ipairs(tests) do names[i]=t.name end;return names
  elseif r.op=='spec_run' then
-  local ok,err=xpcall(assert(tests[r.index]).fn,debug.traceback);return {ok=ok,error=not ok and tostring(err) or nil}
+  local test=tests[r.index]
+  assert(test,'unknown specification index')
+  local ok,err=xpcall(test.fn,debug.traceback);return {ok=ok,error=not ok and tostring(err) or nil}
  end
  error('unknown bridge operation: '..tostring(r.op))
 end

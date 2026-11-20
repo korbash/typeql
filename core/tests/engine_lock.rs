@@ -13,12 +13,15 @@ fn one_owner_retains_the_database_until_explicit_drop() {
             ..Default::default()
         })
         .unwrap();
-    for _ in 0..3 {
+    for version in 0..3 {
+        let source = root.join("script.lua");
+        if version == 0 {
+            fs::write(&source, "return true").unwrap();
+        }
         engine.command(typeql_core::Transaction::Begin).unwrap();
-        engine.allocate_id().unwrap();
+        engine.observe_file(source.to_str().unwrap(), None).unwrap();
         engine.command(typeql_core::Transaction::Commit).unwrap();
     }
-    assert_eq!(engine.database_opens(), 1);
     assert!(Engine::open(&path).is_err());
     drop(engine);
     assert!(Engine::open(&path).is_ok());

@@ -214,24 +214,24 @@ return Item
         .unwrap()
         .status()
         .is_success());
-    let catalog: Value = client
-        .get(format!("{base}/api/catalog"))
-        .send()
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .unwrap();
-    assert!(
-        catalog
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["name"] == "inventory.Item"),
-        "{catalog}"
-    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let token = loop {
+        let log = fs::read_to_string(&log_path).unwrap();
+        if let Some(token) = log.lines().find_map(|line| line.split_once("#typeql-token=").map(|(_, token)| token)) {
+            break token.to_owned();
+        }
+        assert!(Instant::now() < deadline, "HTTP capability missing: {log}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let hover: Value = client
+        .post(format!("{base}/api/code/lsp"))
+        .header("X-TypeQL-Token", &token)
+        .json(&json!({"operation":"hover","path":"lua/acme/model.lua","position":{"line":2,"character":11}}))
+        .send().unwrap().error_for_status().unwrap().json().unwrap();
+    assert!(hover["contents"]["value"].as_str().is_some_and(|value| value.contains("inventory.Item")), "{hover}");
     let files: Vec<String> = client
         .get(format!("{base}/api/code/files"))
+        .header("X-TypeQL-Token", token)
         .send()
         .unwrap()
         .error_for_status()

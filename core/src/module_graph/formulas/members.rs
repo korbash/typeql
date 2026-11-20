@@ -7,13 +7,8 @@ use crate::model::MetricShape;
 use crate::storage::CellInput;
 
 impl Graph {
-    pub(in crate::module_graph) fn member(&mut self, mut record: MemberConstruction, foreign: bool) -> Result<()> {
-        let result = if foreign {
-            Err("value belongs to another project".into())
-        } else {
-            self.member_at(&mut record)
-        };
-        match result {
+    pub(in crate::module_graph) fn member(&mut self, mut record: MemberConstruction) -> Result<()> {
+        match self.member_at(&mut record) {
             Err(error) if !error.invalidates_command() => self.constructor_error(&record.site, &record.name, error.to_string()),
             result => result,
         }

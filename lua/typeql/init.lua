@@ -8,8 +8,6 @@ local M = {
   product = dimensions.product,
   pair = dimensions.pair,
   one_of = schema.union, cube = schema.cube,
-  returns = schema.returns,
-  undefined = schema.unused,
   use = require("typeql.namespaces").use,
   set_default_namespace = require("typeql.namespaces").set_default_namespace,
   unit = dimensions.unit,

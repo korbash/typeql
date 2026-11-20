@@ -26,7 +26,7 @@ export async function startServer(root: string) {
     child.once('exit', () => { finished = true; resolve(); });
   });
   let closing:Promise<void>|undefined;
-  const close = () => closing ||= (async () => { child.kill(); await exited; const binary=fileURLToPath(new URL('../../../app/target/release/typeql-lsp'+(process.platform==='win32'?'.exe':''),import.meta.url));spawnSync(binary,['owner','stop'],{cwd:root,env:{...process.env,TYPEQL_SELECTED_LAUNCHER:'test',TYPEQL_ROOT:root},timeout:8000,stdio:'ignore'}); })();
+  const close = () => closing ||= (async () => { child.kill(); await exited; const binary=process.env.TYPEQL_LSP_BIN || fileURLToPath(new URL('../../../app/target/release/typeql-lsp'+(process.platform==='win32'?'.exe':''),import.meta.url));spawnSync(binary,['owner','stop'],{cwd:root,env:{...process.env,TYPEQL_SELECTED_LAUNCHER:'test',TYPEQL_ROOT:root},timeout:8000,stdio:'ignore'}); })();
   const url = `http://127.0.0.1:${port}`;
   for (let attempt = 0; attempt < 200; attempt++) {
     if (finished || child.pid === undefined) break;

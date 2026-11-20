@@ -1,5 +1,4 @@
 import {test,expect} from '@playwright/test';
-import {native} from '../server/testing/explorer.ts';
 import {objectAddress} from '../shared/address.ts';
 test('saved logical declaration opens without SQL and clears on stale or unsupported navigation',async({page})=>{
  const saved={cell:'ab'.repeat(32),namespace:'sample',name:'selected'};
@@ -11,11 +10,9 @@ test('saved logical declaration opens without SQL and clears on stale or unsuppo
   if(path==='/api/explorer/open'||path==='/api/explorer/view'){
    if(route.request().postDataJSON().selector.saved.name==='stale')return route.fulfill({status:422,json:{error:'Сохранённое имя удалено или изменено.'}});
    expect(route.request().postDataJSON().selector.saved).toEqual(saved);
-   return route.fulfill({json:native('open',{document,objectUrl:objectAddress({saved}),options:route.request().postDataJSON().options})});
+   return route.fulfill({json:{document,root:'selected',version:'saved',resource:{version:'saved',namespaces:[]}}});
   }
-  if(path==='/api/catalog')return route.fulfill({json:[]});
   if(path==='/api/explorer/resource')return route.fulfill({json:{version:'saved',namespaces:[]}});
-  if(path==='/api/databases')return route.fulfill({json:[]});
   if(path==='/api/explorer/navigation')return route.fulfill({json:{id:'saved',version:'saved',counts:{},trees:{}}});
   return route.fulfill({json:{}});
  });

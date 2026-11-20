@@ -43,5 +43,7 @@ function M.define(S)
     S[item[1]]=S.refine(item[1],parent,{temporal='calendar',step=step})
     parent=S[item[1]]
   end
+  S.Record=S.builtin('Record')
+  S.Pair=S.builtin('Pair')
 end
 return M

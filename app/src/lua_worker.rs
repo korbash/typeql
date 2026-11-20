@@ -4,7 +4,7 @@ use mlua::{Function, Lua, LuaOptions, LuaSerdeExt, MultiValue, StdLib, Table, Va
 use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
-    io::{BufReader, Write},
+    io::BufReader,
     path::{Path, PathBuf},
     rc::Rc,
     time::Instant,
@@ -381,64 +381,6 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         )?;
         let channel = transport.clone();
         module.set(
-            "same_store",
-            lua.create_function(move |_, id: u64| {
-                let store = if (1 << 60..1 << 61).contains(&id) {
-                    ((id - (1 << 60)) >> 44) as u16
-                } else {
-                    0
-                };
-                Ok(store == channel.borrow().project_store)
-            })?,
-        )?;
-        let channel = transport.clone();
-        module.set(
-            "transmissions",
-            lua.create_function(move |lua, weak: Option<String>| {
-                // Wire inventories belong to a physical engine, not to a Lua VM.
-                // The store address is runtime metadata and never part of cell IDs.
-                let buckets = Rc::new(RefCell::new(None::<((u64, u16), Table)>));
-                let table = lua.create_table()?;
-                let mt = lua.create_table()?;
-                let read = buckets.clone();
-                let input = channel.clone();
-                mt.set(
-                    "__index",
-                    lua.create_function(move |_, (_, key): (Table, LuaValue)| {
-                        match read.borrow().as_ref() {
-                            Some((tag, bucket)) if *tag == input.borrow().inventory() => {
-                                bucket.raw_get::<LuaValue>(key)
-                            }
-                            _ => Ok(LuaValue::Nil),
-                        }
-                    })?,
-                )?;
-                let output = channel.clone();
-                mt.set(
-                    "__newindex",
-                    lua.create_function(
-                        move |lua, (_, key, value): (Table, LuaValue, LuaValue)| {
-                            let store = output.borrow().inventory();
-                            let mut buckets = buckets.borrow_mut();
-                            if buckets.as_ref().is_none_or(|(tag, _)| *tag != store) {
-                                let table = lua.create_table()?;
-                                if let Some(mode) = &weak {
-                                    let mt = lua.create_table()?;
-                                    mt.set("__mode", mode.as_str())?;
-                                    table.set_metatable(Some(mt))?;
-                                }
-                                *buckets = Some((store, table));
-                            }
-                            buckets.as_ref().unwrap().1.raw_set(key, value)
-                        },
-                    )?,
-                )?;
-                table.set_metatable(Some(mt))?;
-                Ok(table)
-            })?,
-        )?;
-        let channel = transport.clone();
-        module.set(
             "node_reference",
             lua.create_function(move |_, ()| Ok(channel.borrow_mut().node_reference()))?,
         )?;
@@ -453,8 +395,6 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
                         Some(
                             "module_executing"
                                 | "module_finished"
-                                | "factory_executing"
-                                | "factory_finished"
                         )
                     ))
                     && request["operation"] != "module_graph"
@@ -571,39 +511,6 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
                     }
                 }
             })?,
-        )?;
-        module.set("scope_index",lua.create_function(|lua,(path,bindings,source):(String,bool,Option<String>)| {
-            let source=match source { Some(source)=>source,None=>std::fs::read_to_string(path).map_err(external)? };
-            let value=if bindings {json!({"scopes":crate::syntax::lexical_scopes(&source).map_err(external)?,"offsets":crate::syntax::probe_offsets(&source).map_err(external)?,"module_offsets":crate::syntax::module_probe_offsets(&source).map_err(external)?,"functions":crate::syntax::callable_bindings(&source).map_err(external)?})}else{serde_json::to_value(crate::syntax::lexical_scopes(&source).map_err(external)?).map_err(external)?};
-            to_lua(lua,&value)
-        })?)?;
-        module.set(
-            "run_process",
-            lua.create_function(
-                |_, (binary, args, input): (String, Vec<String>, mlua::String)| {
-                    use std::process::{Command, Stdio};
-                    let mut child = Command::new(binary)
-                        .args(args)
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::piped())
-                        .spawn()
-                        .map_err(external)?;
-                    let mut stdin = child.stdin.take().unwrap();
-                    let input = input.as_bytes().to_vec();
-                    let writer = std::thread::spawn(move || stdin.write_all(&input));
-                    let output = child.wait_with_output().map_err(external)?;
-                    let _ = writer.join();
-                    if !output.status.success() {
-                        return Err(external(format!(
-                            "helper failed ({}): {}",
-                            output.status,
-                            String::from_utf8_lossy(&output.stderr)
-                        )));
-                    }
-                    String::from_utf8(output.stdout).map_err(external)
-                },
-            )?,
         )?;
         let package: Table = lua.globals().get("package")?;
         let preload: Table = package.get("preload")?;
@@ -742,25 +649,8 @@ pub fn run(arguments: &[String]) -> Result<i32, String> {
     let mut input = BufReader::new(std::io::stdin());
     let mut output = std::io::stdout();
     let vm = Vm::new(channel.clone(), true).map_err(|e| e.to_string())?;
-    if arguments.first().is_some_and(|s| s == "--bridge") {
-        let evaluate: Function = vm
-            .lua
-            .load("return require('typeql.runtime.cli_request').new()")
-            .eval()
-            .map_err(|e| e.to_string())?;
-        while let Some(message) = protocol::read_message(&mut input)? {
-            let response = evaluate
-                .call::<LuaValue>(to_lua(&vm.lua, &message).map_err(|e| e.to_string())?)
-                .and_then(|v| from_lua(&vm.lua, v));
-            protocol::write_message(
-                &mut output,
-                &response.unwrap_or_else(|e| json!({"error":e.to_string()})),
-            )?;
-        }
-    } else {
-        while let Some(message) = protocol::read_message(&mut input)? {
-            protocol::write_message(&mut output, &vm.evaluate(message))?;
-        }
+    while let Some(message) = protocol::read_message(&mut input)? {
+        protocol::write_message(&mut output, &vm.evaluate(message))?;
     }
     Ok(0)
 }

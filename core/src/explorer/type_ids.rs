@@ -1,5 +1,3 @@
-#[cfg(test)]
-use crate::semantic_plan::identity::{unhex, BaseIdentity};
 use crate::semantic_plan::{identity::hex, Type};
 use crate::CoreError;
 
@@ -18,20 +16,3 @@ pub(crate) fn encode(dtype: &Type) -> Result<String, CoreError> {
     Ok(format!("set:{}", hex(&bytes)))
 }
 
-#[cfg(test)]
-pub(super) fn decode(key: &str) -> Result<Type, CoreError> {
-    match key {
-        "0" => Ok(Type::empty()),
-        "1" => Ok(Type::any()),
-        "" => Err("missing set reference".into()),
-        _ if key.starts_with("base:") => Ok(Type::Base(BaseIdentity::from_key(key)?)),
-        _ => {
-            let packed = key
-                .strip_prefix("set:")
-                .ok_or_else(|| format!("unknown set reference {key}"))?;
-            let (dtype, _): (Type, (String, String)) = rmp_serde::from_slice(&unhex(packed)?)
-                .map_err(|error| CoreError::Invalid(format!("invalid set reference: {error}")))?;
-            Ok(dtype)
-        }
-    }
-}

@@ -1,7 +1,6 @@
 -- Lua syntax and scope adapters. Declarations and plans share dimension handles.
 local sets = require('typeql.dimensions.set')
 local scope = require('typeql.dimensions.scope')
-require('typeql.types')
 local M = {sets=sets,scope=scope}
 local ds=setmetatable({}, {__mode='k'})
 local es=setmetatable({}, {__mode='k'})
@@ -21,18 +20,18 @@ function M.symbol_declaration(state)
   es[value]=state
   return value
 end
-function M.symbol_expression(project)
+function M.symbol_expression()
   local value=setmetatable({},expr_mt)
-  es[value]={project=project}
+  es[value]={}
   return value
 end
 function M.is(x) return sets.is(x) or M.is_expr(x) end
 -- Values have no row domain until a declaration or a peer supplies one.
-function M.expression(value,project)
+function M.expression(value)
   if M.is(value) then return value end
   local fact=facts[value]
   if fact and fact.expression then return fact.expression end
-  return require('typeql.runtime.declarations').literal(value,project)
+  return require('typeql.runtime.declarations').literal(value)
 end
 function M.product(raw_fields)
   local entries=sets.product_entries(raw_fields)

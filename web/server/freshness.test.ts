@@ -88,11 +88,7 @@ test('Rust launcher serializes startup and rejects a stale service without stopp
   assert.equal(configured.url, first.url);
   assert.notEqual(configured.health.pid, first.health.pid);
   assert.equal(await readFile(join(f.root, '.typeql/builds'), 'utf8'), 'x');
-  // A request for a different PID cannot stop the owned service.
-  const { token } = await (await fetch(configured.url + '/api/session',{headers:{'X-TypeQL-Token':configured.access_token}})).json() as any;
-  const rejected = await fetch(configured.url + '/api/service/stop', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-TypeQL-Token': token }, body: JSON.stringify({ ...configured.health, pid: configured.health.pid + 1 }) });
-  assert.equal(rejected.status, 409);
-  assert.equal((await (await fetch(configured.url + '/api/health')).json() as any).pid, configured.health.pid);
+
 });
 
 test('Rust launcher reports stale or missing assets without invoking npm', { timeout: 60000 }, async t => {
@@ -121,16 +117,16 @@ test('Rust launcher reports stale or missing assets without invoking npm', { tim
 
 test('Rust launcher retains another workspace on the requested port', { timeout: 30000 }, async t => {
   const f = await fixture(t);
-  let stopped = false;
-  const other = createServer((req, res) => {
-    if (req.url === '/api/service/stop') stopped = true;
+  let requests = 0;
+  const other = createServer((_req, res) => {
+    requests++;
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ service: 'typeql-explorer', runtime: 'rust', workspace: 'another-workspace', pid: process.pid }));
   });
   other.listen(f.port, '127.0.0.1'); await once(other, 'listening');
   t.after(() => { other.close(); other.closeAllConnections(); });
   assert.notEqual((await f.start()).url, `http://localhost:${f.port}`);
-  assert.equal(stopped, false);
+  assert.equal(requests, 0);
   assert.equal(other.listening, true);
 });
 
@@ -138,20 +134,13 @@ test('Rust owner never uses HTTP discovery or stops an unauthenticated endpoint'
   const f = await fixture(t);
   const first = await f.start();
   await stopOwned(first,f);
-  let stopping = false, resets = 0, requests = 0;
+  let requests = 0;
   const retiring = createServer((req, res) => {
     requests++;
-    if (stopping) { resets++; res.destroy(); return; }
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/api/health') res.end(JSON.stringify({ ...first.health, revision: 'retiring' }));
     else if (req.url === '/api/session') res.end(JSON.stringify({ token: 'fixture' }));
-    else if (req.url === '/api/service/stop') {
-      assert.equal(req.headers['x-typeql-token'], 'fixture');
-      stopping = true;
-      res.statusCode = 202;
-      res.end(JSON.stringify({ stopping: true }));
-      setTimeout(() => { retiring.close(); retiring.closeAllConnections(); }, 200);
-    } else { res.statusCode = 404; res.end('{}'); }
+    else { res.statusCode = 404; res.end('{}'); }
   });
   t.after(() => { if (retiring.listening) retiring.close(); retiring.closeAllConnections(); });
   retiring.listen(f.port, '127.0.0.1');
@@ -159,6 +148,5 @@ test('Rust owner never uses HTTP discovery or stops an unauthenticated endpoint'
   const restarted=await f.start();
   assert.notEqual(restarted.url,first.url);
   assert.equal(requests,0,'a TCP response cannot identify a workspace owner');
-  assert.equal(stopping,false);assert.equal(resets,0);
   assert.equal(retiring.listening,true);
 });

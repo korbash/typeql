@@ -22,15 +22,6 @@ pub enum ExplorerRead {
     Navigation {
         order: Vec<String>,
     },
-    Graph,
-    Select {
-        document: Document,
-        current: Option<Document>,
-        reference: Option<String>,
-        member: Option<String>,
-        dimension: Option<String>,
-        component: Option<String>,
-    },
     Resolve {
         nodes: Vec<Node>,
         order: Option<Vec<String>>,
@@ -66,46 +57,11 @@ pub enum ExplorerRead {
         items: Vec<Link>,
         order: Vec<String>,
     },
-    Neighborhood {
-        graph: Graph,
-        #[serde(default)]
-        focus: String,
-        #[serde(default = "one")]
-        depth: usize,
-        #[serde(default = "out")]
-        direction: String,
-    },
     Missing {
         nodes: Vec<Node>,
         edges: Vec<Edge>,
         enabled: Vec<String>,
         available: Vec<String>,
-    },
-    NamespaceEdges {
-        edges: Vec<Edge>,
-        order: Vec<String>,
-    },
-    Counts {
-        graph: Graph,
-        #[serde(default)]
-        focus: String,
-    },
-    Groups {
-        edges: Vec<Edge>,
-    },
-    Hierarchy {
-        graph: Graph,
-        edges: Vec<Edge>,
-        document: Document,
-    },
-    Merge {
-        document: Document,
-        #[serde(default)]
-        object_url: String,
-        #[serde(default)]
-        graph: Graph,
-        reference: Option<String>,
-        document_url: Option<String>,
     },
     FixtureView {
         document: Document,
@@ -119,9 +75,3 @@ pub enum ExplorerRead {
     },
 }
 
-fn one() -> usize {
-    1
-}
-fn out() -> String {
-    "out".into()
-}

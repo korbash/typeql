@@ -17,4 +17,4 @@ const child=spawn(join(sdk,'app/target/debug/examples/explorer_fixture'+(process
 });
 child.on('error',error=>{console.error(error);process.exitCode=1;});
 child.on('exit',code=>{process.exitCode=code || 0;});
-process.on('SIGTERM',async()=>{child.kill('SIGTERM');spawnSync(join(sdk,'app/target/release/typeql-lsp'+(process.platform==='win32'?'.exe':'')),['owner','stop'],{cwd:root,env:{...process.env,TYPEQL_ROOT:root,TYPEQL_SELECTED_LAUNCHER:'test'},timeout:8000,stdio:'ignore'});await rm(directory,{recursive:true,force:true});await rm(marker,{force:true});});
+process.on('SIGTERM',async()=>{child.kill('SIGTERM');spawnSync(process.env.TYPEQL_LSP_BIN || join(sdk,'app/target/release/typeql-lsp'+(process.platform==='win32'?'.exe':'')),['owner','stop'],{cwd:root,env:{...process.env,TYPEQL_ROOT:root,TYPEQL_SELECTED_LAUNCHER:'test'},timeout:8000,stdio:'ignore'});await rm(directory,{recursive:true,force:true});await rm(marker,{force:true});});

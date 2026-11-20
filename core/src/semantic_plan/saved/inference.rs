@@ -20,12 +20,7 @@ impl kernel::Provider for Provider {
     fn dtype(&self, id: usize) -> Option<&Type> {
         self.types.get(&id)
     }
-    fn guards(&self, _id: usize) -> kernel::GuardBranches {
-        Default::default()
-    }
-    fn plan(&self, _id: usize) -> Result<Option<kernel::Plan>> {
-        Ok(None)
-    }
+
 }
 impl Provider {
     fn reserve(&mut self) -> usize {
@@ -111,6 +106,6 @@ impl Evaluator {
         let mut provider = Provider::default();
         let root = provider.expression(formula.clone(), fetch)?;
         provider.types.insert(root, fallback.clone());
-        kernel::result(root, &provider, None, &self.owned_builtins)
+        kernel::result(root, &provider, &self.owned_builtins)
     }
 }
