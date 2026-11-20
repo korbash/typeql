@@ -239,21 +239,7 @@ impl Evaluator {
             meta: Metadata::default(),
             kind: ExpressionKind::Case { branches, default },
         }));
-        let parents = inputs
-            .iter()
-            .filter_map(|input| metric(input).ok().map(|(plan, _)| plan.parent_properties()))
-            .collect::<Vec<_>>();
-        let properties = crate::metric_properties::infer_properties(
-            crate::metric_properties::PropertyDeclaration {
-                shape: crate::model::MetricShape::Scalar,
-                nullable: Some(nullable),
-                explicit_returns: true,
-                unused: false,
-                unused_origins: None,
-                name: None,
-            },
-            &parents,
-        );
+        let properties = inferred_properties(crate::model::MetricShape::Scalar, nullable, &inputs);
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,

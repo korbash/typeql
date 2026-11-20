@@ -1,7 +1,7 @@
 //! Window formulas retain the receiver population and reference their explicit keys.
 use super::*;
 use crate::formula::{ExpressionKind, Window};
-use crate::{formula::Metadata, metric_properties, metrics::require_scalar, temporal::Builtins};
+use crate::{formula::Metadata, metrics::require_scalar, temporal::Builtins};
 use cell_operation::{Argument as Syntax, TableKey};
 
 impl Evaluator {
@@ -99,22 +99,7 @@ impl Evaluator {
         } else {
             self.builtins.require("Integer")?.clone()
         };
-        let parents = inputs
-            .iter()
-            .filter_map(|input| metric(input).ok())
-            .map(|(plan, _)| plan.parent_properties())
-            .collect::<Vec<_>>();
-        let properties = metric_properties::infer_properties(
-            metric_properties::PropertyDeclaration {
-                shape: plan.shape,
-                nullable: Some(nullable),
-                explicit_returns: false,
-                unused: false,
-                unused_origins: None,
-                name: None,
-            },
-            &parents,
-        );
+        let properties = inferred_properties(plan.shape, nullable, &inputs);
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: plan.shape,

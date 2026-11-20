@@ -167,22 +167,8 @@ impl Evaluator {
                 ))
             }
         };
-        let parents = inputs
-            .iter()
-            .filter_map(|input| metric(input).ok().map(|(plan, _)| plan.parent_properties()))
-            .collect::<Vec<_>>();
-        let mut properties = crate::metric_properties::infer_properties(
-            crate::metric_properties::PropertyDeclaration {
-                shape: crate::model::MetricShape::Scalar,
-                nullable: Some(output.nullable),
-                explicit_returns: true,
-                unused: false,
-                unused_origins: None,
-                name: None,
-            },
-            &parents,
-        );
-        properties.nullable = output.nullable;
+        let properties =
+            inferred_properties(crate::model::MetricShape::Scalar, output.nullable, inputs);
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,

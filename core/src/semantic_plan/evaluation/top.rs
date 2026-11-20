@@ -3,7 +3,6 @@ use super::*;
 use crate::formula::ExpressionKind;
 use crate::{
     formula::Metadata,
-    metric_properties,
     metrics::{require_kind, require_scalar},
     temporal::Builtins,
 };
@@ -83,22 +82,7 @@ impl Evaluator {
                 input_source: Some(source.clone()),
             },
         }));
-        let parents = inputs
-            .iter()
-            .filter_map(|input| metric(input).ok())
-            .map(|(plan, _)| plan.parent_properties())
-            .collect::<Vec<_>>();
-        let properties = metric_properties::infer_properties(
-            metric_properties::PropertyDeclaration {
-                shape: plan.shape,
-                nullable: Some(other.nullable),
-                explicit_returns: false,
-                unused: false,
-                unused_origins: None,
-                name: None,
-            },
-            &parents,
-        );
+        let properties = inferred_properties(plan.shape, other.nullable, &inputs);
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: plan.shape,

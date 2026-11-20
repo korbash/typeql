@@ -1,6 +1,5 @@
 //! Saved operands adapt to the same product body used by ordinary construction.
 use super::*;
-use crate::metric_properties::PropertyDeclaration;
 use crate::temporal::Builtins;
 impl Evaluator {
     /// Initial declarations and saved substitution consume this same parent.
@@ -106,8 +105,8 @@ impl Evaluator {
             let value = if let Some(index) = field.value.input() {
                 let input = inputs.get(index).ok_or("product lost an input")?;
                 match (&input.value.value, &input.value.r#type) {
-                    (Value::Metric(plan), StaticType::Metric(_)) => {
-                        parents.push(plan.parent_properties());
+                    (Value::Metric(_), StaticType::Metric(_)) => {
+                        parents.push(input);
                         self.basic_input(input, fetch)?.value
                     }
                     (Value::Literal { .. }, StaticType::Literal(_)) => {
@@ -153,17 +152,7 @@ impl Evaluator {
                 ))
             }
         };
-        let properties = crate::metric_properties::infer_properties(
-            PropertyDeclaration {
-                shape,
-                nullable: Some(false),
-                explicit_returns: true,
-                unused: false,
-                unused_origins: None,
-                name: None,
-            },
-            &parents,
-        );
+        let properties = inferred_properties(shape, false, parents);
         Completed::new(
             Value::Metric(MetricPlan {
                 shape,
