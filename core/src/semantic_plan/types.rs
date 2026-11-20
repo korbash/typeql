@@ -1,4 +1,4 @@
-//! Owned static types. No cell/native handles occur in a type's normal form:
+//! Owned static types. No cell/external handles occur in a type's normal form:
 //! changing a formula while retaining its type therefore retains type_hash.
 use super::identity::{BaseIdentity, BuiltinKind, NominalDeclKey};
 use crate::{sets::Node, storage::cell_operation::Datum};

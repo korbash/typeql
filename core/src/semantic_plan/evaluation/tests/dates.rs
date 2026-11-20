@@ -1,3 +1,4 @@
+use crate::formula::ExpressionKind;
 use super::*;
 use cell_operation::{Argument as Syntax, Datum};
 use crate::semantic_plan::{basic as kernel, dates};
@@ -73,10 +74,9 @@ pub(super) fn scalar(
     v: Json,
     nullable: bool,
 ) -> CellId {
-    let expr = Expr::Node(Box::new(Expression::Literal {
-        meta: Metadata::default(),
+    let expr = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
         value: v.clone(),
-    }));
+    } }));
     insert(
         cells,
         CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("test-date".into(), crate::storage::cell_operation::Datum::from(json!({"value":v,"type":dtype}))), inputs: vec![CellInput::Cell(domain.clone())] },
@@ -84,8 +84,7 @@ pub(super) fn scalar(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
                 source: Source::Input(domain.clone()),
-                expression: expr.clone(),
-                formula: expr,
+                expression: expr,
                 properties: Properties {
                     nullable,
                     unused: false,
@@ -117,7 +116,7 @@ fn result_is(e: &mut Evaluator, c: &Completed, t: &Type, nullable: bool) {
     let actual = dtype.result.clone();
     let mut expected = t.clone();
     if nullable {
-        expected = expected.union(e.owned_builtins.get("Null").unwrap())
+        expected = expected.union(e.builtins.get("Null").unwrap())
             .unwrap();
     }
     assert!(
@@ -139,7 +138,7 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
         let mut dtype = types["Time"].clone();
         if nullable {
             let t = dtype.clone();
-            let t = t.union(e.owned_builtins.get("Null").unwrap())
+            let t = t.union(e.builtins.get("Null").unwrap())
                 .unwrap();
             dtype = t.clone();
         }
@@ -178,14 +177,14 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
                 .unwrap();
             let operation =
                 kernel::Operation::Date(dates::decode(Method::from_name(method).unwrap(), "datetime", &mut vec![]).unwrap().unwrap());
-            let direct: crate::semantic_plan::BinaryValue<_, _, Source, Source> =
-                kernel::apply(&operation, receiver, vec![], &e.owned_builtins, None).unwrap();
+            let direct: crate::semantic_plan::BinaryValue =
+                kernel::apply(&operation, receiver, vec![], &e.builtins, None).unwrap();
             let Value::Metric(plan) = &result.value else {
                 panic!("metric")
             };
             assert_eq!(
                 serde_json::to_value(&plan.expression).unwrap(),
-                serde_json::to_value(expression(direct.expression).unwrap()).unwrap()
+                serde_json::to_value(direct.expression).unwrap()
             );
             assert!(matches!(&plan.source,Source::Input(id) if id==&time));
         }
@@ -261,7 +260,7 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
                 panic!()
             };
             assert!(
-                matches!(&plan.expression,Expr::Node(n) if matches!(n.as_ref(),Expression::Call{arguments,..} if matches!(&arguments[0],Expr::Node(n) if matches!(n.as_ref(),Expression::Binary{operator:Operator::Divide,..}))))
+                matches!(&plan.expression,Expr::Node(n) if matches!(n.as_ref(),Expression { kind: ExpressionKind::Call {arguments,..}, .. } if matches!(&arguments[0],Expr::Node(n) if matches!(n.as_ref(),Expression { kind: ExpressionKind::Binary {operator:Operator::Divide,..}, .. }))))
             );
         }
     }
@@ -466,10 +465,9 @@ fn saved_date_after_filtered_temporal_max_preserves_owned_group_source_and_arith
         };
         p.source = Source::Filter {
             input: Box::new(Source::Input(d.clone())),
-            predicate: Expr::Node(Box::new(Expression::Literal {
-                meta: Metadata::default(),
+            predicate: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
                 value: json!(true),
-            })),
+            } })),
         };
         insert(&mut cells, f, c)
     };
@@ -481,7 +479,7 @@ fn saved_date_after_filtered_temporal_max_preserves_owned_group_source_and_arith
     result_is(&mut e, &r, &types["Day"], true);
     let Value::Metric(p) = &r.value else { panic!() };
     let source = crate::semantic_plan::values::resolve_source(&p.source, &round, |id| {
-        Ok((cells[id].0.clone(), cells[id].1.value.clone()))
+        Ok(cells[id].clone())
     })
     .unwrap();
     assert!(

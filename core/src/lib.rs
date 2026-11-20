@@ -3,7 +3,7 @@
 pub use allocations::Allocator;
 pub use error::CoreError;
 pub use diagnostics::EngineDiagnostics;
-pub use storage::{CellDiagnostic, SavedFiles, StorageStats};
+pub use storage::{CellDiagnostic, ModulePath, ModulePlan, ModuleStep, SavedFiles, StorageStats};
 /// Pure address normalization shared by the Lua file-context bridge and readers.
 /// This addresses a Name; it does not create a namespace or import its exports.
 pub fn file_namespace_name(path: &str, root: &str) -> String {
@@ -15,7 +15,7 @@ mod dimension_display;
 pub use read_model::PublishedModel;
 pub const SEMANTICS_VERSION: u32 = storage::SEMANTICS_VERSION;
 pub const ENGINE_HASH: &str = concat!(env!("TYPEQL_SEMANTIC_HASH"), ":", env!("CARGO_PKG_VERSION"));
-pub use formula::{Expression, Operator};
+pub use formula::{Expression, ExpressionKind, Operator};
 pub mod lua_boundary;
 use std::collections::BTreeMap;
 /// Inputs owned by an embedding process. No process-global environment changes
@@ -98,11 +98,20 @@ impl Engine {
     pub fn namespace_callable(&self, namespace: &str, name: &str) -> Result<Option<lua_boundary::CallableKey>, CoreError> {
         self.0.store.namespace_callable(namespace, name)
     }
-    pub fn module_work(&self, request: lua_boundary::ModuleWorkRequest) -> Result<Vec<lua_boundary::ModuleWork>, CoreError> {
+    pub fn plan_modules(&self, root: Option<ModulePath>) -> Result<ModulePlan, CoreError> {
+        self.with(|| ModulePlan::new(&self.0.store, root))
+    }
+    pub fn advance_modules(&self, plan: &mut ModulePlan, project_completed: bool) -> Result<ModuleStep, CoreError> {
         self.with(|| {
-            module_graph::advance_saved_wave(request.finalize)?;
-            self.0.store.module_work(request)
+            module_graph::advance_saved_wave(project_completed)?;
+            plan.next(&self.0.store)
         })
+    }
+    pub fn record_module_failure(&self, module: ModulePath, message: String, dependency: Option<String>) -> Result<(), CoreError> {
+        if dependency.is_none() && self.0.store.module_attempt_error(&module.name)?.is_some() {
+            return Ok(());
+        }
+        self.module_failure(Some(&module.name), &module.path, &message, dependency.as_deref())
     }
     pub fn start_exported_call(&self, request: lua_boundary::CallStart) -> Result<lua_boundary::CallMemo, CoreError> {
         self.with(|| {
@@ -305,8 +314,10 @@ impl Engine {
         self.attempt("module_graph:names_finish", || module_graph::finish_names(&self.0))
     }
 
-    pub fn module_failure(&self, failure: lua_boundary::ModuleFailure) -> Result<(), CoreError> {
-        self.attempt("module_graph:module_failure", || module_graph::module_failure(&self.0, failure))
+    pub(crate) fn module_failure(&self, module: Option<&str>, path: &str, message: &str, dependency: Option<&str>) -> Result<(), CoreError> {
+        self.attempt("module_graph:module_failure", || {
+            module_graph::module_failure(&self.0, module, path, message, dependency)
+        })
     }
 
     pub fn check_references(&self, references: &[String]) -> Result<(), CoreError> {

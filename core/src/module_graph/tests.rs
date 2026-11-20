@@ -1,3 +1,4 @@
+use crate::formula::ExpressionKind;
 use super::*;
 use super::identity_tests::{append_fixture, reference};
 #[test]
@@ -189,7 +190,7 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
 
     fn literal(expression: &ExpressionPlan) -> &Value {
         let Expr::Node(node) = expression else { panic!("missing literal node") };
-        let Expression::Literal { value, .. } = node.as_ref() else {
+        let Expression { kind: ExpressionKind::Literal { value, .. }, .. } = node.as_ref() else {
             panic!("expected literal, got {node:?}");
         };
         value
@@ -222,20 +223,20 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
             panic!("expected saved metric");
         };
         assert!(matches!(plan.source, Source::Unit));
-        let Expr::Node(expression) = plan.formula else { panic!("missing formula node") };
+        let Expr::Node(expression) = plan.expression else { panic!("missing formula node") };
         match (name, expression.as_ref()) {
-            ("pair", Expression::Pair { values, .. }) => {
+            ("pair", Expression { kind: ExpressionKind::Pair { values, .. }, .. }) => {
                 assert_eq!(plan.shape, MetricShape::Pair);
                 assert_eq!(values.iter().map(literal).collect::<Vec<_>>(), [&json!(0), &json!(false)]);
             }
-            ("tuple", Expression::Call { meta, name, arguments }) => {
+            ("tuple", Expression { meta, kind: ExpressionKind::Call { name, arguments } }) => {
                 assert_eq!(plan.shape, MetricShape::Scalar);
                 assert_eq!(name, "tuple");
                 // A three-field tuple lowers to tuple(tuple(amount, flag), note).
                 let [Expr::Node(left), note] = arguments.as_slice() else {
                     panic!("expected binary outer tuple");
                 };
-                let Expression::Call { name, arguments, .. } = left.as_ref() else {
+                let Expression { kind: ExpressionKind::Call { name, arguments, .. }, .. } = left.as_ref() else {
                     panic!("expected nested tuple");
                 };
                 assert_eq!(name, "tuple");

@@ -1,5 +1,6 @@
 //! Product construction over typed leaves and logical source keys.
-use super::{BinaryValue, Expr, Operand, SourceKey, Type};
+use crate::formula::ExpressionKind;
+use super::{BinaryValue, Expr, Operand, Type};
 use crate::formula::{Expression, Metadata, NamedField};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
@@ -23,12 +24,12 @@ pub(crate) fn projection_path(
 
 /// Typed projection over one parent expression. The caller supplies a direct
 /// Cell reference (or its ordered PairElement view), never independent fields.
-pub(crate) fn project<I: Clone, S: Clone, P: Clone>(
-    mut expression: Expr<I, S, P>,
+pub(crate) fn project(
+    mut expression: Expr,
     dtype: &Type,
     path: &[String],
     null: &Type,
-) -> Result<(Expr<I, S, P>, Type)> {
+) -> Result<(Expr, Type)> {
     let mut dtype = dtype.to_owned();
     for side in path {
         if !matches!(side.as_str(), "left" | "right") {
@@ -37,20 +38,19 @@ pub(crate) fn project<I: Clone, S: Clone, P: Clone>(
         dtype = dtype.component(side, true, null)?
             .ok_or("not a product component")?;
         let kind = dtype.storage_kind()?;
-        expression = Expr::Node(Box::new(Expression::Call {
-            meta: Metadata::default(),
+        expression = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Call {
             name: format!("tuple_{side}_{kind}"),
             arguments: vec![expression],
-        }));
+        } }));
     }
     Ok((expression, dtype))
 }
 
-pub(crate) fn apply<I: Clone, S: Clone, P: Clone, F: Clone, K: SourceKey>(
+pub(crate) fn apply(
     pair: bool,
     names: Option<&[String]>,
-    values: Vec<Operand<I, S, K>>,
-) -> Result<BinaryValue<I, S, P, F>> {
+    values: Vec<Operand>,
+) -> Result<BinaryValue> {
     if values.len() < 2 {
         return Err("product expects at least two fields".into());
     }
@@ -69,66 +69,36 @@ pub(crate) fn apply<I: Clone, S: Clone, P: Clone, F: Clone, K: SourceKey>(
             return Err("product components must have the same source".into());
         }
     }
-    let mut returns = values[0].inference_type.clone();
+    let mut returns = values[0].value_type.clone();
     for value in values.iter().skip(1) {
-        returns = returns.product(&value.inference_type);
+        returns = returns.product(&value.value_type);
     }
     if let Some(names) = names {
         let fields = names
             .iter()
             .zip(&values)
-            .map(|(name, value)| (name.clone(), value.inference_type.clone()))
+            .map(|(name, value)| (name.clone(), value.value_type.clone()))
             .collect::<Vec<_>>();
         returns = returns.named_product(&fields)?;
     }
-    let plan = |formula: bool| {
-        let leaves = values
-            .iter()
-            .map(|value| {
-                Expr::Input(if formula {
-                    value.formula.clone()
-                } else {
-                    value.expression.clone()
-                })
-            })
-            .collect::<Vec<_>>();
-        if pair {
-            return Expr::Node(Box::new(Expression::Pair {
-                meta: Metadata::default(),
-                values: leaves,
-            }));
-        }
+    let leaves = values.iter().map(|value| value.expression.clone()).collect::<Vec<_>>();
+    let expression = if pair {
+        Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Pair { values: leaves } }))
+    } else {
         let mut parts = leaves.iter();
-        let mut left = parts.next().unwrap().clone();
+        let mut result = parts.next().unwrap().clone();
         for right in parts {
-            left = Expr::Node(Box::new(Expression::Call {
-                meta: Metadata::default(),
-                name: "tuple".into(),
-                arguments: vec![left, right.clone()],
-            }));
+            result = Expr::call("tuple", vec![result, right.clone()]);
         }
-        if formula {
-            if let (Some(names), Expr::Node(node)) = (names, &mut left) {
-                let Expression::Call { meta, .. } = node.as_mut() else {
-                    unreachable!()
-                };
-                meta.named_fields = Some(
-                    names
-                        .iter()
-                        .zip(leaves)
-                        .map(|(name, value)| NamedField {
-                            name: name.clone(),
-                            value,
-                        })
-                        .collect(),
-                );
-            }
+        if let (Some(names), Expr::Node(node)) = (names, &mut result) {
+            node.meta_mut().named_fields = Some(names.iter().zip(leaves).map(|(name, value)| NamedField {
+                name: name.clone(), value,
+            }).collect());
         }
-        left
+        result
     };
     Ok(BinaryValue {
-        expression: plan(false),
-        formula: plan(true),
+        expression,
         source: anchor.source.clone(),
         returns,
         nullable: false,

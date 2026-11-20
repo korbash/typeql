@@ -1,7 +1,8 @@
 //! Scalar operation typing and expression construction.
-use super::{BinaryValue, Expr, Operand, SourceKey, Type};
+use crate::formula::ExpressionKind;
+use super::{BinaryValue, Expr, Operand, Type};
 use crate::formula::{Expression, Metadata, Operator};
-use crate::{storage::cell_operation::Method as Verb, temporal::Builtins};
+use crate::{operations::{BasicMethod, Evaluation, Method as Verb, ScalarCall}, temporal::Builtins};
 use serde_json::Value;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
@@ -13,102 +14,32 @@ pub(crate) enum Operation {
     Compare(Operator),
     Unary(Operator),
     Boolean(Operator),
-    Call(ScalarFunction),
+    Call(ScalarCall),
 }
-#[derive(Clone, Copy)]
-pub(crate) enum ScalarFunction {
-    Round,
-    Lower,
-    Upper,
-    Trim,
-    Floor,
-    Ceil,
-    Abs,
-    Substring,
-    RegexpLike,
-    SplitPart,
-    Contains,
-    CastString,
-    ToVarchar,
-    ToNumber,
-    Year,
-    CastNumber,
-    CastBoolean,
-}
-impl ScalarFunction {
-    fn signature(self) -> (&'static str, &'static str, usize, usize) {
-        match self {
-            Self::Round => ("round", "Number", 1, 2),
-            Self::Lower => ("lower", "String", 1, 1),
-            Self::Upper => ("upper", "String", 1, 1),
-            Self::Trim => ("trim", "String", 1, 1),
-            Self::Floor => ("floor", "Number", 1, 1),
-            Self::Ceil => ("ceil", "Number", 1, 1),
-            Self::Abs => ("abs", "Number", 1, 1),
-            Self::Substring => ("substring", "String", 2, 3),
-            Self::RegexpLike => ("regexp_like", "Bool", 2, 3),
-            Self::SplitPart => ("split_part", "String", 3, 3),
-            Self::Contains => ("contains", "Bool", 2, 2),
-            Self::CastString => ("cast_string", "String", 1, 1),
-            Self::ToVarchar => ("to_varchar", "String", 1, 2),
-            Self::ToNumber => ("to_number", "Number", 1, 2),
-            Self::Year => ("year", "Number", 1, 1),
-            Self::CastNumber => ("cast_number", "Number", 1, 1),
-            Self::CastBoolean => ("cast_boolean", "Bool", 1, 1),
-        }
-    }
-}
-
 pub(crate) struct Method {
     pub operation: Operation,
     pub default_zero: bool,
 }
-/// The existing public method dispatch, shared by both input adapters.
+
 pub(crate) fn method(method: Verb, kind: &str, argument_count: usize) -> Option<Method> {
-    use Operation::*;
-    use Operator as O;
+    let Evaluation::Basic(method) = method.evaluator() else { return None; };
     let operation = match method {
-        Verb::Coalesce => Coalesce,
-        Verb::Choose => Choose,
-        Verb::Eq => Compare(O::Equal),
-        Verb::Ne => Compare(O::NotEqual),
-        Verb::Lt => Compare(O::Less),
-        Verb::Lte => Compare(O::LessEqual),
-        Verb::Gt => Compare(O::Greater),
-        Verb::Gte => Compare(O::GreaterEqual),
-        Verb::And => Boolean(O::And),
-        Verb::Or => Boolean(O::Or),
-        Verb::Not => Unary(O::Not),
-        method => Call(match method {
-            Verb::Round => ScalarFunction::Round,
-            Verb::Lower => ScalarFunction::Lower,
-            Verb::Upper => ScalarFunction::Upper,
-            Verb::Floor => ScalarFunction::Floor,
-            Verb::Ceil => ScalarFunction::Ceil,
-            Verb::Abs => ScalarFunction::Abs,
-            Verb::Substring => ScalarFunction::Substring,
-            Verb::RegexpLike => ScalarFunction::RegexpLike,
-            Verb::SplitPart => ScalarFunction::SplitPart,
-            Verb::Contains if kind == "string" => ScalarFunction::Contains,
-            Verb::Strip => ScalarFunction::Trim,
-            Verb::ToString if argument_count == 0 => ScalarFunction::CastString,
-            Verb::ToString => ScalarFunction::ToVarchar,
-            Verb::ToNumber => match kind {
-                "string" => ScalarFunction::ToNumber,
-                "year" => ScalarFunction::Year,
-                _ => ScalarFunction::CastNumber,
-            },
-            Verb::ToBoolean => ScalarFunction::CastBoolean,
-            _ => return None,
+        BasicMethod::Operation(operation) => operation,
+        BasicMethod::Contains if kind == "string" => Operation::Call(ScalarCall::Contains),
+        BasicMethod::ToString if argument_count == 0 => Operation::Call(ScalarCall::CastString),
+        BasicMethod::ToString => Operation::Call(ScalarCall::ToVarchar),
+        BasicMethod::ToNumber => Operation::Call(match kind {
+            "string" => ScalarCall::ToNumber,
+            "year" => ScalarCall::Year,
+            _ => ScalarCall::CastNumber,
         }),
+        BasicMethod::Contains | BasicMethod::Special => return None,
     };
-    Some(Method {
-        operation,
-        default_zero: method == Verb::Round,
-    })
+    let default_zero = matches!(operation, Operation::Call(ScalarCall::Round));
+    Some(Method { operation, default_zero })
 }
-pub(crate) struct Input<I, S, K> {
-    pub value: Operand<I, S, K>,
+pub(crate) struct Input {
+    pub value: Operand,
     pub literal_value: Value,
 }
 /// Literal anchoring belongs to the same typed operation as its validation.
@@ -138,8 +69,8 @@ pub(crate) struct Public {
     pub method: Verb,
     pub precision: Option<f64>,
 }
-fn kind<I, S, K>(
-    m: &Input<I, S, K>,
+fn kind(
+    m: &Input,
     accepted: &str,
     name: &str,
 ) -> Result<()> {
@@ -147,13 +78,13 @@ fn kind<I, S, K>(
     let actual = m.value.dtype.storage_kind()?;
     crate::metrics::require_kind(&actual, &[accepted], &actual, name)
 }
-pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey>(
+pub(crate) fn apply(
     operation: &Operation,
-    receiver: Input<I, S, K>,
-    arguments: Vec<Input<I, S, K>>,
+    receiver: Input,
+    arguments: Vec<Input>,
     types: &crate::temporal::Types,
     public: Option<Public>,
-) -> Result<BinaryValue<I, S, P, F>> {
+) -> Result<BinaryValue> {
     use Operation::*;
     let name = match operation {
         Date(_) => "temporal method",
@@ -246,9 +177,9 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey>(
         Unary(operator) => match operator {
             Operator::Subtract => {
                 kind( &receiver, "number", "unary -")?;
-                returns = if crate::temporal::is_temporal( &receiver.value.temporal_type, types)?
+                returns = if crate::temporal::is_temporal( &receiver.value.value_type, types)?
                 {
-                    receiver.value.temporal_type.clone()
+                    receiver.value.value_type.clone()
                 } else {
                     types.require("Number")?.clone()
                 };
@@ -284,59 +215,48 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey>(
             returns = types.require("Integer")?.clone();
         }
     }
-    let plan = |formula: bool| {
-        let leaf = |m: &Input<I, S, K>| {
-            Expr::Input(if formula {
-                m.value.formula.clone()
-            } else {
-                m.value.expression.clone()
-            })
-        };
+    let leaf = |input: &Input| input.value.expression.clone();
+    let plan = if let Some(plan) = &date_plan {
+        plan.expression(&receiver, &arguments)
+    } else {
         let a = leaf(&receiver);
-        if let Some(plan)=&date_plan {return plan.expression(&receiver,&arguments,formula);}
         let node = match operation {
             Date(_)=>unreachable!("temporal plan already built"),
             Choose => {
                 let (condition, yes, no) = (a, leaf(&arguments[0]), leaf(&arguments[1]));
-                Expression::Case { meta: Metadata::default(), branches: vec![crate::formula::Branch { when: condition, then_value: yes }], default: no }
+                Expression { meta: Metadata::default(), kind: ExpressionKind::Case { branches: vec![crate::formula::Branch { when: condition, then_value: yes }], default: no } }
             }
-            Coalesce => Expression::Coalesce {
-                meta: Metadata::default(),
+            Coalesce => Expression { meta: Metadata::default(), kind: ExpressionKind::Coalesce {
                 arguments: std::iter::once(a)
                     .chain(arguments.iter().map(leaf))
                     .collect(),
-            },
-            Compare(operator) => Expression::Compare {
-                meta: Metadata::default(),
+            } },
+            Compare(operator) => Expression { meta: Metadata::default(), kind: ExpressionKind::Compare {
                 operator: *operator,
                 left: a.instant(compare_date.0),
                 right: leaf(&arguments[0]).instant(compare_date.1),
-            },
-            Unary(operator) => Expression::Unary {
-                meta: Metadata::default(),
+            } },
+            Unary(operator) => Expression { meta: Metadata::default(), kind: ExpressionKind::Unary {
                 operator: *operator,
                 operand: a,
-            },
-            Boolean(operator) => Expression::Boolean {
-                meta: Metadata::default(),
+            } },
+            Boolean(operator) => Expression { meta: Metadata::default(), kind: ExpressionKind::Boolean {
                 operator: *operator,
                 left: a,
                 right: leaf(&arguments[0]),
-            },
-            Call(function) => Expression::Call {
-                meta: Metadata::default(),
+            } },
+            Call(function) => Expression { meta: Metadata::default(), kind: ExpressionKind::Call {
                 name: function.signature().0.into(),
                 arguments: std::iter::once(a)
                     .chain(arguments.iter().map(leaf))
                     .collect(),
-            },
+            } },
         };
         Expr::Node(Box::new(node))
     };
     Ok(BinaryValue {
 
-        expression: plan(false),
-        formula: plan(true),
+        expression: plan,
         source: receiver.value.source,
         returns,
         nullable,
@@ -346,22 +266,20 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    type In = Input<String, String, String>;
-    type Out = BinaryValue<String, String, (), ()>;
+    type In = Input;
+    type Out = BinaryValue;
     fn input(name: &str, dtype: &str, source: &str) -> In {
         use crate::semantic_plan::identity::BuiltinKind::*;
         let dtype = Type::builtin(match dtype { "null" => Null, "boolean" => Bool, "number" => Number, _ => unreachable!() });
         Input {
             value: Operand {
-                expression: name.into(),
-                formula: name.into(),
+                expression: Expr::Input(crate::storage::CellId(name.into())),
                 dtype: dtype.clone(),
-                temporal_type: dtype.clone(),
-                inference_type: dtype.clone(),
+                value_type: dtype.clone(),
                 shape: crate::model::MetricShape::Scalar,
                 nullable: false,
-                source: source.into(),
-                source_key: source.into(),
+                source: super::super::values::Source::Unit,
+                source_key: super::super::values::ResolvedSourceKey::fixture(source),
                 parameter: false,
                 literal: false,
                 literal_integral: None,
@@ -392,7 +310,7 @@ mod tests {
             None,
         );
         assert!(
-            matches!(mismatch,Err(crate::CoreError::Invalid(cause)) if cause=="metric source mismatch: Other vs Item")
+            matches!(mismatch,Err(crate::CoreError::Invalid(cause)) if cause=="metric source mismatch: logical source vs logical source")
         );
     }
 }

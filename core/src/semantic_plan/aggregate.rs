@@ -1,5 +1,7 @@
 //! Aggregate semantics over owned typed operands.
-use super::{Expr, Operand, SourceKey};
+use crate::formula::ExpressionKind;
+use super::values::Source;
+use super::{Expr, Operand};
 use crate::{formula::{Expression, Metadata, Operator}, storage::cell_operation::{Argument, Method, TableKey}};
 use crate::temporal::Builtins;
 type Result<T> = std::result::Result<T, crate::CoreError>;
@@ -11,35 +13,34 @@ pub(super) fn grouping_column(index: usize) -> String {
     format!("__typeql_grouping_{}", index + 1)
 }
 pub(super) const LEVEL_VALUE: &str = "__typeql_level_value";
-pub(crate) struct Key<I, P, S, K> {
-    pub expression: Expr<I, P, S>,
+pub(crate) struct Key {
+    pub expression: Expr,
     pub dtype: super::Type,
     pub shape: crate::model::MetricShape,
     pub nullable: bool,
-    pub source_key: K,
+    pub source_key: super::values::ResolvedSourceKey,
     pub role: Option<String>,
     pub rolled: bool,
 }
-pub(crate) struct Group<I, P, S> {
-    pub input: S,
-    pub dimensions: Vec<Expr<I, P, S>>,
-    pub filter: Option<Expr<I, P, S>>,
+pub(crate) struct Group {
+    pub input: Source,
+    pub dimensions: Vec<Expr>,
+    pub filter: Option<Expr>,
     pub cube: Option<super::CubeSchema>,
 }
-pub(crate) struct Output<I, P, S> {
-    pub expression: Expr<I, P, S>,
-    pub formula: Expr<I, P, S>,
-    pub group: Group<I, P, S>,
+pub(crate) struct Output {
+    pub expression: Expr,
+    pub group: Group,
     pub domain: super::Type,
     pub returns: super::Type,
     pub nullable: bool,
 }
-pub(crate) fn apply<I: Clone, P: Clone, S: Clone, K: SourceKey>(
+pub(crate) fn apply(
     method: Method,
-    receiver: Operand<I, S, K>,
-    dimensions: Vec<Key<I, P, S, K>>,
+    receiver: Operand,
+    dimensions: Vec<Key>,
     types: &crate::temporal::Types,
-) -> Result<Output<I, P, S>> {
+) -> Result<Output> {
     let name = method.name();
     let count_facts = method == Method::Count && receiver.shape == crate::model::MetricShape::Row;
     if !count_facts {
@@ -53,7 +54,7 @@ pub(crate) fn apply<I: Clone, P: Clone, S: Clone, K: SourceKey>(
     // An ungrouped, unfiltered Unit source is known to contain its one fact.
     let nullable = !dimensions.is_empty() || !receiver.source_key.is_unit() || receiver.nullable;
     let temporal = if matches!(method, Method::Sum | Method::Avg) {
-        crate::temporal::operation(method, &receiver.temporal_type, &receiver.dtype, types)?
+        crate::temporal::operation(method, &receiver.value_type, &receiver.dtype, types)?
     } else {
         None
     };
@@ -67,28 +68,25 @@ pub(crate) fn apply<I: Clone, P: Clone, S: Clone, K: SourceKey>(
     )?;
     let (domain, group) = group( receiver.source, &receiver.source_key, dimensions, types)?;
     let plan = |value| {
-        Expr::Node(Box::new(Expression::Aggregate {
-            meta: Metadata {
+        Expr::Node(Box::new(Expression { meta: Metadata {
                 metric_type: Some(kind.clone()),
                 dimension_filter: group.filter.clone(),
                 ..Default::default()
-            },
+            }, kind: ExpressionKind::Aggregate {
             name: name.into(),
             metric: if count_facts {
-                Expr::Node(Box::new(Expression::Literal {
-                    meta: Metadata::default(),
+                Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
                     value: serde_json::json!(1),
-                }))
+                } }))
             } else {
-                Expr::Input(value)
+                value
             },
             dimensions: group.dimensions.clone(),
             metric_source: Some(group.input.clone()),
-        }))
+        } }))
     };
     Ok(Output {
         expression: plan(receiver.expression),
-        formula: plan(receiver.formula),
         group,
         domain,
         returns,
@@ -96,12 +94,12 @@ pub(crate) fn apply<I: Clone, P: Clone, S: Clone, K: SourceKey>(
     })
 }
 
-pub(super) fn group<I: Clone, P: Clone, S: Clone, K: SourceKey>(
-    input: S,
-    source_key: &K,
-    mut keys: Vec<Key<I, P, S, K>>,
+pub(super) fn group(
+    input: Source,
+    source_key: &super::values::ResolvedSourceKey,
+    mut keys: Vec<Key>,
     types: &crate::temporal::Types,
-) -> Result<(super::Type, Group<I, P, S>)> {
+) -> Result<(super::Type, Group)> {
     let named = keys.iter().any(|key| key.role.is_some());
     let rollup = keys.iter().any(|key| key.rolled);
     if named && !rollup {
@@ -135,15 +133,13 @@ pub(super) fn group<I: Clone, P: Clone, S: Clone, K: SourceKey>(
             regular_axes.push(dtype);
         }
         if key.nullable {
-            let predicate = Expr::Node(Box::new(Expression::NullCheck {
-                meta: Metadata { negated: Some(true), ..Default::default() },
+            let predicate = Expr::Node(Box::new(Expression { meta: Metadata { negated: Some(true), ..Default::default() }, kind: ExpressionKind::NullCheck {
                 value: key.expression.clone(),
-            }));
+            } }));
             filter = Some(match filter {
                 None => predicate,
-                Some(previous) => Expr::Node(Box::new(Expression::Boolean {
-                    meta: Metadata::default(), operator: Operator::And, left: previous, right: predicate,
-                })),
+                Some(previous) => Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Boolean { operator: Operator::And, left: previous, right: predicate,
+                } })),
             });
         }
     }

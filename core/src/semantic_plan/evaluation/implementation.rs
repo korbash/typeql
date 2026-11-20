@@ -1,5 +1,6 @@
 //! Typed parameters of explicit implementations. Physical addresses never enter
 //! these formulas or the logical declaration/type graph.
+use crate::formula::ExpressionKind;
 use super::*;
 impl Evaluator {
     pub(super) fn implementation(
@@ -47,16 +48,15 @@ impl Evaluator {
             return Err("stored column must represent a metric".into());
         };
         let source = Source::Input(domain_id);
-        let expression = Expr::Node(Box::new(Expression::Field {
-            meta: Default::default(),
+        let expression = Expr::Node(Box::new(Expression { meta: Default::default(), kind: ExpressionKind::Field {
             plan: source.clone(),
             name: name.clone(),
-        }));
+        } }));
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: plan.shape,
                 source,
-                formula: expression.clone(),
+
                 expression,
                 properties: plan.properties,
                 unique: plan.unique,

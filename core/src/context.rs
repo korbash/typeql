@@ -135,13 +135,7 @@ mod script_context_tests {
             }
             engine.command(crate::Transaction::Begin).unwrap();
             assert!(engine.0.store.saved_name_context().is_none(),"a plain command must not inherit the script owner");
-            let unowned=engine.module_failure(crate::lua_boundary::ModuleFailure {
-                path: "unowned.lua".into(),
-                name: None,
-                message: Some("unowned failure".into()),
-                code: None,
-                dependency: None,
-            }).unwrap_err();
+            let unowned = engine.module_failure(None, "unowned.lua", "unowned failure", None).unwrap_err();
             assert!(matches!(unowned,CoreError::Internal(_)),"{unowned}");
             assert_eq!(engine.command(crate::Transaction::Commit).unwrap_err(),unowned,"an Internal failure must remain sticky until rollback");
             engine.command(crate::Transaction::Abort).unwrap();

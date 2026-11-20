@@ -125,7 +125,7 @@ end
 local function fact_output(value)
   local fact=D.fact_state(value)
   return {dtype=require("typeql.runtime.declarations").reference(fact.type,"type"),
-    literal=fact.value==nil and J.null or N.scalar(fact.value),unit=rawequal(value,D.unit),annotated=fact.annotated}
+    literal=fact.value==nil and J.null or N.scalar(fact.value),unit=rawequal(value,D.unit),annotated=fact.annotated==true}
 end
 
 local function restore_logical(value)
@@ -206,129 +206,133 @@ function M.module_result(output,tables)
   end
   return decode(output)
 end
-local function call_outputs(values)
-  local seen,next_id={},0
-  local function output(value)
-    local kind=type(value)
-    if value==nil or value==J.null or kind=='boolean' or kind=='number' or kind=='string' then
-      return {kind='Literal',value=value==nil and J.null or value}
+local function memo_codec(mode,args)
+  local active,seen,containers,references={},{},{},{}
+  local function value(input,path)
+    local kind=type(input)
+    if mode=='decode' then
+      local tag,data=input.kind,input.value
+      if tag=='Literal' then return clean(data) end
+      if tag=='Argument' then
+        local argument=args
+        for _,key in ipairs(data) do argument=argument[key] end
+        return argument
+      end
+      if tag=='Symbolic' then
+        local key=J.encode(data)
+        if not references[key] then references[key]=restore_logical(data) end
+        return references[key]
+      end
+      if tag=='Namespace' then return NS.restore_view(data) end
+      if tag=='Fact' then return restore_fact(data) end
+      if tag=='Alias' then return assert(containers[J.encode(data)],'missing memo container alias') end
+      assert(tag=='Container','unknown memo output '..tostring(tag))
+      local result={};containers[J.encode(data.path)]=result
+      for _,entry in ipairs(data.entries) do result[output_key(entry[1])]=value(entry[2]) end
+      return result
     end
-    local symbolic=logical_output(value)
-    if symbolic then return {kind="Symbolic",value=symbolic} end
-    if D.is_value(value) then return {kind="Fact",value=fact_output(value)} end
-    local ns=NS.state(value)
-    if ns and not ns.source then return {kind='Namespace',value={namespace=ns.name or ns.namespace,views=ns.views or J.array()}} end
-    assert(require('typeql.util').is_plain(value),'uncacheable Lua return value')
-    if seen[value] then return {kind='Alias',value=seen[value]} end
-    next_id=next_id+1
-    local id=next_id
-    seen[value]=id
+    if input==nil or input==J.null or kind=='boolean' or kind=='number' or kind=='string' then
+      return {kind='Literal',value=input==nil and J.null or input}
+    end
+    local ns=NS.state(input)
+    if ns and not ns.source then
+      return {kind='Namespace',value={namespace=ns.namespace or ns.name,views=ns.views or J.array()}}
+    end
+    local symbolic=logical_output(input)
+    if symbolic then return {kind='Symbolic',value=symbolic} end
+    local plain=require('typeql.util').is_plain(input)
+    if mode=='argument' then
+      local mt=getmetatable(input)
+      assert(kind=='table' and (plain or type(mt)=='table' and mt.__typeql_json_kind),
+        'runtime arguments need a fresh callable invocation')
+      assert(not active[input],'cyclic callable arguments');active[input]=true
+      local array=#input>0 or mt and mt.__typeql_json_kind=='array'
+      local result=array and J.array() or J.object()
+      for key in pairs(input) do
+        if array then
+          assert(type(key)=='number' and key%1==0 and key>=1 and key<=#input,'mixed table arguments need a fresh invocation')
+        else
+          assert(type(key)=='string','callable option names must be strings')
+        end
+      end
+      if array then
+        for i=1,#input do result[i]=value(input[i]) end
+      else
+        for key,item in pairs(input) do result[key]=value(item) end
+      end
+      active[input]=nil
+      return {kind=array and 'List' or 'Map',value=result}
+    end
+    if D.is_value(input) then return {kind='Fact',value=fact_output(input)} end
+    assert(plain,'uncacheable Lua return value')
+    if seen[input] then return {kind='Alias',value=seen[input]} end
+    seen[input]=path
     local entries=J.array()
-    for _,name in ipairs(sorted(value)) do
-      assert(type(name)=='string' or type(name)=='number','uncacheable table key in Lua return')
-      local key=type(name)=='string' and {String=name} or {Number=tostring(name)}
-      entries[#entries+1]=J.array{key,output(value[name])}
+    for _,name in ipairs(sorted(input)) do
+      local key=module_key(name)
+      local child=J.array{table.unpack(path)}
+      child[#child+1]=key
+      entries[#entries+1]=J.array{key,value(input[name],child)}
     end
-    return {kind='Container',value={id=id,entries=entries}}
+    return {kind='Container',value={path=path,entries=entries}}
   end
+  return value
+end
+
+local function call_outputs(values)
+  local encode=memo_codec('output')
   local results=J.array()
-  for i=1,values.n do results[i]=output(values[i]) end
+  for i=1,values.n do results[i]=encode(values[i],J.array{{Return=i-1}}) end
   return results
 end
+
 function M.invoke(fn,...)
   local spec=assert(functions[fn],'missing exported callable definition')
   if not spec.module_callable then return fn(...) end
   local args=table.pack(...)
   local arguments=J.array()
-  local active={}
-  local function argument(value)
-    local namespace=NS.state(value)
-    if namespace and not namespace.source then
-      return {kind='Namespace',value={namespace=namespace.namespace or namespace.name,views=namespace.views or J.array()}}
-    end
-    local symbolic=logical_output(value)
-    if symbolic then return {kind="Object",value={input=symbolic.input,view=symbolic.view}} end
-    if value~=J.null and type(value)=="table" then
-      local mt=getmetatable(value)
-      assert(require('typeql.util').is_plain(value) or type(mt)=='table' and mt.__typeql_json_kind,'runtime arguments need a fresh callable invocation')
-      assert(not active[value],'cyclic callable arguments');active[value]=true
-      local is_array=#value>0 or getmetatable(value) and getmetatable(value).__typeql_json_kind=='array'
-      local out=is_array and J.array() or J.object()
-      if is_array then
-        for key in pairs(value) do assert(type(key)=='number' and key%1==0 and key>=1 and key<=#value,'mixed table arguments need a fresh invocation') end
-        for i=1,#value do out[i]=argument(value[i]) end
-      else for name,v in pairs(value) do assert(type(name)=='string','callable option names must be strings');out[name]=argument(v) end end
-      active[value]=nil;return {kind=is_array and 'List' or 'Map',value=out}
-    end
-    assert(value==nil or value==J.null or type(value)=='string' or type(value)=='number' or type(value)=='boolean','unsupported callable argument')
-    return {kind='Literal',value=value==nil and J.null or value}
-  end
+  local argument=memo_codec('argument')
   local serializable=pcall(function() for i=1,args.n do arguments[i]=argument(args[i]) end end)
-  if spec.module_callable then
-    local name=assert(clean(spec.module_name),'missing callable module')
-    assert(module_loader,'module loader is unavailable')(name);spec=assert(functions[fn])
-    local memo=N.request{operation='storage',method='exported_call_start',code=assert(spec.code),arguments=arguments,
-      reason=not serializable and 'closure or unsupported argument' or nil}
-    if memo.hit then
-      local values,references,containers={},{},{}
-      M.constructor_memo_hits=(M.constructor_memo_hits or 0)+1
-      local function output(spec)
-        local kind,value=spec.kind,spec.value
-        if kind=='Literal' then return clean(value) end
-        if kind=="Argument" then
-          local argument=args
-          for _,key in ipairs(value) do argument=argument[key] end
-          return argument
-        end
-        if kind=="Symbolic" then
-          local key=J.encode(value)
-          if not references[key] then references[key]=restore_logical(value) end
-          return references[key]
-        end
-        if kind=="Namespace" then return NS.restore_view(value) end
-        if kind=="Fact" then return restore_fact(value) end
-        if kind=='Alias' then return assert(containers[J.encode(value)],'missing memo container alias') end
-        assert(kind=='Container','unknown typed memo output '..tostring(kind))
-        local result={};containers[J.encode(value.path)]=result
-        for _,entry in ipairs(value.entries) do
-          result[output_key(entry[1])]=output(entry[2])
-        end
-        return result
-      end
-      for i,spec in ipairs(memo.outputs) do values[i]=output(spec) end
-      return table.unpack(values,1,#memo.outputs)
-    end
-    local outcome=table.pack(xpcall(function()
-      local target=spec.bound
-      if not target then
-        module_loader(name,true)
-        spec=assert(functions[fn],'module callable is unavailable')
-        target=assert(spec.bound,'module implementation is unavailable')
-      end
-      if spec.compiled_source then
-        N.request{operation='storage',method='runtime_source',path=spec.path,source=spec.compiled_source}
-      end
-      local values=table.pack(execute_code(function(...)
-        M.executed_constructors=(M.executed_constructors or 0)+1
-        return D.scope.with_origin(spec.path,spec.line,target,...)
-      end,table.unpack(args,1,args.n)))
-      if memo.key then
-        local cacheable,results=pcall(call_outputs,values)
-        if cacheable then
-          N.request{operation='storage',method='exported_call_finish',key=memo.key,results=results}
-        else
-          N.request{operation='storage',method='exported_call_cancel',key=memo.key}
-        end
-      end
-      return table.unpack(values,1,values.n)
-    end,function(failure) return failure end))
-    if not outcome[1] then
-      if memo.key then pcall(N.request,{operation='storage',method='exported_call_cancel',key=memo.key}) end
-      error(outcome[2],0)
-    end
-    return table.unpack(outcome,2,outcome.n)
+  local name=assert(clean(spec.module_name),'missing callable module')
+  assert(module_loader,'module loader is unavailable')(name);spec=assert(functions[fn])
+  local memo=N.request{operation='storage',method='exported_call_start',code=assert(spec.code),arguments=arguments,
+    reason=not serializable and 'closure or unsupported argument' or nil}
+  if memo.hit then
+    local values={}
+    M.constructor_memo_hits=(M.constructor_memo_hits or 0)+1
+    local output=memo_codec('decode',args)
+    for i,spec in ipairs(memo.outputs) do values[i]=output(spec) end
+    return table.unpack(values,1,#memo.outputs)
   end
-  error('unreachable Lua callable state')
+  local outcome=table.pack(xpcall(function()
+    local target=spec.bound
+    if not target then
+      module_loader(name,true)
+      spec=assert(functions[fn],'module callable is unavailable')
+      target=assert(spec.bound,'module implementation is unavailable')
+    end
+    if spec.compiled_source then
+      N.request{operation='storage',method='runtime_source',path=spec.path,source=spec.compiled_source}
+    end
+    local values=table.pack(execute_code(function(...)
+      M.executed_constructors=(M.executed_constructors or 0)+1
+      return D.scope.with_origin(spec.path,spec.line,target,...)
+    end,table.unpack(args,1,args.n)))
+    if memo.key then
+      local cacheable,results=pcall(call_outputs,values)
+      if cacheable then
+        N.request{operation='storage',method='exported_call_finish',key=memo.key,results=results}
+      else
+        N.request{operation='storage',method='exported_call_cancel',key=memo.key}
+      end
+    end
+    return table.unpack(values,1,values.n)
+  end,function(failure) return failure end))
+  if not outcome[1] then
+    if memo.key then pcall(N.request,{operation='storage',method='exported_call_cancel',key=memo.key}) end
+    error(outcome[2],0)
+  end
+  return table.unpack(outcome,2,outcome.n)
 end
 function M.call(fn,...) if functions[fn] then return M.invoke(fn,...) end;return fn(...) end
 return M

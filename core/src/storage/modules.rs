@@ -1,7 +1,7 @@
 //! Execution records keyed by module name. Semantic exports remain live Names.
 use super::*;
 use crate::CoreError;
-use crate::lua_boundary::{CallableCode, CallableKey, DimensionInput, LogicalShape, ModuleInfo, ModuleInput, ModuleOutput, ModuleSave, ModuleWork, ModuleWorkRequest, OutputKey, PhysicalInput};
+use crate::lua_boundary::{CallableCode, CallableKey, DimensionInput, LogicalShape, ModuleInfo, ModuleInput, ModuleOutput, ModuleSave, OutputKey, PhysicalInput};
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) const MODULES: TableDefinition<&str, &[u8]> = TableDefinition::new("modules");
 
@@ -99,6 +99,113 @@ pub(crate) struct ModuleInventory {
     pub(crate) path: String,
     pub(crate) requires: Vec<String>,
     pub(crate) conservative: Vec<String>,
+}
+
+/// An executable saved source and the ordinary dependencies it observed.
+#[derive(Clone, Debug)]
+pub struct ModulePath {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug)]
+pub enum ModuleStep {
+    Execute(ModulePath),
+    Blocked { module: ModulePath, dependency: String, message: String },
+    Project,
+    Complete,
+}
+
+/// Rebuild-local view of the ordinary code inputs in the existing module rows.
+pub struct ModulePlan {
+    candidates: BTreeMap<String, String>,
+    inputs: BTreeMap<String, BTreeSet<String>>,
+    users: BTreeMap<String, BTreeSet<String>>,
+    pending: BTreeSet<String>,
+    attempted: BTreeSet<String>,
+    run_project: bool,
+}
+
+impl ModulePlan {
+    pub(crate) fn new(db: &Store, root: Option<ModulePath>) -> Result<Self> {
+        let mut candidates: BTreeMap<_, _> = db.module_inventory()?.into_iter()
+            .map(|module| (module.name, module.path)).collect();
+        if let Some(root) = root {
+            candidates.insert(root.name, root.path);
+        }
+        let mut plan = Self {
+            candidates, inputs: BTreeMap::new(), users: BTreeMap::new(),
+            pending: BTreeSet::new(), attempted: BTreeSet::new(), run_project: true,
+        };
+        db.module_changes.borrow_mut().clear();
+        for (name, path) in &plan.candidates {
+            let inputs = db.module_inputs_for_plan(name, path)?;
+            for input in &inputs {
+                plan.users.entry(input.clone()).or_default().insert(name.clone());
+            }
+            plan.inputs.insert(name.clone(), inputs);
+            if db.module_needs_execution(name, path)? {
+                plan.pending.insert(name.clone());
+            }
+        }
+        Ok(plan)
+    }
+
+    fn refresh(&mut self, db: &Store) -> Result<()> {
+        let changed = std::mem::take(&mut *db.module_changes.borrow_mut());
+        let mut affected = BTreeSet::new();
+        let mut queue = changed.into_iter().collect::<Vec<_>>();
+        while let Some(name) = queue.pop() {
+            if !affected.insert(name.clone()) { continue; }
+            queue.extend(self.users.get(&name).into_iter().flatten().cloned());
+        }
+        for name in affected {
+            if !self.candidates.contains_key(&name) {
+                let Some(record) = db.module_definition(&name)? else { continue; };
+                self.candidates.insert(name.clone(), record.path);
+            }
+            let path = &self.candidates[&name];
+            let inputs = db.module_inputs_for_plan(&name, path)?;
+            let previous = self.inputs.remove(&name).unwrap_or_default();
+            for input in previous.difference(&inputs) {
+                self.users.get_mut(input).unwrap().remove(&name);
+            }
+            for input in inputs.difference(&previous) {
+                self.users.entry(input.clone()).or_default().insert(name.clone());
+            }
+            self.inputs.insert(name.clone(), inputs);
+            if !self.attempted.contains(&name) && db.module_needs_execution(&name, path)? {
+                self.pending.insert(name);
+            } else {
+                self.pending.remove(&name);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn next(&mut self, db: &Store) -> Result<ModuleStep> {
+        self.refresh(db)?;
+        let Some(mut name) = self.pending.first().cloned() else {
+            return Ok(if std::mem::take(&mut self.run_project) { ModuleStep::Project } else { ModuleStep::Complete });
+        };
+        let mut visited = BTreeSet::new();
+        while visited.insert(name.clone()) {
+            let Some(dependency) = self.inputs[&name].iter().find(|input| self.pending.contains(*input)) else {
+                break;
+            };
+            name = dependency.clone();
+        }
+        self.pending.remove(&name);
+        self.attempted.insert(name.clone());
+        let module = ModulePath { path: self.candidates[&name].clone(), name };
+        for dependency in &self.inputs[&module.name] {
+            if let Some(message) = db.module_attempt_error(dependency)? {
+                return Ok(ModuleStep::Blocked { module, dependency: dependency.clone(), message });
+            }
+        }
+        self.run_project = true;
+        Ok(ModuleStep::Execute(module))
+    }
 }
 
 struct ModuleCapture {
@@ -250,47 +357,69 @@ impl Store {
         self.module_inputs.borrow_mut().remove(name).unwrap_or_default()
     }
 
-    pub(crate) fn module_work(&self, request: ModuleWorkRequest) -> Result<Vec<ModuleWork>> {
-        let mut candidates: BTreeMap<_, _> = self.module_inventory()?.into_iter()
-            .map(|module| (module.name, module.path)).collect();
-        if request.modules.is_some() {
-            candidates.clear();
+    fn module_inputs_for_plan(&self, name: &str, path: &str) -> Result<BTreeSet<String>> {
+        let mut inputs = if let Some(mut file) = self.source_record(path)? {
+            self.code_policy(&mut file)?.imports.into_iter().collect::<BTreeSet<_>>()
+        } else {
+            BTreeSet::new()
+        };
+        if let Some(record) = self.module_definition(name)? {
+            inputs.extend(record.inputs.callables.into_keys());
         }
-        candidates.extend(request.modules.unwrap_or(request.roots).into_iter().map(|root| (root.name, root.path)));
-        let mut pending = BTreeMap::new();
-        for (name, path) in candidates {
-            if request.exclude.contains(&name) { continue; }
-            let current = code_version(self, &path, &mut HashSet::new())?;
-            let row = self.module_definition(&name)?;
-            if let Some(row) = &row {
-                if row.path == path && row.code == current && row.inputs == row.inputs.current(self)? {
-                    continue;
-                }
-            }
-            let Some(mut file) = self.source_record(&path)?.filter(|file| file.active_hash.is_some()) else {
-                continue;
-            };
-            let mut inputs = self.code_policy(&mut file)?.imports;
-            inputs.extend(row.into_iter().flat_map(|row| row.inputs.callables.into_keys()));
-            inputs.sort();
-            inputs.dedup();
-            pending.insert(name.clone(), ModuleWork { name, path, inputs });
+        Ok(inputs)
+    }
+
+    fn module_needs_execution(&self, name: &str, path: &str) -> Result<bool> {
+        if !self.source_record(path)?.is_some_and(|file| file.active_hash.is_some()) {
+            return Ok(false);
         }
-        let mut ordered = Vec::new();
-        while !pending.is_empty() {
-            let ready = pending.values().filter(|row| {
-                !row.inputs.iter().any(|name| pending.contains_key(name))
-            }).map(|row| row.name.clone()).collect::<Vec<_>>();
-            if ready.is_empty() {
-                // The actual Lua loader diagnoses executable require cycles.
-                ordered.extend(pending.into_values());
-                break;
-            }
-            for name in ready {
-                ordered.push(pending.remove(&name).unwrap());
+        let Some(row) = self.module_definition(name)? else { return Ok(true); };
+        Ok(row.path != path || row.code != code_version(self, path, &mut HashSet::new())?
+            || row.inputs != row.inputs.current(self)?)
+    }
+
+    fn module_attempt_errors(&self, name: &str) -> Result<Vec<(String, CellName)>> {
+        Ok(self.cell_members(&format!("@error/{name}"))?.into_iter().filter(|(_, candidate)| {
+            candidate.metadata.diagnostic.as_ref().is_some_and(|site| matches!(
+                site.code, Some(DiagnosticCode::ModuleFailure | DiagnosticCode::LuaSyntax | DiagnosticCode::LuaSyntaxDependency)
+            ))
+        }).collect())
+    }
+
+    pub(crate) fn module_attempt_error(&self, name: &str) -> Result<Option<String>> {
+        let Some((_, candidate)) = self.module_attempt_errors(name)?.into_iter().next() else {
+            return Ok(None);
+        };
+        let site = candidate.metadata.diagnostic.as_ref().unwrap();
+        if site.code == Some(DiagnosticCode::LuaSyntax) {
+            if let Some(error) = self.source_record(&site.location.path)?.and_then(|file| file.syntax.into_iter().next()) {
+                return Ok(Some(syntax_cause(name, &error.message)));
             }
         }
-        Ok(ordered)
+        self.cell_error_message(&candidate).map(Some)
+    }
+
+    pub(crate) fn clear_module_attempt_errors(&self, name: &str) -> Result<()> {
+        let scope = format!("@error/{name}");
+        for (key, _) in self.module_attempt_errors(name)? {
+            self.cell_unbind(&scope, &key)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_failed_execution(&self, name: &str, path: &str, error: &CellId, blocked: bool) -> Result<()> {
+        let Some(mut file) = self.source_record(path)? else { return Ok(()); };
+        let mut row = self.module_definition(name)?.unwrap_or_default();
+        self.cell_invalidate_syntax_names(name, path, error)?;
+        row.name = name.into();
+        row.path = path.into();
+        row.code = code_version(self, path, &mut HashSet::new())?;
+        row.output = None;
+        row.callables.clear();
+        row.requires = self.code_policy(&mut file)?.imports;
+        row.syntax_origin = None;
+        row.inputs = if blocked { row.inputs.current(self)? } else { self.take_module_inputs(name) };
+        self.save_module(&row)
     }
 
     pub(crate) fn module_unavailable(&self, path: &str) -> Result<bool> {
@@ -341,7 +470,7 @@ impl Store {
         if let Some(row) = cached.filter(|row| row.path == path && row.code == code) {
             if row.inputs == row.inputs.current(self)? {
                 row.inputs.observe(self)?;
-                let error = row.syntax_origin.as_deref().map(|origin| self.syntax_failure_cause(origin)).transpose()?.flatten();
+                let error = if row.output.is_none() { self.module_attempt_error(name)? } else { None };
                 self.observe_required_module(name, error.is_some())?;
                 return Ok(ModuleInfo { output: row.output, policy: Some(policy), error });
             }
@@ -565,6 +694,7 @@ impl Store {
             return Ok(());
         }
         let data = encode(module)?;
+        self.module_changes.borrow_mut().insert(module.name.clone());
         self.write(|tx| {
             tx.open_table(MODULES).map_err(|error| CoreError::Storage(error.to_string()))?
                 .insert(module.name.as_str(), data.as_slice()).map_err(|error| CoreError::Storage(error.to_string()))?;

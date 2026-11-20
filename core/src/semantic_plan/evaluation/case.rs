@@ -1,5 +1,6 @@
 //! Ordered choice over direct immutable cells. Initial construction and saved
 //! substitution enter this same typed body; narrowing never filters its source.
+use crate::formula::ExpressionKind;
 use super::*;
 use crate::{
     formula::{Branch, Metadata},
@@ -31,10 +32,7 @@ impl Evaluator {
                     _ => false,
                 };
                 let resolved =
-                    super::super::values::resolve_source(&plan.source, &value.formula, |id| {
-                        let (formula, value) = fetch(id)?;
-                        Ok((formula, value.value))
-                    })?;
+                    super::super::values::resolve_source(&plan.source, &value.formula, &mut *fetch)?;
                 if same_domain {
                     let receiver = self.check_operand(receiver, fetch)?;
                     let source = resolved.comparison_key()?;
@@ -103,11 +101,11 @@ impl Evaluator {
         };
         let default = inputs.last().unwrap();
         let (default, default_type) = self.case_value(receiver, default, None, None, fetch)?;
-        let resolved_receiver=super::super::values::resolve_source(&operand.source,formula,|id|{let (formula,value)=fetch(id)?;Ok((formula,value.value))})?;
+        let resolved_receiver=super::super::values::resolve_source(&operand.source,formula,&mut *fetch)?;
         let populations=match resolved_receiver {Source::Union(parts)=>parts,source=>vec![source]};
         let mut uncovered=populations.iter().map(Source::comparison_key).collect::<Result<std::collections::BTreeSet<_>>>()?;
         let mut returns = Type::empty();
-        let mut remaining = operand.temporal_type.clone();
+        let mut remaining = operand.value_type.clone();
         let mut branches = Vec::new();
         for pair in inputs[1..inputs.len() - 1].chunks_exact(2) {
             let condition = &pair[0];
@@ -121,7 +119,7 @@ impl Evaluator {
                         return Err("case condition must be a set or Bool metric".into());
                     }
                     let (when, key) = self.case_value(receiver, condition, None, None, fetch)?;
-                    let true_type = self.owned_builtins.require("Bool")?.literal(&true.into())?;
+                    let true_type = self.builtins.require("Bool")?.literal(&true.into())?;
                     possible &= !key.disjoint(&true_type)?;
                     if key.subtype(&true_type)? {
                         remaining = Type::empty();
@@ -131,7 +129,7 @@ impl Evaluator {
                 (Value::Literal { .. }, StaticType::Literal(dtype)) => {
                     let key = dtype.clone();
                     if key.storage_kind()? == "boolean" {
-                        let true_type = self.owned_builtins.require("Bool")?.literal(&true.into())?;
+                        let true_type = self.builtins.require("Bool")?.literal(&true.into())?;
                         possible &= !key.disjoint(&true_type)?;
                         if key.subtype(&true_type)? {
                             remaining = Type::empty();
@@ -143,10 +141,9 @@ impl Evaluator {
                         let complement = key.negate();
                         remaining = remaining.intersection(&complement)?;
                         let check = crate::membership::symbolic(
-
-                            &operand.temporal_type,
+                            &operand.value_type,
                             &key,
-                            &self.owned_builtins,
+                            &self.builtins,
                             false,
                         )?;
                         (
@@ -162,7 +159,7 @@ impl Evaluator {
                 (Value::Set { .. }, StaticType::Set(_)) => {
                     let (target, population) = self.membership_target(condition, fetch)?;
                     if let Some(population)=&population {
-                        let source=super::super::values::resolve_source(&population.source,formula,|id|{let (formula,value)=fetch(id)?;Ok((formula,value.value))})?;
+                        let source=super::super::values::resolve_source(&population.source,formula,&mut *fetch)?;
                         let key=source.comparison_key()?;uncovered.remove(&key);branch_population=Some(key);
                     }
                     let narrowed = remaining.intersection(&target)?;
@@ -172,10 +169,9 @@ impl Evaluator {
                         remaining = remaining.intersection(&complement)?;
                     }
                     let check = crate::membership::symbolic(
-
-                        &operand.temporal_type,
+                        &operand.value_type,
                         &target,
-                        &self.owned_builtins,
+                        &self.builtins,
                         population.as_ref().is_some_and(|p| p.dynamic),
                     )?;
                     let populations = population
@@ -184,7 +180,7 @@ impl Evaluator {
                             Ok(super::super::membership::Population {
                                 target: p.target,
                                 kind: p.kind,
-                                candidate: expression(p.candidate)?,
+                                candidate: p.candidate,
                                 source: p.source,
                                 dynamic: p.dynamic,
                                 parameter: p.parameter,
@@ -210,23 +206,17 @@ impl Evaluator {
         if !remaining.is_empty()? && !uncovered.is_empty() {
             returns = returns.union(&default_type)?;
         }
-        let nullable = !returns.disjoint(self.owned_builtins.require("Null")?)?;
-        let expression = Expr::Node(Box::new(Expression::Case {
-            meta: Metadata::default(),
+        let nullable = !returns.disjoint(self.builtins.require("Null")?)?;
+        let expression = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Case {
             branches,
             default,
-        }));
+        } }));
         let parents = inputs
             .iter()
             .filter_map(|input| {
                 metric(input)
                     .ok()
-                    .map(|(plan, _)| crate::metric_properties::ParentProperties {
-                        shape: plan.shape,
-                        nullable: plan.properties.nullable,
-                        unused: plan.properties.unused,
-                        unused_origins: plan.properties.unused_origins.clone(),
-                    })
+                    .map(|(plan, _)| plan.parent_properties())
             })
             .collect::<Vec<_>>();
         let properties = crate::metric_properties::infer_properties(
@@ -244,7 +234,7 @@ impl Evaluator {
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
                 source: Source::Input(receiver.cell.clone()),
-                formula: expression.clone(),
+
                 expression,
                 properties,
                 unique: false,

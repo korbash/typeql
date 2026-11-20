@@ -1,31 +1,17 @@
 //! A temporary typed view over immutable formula inputs for the shared analysis.
-//! Local indices never escape this call; no Arena or native catalog is entered.
+//! Local indices never escape this call; the graph uses only these temporary inputs.
 use super::*;
 use crate::semantic_plan::inference as kernel;
-use std::collections::HashMap;
 #[derive(Default)]
-struct Provider {
-    nodes: Vec<Option<kernel::Node>>,
-    aliases: HashMap<usize, usize>,
-    types: HashMap<usize, Type>,
+struct InputGraph {
+    inputs: kernel::Inputs,
     cells: BTreeMap<CellId, usize>,
+    next: usize,
 }
-impl kernel::Provider for Provider {
-    fn node(&self, id: usize) -> Result<Option<kernel::Node>> {
-        Ok(self.nodes.get(id).cloned().flatten())
-    }
-    fn alias(&self, id: usize) -> Option<usize> {
-        self.aliases.get(&id).copied()
-    }
-    fn dtype(&self, id: usize) -> Option<&Type> {
-        self.types.get(&id)
-    }
-
-}
-impl Provider {
+impl InputGraph {
     fn reserve(&mut self) -> usize {
-        let id = self.nodes.len();
-        self.nodes.push(None);
+        let id = self.next;
+        self.next += 1;
         id
     }
     fn cell(
@@ -41,12 +27,12 @@ impl Provider {
         let (formula, value) = fetch(&id)?;
         value.validate_inputs(&formula)?;
         let (expression, dtype) = match (value.value, value.r#type) {
-            (Value::Metric(plan), StaticType::Metric(dtype)) => (plan.formula, dtype.result),
+            (Value::Metric(plan), StaticType::Metric(dtype)) => (plan.expression, dtype.result),
             (Value::Literal { expression }, StaticType::Literal(dtype)) => (expression, dtype),
             (Value::Set { .. }, StaticType::Set(dtype)) => {
                 // A partial metric application can test the current fact of
                 // its receiver dimension in the generated membership guard.
-                self.types.insert(index, dtype);
+                self.inputs.types.insert(index, dtype);
                 return Ok(index);
             }
             _ => {
@@ -55,7 +41,7 @@ impl Provider {
                 ))
             }
         };
-        self.types.insert(index, dtype);
+        self.inputs.types.insert(index, dtype);
         self.populate(index, expression, fetch)?;
         Ok(index)
     }
@@ -80,17 +66,18 @@ impl Provider {
         match expr {
             Expr::Input(id) => {
                 let target = self.cell(id, fetch)?;
-                self.aliases.insert(index, target);
+                self.inputs.aliases.insert(index, target);
             }
             // An application already carries its domain-checked declared type.
             // Expanding its function here would erase the receiver restriction.
             Expr::Apply { .. } | Expr::Lookup { .. } | Expr::PairElement { .. } => {}
             Expr::Node(node) => {
-                self.nodes[index] = Some(node.try_map_refs(
+                let node = node.try_map_refs(
                     &mut |child| self.expression(child, fetch),
                     &mut |_| Ok(usize::MAX),
                     &mut |_| Ok(()),
-                )?);
+                )?;
+                self.inputs.nodes.insert(index, node);
             }
         }
         Ok(())
@@ -103,9 +90,9 @@ impl Evaluator {
         fallback: &Type,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Type> {
-        let mut provider = Provider::default();
-        let root = provider.expression(formula.clone(), fetch)?;
-        provider.types.insert(root, fallback.clone());
-        kernel::result(root, &provider, &self.owned_builtins)
+        let mut graph = InputGraph::default();
+        let root = graph.expression(formula.clone(), fetch)?;
+        graph.inputs.types.insert(root, fallback.clone());
+        kernel::result(root, &graph.inputs, &self.builtins)
     }
 }

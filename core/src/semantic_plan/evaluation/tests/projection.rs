@@ -1,3 +1,4 @@
+use crate::formula::ExpressionKind;
 use super::*;
 fn value(cells: &mut Cells, domain: &CellId, domain_type: &Type, returns: &Type, value: Json, nullable: bool) -> CellId {
     let id=constant(cells,domain,domain_type,returns,0);
@@ -5,8 +6,7 @@ fn value(cells: &mut Cells, domain: &CellId, domain_type: &Type, returns: &Type,
     formula.operation = Operation::Fixture("nullable projection".into(), cell_operation::Datum::from(json!({"value":value,"type":returns})));
     let Value::Metric(plan)=&mut completed.value else {panic!("metric")};
     plan.properties.nullable=nullable;
-    plan.expression=Expr::Node(Box::new(if value.is_null() {Expression::Null{meta:Default::default()}} else {Expression::Literal{meta:Default::default(),value}}));
-    plan.formula=plan.expression.clone();
+    plan.expression=Expr::Node(Box::new(if value.is_null() {Expression { meta:Default::default(), kind: ExpressionKind::Null {} }} else {Expression { meta:Default::default(), kind: ExpressionKind::Literal {value} }}));
     insert(cells,formula,Completed::new(completed.value,completed.r#type).unwrap())
 }
 fn product(e: &mut Evaluator, cells: &mut Cells, parts: &[CellId], names: Option<&[&str]>, pair: bool) -> CellId {
@@ -29,7 +29,7 @@ fn projection(e: &mut Evaluator, cells: &mut Cells, parent: &CellId, name: &str)
     (selected, completed)
 }
 #[test]
-fn owned_public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells() {
+fn public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells() {
     let (types, item) = setup();
     let mut e = Evaluator::new(&types).unwrap();
     let mut cells = Cells::new();
@@ -47,7 +47,7 @@ fn owned_public_projections_keep_order_same_type_roles_nested_shapes_and_parent_
         assert_eq!(dtype.result.hash().unwrap(), types["String"].hash().unwrap());
         let Value::Metric(plan) = &right.value else { panic!("metric") };
         assert!(matches!(&plan.source, Source::Input(id) if id==&parent));
-        assert!(matches!(&plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression::Call { arguments, .. } if matches!(&arguments[0],Expr::Input(input) if input==&parent))));
+        assert!(matches!(&plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression { kind: ExpressionKind::Call { arguments, .. }, .. } if matches!(&arguments[0],Expr::Input(input) if input==&parent))));
         let (f, left) = projection(&mut e, &mut cells, &parent, "left");
         let left = insert(&mut cells, f, left);
         let (f, nested) = projection(&mut e, &mut cells, &left, "right");
@@ -78,7 +78,7 @@ fn selected_nullable_pair_projection_preserves_whole_parent_guard_original_error
     let integer = constant(&mut cells, &domain, &item, &types["Integer"], 7);
     let pair = product(&mut e, &mut cells, &[integer.clone(),integer.clone(),integer.clone()], None, true);
     let key = item.clone();
-    let null = e.owned_builtins["Null"].clone();
+    let null = e.builtins["Null"].clone();
     let optional = key.union(&null).unwrap();
     let optional = optional.clone();
     let receiver = value(&mut cells,&domain,&item,&optional,json!(1),true);

@@ -1,5 +1,6 @@
 //! Exact logical populations for name identity and selection. Bounds and proofs
 //! are temporary reads of immutable inputs, never another saved dependency graph.
+use crate::formula::ExpressionKind;
 use super::{
     values::{resolve_source, Completed, ExpressionPlan, Source, StaticType, Value},
     Expr, Type,
@@ -89,11 +90,7 @@ impl Domain {
         formula: &CellFormula,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Self> {
-        let source = resolve_source(source, formula, |id| {
-            let (formula, value) = fetch(id)?;
-            value.validate_inputs(&formula)?;
-            Ok((formula, value.value))
-        })?;
+        let source = resolve_source(source, formula, &mut *fetch)?;
         if !source.dynamic_population(true) {
             return Ok(Self::typed(upper.clone()));
         }
@@ -271,7 +268,7 @@ fn nominal_witnesses(domain: &Type) -> Vec<Type> {
 fn constant(predicate: &ExpressionPlan) -> Option<bool> {
     match predicate {
         Expr::Node(node) => match node.as_ref() {
-            Expression::Literal { value, .. } => value.as_bool(),
+            Expression { kind: ExpressionKind::Literal { value, .. }, .. } => value.as_bool(),
             _ => None,
         },
         _ => None,
@@ -285,8 +282,8 @@ fn contradictory(a: &ExpressionPlan, b: &ExpressionPlan) -> Result<bool> {
         return Ok(false);
     };
     if let (
-        Expression::NullCheck { value: a, meta: am },
-        Expression::NullCheck { value: b, meta: bm },
+        Expression { meta: am, kind: ExpressionKind::NullCheck { value: a,} },
+        Expression { meta: bm, kind: ExpressionKind::NullCheck { value: b,} },
     ) = (a.as_ref(), b.as_ref())
     {
         return Ok(
@@ -295,18 +292,18 @@ fn contradictory(a: &ExpressionPlan, b: &ExpressionPlan) -> Result<bool> {
         );
     }
     if let (
-        Expression::Compare {
+        Expression { kind: ExpressionKind::Compare {
             operator: a,
             left: al,
             right: ar,
             ..
-        },
-        Expression::Compare {
+        }, .. },
+        Expression { kind: ExpressionKind::Compare {
             operator: b,
             left: bl,
             right: br,
             ..
-        },
+        }, .. },
     ) = (a.as_ref(), b.as_ref())
     {
         let opposite = matches!(
@@ -495,13 +492,9 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
             let (formula, value) = (self.fetch)(id)?;
             if let Value::Metric(plan) = value.value {
                 if matches!(&plan.expression, Expr::Node(node) if matches!(node.as_ref(),
-                    Expression::NullCheck { .. } | Expression::Compare { .. } | Expression::Literal { .. }))
+                    Expression { kind: ExpressionKind::NullCheck {..}, .. } | Expression { kind: ExpressionKind::Compare {..}, .. } | Expression { kind: ExpressionKind::Literal {..}, .. }))
                 {
-                    let population = resolve_source(&plan.source, &formula, |id| {
-                        let (formula, value) = (self.fetch)(id)?;
-                        value.validate_inputs(&formula)?;
-                        Ok((formula, value.value))
-                    })?;
+                    let population = resolve_source(&plan.source, &formula, &mut self.fetch)?;
                     if population.covers(input)? || matches!(population, Source::Unit) {
                         predicate = plan.expression;
                     }

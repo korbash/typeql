@@ -1,5 +1,6 @@
 //! Infer scalar formula types using the conditions of reachable branches.
 //! Unknown facts retain their declared types; only reachable values contribute.
+use crate::formula::ExpressionKind;
 use crate::formula::{Expression as E, Operator as O};
 use crate::semantic_plan::Type;
 use serde_json::{json, Value};
@@ -7,22 +8,21 @@ use std::collections::{BTreeMap, HashMap};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 /// Indices are local to this analysis. They never identify stored cells.
 pub(crate) type Node = E<usize, usize, ()>;
-pub(crate) trait Provider {
-    fn node(&self, id: usize) -> Result<Option<Node>>;
-    fn alias(&self, _id: usize) -> Option<usize> {
-        None
-    }
-    fn dtype(&self, id: usize) -> Option<&Type>;
+#[derive(Default)]
+pub(super) struct Inputs {
+    pub(super) nodes: HashMap<usize, Node>,
+    pub(super) aliases: HashMap<usize, usize>,
+    pub(super) types: HashMap<usize, Type>,
 }
 type Assumptions = BTreeMap<usize, Type>;
 
-struct Analysis<'a, P> {
+struct Analysis<'a> {
     null: &'a Type,
     builtins: &'a BTreeMap<String, Type>,
-    provider: &'a P,
+    inputs: &'a Inputs,
     cache: HashMap<(usize, Assumptions), Type>,
 }
-impl<P: Provider> Analysis<'_, P> {
+impl Analysis<'_> {
     fn builtin(&self, name: &str) -> Result<&Type> {
         self.builtins
             .get(name)
@@ -134,14 +134,14 @@ impl<P: Provider> Analysis<'_, P> {
         self.builtin(carrier)?.literal(value)
     }
     fn assume(&mut self, id: usize, truth: bool, w: &mut Assumptions, depth: usize) -> Result<()> {
-        if let Some(alias) = self.provider.alias(id) {
+        if let Some(alias) = self.inputs.aliases.get(&id).copied() {
             return self.assume(alias, truth, w, depth + 1);
         }
-        let Some(n) = self.provider.node(id)? else {
+        let Some(n) = self.inputs.nodes.get(&id).cloned() else {
             return Ok(());
         };
         match &n {
-            E::NullCheck { value, meta, .. } => {
+            E { meta, kind: ExpressionKind::NullCheck { value, .. } } => {
                 let id = *value;
                 let t = self.eval(id, w, depth + 1)?;
                 let t = if truth == (meta.negated.unwrap_or(false)) {
@@ -151,26 +151,26 @@ impl<P: Provider> Analysis<'_, P> {
                 };
                 w.insert(id, t);
             }
-            E::Boolean {
+            E { kind: ExpressionKind::Boolean {
                 left,
                 right,
                 operator,
                 ..
-            } if (*operator == O::And && truth) || (*operator == O::Or && !truth) => {
+            }, .. } if (*operator == O::And && truth) || (*operator == O::Or && !truth) => {
                 self.assume(*left, truth, w, depth + 1)?;
                 self.assume(*right, truth, w, depth + 1)?;
             }
-            E::Unary {
+            E { kind: ExpressionKind::Unary {
                 operand,
                 operator: O::Not,
                 ..
-            } => self.assume(*operand, !truth, w, depth + 1)?,
-            E::Compare {
+            }, .. } => self.assume(*operand, !truth, w, depth + 1)?,
+            E { kind: ExpressionKind::Compare {
                 left,
                 right,
                 operator,
                 ..
-            } => {
+            }, .. } => {
                 let left = *left;
                 let right = *right;
                 let a = self.eval(left, w, depth + 1)?;
@@ -209,19 +209,19 @@ impl<P: Provider> Analysis<'_, P> {
         if let Some(t) = w.get(&id) {
             return Ok(t.clone());
         }
-        let fallback = self.provider.dtype(id).cloned().unwrap_or_else(Type::any);
+        let fallback = self.inputs.types.get(&id).cloned().unwrap_or_else(Type::any);
         if depth > 100 {
             return Ok(fallback);
         }
-        if let Some(alias) = self.provider.alias(id) {
+        if let Some(alias) = self.inputs.aliases.get(&id).copied() {
             let t = self.eval(alias, w, depth + 1)?;
             return self.narrow(&t, &fallback);
         }
-        let Some(n) = self.provider.node(id)? else {
+        let Some(n) = self.inputs.nodes.get(&id).cloned() else {
             return Ok(fallback);
         };
         match &n {
-            E::Literal { value, .. } => {
+            E { kind: ExpressionKind::Literal { value, .. }, .. } => {
                 let declared = self.clean(&fallback)?;
                 let node = declared.node();
                 if node.tag == "atom" {
@@ -232,8 +232,8 @@ impl<P: Provider> Analysis<'_, P> {
                 }
                 self.literal(value)
             }
-            E::Null { .. } => Ok(self.null.clone()),
-            E::NullCheck { value, meta, .. } => {
+            E { kind: ExpressionKind::Null {..}, .. } => Ok(self.null.clone()),
+            E { meta, kind: ExpressionKind::NullCheck { value, .. } } => {
                 let t = self.eval(*value, w, depth + 1)?;
                 let yes = !t.disjoint(self.null)?;
                 let nonnull = self.clean(&t)?;
@@ -250,12 +250,12 @@ impl<P: Provider> Analysis<'_, P> {
                 }
                 Ok(out)
             }
-            E::Compare {
+            E { kind: ExpressionKind::Compare {
                 left,
                 right,
                 operator,
                 ..
-            } => {
+            }, .. } => {
                 let a = self.eval(*left, w, depth + 1)?;
                 let b = self.eval(*right, w, depth + 1)?;
                 let ac = self.clean(&a)?;
@@ -285,12 +285,12 @@ impl<P: Provider> Analysis<'_, P> {
                 }
                 Ok(out)
             }
-            E::Boolean {
+            E { kind: ExpressionKind::Boolean {
                 left,
                 right,
                 operator,
                 ..
-            } => {
+            }, .. } => {
                 let a = self.eval(*left, w, depth + 1)?;
                 let b = self.eval(*right, w, depth + 1)?;
                 let mut out = Type::empty();
@@ -320,11 +320,11 @@ impl<P: Provider> Analysis<'_, P> {
                 }
                 Ok(out)
             }
-            E::Unary {
+            E { kind: ExpressionKind::Unary {
                 operand,
                 operator: O::Not,
                 ..
-            } => {
+            }, .. } => {
                 let input = self.eval(*operand, w, depth + 1)?;
                 let mut out = Type::empty();
                 for v in [false, true] {
@@ -338,11 +338,11 @@ impl<P: Provider> Analysis<'_, P> {
                 }
                 Ok(out)
             }
-            E::Case {
+            E { kind: ExpressionKind::Case {
                 branches,
                 default: default_value,
                 ..
-            } => {
+            }, .. } => {
                 let mut remaining = w.clone();
                 let mut out = Type::empty();
                 let mut default = true;
@@ -371,7 +371,7 @@ impl<P: Provider> Analysis<'_, P> {
                 }
                 Ok(out)
             }
-            E::Coalesce { arguments, .. } => {
+            E { kind: ExpressionKind::Coalesce { arguments, .. }, .. } => {
                 let mut out = Type::empty();
                 let mut missing = true;
                 for arg in arguments {
@@ -388,12 +388,11 @@ impl<P: Provider> Analysis<'_, P> {
                 }
                 Ok(out)
             }
-            E::Call {
+            E { meta, kind: ExpressionKind::Call {
                 name,
                 arguments: args,
-                meta,
                 ..
-            } => {
+            } } => {
                 let name = name.as_str();
                 if name.starts_with("tuple_left_") || name.starts_with("tuple_right_") {
                     let t = self.eval(
@@ -447,7 +446,7 @@ impl<P: Provider> Analysis<'_, P> {
                 }
                 Ok(t)
             }
-            E::Binary { left, right, .. } => {
+            E { kind: ExpressionKind::Binary { left, right, .. }, .. } => {
                 let a = self.eval(*left, w, depth + 1)?;
                 let b = self.eval(*right, w, depth + 1)?;
                 let mut t = self.clean(&fallback)?;
@@ -461,16 +460,16 @@ impl<P: Provider> Analysis<'_, P> {
     }
 }
 
-pub(crate) fn result(
+pub(super) fn result(
     id: usize,
-    provider: &impl Provider,
+    inputs: &Inputs,
     builtins: &BTreeMap<String, Type>,
 ) -> Result<Type> {
     let null = builtins.get("Null").ok_or("missing Null type")?;
     let mut analysis = Analysis {
         null,
         builtins,
-        provider,
+        inputs,
         cache: HashMap::new(),
     };
     analysis.eval(id, &Assumptions::new(), 0)
@@ -480,19 +479,6 @@ pub(crate) fn result(
 mod tests {
     use super::*;
     use crate::formula::Metadata;
-    #[derive(Default)]
-    struct Inputs {
-        nodes: HashMap<usize, Node>,
-        types: HashMap<usize, Type>,
-    }
-    impl Provider for Inputs {
-        fn node(&self, id: usize) -> Result<Option<Node>> {
-            Ok(self.nodes.get(&id).cloned())
-        }
-        fn dtype(&self, id: usize) -> Option<&Type> {
-            self.types.get(&id)
-        }
-    }
     fn setup() -> BTreeMap<String, Type> {
         use crate::semantic_plan::identity::BuiltinKind::*;
         [Number, String, Bool, Null]
@@ -501,16 +487,14 @@ mod tests {
             .collect()
     }
     fn literal(value: Value) -> Node {
-        E::Literal {
-            meta: Metadata::default(),
+        E { meta: Metadata::default(), kind: ExpressionKind::Literal {
             value,
-        }
+        } }
     }
     fn coalesce(arguments: Vec<usize>) -> Node {
-        E::Coalesce {
-            meta: Metadata::default(),
+        E { meta: Metadata::default(), kind: ExpressionKind::Coalesce {
             arguments,
-        }
+        } }
     }
     fn equivalent(a: &Type, b: &Type) {
         assert!(
@@ -562,25 +546,23 @@ mod tests {
         inputs.types.insert(0, optional.clone());
         inputs.nodes.insert(
             1,
-            E::NullCheck {
-                meta: Metadata {
+            E { meta: Metadata {
                     negated: Some(true),
                     ..Default::default()
-                },
+                }, kind: ExpressionKind::NullCheck {
                 value: 0,
-            },
+            } },
         );
         inputs.nodes.insert(2, literal(json!(0)));
         inputs.nodes.insert(
             3,
-            E::Case {
-                meta: Metadata::default(),
+            E { meta: Metadata::default(), kind: ExpressionKind::Case {
                 branches: vec![crate::formula::Branch {
                     when: 1,
                     then_value: 0,
                 }],
                 default: 2,
-            },
+            } },
         );
         inputs.nodes.insert(4, coalesce(vec![3, 0]));
         let actual = result(4, &inputs, &types).unwrap();
@@ -592,14 +574,13 @@ mod tests {
         inputs.nodes.remove(&1);
         inputs.nodes.insert(
             3,
-            E::Case {
-                meta: Metadata::default(),
+            E { meta: Metadata::default(), kind: ExpressionKind::Case {
                 branches: vec![crate::formula::Branch {
                     when: 1,
                     then_value: 2,
                 }],
                 default: 0,
-            },
+            } },
         );
         let actual = result(4, &inputs, &types).unwrap();
         equivalent(&actual, &optional);

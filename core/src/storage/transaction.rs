@@ -109,59 +109,33 @@ impl<V: Value + 'static> Guard<V> {
 type Rows<'a, K, V> = Box<dyn Iterator<Item = Result<(Guard<K>, Guard<V>), E>> + 'a>;
 type Values<V> = std::vec::IntoIter<Result<Guard<V>, E>>;
 #[derive(Clone)]
-pub(super) enum Memory {
-    Write(Rc<RefCell<Layer>>),
-}
+pub(super) struct Memory(Rc<RefCell<Layer>>);
 impl Memory {
     fn normal(&self, name: &str) -> Arc<Normal> {
-        match self {
-            Self::Write(s) => s.as_ref().borrow().normal.get(name).cloned(),
-        }
-        .unwrap_or_default()
+        self.0.as_ref().borrow().normal.get(name).cloned().unwrap_or_default()
     }
     fn multi(&self, name: &str) -> Arc<Multi> {
-        match self {
-            Self::Write(s) => s.as_ref().borrow().multi.get(name).cloned(),
-        }
-        .unwrap_or_default()
+        self.0.as_ref().borrow().multi.get(name).cloned().unwrap_or_default()
     }
-    fn normal_write<T>(&self, name: &str, f: impl FnOnce(&mut Normal) -> T) -> Result<T, E> {
-        match self {
-            Self::Write(s) => {
-                let mut s = s.borrow_mut();
-                let table = Arc::make_mut(s.normal.entry(name.into()).or_default());
-                let old = table.clone();
-                let result = f(table);
-                table.account(&old);
-                if *table != old {
-                    s.writes = s.writes.wrapping_add(1);
-                }
-                Ok(result)
-            }
+    fn normal_write(&self, name: &str, edit: impl FnOnce(&mut Normal) -> bool) -> Result<(), E> {
+        let mut state = self.0.borrow_mut();
+        if edit(Arc::make_mut(state.normal.entry(name.into()).or_default())) {
+            state.writes = state.writes.wrapping_add(1);
         }
+        Ok(())
     }
-    fn multi_write<T>(&self, name: &str, f: impl FnOnce(&mut Multi) -> T) -> Result<T, E> {
-        match self {
-            Self::Write(s) => {
-                let mut s = s.borrow_mut();
-                let table = Arc::make_mut(s.multi.entry(name.into()).or_default());
-                let old = table.clone();
-                let result = f(table);
-                table.account(&old);
-                if *table != old {
-                    s.writes = s.writes.wrapping_add(1);
-                }
-                Ok(result)
-            }
+    fn multi_write(&self, name: &str, edit: impl FnOnce(&mut Multi) -> bool) -> Result<(), E> {
+        let mut state = self.0.borrow_mut();
+        if edit(Arc::make_mut(state.multi.entry(name.into()).or_default())) {
+            state.writes = state.writes.wrapping_add(1);
         }
+        Ok(())
     }
 }
 pub(super) fn disk(inner: redb::WriteTransaction) -> WriteTransaction {
     WriteTransaction::Disk(inner)
 }
-pub(super) enum ReadTransaction {
-    Disk(redb::ReadTransaction),
-}
+pub(super) struct ReadTransaction(pub(super) redb::ReadTransaction);
 pub(super) enum WriteTransaction {
     Disk(redb::WriteTransaction),
     Memory {
@@ -176,17 +150,13 @@ impl ReadTransaction {
         &self,
         definition: redb::TableDefinition<K, V>,
     ) -> Result<Table<'_, K, V>, redb::TableError> {
-        match self {
-            Self::Disk(tx) => Ok(Table::Read(tx.open_table(definition)?)),
-        }
+        Ok(Table::Read(self.0.open_table(definition)?))
     }
     pub(super) fn open_multimap_table<K: Key + 'static, V: Key + 'static>(
         &self,
         definition: redb::MultimapTableDefinition<K, V>,
     ) -> Result<MultiTable<'_, K, V>, redb::TableError> {
-        match self {
-            Self::Disk(tx) => Ok(MultiTable::Read(tx.open_multimap_table(definition)?)),
-        }
+        Ok(MultiTable::Read(self.0.open_multimap_table(definition)?))
     }
 }
 impl WriteTransaction {
@@ -277,23 +247,6 @@ impl WriteTransaction {
     }
 
 
-    #[cfg(test)]
-    pub(super) fn private_bytes(&self) -> u64 {
-        match self {
-            Self::Memory { state, .. } => state.as_ref().borrow().bytes(),
-            _ => 0,
-        }
-    }
-    #[cfg(test)]
-    pub(super) fn layer_usage(&self) -> (u64, u64) {
-        match self {
-            Self::Memory { state, .. } => {
-                let layer = state.as_ref().borrow();
-                (layer.bytes(), layer.records())
-            }
-            _ => (0, 0),
-        }
-    }
     pub(super) fn open_table<K: Key + 'static, V: Value + 'static>(
         &self,
         definition: redb::TableDefinition<K, V>,
@@ -301,7 +254,7 @@ impl WriteTransaction {
         match self {
             Self::Disk(tx) => Ok(Table::Write(tx.open_table(definition)?)),
             Self::Memory { base, state, .. } => {
-                memory_table(base, Memory::Write(state.clone()), definition, true)
+                memory_table(base, Memory(state.clone()), definition, true)
             }
         }
     }
@@ -312,7 +265,7 @@ impl WriteTransaction {
         match self {
             Self::Disk(tx) => Ok(MultiTable::Write(tx.open_multimap_table(definition)?)),
             Self::Memory { base, state, .. } => {
-                memory_multi(base, Memory::Write(state.clone()), definition, true)
+                memory_multi(base, Memory(state.clone()), definition, true)
             }
         }
     }
@@ -390,6 +343,7 @@ fn memory_table<'a, K: Key + 'static, V: Value + 'static>(
                 d.rows.order(K::compare);
                 d.dropped = false;
                 d.created = true;
+                true
             })
             .map_err(redb::TableError::Storage)?;
         delta = state.normal(&name);
@@ -426,6 +380,7 @@ fn memory_multi<'a, K: Key + 'static, V: Key + 'static>(
                 d.rows.order(K::compare);
                 d.dropped = false;
                 d.created = true;
+                true
             })
             .map_err(redb::TableError::Storage)?;
         delta = state.multi(&name);
@@ -522,12 +477,14 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                 state.normal_write(name, |d| {
                     let key = K::as_bytes(key);
                     if same && !d.cleared {
-                        d.rows.remove(key.as_ref());
+                        d.rows.remove(key.as_ref()).is_some()
+                    } else if d.rows.get(key.as_ref()).and_then(Option::as_deref)
+                        .is_some_and(|old| old.as_slice() == bytes.as_ref())
+                    {
+                        false
                     } else {
-                        d.rows.insert(
-                            key.as_ref().to_vec(),
-                            Some(Arc::new(bytes.as_ref().to_vec())),
-                        );
+                        d.rows.insert(key.as_ref().to_vec(), Some(Arc::new(bytes.as_ref().to_vec())));
+                        true
                     }
                 })?;
                 Ok(old)
@@ -564,9 +521,9 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                     // Object tombstones also invalidate retained constructor
                     // indices when a private computed payload is evicted.
                     if name == "objects" || common && !d.cleared {
-                        d.rows.insert(key.as_ref().to_vec(), None);
+                        d.rows.insert(key.as_ref().to_vec(), None) != Some(None)
                     } else {
-                        d.rows.remove(key.as_ref());
+                        d.rows.remove(key.as_ref()).is_some()
                     }
                 })?;
                 Ok(old)
@@ -739,14 +696,21 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
                 let key = K::as_bytes(key);
                 let value = V::as_bytes(value).as_ref().to_vec();
                 let edits = delta.rows.entry(key.as_ref().to_vec()).or_default();
-                if adding {
+                let changed = if adding {
                     let cancelled = edits.remove.remove(&value).is_some();
-                    if !known || !cancelled || edits.cleared || delta.cleared { edits.add.insert(value); }
+                    let inserted = (!known || !cancelled || edits.cleared || delta.cleared)
+                        && edits.add.insert(value).is_none();
+                    cancelled || inserted
                 } else {
                     let cancelled = edits.add.remove(&value).is_some();
-                    if (!known || !cancelled) && !edits.cleared && !delta.cleared { edits.remove.insert(value); }
+                    let inserted = (!known || !cancelled) && !edits.cleared && !delta.cleared
+                        && edits.remove.insert(value).is_none();
+                    cancelled || inserted
+                };
+                if edits.add.is_empty() && edits.remove.is_empty() && !edits.cleared {
+                    delta.rows.remove(key.as_ref());
                 }
-                if edits.add.is_empty() && edits.remove.is_empty() && !edits.cleared { delta.rows.remove(key.as_ref()); }
+                changed
             }),
             _ => Err(E::Corrupted("read-only multimap".into())),
         }
@@ -775,11 +739,13 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
                     let keybytes = K::as_bytes(key);
                     if common && !d.cleared {
                         let edits = d.rows.entry(keybytes.as_ref().to_vec()).or_default();
+                        let changed = !edits.cleared || !edits.add.is_empty() || !edits.remove.is_empty();
                         edits.cleared = true;
                         edits.add.clear();
                         edits.remove.clear();
+                        changed
                     } else {
-                        d.rows.remove(keybytes.as_ref());
+                        d.rows.remove(keybytes.as_ref()).is_some()
                     }
                 })?;
                 Ok(values)
@@ -811,12 +777,13 @@ mod tests {
         let WriteTransaction::Memory { state, .. } = &first else {
             unreachable!()
         };
-        Memory::Write(state.clone())
+        Memory(state.clone())
             .normal_write("files", |table| {
                 table.rows.insert(
                     b"fixture".to_vec(),
                     Some(Arc::new(b"private".to_vec())),
                 );
+                true
             })
             .unwrap();
         first.commit().unwrap();
@@ -908,7 +875,7 @@ mod tests {
     }
 
     #[test]
-    fn one_record_units_keep_snapshots_and_incremental_accounting_at_both_scales() {
+    fn one_record_units_keep_snapshots_and_stage_one_write_at_both_scales() {
         use redb::ReadableDatabase;
         let definition = super::super::FILES;
         for size in [2_000, 20_000] {
@@ -926,14 +893,13 @@ mod tests {
                     .unwrap();
             }
             first.commit().unwrap();
-            let reader = ReadTransaction::Disk(database.begin_read().unwrap());
+            let reader = ReadTransaction(database.begin_read().unwrap());
             let next = WriteTransaction::staged(database.clone()).unwrap();
             next.open_table(definition)
                 .unwrap()
                 .insert("f7", 99u64.to_be_bytes().as_slice())
                 .unwrap();
             assert_eq!(next.staged_counts().0, 1);
-            assert!(next.private_bytes() < 128);
             next.commit().unwrap();
             assert_eq!(
                 reader
@@ -945,7 +911,7 @@ mod tests {
                     .value(),
                 7u64.to_be_bytes().as_slice()
             );
-            let current = ReadTransaction::Disk(database.begin_read().unwrap());
+            let current = ReadTransaction(database.begin_read().unwrap());
             assert_eq!(
                 current
                     .open_table(definition)

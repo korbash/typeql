@@ -1,6 +1,6 @@
 //! Saved operands adapt to the same product body used by ordinary construction.
 use super::*;
-use crate::metric_properties::{ParentProperties, PropertyDeclaration};
+use crate::metric_properties::PropertyDeclaration;
 use crate::temporal::Builtins;
 impl Evaluator {
     /// Initial declarations and saved substitution consume this same parent.
@@ -30,7 +30,7 @@ impl Evaluator {
                 crate::metric_properties::Properties {nullable: false, unused: false, unused_origins: None}),
             _ => return Err("projection requires a product dimension or metric value".into()),
         };
-        let null = self.owned_builtins.require("Null")?.to_owned();
+        let null = self.builtins.require("Null")?.to_owned();
         let name = member.name.as_deref().ok_or("projection has no name")?;
         let path = super::super::product::projection_path(&result, name, &null)?
             .ok_or_else(|| crate::CoreError::Invalid(format!("no metric {name} in scope")))?;
@@ -43,7 +43,7 @@ impl Evaluator {
         Completed::new(Value::Metric(MetricPlan {
             shape: crate::model::MetricShape::Scalar,
             source: Source::Input(cell.clone()),
-            formula: expression.clone(), expression, properties, unique: false,
+            expression, properties, unique: false,
         }), StaticType::Metric(MetricType {
             domain, result: returns,
         }))
@@ -81,12 +81,7 @@ impl Evaluator {
                 let input = inputs.get(index).ok_or("product lost an input")?;
                 match (&input.value.value, &input.value.r#type) {
                     (Value::Metric(plan), StaticType::Metric(_)) => {
-                        parents.push(ParentProperties {
-                            shape: plan.shape,
-                            nullable: plan.properties.nullable,
-                            unused: plan.properties.unused,
-                            unused_origins: plan.properties.unused_origins.clone(),
-                        });
+                        parents.push(plan.parent_properties());
                         self.basic_input(input, fetch)?.value
                     }
                     (Value::Literal { .. }, StaticType::Literal(_)) => self.basic_input(input, fetch)?.value,
@@ -142,8 +137,8 @@ impl Evaluator {
             Value::Metric(MetricPlan {
                 shape,
                 source: result.source,
-                expression: expression(result.expression)?,
-                formula: expression(result.formula)?,
+                expression: result.expression,
+
                 properties,
                 unique: false,
             }),

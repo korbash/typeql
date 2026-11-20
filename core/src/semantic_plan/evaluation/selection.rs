@@ -17,7 +17,7 @@ impl SelectionCondition {
     pub(crate) fn message(&self)->String {match self {Self::RejectedNameDomain{name}=>format!("metric {name} is not applicable to receiver domain"),Self::RejectedNameConflict{conflicts}=>format!("ambiguous metric {}",conflicts.iter().map(|conflict|conflict.name.as_str()).collect::<Vec<_>>().join(", ")),Self::RejectedNameCycle{cycles}=>format!("cyclic metric names: {}",cycles.iter().map(|cycle|cycle.iter().map(|key|format!("{}.{}",key.namespace,key.name)).collect::<Vec<_>>().join(" -> ")).collect::<Vec<_>>().join("; "))}}
     pub(crate) fn metrics(&self)->std::collections::BTreeSet<MetricKey> {match self {Self::RejectedNameCycle{cycles}=>cycles.iter().flatten().cloned().collect(),Self::RejectedNameConflict{..}|Self::RejectedNameDomain{..}=>Default::default()}}
 }
-/// Transient selector output shared by execution, native presentation and LSP.
+/// Transient selector output shared by execution, presentation and LSP.
 /// The response/descriptor rows are not persisted or used as an origin index.
 pub(crate) struct Selection {pub formula:CellFormula,pub names:Vec<(CellNameKey,CellId)>,pub response:Ranking,pub declarations:Vec<Declaration>,pub candidates:Vec<(CellNameKey,CellId)>}
 impl Selection {pub(super) fn empty(formula:CellFormula)->Self {Self{formula,names:vec![],response:Ranking::Lookup(vec![]),declarations:vec![],candidates:vec![]}}}

@@ -7,7 +7,7 @@ local suite
 local session
 local function command_session()
  if not session then
-  session=require('typeql.lsp.session').new(nil,nil,true)
+  session=require('typeql.lsp.session').new(true)
   local environment=session.environment
   session.environment=function(values)
    values=values or {}

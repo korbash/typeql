@@ -1,4 +1,5 @@
 //! Declaration calls and topological recomputation use these same owned values.
+use crate::formula::ExpressionKind;
 use super::*;
 use crate::semantic_plan::{identity::BaseIdentity, values::SetPlan};
 use crate::formula::Metadata;
@@ -51,7 +52,7 @@ impl Evaluator {
                     SetOperator::Union | SetOperator::PublicUnion => {
                         let right = dtype(1)?;
                         let union = if matches!(operator, SetOperator::PublicUnion) {
-                            left.public_union(&right, self.owned_builtins.require("Null")?)?
+                            left.public_union(&right, self.builtins.require("Null")?)?
                         } else {
                             left.union(&right)?
                         };
@@ -129,7 +130,7 @@ impl Evaluator {
                 if inputs.len()!=1 {return Err(format!("no namespace export {}.{}",key.namespace, key.name).into());}
                 let (selected, value)=input(0)?;
                 if let (Value::Metric(plan),StaticType::Metric(dtype))=(&value.value,&value.r#type) {
-                    return Completed::new(Value::Metric(MetricPlan{expression:Expr::Input(selected.clone()),formula:Expr::Input(selected.clone()),source:Source::Input(selected.clone()),..plan.clone()}),StaticType::Metric(dtype.clone()));
+                    return Completed::new(Value::Metric(MetricPlan{expression:Expr::Input(selected.clone()),source:Source::Input(selected.clone()),..plan.clone()}),StaticType::Metric(dtype.clone()));
                 }
                 let (Value::Set { source, .. },StaticType::Set(dtype)) = (&value.value,&value.r#type) else {return Err("namespace value reference is not a dimension or metric".into());};
                 static_set(dtype.clone(), source.as_ref().map(|_| Source::Input(selected.clone())))
@@ -159,9 +160,9 @@ impl Evaluator {
             Namespace(name) => Completed::new(Value::Namespace(name.clone()), StaticType::Namespace),
             Literal(value) => {
                 let dtype = set_type(&input(0)?.1)?;
-                if !crate::membership::accepts(&dtype, value, &self.owned_builtins)? { return Err("literal does not belong to the declared dimension".into()); }
-                let expression = if matches!(value, cell_operation::Datum::Null) { Expr::Node(Box::new(Expression::Null { meta: Metadata::default() })) }
-                    else { Expr::Node(Box::new(Expression::Literal { meta: Metadata::default(), value: value.clone().into() })) };
+                if !crate::membership::accepts(&dtype, value, &self.builtins)? { return Err("literal does not belong to the declared dimension".into()); }
+                let expression = if matches!(value, cell_operation::Datum::Null) { Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Null {} })) }
+                    else { Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal { value: value.clone().into() } })) };
                 Completed::new(Value::Literal { expression }, StaticType::Literal(dtype))
             }
             TypedLiteral { value, singleton, duration } => {
@@ -173,13 +174,13 @@ impl Evaluator {
                 } else {
                     value
                 };
-                let (exact, value) = crate::membership::typed_literal(&declared, value, &self.owned_builtins)?;
+                let (exact, value) = crate::membership::typed_literal(&declared, value, &self.builtins)?;
                 let expression = if matches!(value, cell_operation::Datum::Null) {
-                    Expr::Node(Box::new(Expression::Null { meta: Metadata::default() }))
+                    Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Null {} }))
                 } else {
-                    let literal = |value| Expr::Node(Box::new(Expression::Literal { meta: Metadata::default(), value }));
+                    let literal = |value| Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal { value } }));
                     if exact.node().primitive == Type::builtin(super::super::identity::BuiltinKind::Time) {
-                        if declared.subtype(self.owned_builtins.require("Day")?)? {
+                        if declared.subtype(self.builtins.require("Day")?)? {
                             let date = value.as_str().and_then(|value| value.get(..10)).ok_or("invalid UTC date")?;
                             Expr::call("cast_date", vec![literal(serde_json::json!(date))])
                         } else {
@@ -200,12 +201,12 @@ impl Evaluator {
                 let (domain_id,domain)=input(0)?;
                 let domain=set_type(domain)?;
                 let returns=set_type(&input(1)?.1)?;
-                let nullable = !returns.disjoint(self.owned_builtins.require("Null")?)?;
+                let nullable = !returns.disjoint(self.builtins.require("Null")?)?;
                 let unique = *unique;
                 if unique && nullable {return Err("invertible metric cannot return null on its domain".into());}
                 let source=Source::Input(domain_id.clone());
-                let expression=Expr::Node(Box::new(Expression::Field{meta:Metadata::default(),plan:source.clone(),name:key.name.clone()}));
-                Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source,formula:expression.clone(),expression,
+                let expression=Expr::Node(Box::new(Expression { meta:Metadata::default(), kind: ExpressionKind::Field {plan:source.clone(),name:key.name.clone()} }));
+                Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source,expression,
                     properties:Properties{nullable,unused:*unused,unused_origins:None},unique}),StaticType::Metric(MetricType{domain,result:returns}))
             }
             Formula { .. } | LiftLiteral => {
@@ -231,7 +232,7 @@ impl Evaluator {
                 // are independent values, just like literal constants.
                 let mut expression=Expr::Input(body_id.clone());
                 let body=if let StaticType::Metric(dtype)=&body.r#type {
-                    let unit = self.owned_builtins.require("Unit")?;
+                    let unit = self.builtins.require("Unit")?;
                     if !dtype.domain.subtype(unit)? || domain.subtype(unit)? {
                         let applied=self.application(domain_id,domain_input,body_id,body,fetch)?;
                         if let Value::Metric(plan)=&applied.value {expression=plan.expression.clone();}
@@ -241,7 +242,7 @@ impl Evaluator {
                 let returns=if inputs.len()>2 {set_type(&input(2)?.1)?}else{set_type(&body)?};
                 let body_type = set_type(&body)?;
                 if !body_type.subtype(&returns)? {return Err("metric formula has incompatible result type".into());}
-                let nullable=!returns.disjoint(self.owned_builtins.require("Null")?)?;
+                let nullable=!returns.disjoint(self.builtins.require("Null")?)?;
                 if unique && nullable {return Err("invertible metric cannot return null on its domain".into());}
                 let unused=matches!(&body.value,Value::Metric(plan) if plan.properties.unused);
                 // A literal on the universal formal domain has no population.
@@ -249,7 +250,7 @@ impl Evaluator {
                 let universal = domain.tag() == "any";
                 let source=if universal && matches!(&body.value,Value::Literal{..}) {Source::Unit}
                     else{Source::Input(domain_id.clone())};
-                Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source,formula:expression.clone(),expression,
+                Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source,expression,
                     properties:Properties{nullable,unused,unused_origins:None},unique}),StaticType::Metric(MetricType{domain,result:returns}))
             }
             _ => unreachable!(),

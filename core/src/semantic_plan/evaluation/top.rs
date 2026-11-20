@@ -1,10 +1,10 @@
 //! Rank a metric's categories by summed scores and label its original facts.
+use crate::formula::ExpressionKind;
 use super::*;
 use crate::{
     formula::Metadata,
     metric_properties,
     metrics::{require_kind, require_scalar},
-    semantic_plan::SourceKey,
     temporal::Builtins,
 };
 use cell_operation::Argument as Syntax;
@@ -54,11 +54,11 @@ impl Evaluator {
         )?;
         let other_syntax = options.option("other").unwrap_or(&Syntax::NULL);
         let other = operand(other_syntax, "top other")?;
-        let null = self.owned_builtins.require("Null")?;
+        let null = self.builtins.require("Null")?;
         let category = dtype.result.without_null(null)?;
         // Both primitive literals and explicit references must belong to the
         // existing category type. A storage carrier does not confer membership.
-        let other_type = &other.temporal_type;
+        let other_type = &other.value_type;
         let other_value = other_type.without_null(null)?;
         if !other_value.subtype(&category)? {
             return Err("top other must belong to the receiver category type".into());
@@ -69,23 +69,17 @@ impl Evaluator {
             category
         };
         let source = Source::Input(receiver.cell.clone());
-        let expression = Expr::Node(Box::new(Expression::Top {
-            meta: Metadata::default(),
+        let expression = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Top {
             value: Expr::Input(receiver.cell.clone()),
-            by: expression(Expr::Input(by.expression))?,
-            other: expression(Expr::Input(other.expression))?,
+            by: by.expression,
+            other: other.expression,
             limit,
             input_source: Some(source.clone()),
-        }));
+        } }));
         let parents = inputs
             .iter()
             .filter_map(|input| metric(input).ok())
-            .map(|(plan, _)| metric_properties::ParentProperties {
-                shape: plan.shape,
-                nullable: plan.properties.nullable,
-                unused: plan.properties.unused,
-                unused_origins: plan.properties.unused_origins.clone(),
-            })
+            .map(|(plan, _)| plan.parent_properties())
             .collect::<Vec<_>>();
         let properties = metric_properties::infer_properties(
             metric_properties::PropertyDeclaration {
@@ -102,8 +96,8 @@ impl Evaluator {
             Value::Metric(MetricPlan {
                 shape: plan.shape,
                 source,
-                expression: expression.clone(),
-                formula: expression,
+                expression: expression,
+
                 properties,
                 unique: false,
             }),

@@ -1,4 +1,6 @@
 //! SQL lowering over a closed graph, with plan IDs for sources and semantic targets.
+use crate::formula::ExpressionKind;
+use crate::operations::{ScalarCall, SqlSyntax};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -509,7 +511,7 @@ impl Compiler {
         }
         let e = self.expr(id)?;
         Ok(match &e {
-            Expression::Field { plan, name, .. } => {
+            Expression { kind: ExpressionKind::Field { plan, name, .. }, .. } => {
                 let alias = r.context.get(plan).ok_or_else(|| {
                     format!(
                         "SQL renderer has no scope for field {} from plan {}",
@@ -524,48 +526,48 @@ impl Compiler {
                 }else{name.clone()};
                 format!("{}.{}", quote(alias), quote(&name))
             }
-            Expression::Null { .. } => "NULL".into(),
-            Expression::Literal { value, meta, .. } => {
+            Expression { kind: ExpressionKind::Null {..}, .. } => "NULL".into(),
+            Expression { meta, kind: ExpressionKind::Literal { value, .. } } => {
                 if meta.nonfinite.unwrap_or(false) {
                     return Err("SQL literals must be finite numbers".into());
                 }
                 literal(value)?
             }
-            Expression::Parameter { name, .. } => format!(":{}", name.as_str()),
-            Expression::Binary {
+            Expression { kind: ExpressionKind::Parameter { name, .. }, .. } => format!(":{}", name.as_str()),
+            Expression { kind: ExpressionKind::Binary {
                 left,
                 right,
                 operator,
                 ..
-            }
-            | Expression::Compare {
+            }, .. }
+            | Expression { kind: ExpressionKind::Compare {
                 left,
                 right,
                 operator,
                 ..
-            }
-            | Expression::Boolean {
+            }, .. }
+            | Expression { kind: ExpressionKind::Boolean {
                 left,
                 right,
                 operator,
                 ..
-            } => format!(
+            }, .. } => format!(
                 "({} {} {})",
                 self.render(*left, r)?,
                 operator.as_str(),
                 self.render(*right, r)?
             ),
-            Expression::Unary {
+            Expression { kind: ExpressionKind::Unary {
                 operator, operand, ..
-            } => format!("({} {})", operator.as_str(), self.render(*operand, r)?),
-            Expression::Call { .. } => self.call(&e, r)?,
-            Expression::Coalesce { arguments, .. } => {
+            }, .. } => format!("({} {})", operator.as_str(), self.render(*operand, r)?),
+            Expression { kind: ExpressionKind::Call {..}, .. } => self.call(&e, r)?,
+            Expression { kind: ExpressionKind::Coalesce { arguments, .. }, .. } => {
                 let values = self.render_list(arguments.clone(), r)?;
                 format!("COALESCE({})", values.join(", "))
             }
-            Expression::Case {
+            Expression { kind: ExpressionKind::Case {
                 branches, default, ..
-            } => {
+            }, .. } => {
                 let mut parts = vec!["CASE".into()];
                 for b in branches {
                     parts.push(format!(
@@ -578,12 +580,11 @@ impl Compiler {
                 parts.push("END".into());
                 parts.join(" ")
             }
-            Expression::In {
+            Expression { meta, kind: ExpressionKind::In {
                 value,
                 candidates,
-                meta,
                 ..
-            } => {
+            } } => {
                 let ids = candidates.clone();
                 if ids.is_empty() {
                     return Ok("FALSE".into());
@@ -606,12 +607,12 @@ impl Compiler {
                     format!("({value} IN ({}))", values.join(", "))
                 }
             }
-            Expression::InQuery {
+            Expression { kind: ExpressionKind::InQuery {
                 value,
                 candidate,
                 candidate_source,
                 ..
-            } => {
+            }, .. } => {
                 let source: Source = serde_json::from_value(
                     serde_json::to_value(candidate_source)
                         .map_err(|e| crate::CoreError::Invalid(e.to_string()))?,
@@ -626,7 +627,7 @@ impl Compiler {
                     self.render(value, r)?
                 )
             }
-            Expression::NullCheck { value, meta, .. } => {
+            Expression { meta, kind: ExpressionKind::NullCheck { value, .. } } => {
                 let value_id = *value;
                 let value = self.render(*value, r)?;
                 let check = format!(
@@ -647,21 +648,21 @@ impl Compiler {
                     check
                 }
             }
-            Expression::RangeContains {
+            Expression { kind: ExpressionKind::RangeContains {
                 value, parameter, ..
-            } => {
+            }, .. } => {
                 let parameter = self.expr(*parameter)?;
-                let Expression::Parameter { name, .. } = parameter else {
+                let Expression { kind: ExpressionKind::Parameter { name, .. }, .. } = parameter else {
                     return Err("range parameter must be a parameter expression".into());
                 };
                 let value = self.render(*value, r)?;
                 format!("COALESCE((({value} >= :{name}_from) AND ({value} < :{name}_to)), FALSE)")
             }
-            Expression::Property { .. } => self.property(id, &e, r)?,
-            Expression::MetricRelation { .. } => self.metric_relation(id, &e, r)?,
-            Expression::Aggregate {
-                metric, name, meta, ..
-            } => {
+            Expression { kind: ExpressionKind::Property {..}, .. } => self.property(id, &e, r)?,
+            Expression { kind: ExpressionKind::MetricRelation {..}, .. } => self.metric_relation(id, &e, r)?,
+            Expression { meta, kind: ExpressionKind::Aggregate {
+                metric, name, ..
+            } } => {
                 let value = self.render(*metric, r)?;
                 match name.as_str() {
                     "uniq" => format!("NULLIF(COUNT(DISTINCT {value}), 0)"),
@@ -676,14 +677,14 @@ impl Compiler {
                     name => format!("{}({value})", name.to_ascii_uppercase()),
                 }
             }
-            Expression::Window {
+            Expression { kind: ExpressionKind::Window {
                 metric,
                 name,
                 arguments,
                 partition_by,
                 order_by,
                 ..
-            } => {
+            }, .. } => {
                 let mut args = if name.as_str() == "row_number" {
                     Vec::new()
                 } else {
@@ -715,17 +716,17 @@ impl Compiler {
                     clauses.join(" ")
                 )
             }
-            Expression::GroupingFlag { value, .. } => {
+            Expression { kind: ExpressionKind::GroupingFlag { value, .. }, .. } => {
                 if let Some(flag) = r.input_grouping.get(&self.key(*value)?) {
                     flag.clone()
                 } else {
                     format!("GROUPING({})", self.render(*value, r)?)
                 }
             }
-            Expression::Cube { value, .. } => self.render(*value, r)?,
-            Expression::Top { .. } => self.top(&e, r, false)?,
-            Expression::Pair { .. }
-            | Expression::Group { .. } => {
+            Expression { kind: ExpressionKind::Cube { value, .. }, .. } => self.render(*value, r)?,
+            Expression { kind: ExpressionKind::Top {..}, .. } => self.top(&e, r, false)?,
+            Expression { kind: ExpressionKind::Pair {..}, .. }
+            | Expression { kind: ExpressionKind::Group {..}, .. } => {
                 return Err(format!("unsupported SQL expression tag {}", e.tag()).into())
             }
         })
@@ -751,48 +752,30 @@ impl Compiler {
         }
         let args = self.render_list(operands, r)?;
         let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
-        Ok(match name {
-            "cast_string" | "cast_number" | "cast_boolean" | "cast_date" | "cast_time"
-            | "cast_timestamp" => format!(
-                "CAST({} AS {})",
-                arg(0),
-                match name {
-                    "cast_string" => "VARCHAR",
-                    "cast_number" => "NUMBER",
-                    "cast_boolean" => "BOOLEAN",
-                    "cast_date" => "DATE",
-                    "cast_time" => "TIME",
-                    _ => "TIMESTAMP_TZ",
-                }
+        let syntax = ScalarCall::from_name(name).map_or(SqlSyntax::Function, ScalarCall::syntax);
+        Ok(match syntax {
+            SqlSyntax::Cast(target) => format!("CAST({} AS {target})", arg(0)),
+            SqlSyntax::Number if args.len() == 1 => format!("TO_DOUBLE({})", arg(0)),
+            SqlSyntax::Timestamp => format!("TO_TIMESTAMP_TZ({})", args.join(", ")),
+            SqlSyntax::ConvertTimezone => format!("CONVERT_TIMEZONE({}, {})", arg(1), arg(0)),
+            SqlSyntax::Tuple => format!("ARRAY_CONSTRUCT({})", args.join(", ")),
+            SqlSyntax::FactKey => format!("CASE WHEN {} IS NOT NULL THEN ARRAY_CONSTRUCT({}, {}) END", arg(1), arg(0), arg(1)),
+            SqlSyntax::CompactTuple => format!("ARRAY_CONSTRUCT_COMPACT({})", args.join(", ")),
+            SqlSyntax::UtcDate => format!(
+                "TO_TIMESTAMP_TZ(TO_CHAR({}, 'YYYY-MM-DD') || ' 00:00:00 +00:00')", arg(0)
             ),
-            "to_number" if args.len() == 1 => format!("TO_DOUBLE({})", arg(0)),
-            "to_timestamp" => format!("TO_TIMESTAMP_TZ({})", args.join(", ")),
-            "convert_timezone" => format!("CONVERT_TIMEZONE({}, {})", arg(1), arg(0)),
-            "tuple" => format!("ARRAY_CONSTRUCT({})", args.join(", ")),
-            KEY => format!("CASE WHEN {} IS NOT NULL THEN ARRAY_CONSTRUCT({}, {}) END", arg(1), arg(0), arg(1)),
-            "compact_tuple" => format!("ARRAY_CONSTRUCT_COMPACT({})", args.join(", ")),
-            "utc_date" => format!(
-                "TO_TIMESTAMP_TZ(TO_CHAR({}, 'YYYY-MM-DD') || ' 00:00:00 +00:00')",
-                arg(0)
-            ),
-            "utc_week" => {
+            SqlSyntax::UtcWeek => {
                 let utc = format!("CONVERT_TIMEZONE('UTC', {})", arg(0));
                 format!("CAST(DATEADD('day', 1 - DAYOFWEEKISO({utc}), DATE_TRUNC('day', {utc})) AS DATE)")
             }
-            "add_elapsed_seconds" => format!(
-                "DATEADD('nanosecond', {} * 1000000000, CONVERT_TIMEZONE('UTC', {}))",
-                arg(1),
-                arg(0)
+            SqlSyntax::AddSeconds => format!(
+                "DATEADD('nanosecond', {} * 1000000000, CONVERT_TIMEZONE('UTC', {}))", arg(1), arg(0)
             ),
-            "add_calendar_months" => format!(
-                "DATEADD('month', {}, CONVERT_TIMEZONE('UTC', {}))",
-                arg(1),
-                arg(0)
+            SqlSyntax::AddMonths => format!(
+                "DATEADD('month', {}, CONVERT_TIMEZONE('UTC', {}))", arg(1), arg(0)
             ),
-            "elapsed_seconds" => format!(
-                "(DATEDIFF('nanosecond', {}, {}) / 1000000000.0)",
-                arg(1),
-                arg(0)
+            SqlSyntax::ElapsedSeconds => format!(
+                "(DATEDIFF('nanosecond', {}, {}) / 1000000000.0)", arg(1), arg(0)
             ),
             _ if name.starts_with("tuple_left_") || name.starts_with("tuple_right_") || name.starts_with("tuple_element_") => {
                 let (index, kind) = if let Some(kind) = name.strip_prefix("tuple_left_") {
@@ -961,7 +944,7 @@ impl Compiler {
             let (outer, inner) = self.levels(&entries)?;
             let window = matches!(
                 self.expr(e.id(crate::formula::Field::Value)?)?,
-                Expression::Window { .. }
+                Expression { kind: ExpressionKind::Window {..}, .. }
             );
             let mut sql = if window || outer.is_empty() && inner.is_empty() {
                 self.compile_entries(entries, source)?
@@ -1102,7 +1085,7 @@ impl Compiler {
         let p = self.plan(id)?;
         // A terminal implementation read has one execution-local row numbering
         // for this request. Different projections must share its complete CTE.
-        let required=if matches!(p.tag.as_str(),"table"|"values") && p.identity.as_deref()==Some("__typeql_read_identity") {None}else{required};
+        let required=if matches!(p.tag.as_str(),"table"|"values") && p.identity.as_deref()==Some(crate::model::READ_IDENTITY) {None}else{required};
         let selected: Vec<_> = p
             .schema
             .iter()
@@ -1185,7 +1168,7 @@ impl Compiler {
                     for (index, row) in p.rows.iter().enumerate() {
                         let mut columns = Vec::new();
                         for c in &selected {
-                            if c.name=="__typeql_read_identity" && c.physical.is_none() {
+                            if c.name==crate::model::READ_IDENTITY && c.physical.is_none() {
                                 columns.push(format!("ARRAY_CONSTRUCT({}, {}) AS {}",literal(&json!(p.fact_domain))?,index+1,quote(&c.name)));
                                 continue;
                             }
@@ -1224,7 +1207,7 @@ impl Compiler {
                     let alias = label(&p.name);
                     let mut columns = Vec::new();
                     for c in &selected {
-                        if c.name=="__typeql_read_identity" && c.physical.is_none() {
+                        if c.name==crate::model::READ_IDENTITY && c.physical.is_none() {
                             columns.push(format!("ARRAY_CONSTRUCT({}, ROW_NUMBER() OVER (ORDER BY NULL)) AS {}",literal(&json!(p.fact_domain))?,quote(&c.name)));
                             continue;
                         }
@@ -1416,7 +1399,7 @@ impl Compiler {
             };
             let mut conjuncts = vec![predicate];
             while let Some(predicate) = conjuncts.pop() {
-                if let Expression::Boolean { operator: crate::formula::Operator::And, left, right, .. } = self.expr(predicate)? {
+                if let Expression { kind: ExpressionKind::Boolean { operator: crate::formula::Operator::And, left, right, .. }, .. } = self.expr(predicate)? {
                     conjuncts.extend([right, left]);
                     continue;
                 }
@@ -1471,8 +1454,8 @@ impl Compiler {
                 continue;
             }
             match self.expr(id)? {
-                Expression::Aggregate { .. } => (),
-                Expression::MetricRelation { parent, .. } | Expression::Property { parent, .. }
+                Expression { kind: ExpressionKind::Aggregate {..}, .. } => (),
+                Expression { kind: ExpressionKind::MetricRelation { parent, .. }, .. } | Expression { kind: ExpressionKind::Property { parent, .. }, .. }
                     if keys.contains(&self.key(parent)?) => {
                     // A single-valued lookup from an existing group key is
                     // constant within the group. Snowflake still requires
@@ -1683,13 +1666,11 @@ impl Compiler {
     fn compile_cube_rows(&mut self, mut entries: Vec<Entry>, source: Source) -> Result<String> {
         // Keep the no-axis group even when the filtered input is empty and
         // the population has no selected observation metrics.
-        let metric = self.graph.expressions.add(Expression::Literal {
-            meta: Default::default(), value: 1.into(),
-        })?;
-        let expression = self.graph.expressions.add(Expression::Aggregate {
-            meta: crate::formula::Metadata { dimension_filter: source.dimension_filter, ..Default::default() },
+        let metric = self.graph.expressions.add(Expression { meta: Default::default(), kind: ExpressionKind::Literal { value: 1.into(),
+        } })?;
+        let expression = self.graph.expressions.add(Expression { meta: crate::formula::Metadata { dimension_filter: source.dimension_filter, ..Default::default() }, kind: ExpressionKind::Aggregate {
             name: "count".into(), metric, dimensions: source.dimensions.clone(), metric_source: None,
-        })?;
+        } })?;
         entries.push(Entry { name: "__typeql_group_exists".into(), expression });
         self.compile_entries(entries, source)
     }

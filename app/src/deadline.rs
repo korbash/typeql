@@ -56,7 +56,7 @@ impl Deadline {
         Self::new(match operation {
             // The saved rebuild has its own budget; Explorer and editor query
             // limits never apply to it.
-            "module" | "module_work" | "model" => Budget::Rebuild,
+            "module" | "model" => Budget::Rebuild,
             _ => Budget::Worker,
         })
     }

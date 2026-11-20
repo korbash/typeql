@@ -1,5 +1,7 @@
 //! Immutable formula cells. Names and declaration metadata are separate roots;
 //! a namespace edit never changes the meaning of an already stored cell.
+#[cfg(test)]
+use crate::formula::ExpressionKind;
 use super::*;
 #[cfg(test)]
 use serde_json::Value;
@@ -196,10 +198,9 @@ fn test_result(value: Value) -> CellResult {
     }
     CellResult::new(
         V::Literal {
-            expression: Expr::Node(Box::new(Expression::Literal {
-                meta: Metadata::default(),
+            expression: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
                 value,
-            })),
+            } })),
         },
         StaticType::Literal(Type::Base(BaseIdentity::Builtin(BuiltinKind::Number))),
     )
@@ -212,7 +213,7 @@ fn test_value(value: &crate::semantic_plan::values::Value) -> Value {
         V::Literal {
             expression: Expr::Node(node),
         } => match node.as_ref() {
-            crate::formula::Expression::Literal { value, .. } => value.clone(),
+            crate::formula::Expression { kind: ExpressionKind::Literal { value, .. }, .. } => value.clone(),
             _ => panic!("not a test literal"),
         },
         _ => panic!("not a test literal"),

@@ -26,18 +26,16 @@ function M.executing(path)
   return current_session and (current_session.building or current_session.loading[module_name(path) or '__typeql_file_'..path]) or false
 end
 
-function M.new(failures,retry_modules,read_only)
+function M.new(read_only)
   local self = { modules = {}, module_events={}, loading = {}, paths = {}, dependencies = {} }
   self.read_only=read_only==true
   current_session=self
-  local retries={};for _,name in ipairs(retry_modules or {}) do retries[name]=true end
   local entrypoint=os.getenv("TYPEQL_PROJECT_MODULE") or "project"
   local namespace=entrypoint:match("^(.*)%.")
   self.namespace=namespace
-  local function load_module(name,force)
+  local function load_module(name,reload)
     local native=require('typeql.native')
-    if retries[name] then force=true;retries[name]=nil end
-    if force then self.modules[name]=nil end
+    if reload then self.modules[name]=nil end
     if self.modules[name]~=nil then
       if self.builder then native.request{operation='storage',method='module_require',name=name} end
       return self.modules[name]
@@ -60,9 +58,8 @@ function M.new(failures,retry_modules,read_only)
     native.observe(path)
     local info=native.request{operation='storage',method='module_get',name=name,path=path}
     if info.error then error(info.error,0) end
-    if failures and failures[name] then error(failures[name],0) end
     local definitions=require('typeql.runtime.definitions')
-    if not force and info.output then
+    if not reload and info.output then
       local value=definitions.module_result(info.output)
       self.modules[name]=value
       return value
@@ -94,7 +91,14 @@ function M.new(failures,retry_modules,read_only)
       return value
     end)
     if not ok then require('typeql.runtime.declarations').discard_pending() end
-    if executing then native.emit{operation='transport',method='module_finished',name=name,success=ok} end
+    if executing then
+      local failure
+      if not ok then
+        local code=native.error_code(result)
+        if not code or code=='invalid-request' then failure={path=path,message=tostring(result)} end
+      end
+      native.emit{operation='transport',method='module_finished',name=name,success=ok,failure=failure}
+    end
     self.loading[name]=nil
     if not ok then error(result,0) end
     if result==nil then result=true end
@@ -105,15 +109,14 @@ function M.new(failures,retry_modules,read_only)
     self.modules[name]=result;return result
   end
 
-  function self.module(name,force)
+  function self.module(name)
     self.building=true
-    local ok,value=pcall(load_module,name,force)
+    local ok,value=pcall(load_module,name)
     self.building=false
     if not ok then error(value,0) end
     return value
   end
   function self.project()
-    if failures and failures[entrypoint] then error(failures[entrypoint],0) end
     if not self.built then
       self.built, self.building = true, true
       local ok, result = xpcall(function() return require('typeql.runtime.definitions').load(entrypoint,load_module) end,debug.traceback)

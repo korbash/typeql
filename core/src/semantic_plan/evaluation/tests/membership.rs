@@ -1,3 +1,4 @@
+use crate::formula::ExpressionKind;
 use super::dates::{scalar, temporal_types};
 use super::*;
 use cell_operation::{Argument as Syntax, TableKey};
@@ -31,7 +32,7 @@ fn plan(result: &Completed) -> &MetricPlan {
 }
 fn nullable(e: &mut Evaluator, t: &Type) -> Type {
     let t = t.clone();
-    let null = e.owned_builtins.get("Null").unwrap().to_owned();
+    let null = e.builtins.get("Null").unwrap().to_owned();
     let t = t.union(&null).unwrap();
     t.clone()
 }
@@ -51,14 +52,14 @@ fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_fac
         ("Number", &zero, true),
         ("String", &empty, true),
     ] {
-        assert_eq!(contains(&types[target], value, &e.owned_builtins).unwrap(), want);
+        assert_eq!(contains(&types[target], value, &e.builtins).unwrap(), want);
     }
     for value in [&null, &boolean, &zero, &empty] {
-        assert!(contains(&Type::any(), value, &e.owned_builtins).unwrap());
-        assert!(!contains(&Type::empty(), value, &e.owned_builtins).unwrap());
+        assert!(contains(&Type::any(), value, &e.builtins).unwrap());
+        assert!(!contains(&Type::empty(), value, &e.builtins).unwrap());
     }
     let nullable = nullable(&mut e, &types["Number"]);
-    let contains = |dtype: &Type, value: &Datum| contains(dtype, value, &e.owned_builtins).unwrap();
+    let contains = |dtype: &Type, value: &Datum| contains(dtype, value, &e.builtins).unwrap();
     assert!(contains(&nullable, &null));
     let other = Type::Base(crate::semantic_plan::identity::BaseIdentity::Declared(
         crate::semantic_plan::identity::NominalDeclKey {
@@ -71,10 +72,10 @@ fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_fac
     assert!(fact.subtype(&item).unwrap());
     assert!(!fact.subtype(&other).unwrap());
     assert!(!contains(&item, &zero));
-    let error = typed_literal(&item, &zero, &e.owned_builtins).unwrap_err();
+    let error = typed_literal(&item, &zero, &e.builtins).unwrap_err();
     assert!(error.to_string().contains("invalid literal for Item"));
 
-    let exact = |dtype: &Type, value| typed_literal(dtype, &value, &e.owned_builtins).unwrap().0;
+    let exact = |dtype: &Type, value| typed_literal(dtype, &value, &e.builtins).unwrap().0;
     let string = |value: &str| Datum::String(value.into());
     let time = &types["Time"];
     let stamp = |value| exact(time, string(value));
@@ -155,10 +156,10 @@ fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_
         assert_eq!(dtype.result.hash().unwrap(), types["Bool"].hash().unwrap());
         match (&p.expression, want) {
             (Expr::Node(n), "null" | "nonnull") => assert!(
-                matches!(n.as_ref(),Expression::NullCheck{meta,..} if meta.negated==Some(want=="nonnull"))
+                matches!(n.as_ref(),Expression { meta, kind: ExpressionKind::NullCheck {..} } if meta.negated==Some(want=="nonnull"))
             ),
             (Expr::Node(n), _) => assert!(
-                matches!(n.as_ref(),Expression::Literal{value,..} if *value==json!(want=="true"))
+                matches!(n.as_ref(),Expression { kind: ExpressionKind::Literal {value,..}, .. } if *value==json!(want=="true"))
             ),
             _ => panic!("{p:?}"),
         }
@@ -173,10 +174,10 @@ fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_
             .value;
         let target_key = target.clone();
         let direct =
-            kernel::apply_many::<_, Source, _, _>(receiver, vec![(target_key, None)], false, &e.owned_builtins)
+            kernel::apply_many(receiver, vec![(target_key, None)], false, &e.builtins)
                 .unwrap();
         assert_eq!(
-            crate::storage::canonical_key(&expression(direct.expression).unwrap()).unwrap(),
+            crate::storage::canonical_key(&direct.expression).unwrap(),
             crate::storage::canonical_key(&p.expression).unwrap()
         );
         let changed = check(&other_value, &target_cell);
@@ -192,27 +193,27 @@ fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_
     }
     assert!(
         matches!(
-            crate::membership::symbolic(&Type::any(), &Type::any(), &e.owned_builtins, true).unwrap(),
+            crate::membership::symbolic(&Type::any(), &Type::any(), &e.builtins, true).unwrap(),
             Check::Lookup(_)
         ),
         "Defined(f) with domain Any still needs its actual population"
     );
-    let null = e.owned_builtins.get("Null").unwrap().to_owned();
-    let num = e.owned_builtins.get("Number").unwrap().to_owned();
+    let null = e.builtins.get("Null").unwrap().to_owned();
+    let num = e.builtins.get("Number").unwrap().to_owned();
     assert!(matches!(
-        crate::membership::symbolic(&null, &num, &e.owned_builtins, false).unwrap(),
+        crate::membership::symbolic(&null, &num, &e.builtins, false).unwrap(),
         Check::Null { negated: true }
     ));
-    let integer = e.owned_builtins.get("Integer").unwrap().to_owned();
+    let integer = e.builtins.get("Integer").unwrap().to_owned();
     let number = nullable_number.clone();
     assert!(matches!(
-        crate::membership::symbolic(&number, &integer, &e.owned_builtins, false).unwrap(),
+        crate::membership::symbolic(&number, &integer, &e.builtins, false).unwrap(),
         Check::Integer
     ));
-    let time = e.owned_builtins.get("Time").unwrap().to_owned();
-    let day = e.owned_builtins.get("Day").unwrap().to_owned();
+    let time = e.builtins.get("Time").unwrap().to_owned();
+    let day = e.builtins.get("Day").unwrap().to_owned();
     assert!(
-        matches!(crate::membership::symbolic(&time,&day,&e.owned_builtins,false).unwrap(),Check::UtcAlignment(Some(call)) if call=="utc_period_day")
+        matches!(crate::membership::symbolic(&time,&day,&e.builtins,false).unwrap(),Check::UtcAlignment(Some(call)) if call=="utc_period_day")
     );
 }
 #[test]
@@ -245,11 +246,11 @@ fn metric_as_dimension_uses_nonnullness_and_preserves_target_and_filtered_groupe
         let Expr::Node(n) = &p.expression else {
             panic!()
         };
-        let Expression::Coalesce { arguments, .. } = n.as_ref() else {
+        let Expression { kind: ExpressionKind::Coalesce { arguments, .. }, .. } = n.as_ref() else {
             panic!("{n:?}")
         };
         assert!(
-            matches!(&arguments[0],Expr::Node(n) if matches!(n.as_ref(),Expression::InQuery{candidate_source:Source::Filter{predicate:Expr::Node(predicate),..},..} if matches!(predicate.as_ref(),Expression::NullCheck{meta,value:Expr::Input(id)} if meta.negated==Some(true)&&id==target)))
+            matches!(&arguments[0],Expr::Node(n) if matches!(n.as_ref(),Expression { kind: ExpressionKind::InQuery {candidate_source:Source::Filter{predicate:Expr::Node(predicate),..},..}, .. } if matches!(predicate.as_ref(),Expression { meta, kind: ExpressionKind::NullCheck {value:Expr::Input(id)} } if meta.negated==Some(true)&&id==target)))
         );
         r.validate_inputs(&f).unwrap();
         if let Some((old_id, hash)) = &prior {
@@ -272,10 +273,9 @@ fn metric_as_dimension_uses_nonnullness_and_preserves_target_and_filtered_groupe
     };
     p.source = Source::Filter {
         input: Box::new(Source::Input(domain.clone())),
-        predicate: Expr::Node(Box::new(Expression::Literal {
-            meta: Metadata::default(),
+        predicate: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
             value: json!(false),
-        })),
+        } })),
     };
     let filtered = insert(&mut cells, filtered_formula, filtered_result);
     let f = check(&filtered, &number_target);
@@ -289,7 +289,7 @@ fn fixed_finite_set_check_and_its_not_complement_lower_to_total_sql_with_an_expl
     let mut e = Evaluator::new(&types).unwrap();
     let mut cells = Cells::new();
     let dtype = nullable(&mut e, &types["Number"]);
-    let number = e.owned_builtins.get("Number").unwrap().to_owned();
+    let number = e.builtins.get("Number").unwrap().to_owned();
     let exact = &number.literal(&json!(0)).unwrap();
     let exact = exact.clone();
     let target = set(&mut cells, &exact);
@@ -369,16 +369,16 @@ fn value_of(plan: &ExpressionPlan, cells: &Cells) -> Json {
             other => panic!("unexpected check input {other:?}"),
         },
         Expr::Node(node) => match node.as_ref() {
-            Expression::Literal{value,..} => value.clone(),
-            Expression::Null{..} => Json::Null,
-            Expression::NullCheck{meta,value} => json!(value_of(value,cells).is_null() != meta.negated.unwrap_or(false)),
-            Expression::Coalesce{arguments,..} => arguments.iter().map(|v|value_of(v,cells)).find(|v|!v.is_null()).unwrap_or(Json::Null),
-            Expression::Compare{operator:Operator::Equal,left,right,..} => {
+            Expression { kind: ExpressionKind::Literal {value,..}, .. } => value.clone(),
+            Expression { kind: ExpressionKind::Null {..}, .. } => Json::Null,
+            Expression { meta, kind: ExpressionKind::NullCheck {value} } => json!(value_of(value,cells).is_null() != meta.negated.unwrap_or(false)),
+            Expression { kind: ExpressionKind::Coalesce {arguments,..}, .. } => arguments.iter().map(|v|value_of(v,cells)).find(|v|!v.is_null()).unwrap_or(Json::Null),
+            Expression { kind: ExpressionKind::Compare {operator:Operator::Equal,left,right,..}, .. } => {
                 let (l,r)=(value_of(left,cells),value_of(right,cells));
                 if l.is_null() || r.is_null() {Json::Null} else {json!(l==r)}
             }
-            Expression::Unary{operator:Operator::Not,operand,..} => json!(!value_of(operand,cells).as_bool().unwrap()),
-            Expression::Boolean{operator:Operator::Or,left,right,..} => json!(value_of(left,cells).as_bool().unwrap() || value_of(right,cells).as_bool().unwrap()),
+            Expression { kind: ExpressionKind::Unary {operator:Operator::Not,operand,..}, .. } => json!(!value_of(operand,cells).as_bool().unwrap()),
+            Expression { kind: ExpressionKind::Boolean {operator:Operator::Or,left,right,..}, .. } => json!(value_of(left,cells).as_bool().unwrap() || value_of(right,cells).as_bool().unwrap()),
             other => panic!("unexpected check operation {other:?}"),
         },
         _=>panic!("unexpected check leaf"),

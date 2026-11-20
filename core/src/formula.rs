@@ -130,7 +130,6 @@ impl FormulaSource {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(
-    deny_unknown_fields,
     bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>")
 )]
 pub struct Metadata<E = Id, P = Id, S = FormulaSource> {
@@ -184,124 +183,132 @@ pub struct NamedField<E = Id> {
     pub name: String,
     pub value: E,
 }
+#[derive(Clone, Debug, Serialize)]
+pub struct Expression<E = Id, P = Id, S = FormulaSource> {
+    #[serde(flatten)]
+    pub kind: ExpressionKind<E, P, S>,
+    #[serde(flatten)]
+    pub meta: Metadata<E, P, S>,
+}
+
+impl<'de, E, P, S> Deserialize<'de> for Expression<E, P, S>
+where
+    E: Deserialize<'de>,
+    P: Deserialize<'de>,
+    S: Deserialize<'de>,
+{
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
+        struct Flat<E, P, S> {
+            #[serde(flatten)]
+            kind: ExpressionKind<E, P, S>,
+            #[serde(flatten)]
+            meta: Metadata<E, P, S>,
+        }
+
+        let Flat { kind, mut meta } = Flat::deserialize(deserializer)?;
+        // The flattened tagged body borrows fields before metadata is decoded.
+        // A field supplied by the body still belongs to that body alone.
+        if matches!(kind, ExpressionKind::Field { .. }) {
+            meta.plan = None;
+        }
+        if matches!(kind, ExpressionKind::Field { .. } | ExpressionKind::Parameter { .. }
+            | ExpressionKind::Call { .. } | ExpressionKind::Aggregate { .. }
+            | ExpressionKind::Window { .. } | ExpressionKind::Property { .. })
+        {
+            meta.name = None;
+        }
+        Ok(Self { kind, meta })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(
     tag = "tag",
     bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>")
 )]
-pub enum Expression<E = Id, P = Id, S = FormulaSource> {
+pub enum ExpressionKind<E = Id, P = Id, S = FormulaSource> {
     #[serde(rename = "field")]
     Field {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         plan: P,
         name: String,
     },
     #[serde(rename = "literal")]
     Literal {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         #[serde(default)]
         value: Value,
     },
     #[serde(rename = "null")]
     Null {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
     },
     #[serde(rename = "parameter")]
     Parameter {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         name: String,
     },
     #[serde(rename = "binary")]
     Binary {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         operator: Operator,
         left: E,
         right: E,
     },
     #[serde(rename = "compare")]
     Compare {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         operator: Operator,
         left: E,
         right: E,
     },
     #[serde(rename = "boolean")]
     Boolean {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         operator: Operator,
         left: E,
         right: E,
     },
     #[serde(rename = "unary")]
     Unary {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         operator: Operator,
         operand: E,
     },
     #[serde(rename = "call")]
     Call {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         name: String,
         #[serde(default)]
         arguments: Vec<E>,
     },
     #[serde(rename = "coalesce")]
     Coalesce {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         #[serde(default)]
         arguments: Vec<E>,
     },
     #[serde(rename = "case")]
     Case {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         #[serde(default)]
         branches: Vec<Branch<E>>,
         default: E,
     },
     #[serde(rename = "in")]
     In {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         value: E,
         #[serde(default)]
         candidates: Vec<E>,
     },
     #[serde(rename = "in_query")]
     InQuery {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         value: E,
         candidate: E,
         candidate_source: S,
     },
     #[serde(rename = "null_check")]
     NullCheck {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         value: E,
     },
     #[serde(rename = "range_contains")]
     RangeContains {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         parameter: E,
         value: E,
     },
     #[serde(rename = "aggregate")]
     Aggregate {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         name: String,
         metric: E,
         #[serde(default)]
@@ -311,8 +318,6 @@ pub enum Expression<E = Id, P = Id, S = FormulaSource> {
     },
     #[serde(rename = "window")]
     Window {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         name: String,
         metric: E,
         #[serde(default)]
@@ -324,20 +329,14 @@ pub enum Expression<E = Id, P = Id, S = FormulaSource> {
     },
     #[serde(rename = "cube")]
     Cube {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         value: E,
     },
     #[serde(rename = "grouping_flag")]
     GroupingFlag {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         value: E,
     },
     #[serde(rename = "top")]
     Top {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         value: E,
         by: E,
         other: E,
@@ -347,15 +346,11 @@ pub enum Expression<E = Id, P = Id, S = FormulaSource> {
     },
     #[serde(rename = "pair")]
     Pair {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         #[serde(default)]
         values: Vec<E>,
     },
     #[serde(rename = "metric_relation")]
     MetricRelation {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         parent: E,
         key: E,
         value: E,
@@ -363,15 +358,11 @@ pub enum Expression<E = Id, P = Id, S = FormulaSource> {
     },
     #[serde(rename = "property")]
     Property {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         parent: E,
         name: String,
     },
     #[serde(rename = "group")]
     Group {
-        #[serde(flatten)]
-        meta: Metadata<E, P, S>,
         #[serde(default)]
         dimensions: Vec<E>,
     },
@@ -444,245 +435,6 @@ impl<E, P, S> Metadata<E, P, S> {
         })
     }
 }
-impl<E, P, S> Expression<E, P, S> {
-    /// Map typed links without any JSON round-trip. Native ids and owned input
-    /// leaves share the exact same closed operator algebra.
-    pub(crate) fn try_map_refs<E2, P2, S2>(
-        self,
-        expression: &mut impl FnMut(E) -> Result<E2, crate::CoreError>,
-        map_plan: &mut impl FnMut(P) -> Result<P2, crate::CoreError>,
-        source: &mut impl FnMut(S) -> Result<S2, crate::CoreError>,
-    ) -> Result<Expression<E2, P2, S2>, crate::CoreError> {
-        Ok(match self {
-            Expression::Field { meta, plan, name } => Expression::Field {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                plan: map_plan(plan)?,
-                name: name,
-            },
-            Expression::Literal { meta, value } => Expression::Literal {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                value: value,
-            },
-            Expression::Null { meta } => Expression::Null {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-            },
-            Expression::Parameter { meta, name } => Expression::Parameter {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                name: name,
-            },
-            Expression::Binary {
-                meta,
-                operator,
-                left,
-                right,
-            } => Expression::Binary {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                operator: operator,
-                left: expression(left)?,
-                right: expression(right)?,
-            },
-            Expression::Compare {
-                meta,
-                operator,
-                left,
-                right,
-            } => Expression::Compare {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                operator: operator,
-                left: expression(left)?,
-                right: expression(right)?,
-            },
-            Expression::Boolean {
-                meta,
-                operator,
-                left,
-                right,
-            } => Expression::Boolean {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                operator: operator,
-                left: expression(left)?,
-                right: expression(right)?,
-            },
-            Expression::Unary {
-                meta,
-                operator,
-                operand,
-            } => Expression::Unary {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                operator: operator,
-                operand: expression(operand)?,
-            },
-            Expression::Call {
-                meta,
-                name,
-                arguments,
-            } => Expression::Call {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                name: name,
-                arguments: arguments
-                    .into_iter()
-                    .map(&mut *expression)
-                    .collect::<Result<Vec<_>, _>>()?,
-            },
-            Expression::Coalesce { meta, arguments } => Expression::Coalesce {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                arguments: arguments
-                    .into_iter()
-                    .map(&mut *expression)
-                    .collect::<Result<Vec<_>, _>>()?,
-            },
-            Expression::Case {
-                meta,
-                branches,
-                default,
-            } => Expression::Case {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                branches: branches
-                    .into_iter()
-                    .map(|b| {
-                        Ok(Branch {
-                            when: expression(b.when)?,
-                            then_value: expression(b.then_value)?,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, crate::CoreError>>()?,
-                default: expression(default)?,
-            },
-            Expression::In {
-                meta,
-                value,
-                candidates,
-            } => Expression::In {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                value: expression(value)?,
-                candidates: candidates
-                    .into_iter()
-                    .map(&mut *expression)
-                    .collect::<Result<Vec<_>, _>>()?,
-            },
-            Expression::InQuery {
-                meta,
-                value,
-                candidate,
-                candidate_source,
-            } => Expression::InQuery {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                value: expression(value)?,
-                candidate: expression(candidate)?,
-                candidate_source: source(candidate_source)?,
-            },
-            Expression::NullCheck { meta, value } => Expression::NullCheck {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                value: expression(value)?,
-            },
-            Expression::RangeContains {
-                meta,
-                parameter,
-                value,
-            } => Expression::RangeContains {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                parameter: expression(parameter)?,
-                value: expression(value)?,
-            },
-            Expression::Aggregate {
-                meta,
-                name,
-                metric,
-                dimensions,
-                metric_source,
-            } => Expression::Aggregate {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                name: name,
-                metric: expression(metric)?,
-                dimensions: dimensions
-                    .into_iter()
-                    .map(&mut *expression)
-                    .collect::<Result<Vec<_>, _>>()?,
-                metric_source: metric_source.map(&mut *source).transpose()?,
-            },
-            Expression::Window {
-                meta,
-                name,
-                metric,
-                arguments,
-                partition_by,
-                order_by,
-            } => Expression::Window {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                name: name,
-                metric: expression(metric)?,
-                arguments: arguments
-                    .into_iter()
-                    .map(&mut *expression)
-                    .collect::<Result<Vec<_>, _>>()?,
-                partition_by: partition_by
-                    .into_iter()
-                    .map(&mut *expression)
-                    .collect::<Result<Vec<_>, _>>()?,
-                order_by: order_by
-                    .into_iter()
-                    .map(&mut *expression)
-                    .collect::<Result<Vec<_>, _>>()?,
-            },
-            Expression::Cube { meta, value } => Expression::Cube {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                value: expression(value)?,
-            },
-            Expression::GroupingFlag { meta, value } => Expression::GroupingFlag {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                value: expression(value)?,
-            },
-            Expression::Top {
-                meta,
-                value,
-                by,
-                other,
-                limit,
-                input_source,
-            } => Expression::Top {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                value: expression(value)?,
-                by: expression(by)?,
-                other: expression(other)?,
-                limit: limit,
-                input_source: input_source.map(&mut *source).transpose()?,
-            },
-            Expression::Pair { meta, values } => Expression::Pair {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                values: values
-                    .into_iter()
-                    .map(&mut *expression)
-                    .collect::<Result<Vec<_>, _>>()?,
-            },
-            Expression::MetricRelation {
-                meta,
-                parent,
-                key,
-                value,
-                value_source,
-            } => Expression::MetricRelation {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                parent: expression(parent)?,
-                key: expression(key)?,
-                value: expression(value)?,
-                value_source: source(value_source)?,
-            },
-            Expression::Property { meta, parent, name } => Expression::Property {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                parent: expression(parent)?,
-                name: name,
-            },
-            Expression::Group { meta, dimensions } => Expression::Group {
-                meta: meta.try_map_refs(expression, map_plan, source)?,
-                dimensions: dimensions
-                    .into_iter()
-                    .map(&mut *expression)
-                    .collect::<Result<Vec<_>, _>>()?,
-            },
-        })
-    }
-}
-
 impl<E, P, S> Metadata<E, P, S> {
     fn visit_refs<'a>(
         &'a self,
@@ -710,272 +462,150 @@ impl<E, P, S> Metadata<E, P, S> {
         Ok(())
     }
 }
+// Each variant declares its reference fields once, in their traversal order.
+macro_rules! expression_fields {
+    ($walk:ident($($parameters:tt)*)) => {
+        $walk!(($($parameters)*);
+            Field { plan: plan, name: data },
+            Literal { value: data },
+            Null {},
+            Parameter { name: data },
+            Binary { operator: data, left: expr, right: expr },
+            Compare { operator: data, left: expr, right: expr },
+            Boolean { operator: data, left: expr, right: expr },
+            Unary { operator: data, operand: expr },
+            Call { name: data, arguments: exprs },
+            Coalesce { arguments: exprs },
+            Case { branches: branches, default: expr },
+            In { value: expr, candidates: exprs },
+            InQuery { value: expr, candidate: expr, candidate_source: source },
+            NullCheck { value: expr },
+            RangeContains { parameter: expr, value: expr },
+            Aggregate { name: data, metric: expr, dimensions: exprs, metric_source: optional_source },
+            Window { name: data, metric: expr, arguments: exprs, partition_by: exprs, order_by: exprs },
+            Cube { value: expr },
+            GroupingFlag { value: expr },
+            Top { value: expr, by: expr, other: expr, limit: data, input_source: optional_source },
+            Pair { values: exprs },
+            MetricRelation { parent: expr, key: expr, value: expr, value_source: source },
+            Property { parent: expr, name: data },
+            Group { dimensions: exprs },
+        )
+    };
+}
+
+macro_rules! walk_variants {
+    (($node:expr, $field_op:ident $context:tt); $($variant:ident { $($field:ident: $role:ident),* }),* $(,)?) => {
+        match $node {
+            $(ExpressionKind::$variant { $($field),* } => {
+                $($field_op!($role, $field, $context);)*
+            })*
+        }
+    };
+}
+
+macro_rules! map_variants {
+    (($node:expr, $expr:ident, $plan:ident, $source:ident); $($variant:ident { $($field:ident: $role:ident),* }),* $(,)?) => {
+        match $node {
+            $(ExpressionKind::$variant { $($field),* } => ExpressionKind::$variant {
+                $($field: map_field!($role, $field, $expr, $plan, $source),)*
+            }),*
+        }
+    };
+}
+macro_rules! map_field {
+    (data, $v:ident, $e:ident, $p:ident, $s:ident) => { $v };
+    (expr, $v:ident, $e:ident, $p:ident, $s:ident) => { $e($v)? };
+    (exprs, $v:ident, $e:ident, $p:ident, $s:ident) => { $v.into_iter().map(&mut *$e).collect::<Result<Vec<_>, _>>()? };
+    (plan, $v:ident, $e:ident, $p:ident, $s:ident) => { $p($v)? };
+    (source, $v:ident, $e:ident, $p:ident, $s:ident) => { $s($v)? };
+    (optional_source, $v:ident, $e:ident, $p:ident, $s:ident) => { $v.map(&mut *$s).transpose()? };
+    (branches, $v:ident, $e:ident, $p:ident, $s:ident) => {
+        $v.into_iter().map(|b| Ok(Branch { when: $e(b.when)?, then_value: $e(b.then_value)? }))
+            .collect::<Result<Vec<_>, crate::CoreError>>()?
+    };
+}
+macro_rules! visit_field {
+    (data, $v:ident, ($e:ident, $p:ident, $s:ident)) => { let _ = $v; };
+    (expr, $v:ident, ($e:ident, $p:ident, $s:ident)) => { $e($v)? };
+    (exprs, $v:ident, ($e:ident, $p:ident, $s:ident)) => { for v in $v { $e(v)?; } };
+    (plan, $v:ident, ($e:ident, $p:ident, $s:ident)) => { $p($v)? };
+    (source, $v:ident, ($e:ident, $p:ident, $s:ident)) => { $s($v)? };
+    (optional_source, $v:ident, ($e:ident, $p:ident, $s:ident)) => { for v in $v.iter() { $s(v)?; } };
+    (branches, $v:ident, ($e:ident, $p:ident, $s:ident)) => {
+        for b in $v { $e(&b.when)?; $e(&b.then_value)?; }
+    };
+}
+macro_rules! link_field {
+    (data, $v:ident, ($f:ident, $sources:ident)) => { let _ = $v; };
+    (plan, $v:ident, ($f:ident, $sources:ident)) => { let _ = $v; };
+    (expr, $v:ident, ($f:ident, $sources:ident)) => { *$v = $f(*$v, stringify!($v))?; };
+    (exprs, $v:ident, ($f:ident, $sources:ident)) => { for v in $v { *v = $f(*v, stringify!($v))?; } };
+    (source, $v:ident, ($f:ident, $sources:ident)) => { if $sources { $v.map_links($f)?; } };
+    (optional_source, $v:ident, ($f:ident, $sources:ident)) => {
+        if $sources { for v in $v.iter_mut() { v.map_links($f)?; } }
+    };
+    (branches, $v:ident, ($f:ident, $sources:ident)) => {
+        for b in $v { b.when = $f(b.when, "when")?; b.then_value = $f(b.then_value, "then_value")?; }
+    };
+}
 impl<E, P, S> Expression<E, P, S> {
+    pub(crate) fn meta_mut(&mut self) -> &mut Metadata<E, P, S> {
+        &mut self.meta
+    }
+    pub(crate) fn try_map_refs<E2, P2, S2>(
+        self,
+        expression: &mut impl FnMut(E) -> Result<E2, crate::CoreError>,
+        plan: &mut impl FnMut(P) -> Result<P2, crate::CoreError>,
+        source: &mut impl FnMut(S) -> Result<S2, crate::CoreError>,
+    ) -> Result<Expression<E2, P2, S2>, crate::CoreError> {
+        let meta = self.meta.try_map_refs(expression, plan, source)?;
+        let kind = expression_fields!(map_variants(self.kind, expression, plan, source));
+        Ok(Expression { meta, kind })
+    }
     pub(crate) fn visit_refs<'a>(
         &'a self,
         expression: &mut impl FnMut(&'a E) -> Result<(), crate::CoreError>,
-        map_plan: &mut impl FnMut(&'a P) -> Result<(), crate::CoreError>,
+        plan: &mut impl FnMut(&'a P) -> Result<(), crate::CoreError>,
         source: &mut impl FnMut(&'a S) -> Result<(), crate::CoreError>,
     ) -> Result<(), crate::CoreError> {
-        match self {
-            Expression::Field { meta, plan, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                map_plan(plan)?;
-            }
-            Expression::Literal { meta, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
-            }
-            Expression::Null { meta, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
-            }
-            Expression::Parameter { meta, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
-            }
-            Expression::Binary {
-                meta, left, right, ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(left)?;
-                expression(right)?;
-            }
-            Expression::Compare {
-                meta, left, right, ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(left)?;
-                expression(right)?;
-            }
-            Expression::Boolean {
-                meta, left, right, ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(left)?;
-                expression(right)?;
-            }
-            Expression::Unary { meta, operand, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(operand)?;
-            }
-            Expression::Call {
-                meta, arguments, ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                for value in arguments {
-                    expression(value)?;
-                }
-            }
-            Expression::Coalesce {
-                meta, arguments, ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                for value in arguments {
-                    expression(value)?;
-                }
-            }
-            Expression::Case {
-                meta,
-                branches,
-                default,
-                ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                for branch in branches {
-                    expression(&branch.when)?;
-                    expression(&branch.then_value)?;
-                }
-                expression(default)?;
-            }
-            Expression::In {
-                meta,
-                value,
-                candidates,
-                ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(value)?;
-                for value in candidates {
-                    expression(value)?;
-                }
-            }
-            Expression::InQuery {
-                meta,
-                value,
-                candidate,
-                candidate_source,
-                ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(value)?;
-                expression(candidate)?;
-                source(candidate_source)?;
-            }
-            Expression::NullCheck { meta, value, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(value)?;
-            }
-            Expression::RangeContains {
-                meta,
-                parameter,
-                value,
-                ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(parameter)?;
-                expression(value)?;
-            }
-            Expression::Aggregate {
-                meta,
-                metric,
-                dimensions,
-                metric_source,
-                ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(metric)?;
-                for value in dimensions {
-                    expression(value)?;
-                }
-                if let Some(value) = metric_source {
-                    source(value)?;
-                }
-            }
-            Expression::Window {
-                meta,
-                metric,
-                arguments,
-                partition_by,
-                order_by,
-                ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(metric)?;
-                for value in arguments {
-                    expression(value)?;
-                }
-                for value in partition_by {
-                    expression(value)?;
-                }
-                for value in order_by {
-                    expression(value)?;
-                }
-            }
-            Expression::Cube { meta, value, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(value)?;
-            }
-            Expression::GroupingFlag { meta, value, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(value)?;
-            }
-            Expression::Top {
-                meta,
-                value,
-                by,
-                other,
-                input_source,
-                ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(value)?;
-                expression(by)?;
-                expression(other)?;
-                if let Some(value) = input_source {
-                    source(value)?;
-                }
-            }
-            Expression::Pair { meta, values, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                for value in values {
-                    expression(value)?;
-                }
-            }
-            Expression::MetricRelation {
-                meta,
-                parent,
-                key,
-                value,
-                value_source,
-                ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(parent)?;
-                expression(key)?;
-                expression(value)?;
-                source(value_source)?;
-            }
-            Expression::Property { meta, parent, .. } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                expression(parent)?;
-            }
-            Expression::Group {
-                meta, dimensions, ..
-            } => {
-                meta.visit_refs(expression, map_plan, source)?;
-                for value in dimensions {
-                    expression(value)?;
-                }
-            }
-        }
+        self.meta.visit_refs(expression, plan, source)?;
+        expression_fields!(walk_variants(&self.kind, visit_field(expression, plan, source)));
         Ok(())
     }
 }
 
 impl Expression {
     pub fn tag(&self) -> &'static str {
-        match self {
-            Self::Field { .. } => "field",
-            Self::Literal { .. } => "literal",
-            Self::Null { .. } => "null",
-            Self::Parameter { .. } => "parameter",
-            Self::Binary { .. } => "binary",
-            Self::Compare { .. } => "compare",
-            Self::Boolean { .. } => "boolean",
-            Self::Unary { .. } => "unary",
-            Self::Call { .. } => "call",
-            Self::Coalesce { .. } => "coalesce",
-            Self::Case { .. } => "case",
-            Self::In { .. } => "in",
-            Self::InQuery { .. } => "in_query",
-            Self::NullCheck { .. } => "null_check",
-            Self::RangeContains { .. } => "range_contains",
-            Self::Aggregate { .. } => "aggregate",
-            Self::Window { .. } => "window",
-            Self::Cube { .. } => "cube",
-            Self::GroupingFlag { .. } => "grouping_flag",
-            Self::Top { .. } => "top",
-            Self::Pair { .. } => "pair",
-            Self::MetricRelation { .. } => "metric_relation",
-            Self::Property { .. } => "property",
-            Self::Group { .. } => "group",
+        match &self.kind {
+            ExpressionKind::Field { .. } => "field",
+            ExpressionKind::Literal { .. } => "literal",
+            ExpressionKind::Null { .. } => "null",
+            ExpressionKind::Parameter { .. } => "parameter",
+            ExpressionKind::Binary { .. } => "binary",
+            ExpressionKind::Compare { .. } => "compare",
+            ExpressionKind::Boolean { .. } => "boolean",
+            ExpressionKind::Unary { .. } => "unary",
+            ExpressionKind::Call { .. } => "call",
+            ExpressionKind::Coalesce { .. } => "coalesce",
+            ExpressionKind::Case { .. } => "case",
+            ExpressionKind::In { .. } => "in",
+            ExpressionKind::InQuery { .. } => "in_query",
+            ExpressionKind::NullCheck { .. } => "null_check",
+            ExpressionKind::RangeContains { .. } => "range_contains",
+            ExpressionKind::Aggregate { .. } => "aggregate",
+            ExpressionKind::Window { .. } => "window",
+            ExpressionKind::Cube { .. } => "cube",
+            ExpressionKind::GroupingFlag { .. } => "grouping_flag",
+            ExpressionKind::Top { .. } => "top",
+            ExpressionKind::Pair { .. } => "pair",
+            ExpressionKind::MetricRelation { .. } => "metric_relation",
+            ExpressionKind::Property { .. } => "property",
+            ExpressionKind::Group { .. } => "group",
         }
     }
     pub(crate) fn meta(&self) -> &Metadata {
-        match self {
-            Self::Field { meta, .. }
-            | Self::Literal { meta, .. }
-            | Self::Null { meta, .. }
-            | Self::Parameter { meta, .. }
-            | Self::Binary { meta, .. }
-            | Self::Compare { meta, .. }
-            | Self::Boolean { meta, .. }
-            | Self::Unary { meta, .. }
-            | Self::Call { meta, .. }
-            | Self::Coalesce { meta, .. }
-            | Self::Case { meta, .. }
-            | Self::In { meta, .. }
-            | Self::InQuery { meta, .. }
-            | Self::NullCheck { meta, .. }
-            | Self::RangeContains { meta, .. }
-            | Self::Aggregate { meta, .. }
-            | Self::Window { meta, .. }
-            | Self::Cube { meta, .. }
-            | Self::GroupingFlag { meta, .. }
-            | Self::Top { meta, .. }
-            | Self::Pair { meta, .. }
-            | Self::MetricRelation { meta, .. }
-            | Self::Property { meta, .. }
-            | Self::Group { meta, .. } => meta,
-        }
+        &self.meta
     }
     pub fn to_value(&self) -> Value {
         serde_json::to_value(self).expect("typed expression serializes")
@@ -1045,26 +675,26 @@ impl Expression {
     }
     pub(crate) fn validate(&self) -> Result<(), crate::CoreError> {
         use Operator as O;
-        let valid_operator = match self {
-            Self::Binary { operator, .. } => matches!(
+        let valid_operator = match &self.kind {
+            ExpressionKind::Binary { operator, .. } => matches!(
                 operator,
                 O::Add | O::Subtract | O::Multiply | O::Divide | O::Modulo | O::Concat
             ),
-            Self::Compare { operator, .. } => matches!(
+            ExpressionKind::Compare { operator, .. } => matches!(
                 operator,
                 O::Equal | O::NotEqual | O::Less | O::LessEqual | O::Greater | O::GreaterEqual
             ),
-            Self::Boolean { operator, .. } => matches!(operator, O::And | O::Or),
-            Self::Unary { operator, .. } => matches!(operator, O::Subtract | O::Not),
+            ExpressionKind::Boolean { operator, .. } => matches!(operator, O::And | O::Or),
+            ExpressionKind::Unary { operator, .. } => matches!(operator, O::Subtract | O::Not),
             _ => true,
         };
         if !valid_operator {
             return Err(format!("invalid {} formula operator", self.tag()).into());
         }
-        if let Self::Call { name, .. }
-        | Self::Aggregate { name, .. }
-        | Self::Window { name, .. }
-        | Self::Parameter { name, .. } = self
+        if let ExpressionKind::Call { name, .. }
+        | ExpressionKind::Aggregate { name, .. }
+        | ExpressionKind::Window { name, .. }
+        | ExpressionKind::Parameter { name, .. } = &self.kind
         {
             let mut bytes = name.bytes();
             if !bytes
@@ -1091,64 +721,64 @@ impl Expression {
         data
     }
     pub(crate) fn value(&self, key: Field) -> Value {
-        match (self, key) {
-            (Self::Field { plan, .. }, Field::Plan) => json!(plan),
-            (Self::Field { name, .. }, Field::Name) => json!(name),
-            (Self::Literal { value, .. }, Field::Value) => json!(value),
-            (Self::Parameter { name, .. }, Field::Name) => json!(name),
-            (Self::Binary { operator, .. }, Field::Operator) => json!(operator),
-            (Self::Binary { left, .. }, Field::Left) => json!(left),
-            (Self::Binary { right, .. }, Field::Right) => json!(right),
-            (Self::Compare { operator, .. }, Field::Operator) => json!(operator),
-            (Self::Compare { left, .. }, Field::Left) => json!(left),
-            (Self::Compare { right, .. }, Field::Right) => json!(right),
-            (Self::Boolean { operator, .. }, Field::Operator) => json!(operator),
-            (Self::Boolean { left, .. }, Field::Left) => json!(left),
-            (Self::Boolean { right, .. }, Field::Right) => json!(right),
-            (Self::Unary { operator, .. }, Field::Operator) => json!(operator),
-            (Self::Unary { operand, .. }, Field::Operand) => json!(operand),
-            (Self::Call { name, .. }, Field::Name) => json!(name),
-            (Self::Call { arguments, .. }, Field::Arguments) => json!(arguments),
-            (Self::Coalesce { arguments, .. }, Field::Arguments) => json!(arguments),
-            (Self::Case { branches, .. }, Field::Branches) => json!(branches),
-            (Self::Case { default, .. }, Field::Default) => json!(default),
-            (Self::In { value, .. }, Field::Value) => json!(value),
-            (Self::In { candidates, .. }, Field::Candidates) => json!(candidates),
-            (Self::InQuery { value, .. }, Field::Value) => json!(value),
-            (Self::InQuery { candidate, .. }, Field::Candidate) => json!(candidate),
+        match (&self.kind, key) {
+            (ExpressionKind::Field { plan, .. }, Field::Plan) => json!(plan),
+            (ExpressionKind::Field { name, .. }, Field::Name) => json!(name),
+            (ExpressionKind::Literal { value, .. }, Field::Value) => json!(value),
+            (ExpressionKind::Parameter { name, .. }, Field::Name) => json!(name),
+            (ExpressionKind::Binary { operator, .. }, Field::Operator) => json!(operator),
+            (ExpressionKind::Binary { left, .. }, Field::Left) => json!(left),
+            (ExpressionKind::Binary { right, .. }, Field::Right) => json!(right),
+            (ExpressionKind::Compare { operator, .. }, Field::Operator) => json!(operator),
+            (ExpressionKind::Compare { left, .. }, Field::Left) => json!(left),
+            (ExpressionKind::Compare { right, .. }, Field::Right) => json!(right),
+            (ExpressionKind::Boolean { operator, .. }, Field::Operator) => json!(operator),
+            (ExpressionKind::Boolean { left, .. }, Field::Left) => json!(left),
+            (ExpressionKind::Boolean { right, .. }, Field::Right) => json!(right),
+            (ExpressionKind::Unary { operator, .. }, Field::Operator) => json!(operator),
+            (ExpressionKind::Unary { operand, .. }, Field::Operand) => json!(operand),
+            (ExpressionKind::Call { name, .. }, Field::Name) => json!(name),
+            (ExpressionKind::Call { arguments, .. }, Field::Arguments) => json!(arguments),
+            (ExpressionKind::Coalesce { arguments, .. }, Field::Arguments) => json!(arguments),
+            (ExpressionKind::Case { branches, .. }, Field::Branches) => json!(branches),
+            (ExpressionKind::Case { default, .. }, Field::Default) => json!(default),
+            (ExpressionKind::In { value, .. }, Field::Value) => json!(value),
+            (ExpressionKind::In { candidates, .. }, Field::Candidates) => json!(candidates),
+            (ExpressionKind::InQuery { value, .. }, Field::Value) => json!(value),
+            (ExpressionKind::InQuery { candidate, .. }, Field::Candidate) => json!(candidate),
             (
-                Self::InQuery {
+                ExpressionKind::InQuery {
                     candidate_source, ..
                 },
                 Field::CandidateSource,
             ) => json!(candidate_source),
-            (Self::NullCheck { value, .. }, Field::Value) => json!(value),
-            (Self::RangeContains { parameter, .. }, Field::Parameter) => json!(parameter),
-            (Self::RangeContains { value, .. }, Field::Value) => json!(value),
-            (Self::Aggregate { name, .. }, Field::Name) => json!(name),
-            (Self::Aggregate { metric, .. }, Field::Metric) => json!(metric),
-            (Self::Aggregate { dimensions, .. }, Field::Dimensions) => json!(dimensions),
-            (Self::Window { name, .. }, Field::Name) => json!(name),
-            (Self::Window { metric, .. }, Field::Metric) => json!(metric),
-            (Self::Window { arguments, .. }, Field::Arguments) => json!(arguments),
-            (Self::Window { partition_by, .. }, Field::PartitionBy) => json!(partition_by),
-            (Self::Window { order_by, .. }, Field::OrderBy) => json!(order_by),
-            (Self::Cube { value, .. }, Field::Value) => json!(value),
-            (Self::GroupingFlag { value, .. }, Field::Value) => json!(value),
-            (Self::Top { value, .. }, Field::Value) => json!(value),
-            (Self::Top { by, .. }, Field::By) => json!(by),
-            (Self::Top { other, .. }, Field::Other) => json!(other),
-            (Self::Top { limit, .. }, Field::Limit) => json!(limit),
-            (Self::Top { input_source, .. }, Field::InputSource) => json!(input_source),
-            (Self::Pair { values, .. }, Field::Values) => json!(values),
-            (Self::MetricRelation { parent, .. }, Field::Parent) => json!(parent),
-            (Self::MetricRelation { key, .. }, Field::Key) => json!(key),
-            (Self::MetricRelation { value, .. }, Field::Value) => json!(value),
-            (Self::MetricRelation { value_source, .. }, Field::ValueSource) => json!(value_source),
-            (Self::Property { parent, .. }, Field::Parent) => json!(parent),
-            (Self::Property { name, .. }, Field::Name) => json!(name),
+            (ExpressionKind::NullCheck { value, .. }, Field::Value) => json!(value),
+            (ExpressionKind::RangeContains { parameter, .. }, Field::Parameter) => json!(parameter),
+            (ExpressionKind::RangeContains { value, .. }, Field::Value) => json!(value),
+            (ExpressionKind::Aggregate { name, .. }, Field::Name) => json!(name),
+            (ExpressionKind::Aggregate { metric, .. }, Field::Metric) => json!(metric),
+            (ExpressionKind::Aggregate { dimensions, .. }, Field::Dimensions) => json!(dimensions),
+            (ExpressionKind::Window { name, .. }, Field::Name) => json!(name),
+            (ExpressionKind::Window { metric, .. }, Field::Metric) => json!(metric),
+            (ExpressionKind::Window { arguments, .. }, Field::Arguments) => json!(arguments),
+            (ExpressionKind::Window { partition_by, .. }, Field::PartitionBy) => json!(partition_by),
+            (ExpressionKind::Window { order_by, .. }, Field::OrderBy) => json!(order_by),
+            (ExpressionKind::Cube { value, .. }, Field::Value) => json!(value),
+            (ExpressionKind::GroupingFlag { value, .. }, Field::Value) => json!(value),
+            (ExpressionKind::Top { value, .. }, Field::Value) => json!(value),
+            (ExpressionKind::Top { by, .. }, Field::By) => json!(by),
+            (ExpressionKind::Top { other, .. }, Field::Other) => json!(other),
+            (ExpressionKind::Top { limit, .. }, Field::Limit) => json!(limit),
+            (ExpressionKind::Top { input_source, .. }, Field::InputSource) => json!(input_source),
+            (ExpressionKind::Pair { values, .. }, Field::Values) => json!(values),
+            (ExpressionKind::MetricRelation { parent, .. }, Field::Parent) => json!(parent),
+            (ExpressionKind::MetricRelation { key, .. }, Field::Key) => json!(key),
+            (ExpressionKind::MetricRelation { value, .. }, Field::Value) => json!(value),
+            (ExpressionKind::MetricRelation { value_source, .. }, Field::ValueSource) => json!(value_source),
+            (ExpressionKind::Property { parent, .. }, Field::Parent) => json!(parent),
+            (ExpressionKind::Property { name, .. }, Field::Name) => json!(name),
 
-            (Self::Group { dimensions, .. }, Field::Dimensions) => json!(dimensions),
+            (ExpressionKind::Group { dimensions, .. }, Field::Dimensions) => json!(dimensions),
             _ => match key {
                 Field::Plan => json!(self.meta().plan),
                 Field::Name => json!(self.meta().name),
@@ -1161,33 +791,33 @@ impl Expression {
         }
     }
     pub(crate) fn id(&self, key: Field) -> Result<Id, crate::CoreError> {
-        match (self, key) {
-            (Self::Field { plan, .. }, Field::Plan) => Some(*plan),
-            (Self::Binary { left, .. }, Field::Left) => Some(*left),
-            (Self::Binary { right, .. }, Field::Right) => Some(*right),
-            (Self::Compare { left, .. }, Field::Left) => Some(*left),
-            (Self::Compare { right, .. }, Field::Right) => Some(*right),
-            (Self::Boolean { left, .. }, Field::Left) => Some(*left),
-            (Self::Boolean { right, .. }, Field::Right) => Some(*right),
-            (Self::Unary { operand, .. }, Field::Operand) => Some(*operand),
-            (Self::Case { default, .. }, Field::Default) => Some(*default),
-            (Self::In { value, .. }, Field::Value) => Some(*value),
-            (Self::InQuery { value, .. }, Field::Value) => Some(*value),
-            (Self::InQuery { candidate, .. }, Field::Candidate) => Some(*candidate),
-            (Self::NullCheck { value, .. }, Field::Value) => Some(*value),
-            (Self::RangeContains { parameter, .. }, Field::Parameter) => Some(*parameter),
-            (Self::RangeContains { value, .. }, Field::Value) => Some(*value),
-            (Self::Aggregate { metric, .. }, Field::Metric) => Some(*metric),
-            (Self::Window { metric, .. }, Field::Metric) => Some(*metric),
-            (Self::Cube { value, .. }, Field::Value) => Some(*value),
-            (Self::GroupingFlag { value, .. }, Field::Value) => Some(*value),
-            (Self::Top { value, .. }, Field::Value) => Some(*value),
-            (Self::Top { by, .. }, Field::By) => Some(*by),
-            (Self::Top { other, .. }, Field::Other) => Some(*other),
-            (Self::MetricRelation { parent, .. }, Field::Parent) => Some(*parent),
-            (Self::MetricRelation { key, .. }, Field::Key) => Some(*key),
-            (Self::MetricRelation { value, .. }, Field::Value) => Some(*value),
-            (Self::Property { parent, .. }, Field::Parent) => Some(*parent),
+        match (&self.kind, key) {
+            (ExpressionKind::Field { plan, .. }, Field::Plan) => Some(*plan),
+            (ExpressionKind::Binary { left, .. }, Field::Left) => Some(*left),
+            (ExpressionKind::Binary { right, .. }, Field::Right) => Some(*right),
+            (ExpressionKind::Compare { left, .. }, Field::Left) => Some(*left),
+            (ExpressionKind::Compare { right, .. }, Field::Right) => Some(*right),
+            (ExpressionKind::Boolean { left, .. }, Field::Left) => Some(*left),
+            (ExpressionKind::Boolean { right, .. }, Field::Right) => Some(*right),
+            (ExpressionKind::Unary { operand, .. }, Field::Operand) => Some(*operand),
+            (ExpressionKind::Case { default, .. }, Field::Default) => Some(*default),
+            (ExpressionKind::In { value, .. }, Field::Value) => Some(*value),
+            (ExpressionKind::InQuery { value, .. }, Field::Value) => Some(*value),
+            (ExpressionKind::InQuery { candidate, .. }, Field::Candidate) => Some(*candidate),
+            (ExpressionKind::NullCheck { value, .. }, Field::Value) => Some(*value),
+            (ExpressionKind::RangeContains { parameter, .. }, Field::Parameter) => Some(*parameter),
+            (ExpressionKind::RangeContains { value, .. }, Field::Value) => Some(*value),
+            (ExpressionKind::Aggregate { metric, .. }, Field::Metric) => Some(*metric),
+            (ExpressionKind::Window { metric, .. }, Field::Metric) => Some(*metric),
+            (ExpressionKind::Cube { value, .. }, Field::Value) => Some(*value),
+            (ExpressionKind::GroupingFlag { value, .. }, Field::Value) => Some(*value),
+            (ExpressionKind::Top { value, .. }, Field::Value) => Some(*value),
+            (ExpressionKind::Top { by, .. }, Field::By) => Some(*by),
+            (ExpressionKind::Top { other, .. }, Field::Other) => Some(*other),
+            (ExpressionKind::MetricRelation { parent, .. }, Field::Parent) => Some(*parent),
+            (ExpressionKind::MetricRelation { key, .. }, Field::Key) => Some(*key),
+            (ExpressionKind::MetricRelation { value, .. }, Field::Value) => Some(*value),
+            (ExpressionKind::Property { parent, .. }, Field::Parent) => Some(*parent),
             _ => match key {
                 Field::Plan => self.meta().plan,
                 Field::TargetPlan => self.meta().target_plan,
@@ -1199,31 +829,31 @@ impl Expression {
         })
     }
     pub(crate) fn ids(&self, key: Field) -> Vec<Id> {
-        match (self, key) {
-            (Self::Call { arguments, .. }, Field::Arguments) => arguments.clone(),
-            (Self::Coalesce { arguments, .. }, Field::Arguments) => arguments.clone(),
-            (Self::In { candidates, .. }, Field::Candidates) => candidates.clone(),
-            (Self::Aggregate { dimensions, .. }, Field::Dimensions) => dimensions.clone(),
-            (Self::Window { arguments, .. }, Field::Arguments) => arguments.clone(),
-            (Self::Window { partition_by, .. }, Field::PartitionBy) => partition_by.clone(),
-            (Self::Window { order_by, .. }, Field::OrderBy) => order_by.clone(),
-            (Self::Pair { values, .. }, Field::Values) => values.clone(),
-            (Self::Group { dimensions, .. }, Field::Dimensions) => dimensions.clone(),
+        match (&self.kind, key) {
+            (ExpressionKind::Call { arguments, .. }, Field::Arguments) => arguments.clone(),
+            (ExpressionKind::Coalesce { arguments, .. }, Field::Arguments) => arguments.clone(),
+            (ExpressionKind::In { candidates, .. }, Field::Candidates) => candidates.clone(),
+            (ExpressionKind::Aggregate { dimensions, .. }, Field::Dimensions) => dimensions.clone(),
+            (ExpressionKind::Window { arguments, .. }, Field::Arguments) => arguments.clone(),
+            (ExpressionKind::Window { partition_by, .. }, Field::PartitionBy) => partition_by.clone(),
+            (ExpressionKind::Window { order_by, .. }, Field::OrderBy) => order_by.clone(),
+            (ExpressionKind::Pair { values, .. }, Field::Values) => values.clone(),
+            (ExpressionKind::Group { dimensions, .. }, Field::Dimensions) => dimensions.clone(),
             _ => Vec::new(),
         }
     }
     pub(crate) fn text(&self, key: Field) -> Result<&str, crate::CoreError> {
-        match (self, key) {
-            (Self::Field { name, .. }, Field::Name) => Some(name.as_str()),
-            (Self::Parameter { name, .. }, Field::Name) => Some(name.as_str()),
-            (Self::Binary { operator, .. }, Field::Operator) => Some(operator.as_str()),
-            (Self::Compare { operator, .. }, Field::Operator) => Some(operator.as_str()),
-            (Self::Boolean { operator, .. }, Field::Operator) => Some(operator.as_str()),
-            (Self::Unary { operator, .. }, Field::Operator) => Some(operator.as_str()),
-            (Self::Call { name, .. }, Field::Name) => Some(name.as_str()),
-            (Self::Aggregate { name, .. }, Field::Name) => Some(name.as_str()),
-            (Self::Window { name, .. }, Field::Name) => Some(name.as_str()),
-            (Self::Property { name, .. }, Field::Name) => Some(name.as_str()),
+        match (&self.kind, key) {
+            (ExpressionKind::Field { name, .. }, Field::Name) => Some(name.as_str()),
+            (ExpressionKind::Parameter { name, .. }, Field::Name) => Some(name.as_str()),
+            (ExpressionKind::Binary { operator, .. }, Field::Operator) => Some(operator.as_str()),
+            (ExpressionKind::Compare { operator, .. }, Field::Operator) => Some(operator.as_str()),
+            (ExpressionKind::Boolean { operator, .. }, Field::Operator) => Some(operator.as_str()),
+            (ExpressionKind::Unary { operator, .. }, Field::Operator) => Some(operator.as_str()),
+            (ExpressionKind::Call { name, .. }, Field::Name) => Some(name.as_str()),
+            (ExpressionKind::Aggregate { name, .. }, Field::Name) => Some(name.as_str()),
+            (ExpressionKind::Window { name, .. }, Field::Name) => Some(name.as_str()),
+            (ExpressionKind::Property { name, .. }, Field::Name) => Some(name.as_str()),
             _ => match key {
                 Field::Description => Some(self.meta().description.as_deref().unwrap_or("")),
                 Field::ValueType => Some(self.meta().value_type.as_deref().unwrap_or("")),
@@ -1236,191 +866,12 @@ impl Expression {
             crate::CoreError::Invalid(format!("{} formula has no {key:?} text", self.tag()))
         })
     }
-    pub(crate) fn meta_mut(&mut self) -> &mut Metadata {
-        match self {
-            Self::Field { meta, .. }
-            | Self::Literal { meta, .. }
-            | Self::Null { meta, .. }
-            | Self::Parameter { meta, .. }
-            | Self::Binary { meta, .. }
-            | Self::Compare { meta, .. }
-            | Self::Boolean { meta, .. }
-            | Self::Unary { meta, .. }
-            | Self::Call { meta, .. }
-            | Self::Coalesce { meta, .. }
-            | Self::Case { meta, .. }
-            | Self::In { meta, .. }
-            | Self::InQuery { meta, .. }
-            | Self::NullCheck { meta, .. }
-            | Self::RangeContains { meta, .. }
-            | Self::Aggregate { meta, .. }
-            | Self::Window { meta, .. }
-            | Self::Cube { meta, .. }
-            | Self::GroupingFlag { meta, .. }
-            | Self::Top { meta, .. }
-            | Self::Pair { meta, .. }
-            | Self::MetricRelation { meta, .. }
-            | Self::Property { meta, .. }
-            | Self::Group { meta, .. } => meta,
-        }
-    }
     pub fn map_links(
         &mut self,
         sources: bool,
         f: &mut impl FnMut(Id, &str) -> Result<Id, crate::CoreError>,
     ) -> Result<(), crate::CoreError> {
-        match self {
-            Self::Field { .. } => {}
-            Self::Literal { .. } => {}
-            Self::Null { .. } => {}
-            Self::Parameter { .. } => {}
-            Self::Binary { left, right, .. } => {
-                *left = f(*left, "left")?;
-                *right = f(*right, "right")?;
-            }
-            Self::Compare { left, right, .. } => {
-                *left = f(*left, "left")?;
-                *right = f(*right, "right")?;
-            }
-            Self::Boolean { left, right, .. } => {
-                *left = f(*left, "left")?;
-                *right = f(*right, "right")?;
-            }
-            Self::Unary { operand, .. } => {
-                *operand = f(*operand, "operand")?;
-            }
-            Self::Call { arguments, .. } => {
-                for id in arguments {
-                    *id = f(*id, "arguments")?;
-                }
-            }
-            Self::Coalesce { arguments, .. } => {
-                for id in arguments {
-                    *id = f(*id, "arguments")?;
-                }
-            }
-            Self::Case {
-                branches, default, ..
-            } => {
-                for b in branches {
-                    b.when = f(b.when, "when")?;
-                    b.then_value = f(b.then_value, "then_value")?;
-                }
-                *default = f(*default, "default")?;
-            }
-            Self::In {
-                value, candidates, ..
-            } => {
-                *value = f(*value, "value")?;
-                for id in candidates {
-                    *id = f(*id, "candidates")?;
-                }
-            }
-            Self::InQuery {
-                value,
-                candidate,
-                candidate_source,
-                ..
-            } => {
-                *value = f(*value, "value")?;
-                *candidate = f(*candidate, "candidate")?;
-                if sources {
-                    candidate_source.map_links(f)?;
-                }
-            }
-            Self::NullCheck { value, .. } => {
-                *value = f(*value, "value")?;
-            }
-            Self::RangeContains {
-                parameter, value, ..
-            } => {
-                *parameter = f(*parameter, "parameter")?;
-                *value = f(*value, "value")?;
-            }
-            Self::Aggregate {
-                metric,
-                dimensions,
-                metric_source,
-                ..
-            } => {
-                *metric = f(*metric, "metric")?;
-                for id in dimensions {
-                    *id = f(*id, "dimensions")?;
-                }
-                if sources {
-                    if let Some(s) = metric_source {
-                        s.map_links(f)?;
-                    }
-                }
-            }
-            Self::Window {
-                metric,
-                arguments,
-                partition_by,
-                order_by,
-                ..
-            } => {
-                *metric = f(*metric, "metric")?;
-                for id in arguments {
-                    *id = f(*id, "arguments")?;
-                }
-                for id in partition_by {
-                    *id = f(*id, "partition_by")?;
-                }
-                for id in order_by {
-                    *id = f(*id, "order_by")?;
-                }
-            }
-            Self::Cube { value, .. } => {
-                *value = f(*value, "value")?;
-            }
-            Self::GroupingFlag { value, .. } => {
-                *value = f(*value, "value")?;
-            }
-            Self::Top {
-                value,
-                by,
-                other,
-                input_source,
-                ..
-            } => {
-                *value = f(*value, "value")?;
-                *by = f(*by, "by")?;
-                *other = f(*other, "other")?;
-                if sources {
-                    if let Some(s) = input_source {
-                        s.map_links(f)?;
-                    }
-                }
-            }
-            Self::Pair { values, .. } => {
-                for id in values {
-                    *id = f(*id, "values")?;
-                }
-            }
-            Self::MetricRelation {
-                parent,
-                key,
-                value,
-                value_source,
-                ..
-            } => {
-                *parent = f(*parent, "parent")?;
-                *key = f(*key, "key")?;
-                *value = f(*value, "value")?;
-                if sources {
-                    value_source.map_links(f)?;
-                }
-            }
-            Self::Property { parent, .. } => {
-                *parent = f(*parent, "parent")?;
-            }
-            Self::Group { dimensions, .. } => {
-                for id in dimensions {
-                    *id = f(*id, "dimensions")?;
-                }
-            }
-        }
+        expression_fields!(walk_variants(&mut self.kind, link_field(f, sources)));
         let meta = self.meta_mut();
         for field in meta.named_fields.iter_mut().flatten() {
             field.value = f(field.value, "named_fields")?;
@@ -1513,6 +964,17 @@ mod tests {
         assert!(node.text(Field::Operator).is_err());
         assert!(node.meta().plan.is_none());
     }
+    #[test]
+    fn fields_and_call_names_are_not_duplicated_in_metadata_on_reload() {
+        let node = Expression::from_value(json!({"tag":"field","plan":1,"name":"id","origin":9})).unwrap();
+        assert!(node.meta.plan.is_none() && node.meta.name.is_none());
+        assert_eq!(node.to_value(), json!({"tag":"field","plan":1,"name":"id","origin":9}));
+        let call = Expression::from_value(json!({"tag":"call","name":"round","arguments":[1]})).unwrap();
+        let decoded: Expression = serde_json::from_str(&serde_json::to_string(&call).unwrap()).unwrap();
+        assert!(decoded.meta.name.is_none());
+        assert_eq!(decoded.to_value(), call.to_value());
+    }
+
     #[test]
     fn one_walk_handles_branches_named_fields_and_source_dimensions() {
         let mut e=Expression::from_value(json!({"tag":"case","branches":[{"when":1,"then_value":2}],"default":3,"dimension_filter":4})).unwrap();

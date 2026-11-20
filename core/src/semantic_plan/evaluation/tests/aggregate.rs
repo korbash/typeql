@@ -1,3 +1,4 @@
+use crate::formula::ExpressionKind;
 use super::*;
 use cell_operation::{Argument as Syntax, Datum, TableKey};
 
@@ -142,7 +143,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
             panic!("metric")
         };
         let key = dtype.result.clone();
-        let null = evaluator.owned_builtins["Null"].clone();
+        let null = evaluator.builtins["Null"].clone();
         let union = key.union(&null).unwrap();
         dtype.result = union.clone();
         let Value::Metric(plan) = &mut completed.value else {
@@ -170,7 +171,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
         "population cannot narrow a User key domain"
     );
     let integer = types["Integer"].clone();
-    let null = evaluator.owned_builtins["Null"].clone();
+    let null = evaluator.builtins["Null"].clone();
     let result_type = integer.union(&null).unwrap();
     assert_eq!(dtype.result.hash().unwrap(), result_type.clone().hash().unwrap());
     let Value::Metric(plan) = &result.value else {
@@ -181,7 +182,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
     };
     assert_eq!(dimensions.len(), 1);
     assert!(
-        matches!(input.as_ref(),Source::Filter{input,predicate:Expr::Node(node)} if matches!(input.as_ref(),Source::Input(id) if id==&amount) && matches!(node.as_ref(),Expression::NullCheck{meta,value:Expr::Input(id)} if meta.negated==Some(true) && id==&nullable_key))
+        matches!(input.as_ref(),Source::Filter{input,predicate:Expr::Node(node)} if matches!(input.as_ref(),Source::Input(id) if id==&amount) && matches!(node.as_ref(),Expression { meta, kind: ExpressionKind::NullCheck {value:Expr::Input(id)} } if meta.negated==Some(true) && id==&nullable_key))
     );
     result.validate_inputs(&formula).unwrap();
     let other = constant(&mut cells, &domain, &item, &types["String"], 0);
@@ -229,10 +230,9 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
         };
         plan.source = Source::Filter {
             input: Box::new(plan.source.clone()),
-            predicate: Expr::Node(Box::new(Expression::Literal {
-                meta: Default::default(),
+            predicate: Expr::Node(Box::new(Expression { meta: Default::default(), kind: ExpressionKind::Literal {
                 value: json!(false),
-            })),
+            } })),
         };
         let c = Completed::new(c.value, c.r#type).unwrap();
         insert(&mut cells, f, c)
@@ -257,7 +257,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
     };
     let resolved =
         crate::semantic_plan::values::resolve_source(&plan.source, &filtered_formula, |id| {
-            Ok((cells[id].0.clone(), cells[id].1.value.clone()))
+            Ok(cells[id].clone())
         })
         .unwrap();
     assert!(
@@ -339,7 +339,7 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
             };
             assert_eq!(dtype.domain.hash().unwrap(), types["Unit"].hash().unwrap());
             let wanted = types[expected].clone();
-            let null = evaluator.owned_builtins["Null"].clone();
+            let null = evaluator.builtins["Null"].clone();
             let wanted = wanted.union(&null).unwrap();
             assert_eq!(
                 dtype.result.hash().unwrap(),
@@ -351,12 +351,12 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
             let Expr::Node(node) = plan.expression else {
                 panic!("aggregate")
             };
-            let Expression::Aggregate {
+            let Expression { kind: ExpressionKind::Aggregate {
                 metric,
                 dimensions,
                 name,
                 ..
-            } = *node
+            }, .. } = *node
             else {
                 panic!("aggregate")
             };
@@ -364,7 +364,7 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
             assert!(dimensions.is_empty());
             if receiver == &domain {
                 assert!(
-                    matches!(metric,Expr::Node(node) if matches!(node.as_ref(),Expression::Literal{value,..} if value==&json!(1)))
+                    matches!(metric,Expr::Node(node) if matches!(node.as_ref(),Expression { kind: ExpressionKind::Literal {value,..}, .. } if value==&json!(1)))
                 );
             } else {
                 assert!(
@@ -435,14 +435,11 @@ fn value(
     nullable: bool,
 ) -> CellId {
     let expression = Expr::Node(Box::new(if literal.is_null() {
-        Expression::Null {
-            meta: Default::default(),
-        }
+        Expression { meta: Default::default(), kind: ExpressionKind::Null {} }
     } else {
-        Expression::Literal {
-            meta: Default::default(),
+        Expression { meta: Default::default(), kind: ExpressionKind::Literal {
             value: literal.clone(),
-        }
+        } }
     }));
     insert(
         cells,
@@ -451,7 +448,7 @@ fn value(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
                 source: Source::Input(domain.clone()),
-                formula: expression.clone(),
+
                 expression,
                 properties: Properties {
                     nullable,
@@ -482,7 +479,7 @@ fn saved_aggregate_nullable_values_empty_key_domain_and_nonnull_false_zero_empty
     let mut cells = Cells::new();
     let domain = domain(&mut cells, &item);
     let integer = types["Integer"].clone();
-    let null = evaluator.owned_builtins["Null"].clone();
+    let null = evaluator.builtins["Null"].clone();
     let nullable = integer.union(&null).unwrap();
     let nullable = nullable.clone();
     let amount = value(&mut cells, &domain, &item, &nullable, json!(null), true);
@@ -605,14 +602,14 @@ fn saved_aggregate_duration_rules_reuse_temporal_typing() {
             panic!("{input}:{method} {result:?}")
         };
         let wanted = types[expected].clone();
-        let null = evaluator.owned_builtins["Null"].clone();
+        let null = evaluator.builtins["Null"].clone();
         let wanted = wanted.union(&null).unwrap();
         assert_eq!(dtype.result.hash().unwrap(), wanted.clone().hash().unwrap(), "{input}:{method}");
     }
 }
 
 #[test]
-fn owned_aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_counts() {
+fn aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_counts() {
     let (mut types, item) = setup();
     types.insert(
         "Unit".into(),
@@ -623,16 +620,15 @@ fn owned_aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_c
     let mut evaluator = Evaluator::new(&types).unwrap();
     let mut cells = Cells::new();
     let domain = domain(&mut cells, &item);
-    let null = evaluator.owned_builtins["Null"].clone();
+    let null = evaluator.builtins["Null"].clone();
     let string = types["String"].clone();
     let nullable = string.union(&null).unwrap();
     let nullable = nullable.clone();
     let field = |cells: &mut Cells, name: &str, dtype: &Type, nullable: bool| {
-        let expression = Expr::Node(Box::new(Expression::Field {
-            meta: Default::default(),
+        let expression = Expr::Node(Box::new(Expression { meta: Default::default(), kind: ExpressionKind::Field {
             plan: Source::Input(domain.clone()),
             name: name.into(),
-        }));
+        } }));
         insert(
             cells,
             CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("field-fixture".into(), crate::storage::cell_operation::Datum::from(json!({"field":name,"type":dtype}))), inputs: vec![CellInput::Cell(domain.clone())] },
@@ -640,7 +636,7 @@ fn owned_aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_c
                 Value::Metric(MetricPlan {
                     shape: crate::model::MetricShape::Scalar,
                     source: Source::Input(domain.clone()),
-                    formula: expression.clone(),
+
                     expression,
                     properties: Properties {
                         nullable,
@@ -702,10 +698,9 @@ fn owned_aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_c
         };
         plan.source = Source::Filter {
             input: Box::new(plan.source.clone()),
-            predicate: Expr::Node(Box::new(Expression::Literal {
-                meta: Default::default(),
+            predicate: Expr::Node(Box::new(Expression { meta: Default::default(), kind: ExpressionKind::Literal {
                 value: json!(false),
-            })),
+            } })),
         };
         insert(&mut cells, formula, completed)
     };

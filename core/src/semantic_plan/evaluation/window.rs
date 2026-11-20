@@ -1,4 +1,5 @@
 //! Window formulas retain the receiver population and reference their explicit keys.
+use crate::formula::ExpressionKind;
 use super::*;
 use crate::{formula::Metadata, metric_properties, metrics::require_scalar, temporal::Builtins};
 use cell_operation::{Argument as Syntax, TableKey};
@@ -32,10 +33,9 @@ impl Evaluator {
             let offset = offset.map_or(Ok(1), |offset| {
                 offset.value().and_then(cell_operation::Datum::positive_integer).ok_or("lag offset must be a positive integer")
             })?;
-            vec![Expr::Node(Box::new(Expression::Literal {
-                meta: Metadata::default(),
+            vec![Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
                 value: offset.into(),
-            }))]
+            } }))]
         } else {
             if offset.is_some() {
                 return Err("row_number does not accept offset".into());
@@ -70,36 +70,29 @@ impl Evaluator {
             Expr::Input(receiver.cell.clone())
         } else {
             // ROW_NUMBER only uses the population and its ordering keys.
-            Expr::Node(Box::new(Expression::Literal {
-                meta: Metadata::default(),
+            Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
                 value: 1.into(),
-            }))
+            } }))
         };
-        let expression = Expr::Node(Box::new(Expression::Window {
-            meta: Metadata {
+        let expression = Expr::Node(Box::new(Expression { meta: Metadata {
                 source_type: Some(source.clone()),
                 ..Default::default()
-            },
+            }, kind: ExpressionKind::Window {
             name: name.into(),
             metric: receiver_value,
             arguments,
             partition_by,
             order_by,
-        }));
+        } }));
         let result = if nullable {
-            dtype.result.union(self.owned_builtins.require("Null")?)?
+            dtype.result.union(self.builtins.require("Null")?)?
         } else {
-            self.owned_builtins.require("Integer")?.clone()
+            self.builtins.require("Integer")?.clone()
         };
         let parents = inputs
             .iter()
             .filter_map(|input| metric(input).ok())
-            .map(|(plan, _)| metric_properties::ParentProperties {
-                shape: plan.shape,
-                nullable: plan.properties.nullable,
-                unused: plan.properties.unused,
-                unused_origins: plan.properties.unused_origins.clone(),
-            })
+            .map(|(plan, _)| plan.parent_properties())
             .collect::<Vec<_>>();
         let properties = metric_properties::infer_properties(
             metric_properties::PropertyDeclaration {
@@ -116,8 +109,8 @@ impl Evaluator {
             Value::Metric(MetricPlan {
                 shape: plan.shape,
                 source,
-                expression: expression.clone(),
-                formula: expression,
+                expression: expression,
+
                 properties,
                 unique: false,
             }),
@@ -134,11 +127,7 @@ fn window_source(
     plan: &MetricPlan,
     fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
 ) -> Result<Source> {
-    super::super::values::resolve_source(&plan.source, &input.formula, |id| {
-        let (formula, value) = fetch(id)?;
-        value.validate_inputs(&formula)?;
-        Ok((formula, value.value))
-    })
+    super::super::values::resolve_source(&plan.source, &input.formula, &mut *fetch)
 }
 
 fn window_keys(syntax: Option<&Syntax>) -> Result<Vec<usize>> {

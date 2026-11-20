@@ -1,4 +1,6 @@
 //! Canonical builtin method descriptors. Lua binds implementations to these names.
+use crate::formula::Operator;
+use crate::semantic_plan::basic::Operation;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 const GROUPS: &[(&str, bool, &[&str])] = &[
@@ -7,96 +9,96 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
         false,
         &[
             "doc",
-            "parameter",
-            "as_type",
-            "literal",
-            "is",
-            "is_not",
-            "case",
+            Method::Parameter.name(),
+            Method::AsType.name(),
+            Method::Literal.name(),
+            Method::Is.name(),
+            Method::IsNot.name(),
+            Method::Case.name(),
         ],
     ),
     (
         "typeql.comparable",
         false,
-        &["eq", "ne"],
+        &[Method::Eq.name(), Method::Ne.name()],
     ),
     (
         "typeql.ordered",
         false,
-        &["lt", "lte", "gt", "gte", "min", "max"],
+        &[Method::Lt.name(), Method::Lte.name(), Method::Gt.name(), Method::Gte.name(), Method::Min.name(), Method::Max.name()],
     ),
-    ("typeql.nullable", false, &["coalesce"]),
+    ("typeql.nullable", false, &[Method::Coalesce.name()]),
     (
         "typeql.boolean",
         true,
         &[
-            "and_",
-            "or_",
-            "not_",
-            "choose",
-            "to_string",
-            "to_number",
+            Method::And.name(),
+            Method::Or.name(),
+            Method::Not.name(),
+            Method::Choose.name(),
+            Method::ToString.name(),
+            Method::ToNumber.name(),
         ],
     ),
     (
         "typeql.number",
         true,
-        &["to_string", "to_datetime", "round", "floor", "ceil", "abs"],
+        &[Method::ToString.name(), Method::ToDatetime.name(), Method::Round.name(), Method::Floor.name(), Method::Ceil.name(), Method::Abs.name()],
     ),
     (
         "typeql.string",
         true,
         &[
-            "lower",
-            "upper",
-            "strip",
-            "substring",
-            "regexp_like",
-            "contains",
-            "split_part",
-            "to_number",
-            "to_boolean",
-            "to_date",
-            "to_datetime",
-            "to_time",
+            Method::Lower.name(),
+            Method::Upper.name(),
+            Method::Strip.name(),
+            Method::Substring.name(),
+            Method::RegexpLike.name(),
+            Method::Contains.name(),
+            Method::SplitPart.name(),
+            Method::ToNumber.name(),
+            Method::ToBoolean.name(),
+            Method::ToDate.name(),
+            Method::ToDatetime.name(),
+            Method::ToTime.name(),
         ],
     ),
     (
         "typeql.datetime",
         true,
         &[
-            "to_string",
-            "to_timezone",
-            "to_second",
-            "to_minute",
-            "to_hour",
-            "to_day",
-            "to_week",
-            "to_date",
-            "to_time",
-            "to_month",
-            "to_quarter",
-            "to_year",
-            "diff",
-            "lag",
+            Method::ToString.name(),
+            Method::ToTimezone.name(),
+            Method::ToSecond.name(),
+            Method::ToMinute.name(),
+            Method::ToHour.name(),
+            Method::ToDay.name(),
+            Method::ToWeek.name(),
+            Method::ToDate.name(),
+            Method::ToTime.name(),
+            Method::ToMonth.name(),
+            Method::ToQuarter.name(),
+            Method::ToYear.name(),
+            Method::Diff.name(),
+            Method::Lag.name(),
         ],
     ),
     (
         "typeql.date",
         true,
         &[
-            "to_string",
-            "to_day",
-            "to_week",
-            "to_month",
-            "to_quarter",
-            "to_year",
-            "to_datetime",
-            "diff",
-            "lag",
+            Method::ToString.name(),
+            Method::ToDay.name(),
+            Method::ToWeek.name(),
+            Method::ToMonth.name(),
+            Method::ToQuarter.name(),
+            Method::ToYear.name(),
+            Method::ToDatetime.name(),
+            Method::Diff.name(),
+            Method::Lag.name(),
         ],
     ),
-    ("typeql.time", true, &["to_string", "to_hour"]),
+    ("typeql.time", true, &[Method::ToString.name(), Method::ToHour.name()]),
     ("typeql.month", true, &[]),
     ("typeql.second", true, &[]),
     ("typeql.minute", true, &[]),
@@ -104,18 +106,18 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
     ("typeql.day", true, &[]),
     ("typeql.week", true, &[]),
     ("typeql.quarter", true, &[]),
-    ("typeql.year", true, &["to_number"]),
-    ("typeql.aggregate_any", false, &["count", "uniq"]),
-    ("typeql.aggregate_number", false, &["sum", "avg"]),
-    ("typeql.aggregate_boolean", false, &["sum", "min", "max"]),
-    ("typeql.invertible", false, &["inverse"]),
-    ("typeql.dimension", false, &["cube", "top"]),
-    ("typeql.window", false, &["lag", "row_number"]),
+    ("typeql.year", true, &[Method::ToNumber.name()]),
+    ("typeql.aggregate_any", false, &[Method::Count.name(), Method::Uniq.name()]),
+    ("typeql.aggregate_number", false, &[Method::Sum.name(), Method::Avg.name()]),
+    ("typeql.aggregate_boolean", false, &[Method::Sum.name(), Method::Min.name(), Method::Max.name()]),
+    ("typeql.invertible", false, &[Method::Inverse.name()]),
+    ("typeql.dimension", false, &[Method::Cube.name(), Method::Top.name()]),
+    ("typeql.window", false, &[Method::Lag.name(), Method::RowNumber.name()]),
     (
         "typeql.record",
         false,
         &[
-            "count",
+            Method::Count.name(),
             "alias",
             "nest",
         ],
@@ -124,7 +126,7 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
         "typeql.row_transform",
         false,
         &[
-            "filter",
+            Method::Filter.name(),
             "assign",
             "rename",
             "drop",
@@ -165,46 +167,46 @@ impl Methods<'_> {
 
     fn common(&self) -> &'static [&'static str] {
         let common = if self.dimension {
-            &[
+            const { &[
                 "declare",
                 "with_namespace",
                 "keys",
                 "fact",
                 "from",
                 "materialized_as",
-                "is",
-                "is_not",
-            ]
+                Method::Is.name(),
+                Method::IsNot.name(),
+            ] }
         } else {
-            &[
+            const { &[
                 "declare",
                 "with_namespace",
                 "keys",
                 "defined",
-                "at",
-                "asof",
-                "is",
-                "is_not",
-            ]
+                Method::At.name(),
+                Method::Asof.name(),
+                Method::Is.name(),
+                Method::IsNot.name(),
+            ] }
         };
         common
     }
 
     fn temporal(&self) -> &'static [&'static str] {
         let temporal: &[&str] = match self.temporal {
-            Some(crate::temporal::Kind::Instant) => &[
-                "to_second",
-                "to_minute",
-                "to_hour",
-                "to_day",
-                "to_week",
-                "to_month",
-                "to_quarter",
-                "to_year",
-                "to_datetime",
-                "to_date",
-            ],
-            Some(crate::temporal::Kind::Duration) => &["in_seconds"],
+            Some(crate::temporal::Kind::Instant) => const { &[
+                Method::ToSecond.name(),
+                Method::ToMinute.name(),
+                Method::ToHour.name(),
+                Method::ToDay.name(),
+                Method::ToWeek.name(),
+                Method::ToMonth.name(),
+                Method::ToQuarter.name(),
+                Method::ToYear.name(),
+                Method::ToDatetime.name(),
+                Method::ToDate.name(),
+            ] },
+            Some(crate::temporal::Kind::Duration) => const { &[Method::InSeconds.name()] },
             _ => &[],
         };
         temporal
@@ -218,7 +220,7 @@ impl Methods<'_> {
         self.groups().any(|group| group.methods.contains(&name))
             || self.common().contains(&name)
             || self.temporal().contains(&name)
-            || (name == "choose" && self.null_choice())
+            || (name == Method::Choose.name() && self.null_choice())
     }
 
     pub(crate) fn describe(&self) -> Value {
@@ -238,7 +240,7 @@ impl Methods<'_> {
             }
         }
         if self.null_choice() {
-            descriptors.insert("choose",json!({"name":"choose","kind":"function",
+            descriptors.insert(Method::Choose.name(),json!({"name":Method::Choose.name(),"kind":"function",
                 "capability":"typeql.boolean","capabilities":["typeql.boolean"],"binding":"typeql.boolean","specific":true}));
         }
         if self.shape == crate::model::MetricShape::Scalar {
@@ -261,7 +263,9 @@ impl Methods<'_> {
         }
         let (mut functions, mut common) = (Vec::new(), Vec::new());
         for (_, mut item) in descriptors {
-            if let Ok((result, min, max)) = call_signature(item["name"].as_str().unwrap_or("")) {
+            if let Some((result, min, max)) = item["name"].as_str().and_then(Method::from_name)
+                .and_then(Method::display_signature)
+            {
                 // Method arity excludes the receiver passed to the scalar call.
                 item["signature"] = json!({
                     "result": result,
@@ -280,55 +284,207 @@ impl Methods<'_> {
     }
 }
 
-/// Canonical result carrier and arity for the SQL scalar calls exposed by Lua.
-/// Tuple construction/projection has a semantic result supplied by inference.
-pub(crate) fn call_signature(
-    name: &str,
-) -> Result<(Option<&'static str>, usize, usize), crate::CoreError> {
-    let signature = match name {
-        "cast_string" | "lower" | "upper" | "trim" => (Some("String"), 1, 1),
-        "cast_number" | "floor" | "ceil" | "abs" | "hour" | "year" => (Some("Number"), 1, 1),
-        "cast_boolean" => (Some("Bool"), 1, 1),
-        "cast_date" => (Some("Date"), 1, 1),
-        "cast_time" => (Some("TimeOfDay"), 1, 1),
-        "cast_timestamp" | "utc_date" | "utc_week" => (Some("Time"), 1, 1),
-        "to_number" => (Some("Number"), 1, 2),
-        "to_varchar" => (Some("String"), 1, 2),
-        "to_timestamp" | "to_timestamp_tz" => (Some("Time"), 1, 2),
-        "to_date" => (Some("Date"), 1, 2),
-        "to_time" => (Some("TimeOfDay"), 1, 2),
-        "round" => (Some("Number"), 1, 2),
-        "substring" => (Some("String"), 2, 3),
-        "regexp_like" => (Some("Bool"), 2, 3),
-        "contains" => (Some("Bool"), 2, 2),
-        "is" | "is_not" => (Some("Bool"), 1, usize::MAX),
-        "split_part" => (Some("String"), 3, 3),
-        "convert_timezone" | "add_elapsed_seconds" | "add_calendar_months" => (Some("Time"), 2, 2),
-        "elapsed_seconds" => (Some("Number"), 2, 2),
-        "tuple" => (None, 1, usize::MAX),
-        _ if name.starts_with("tuple_left_") || name.starts_with("tuple_right_") => (None, 1, 1),
-        _ => {
-            let (prefix, unit) = ["datediff_", "utc_period_", "period_"]
-                .iter()
-                .find_map(|p| name.strip_prefix(p).map(|unit| (*p, unit)))
-                .ok_or_else(|| crate::CoreError::Invalid(format!("unknown scalar call {name}")))?;
-            let period = match unit {
-                "second" => "Second",
-                "minute" => "Minute",
-                "hour" => "Hour",
-                "day" => "Day",
-                "week" => "Week",
-                "month" => "Month",
-                "quarter" => "Quarter",
-                "year" => "Year",
-                _ => return Err(format!("invalid temporal unit {unit}").into()),
-            };
-            match prefix {
-                "datediff_" => (Some("Number"), 2, 2),
-                "utc_period_" => (Some("Time"), 1, 1),
-                _ => (Some(period), 1, 1),
+/// Classifies the evaluator and lowering of every executable built-in method.
+pub(crate) enum Evaluation {
+    Aggregate,
+    Cube,
+    Membership,
+    Parameter,
+    Apply,
+    Lookup,
+    Window,
+    Top,
+    Case,
+    Basic(BasicMethod),
+}
+pub(crate) enum BasicMethod {
+    Special,
+    Operation(Operation),
+    Contains,
+    ToString,
+    ToNumber,
+}
+
+type Signature = (&'static str, usize, usize);
+
+#[derive(Clone, Copy)]
+pub(crate) enum SqlSyntax {
+    Function,
+    Cast(&'static str),
+    Number,
+    Timestamp,
+    ConvertTimezone,
+    Tuple,
+    CompactTuple,
+    FactKey,
+    UtcDate,
+    UtcWeek,
+    AddSeconds,
+    AddMonths,
+    ElapsedSeconds,
+}
+
+macro_rules! builtins {
+    (
+        methods { $($method:ident => $name:literal, $evaluation:expr, $display:expr;)* }
+        scalar { $($scalar:ident => $call:expr, $result:literal, $min:expr, $max:expr, $syntax:expr;)* }
+    ) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        pub(crate) enum Method { $($method,)* RemovedApply }
+        impl Method {
+            pub(crate) fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Self::$method),)*
+                    _ => None,
+                }
+            }
+            pub(crate) const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$method => $name,)*
+                    Self::RemovedApply => "call",
+                }
+            }
+            pub(crate) fn evaluator(self) -> Evaluation {
+                match self {
+                    $(Self::$method => $evaluation,)*
+                    Self::RemovedApply => Evaluation::Basic(BasicMethod::Special),
+                }
+            }
+            fn display_signature(self) -> Option<Signature> {
+                match self {
+                    $(Self::$method => $display,)*
+                    Self::RemovedApply => None,
+                }
+            }
+        }
+
+        #[derive(Clone, Copy)]
+        pub(crate) enum ScalarCall { $($scalar,)* }
+        impl ScalarCall {
+            pub(crate) fn from_name(name: &str) -> Option<Self> {
+                const CALLS: &[(ScalarCall, &str)] = &[$((ScalarCall::$scalar, $call),)*];
+                CALLS.iter().find_map(|(call, spelling)| (*spelling == name).then_some(*call))
+            }
+            pub(crate) fn signature(self) -> (&'static str, &'static str, usize, usize) {
+                match self {
+                    $(Self::$scalar => ($call, $result, $min, $max),)*
+                }
+            }
+            pub(crate) fn syntax(self) -> SqlSyntax {
+                match self {
+                    $(Self::$scalar => $syntax,)*
+                }
             }
         }
     };
-    Ok(signature)
+}
+
+use BasicMethod::{Operation as Direct, Special};
+use Evaluation::Basic;
+use Operator as O;
+
+builtins! {
+    methods {
+        Sum => "sum", Evaluation::Aggregate, None;
+        Avg => "avg", Evaluation::Aggregate, None;
+        Min => "min", Evaluation::Aggregate, None;
+        Max => "max", Evaluation::Aggregate, None;
+        Count => "count", Evaluation::Aggregate, None;
+        Uniq => "uniq", Evaluation::Aggregate, None;
+        Cube => "cube", Evaluation::Cube, None;
+        Is => "is", Evaluation::Membership, Some(("Bool", 1, usize::MAX));
+        IsNot => "is_not", Evaluation::Membership, Some(("Bool", 1, usize::MAX));
+        Parameter => "parameter", Evaluation::Parameter, None;
+        At => "at", Evaluation::Apply, None;
+        Asof => "asof", Evaluation::Lookup, None;
+        Inverse => "inverse", Evaluation::Lookup, None;
+        RowNumber => "row_number", Evaluation::Window, None;
+        Lag => "lag", Evaluation::Window, None;
+        Top => "top", Evaluation::Top, None;
+        Case => "case", Evaluation::Case, None;
+        Literal => "literal", Basic(Special), None;
+        AsType => "as_type", Basic(Special), None;
+        Filter => "filter", Basic(Special), None;
+        Contains => "contains", Basic(BasicMethod::Contains), Some(ScalarCall::Contains.arity());
+        Coalesce => "coalesce", Basic(Direct(Operation::Coalesce)), None;
+        Choose => "choose", Basic(Direct(Operation::Choose)), None;
+        Eq => "eq", Basic(Direct(Operation::Compare(O::Equal))), None;
+        Ne => "ne", Basic(Direct(Operation::Compare(O::NotEqual))), None;
+        Lt => "lt", Basic(Direct(Operation::Compare(O::Less))), None;
+        Lte => "lte", Basic(Direct(Operation::Compare(O::LessEqual))), None;
+        Gt => "gt", Basic(Direct(Operation::Compare(O::Greater))), None;
+        Gte => "gte", Basic(Direct(Operation::Compare(O::GreaterEqual))), None;
+        And => "and_", Basic(Direct(Operation::Boolean(O::And))), None;
+        Or => "or_", Basic(Direct(Operation::Boolean(O::Or))), None;
+        Not => "not_", Basic(Direct(Operation::Unary(O::Not))), None;
+        Round => "round", Basic(Direct(Operation::Call(ScalarCall::Round))), Some(ScalarCall::Round.arity());
+        Lower => "lower", Basic(Direct(Operation::Call(ScalarCall::Lower))), Some(ScalarCall::Lower.arity());
+        Upper => "upper", Basic(Direct(Operation::Call(ScalarCall::Upper))), Some(ScalarCall::Upper.arity());
+        Floor => "floor", Basic(Direct(Operation::Call(ScalarCall::Floor))), Some(ScalarCall::Floor.arity());
+        Ceil => "ceil", Basic(Direct(Operation::Call(ScalarCall::Ceil))), Some(ScalarCall::Ceil.arity());
+        Abs => "abs", Basic(Direct(Operation::Call(ScalarCall::Abs))), Some(ScalarCall::Abs.arity());
+        Substring => "substring", Basic(Direct(Operation::Call(ScalarCall::Substring))), Some(ScalarCall::Substring.arity());
+        RegexpLike => "regexp_like", Basic(Direct(Operation::Call(ScalarCall::RegexpLike))), Some(ScalarCall::RegexpLike.arity());
+        SplitPart => "split_part", Basic(Direct(Operation::Call(ScalarCall::SplitPart))), Some(ScalarCall::SplitPart.arity());
+        Strip => "strip", Basic(Direct(Operation::Call(ScalarCall::Trim))), None;
+        ToString => "to_string", Basic(BasicMethod::ToString), None;
+        ToNumber => "to_number", Basic(BasicMethod::ToNumber), Some(ScalarCall::ToNumber.arity());
+        ToBoolean => "to_boolean", Basic(Direct(Operation::Call(ScalarCall::CastBoolean))), None;
+        ToDatetime => "to_datetime", Basic(Special), None;
+        ToDate => "to_date", Basic(Special), Some(ScalarCall::ToDate.arity());
+        ToTime => "to_time", Basic(Special), Some(ScalarCall::ToTime.arity());
+        ToSecond => "to_second", Basic(Special), None;
+        ToMinute => "to_minute", Basic(Special), None;
+        ToHour => "to_hour", Basic(Special), None;
+        ToDay => "to_day", Basic(Special), None;
+        ToWeek => "to_week", Basic(Special), None;
+        ToMonth => "to_month", Basic(Special), None;
+        ToQuarter => "to_quarter", Basic(Special), None;
+        ToYear => "to_year", Basic(Special), None;
+        ToTimezone => "to_timezone", Basic(Special), None;
+        Diff => "diff", Basic(Special), None;
+        InSeconds => "in_seconds", Basic(Special), None;
+        InMonths => "in_months", Basic(Special), None;
+    }
+    scalar {
+        Round => "round", "Number", 1, 2, SqlSyntax::Function;
+        Lower => "lower", "String", 1, 1, SqlSyntax::Function;
+        Upper => "upper", "String", 1, 1, SqlSyntax::Function;
+        Trim => "trim", "String", 1, 1, SqlSyntax::Function;
+        Floor => "floor", "Number", 1, 1, SqlSyntax::Function;
+        Ceil => "ceil", "Number", 1, 1, SqlSyntax::Function;
+        Abs => "abs", "Number", 1, 1, SqlSyntax::Function;
+        Substring => "substring", "String", 2, 3, SqlSyntax::Function;
+        RegexpLike => "regexp_like", "Bool", 2, 3, SqlSyntax::Function;
+        SplitPart => "split_part", "String", 3, 3, SqlSyntax::Function;
+        Contains => "contains", "Bool", 2, 2, SqlSyntax::Function;
+        CastString => "cast_string", "String", 1, 1, SqlSyntax::Cast("VARCHAR");
+        ToVarchar => "to_varchar", "String", 1, 2, SqlSyntax::Function;
+        ToNumber => "to_number", "Number", 1, 2, SqlSyntax::Number;
+        Year => "year", "Number", 1, 1, SqlSyntax::Function;
+        CastNumber => "cast_number", "Number", 1, 1, SqlSyntax::Cast("NUMBER");
+        CastBoolean => "cast_boolean", "Bool", 1, 1, SqlSyntax::Cast("BOOLEAN");
+        CastDate => "cast_date", "Date", 1, 1, SqlSyntax::Cast("DATE");
+        CastTime => "cast_time", "TimeOfDay", 1, 1, SqlSyntax::Cast("TIME");
+        CastTimestamp => "cast_timestamp", "Time", 1, 1, SqlSyntax::Cast("TIMESTAMP_TZ");
+        ToDate => "to_date", "Date", 1, 2, SqlSyntax::Function;
+        ToTime => "to_time", "TimeOfDay", 1, 2, SqlSyntax::Function;
+        ToTimestamp => "to_timestamp", "Time", 1, 2, SqlSyntax::Timestamp;
+        ConvertTimezone => "convert_timezone", "Time", 2, 2, SqlSyntax::ConvertTimezone;
+        Tuple => "tuple", "", 1, usize::MAX, SqlSyntax::Tuple;
+        CompactTuple => "compact_tuple", "", 1, usize::MAX, SqlSyntax::CompactTuple;
+        FactKey => crate::model::FACT_KEY, "", 2, 2, SqlSyntax::FactKey;
+        UtcDate => "utc_date", "Time", 1, 1, SqlSyntax::UtcDate;
+        UtcWeek => "utc_week", "Time", 1, 1, SqlSyntax::UtcWeek;
+        AddSeconds => "add_elapsed_seconds", "Time", 2, 2, SqlSyntax::AddSeconds;
+        AddMonths => "add_calendar_months", "Time", 2, 2, SqlSyntax::AddMonths;
+        ElapsedSeconds => "elapsed_seconds", "Number", 2, 2, SqlSyntax::ElapsedSeconds;
+    }
+}
+
+impl ScalarCall {
+    fn arity(self) -> Signature {
+        let (_, carrier, minimum, maximum) = self.signature();
+        (carrier, minimum, maximum)
+    }
 }

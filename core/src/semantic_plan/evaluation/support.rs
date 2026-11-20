@@ -1,4 +1,5 @@
 //! Support and identity are symbolic operations over the same immutable source.
+use crate::formula::ExpressionKind;
 use super::*;
 use crate::temporal::Builtins;
 impl Evaluator {
@@ -16,10 +17,7 @@ impl Evaluator {
             return Ok(());
         };
         let (formula, _) = fetch(id)?;
-        let source = super::super::values::resolve_source(source, &formula, |id| {
-            let (formula, value) = fetch(id)?;
-            Ok((formula, value.value))
-        })?;
+        let source = super::super::values::resolve_source(source, &formula, &mut *fetch)?;
         if source.execution_local_identity() {
             return Err("physical read rows have no public scalar fact identity; use declared columns or grouped keys".into());
         }
@@ -40,17 +38,16 @@ impl Evaluator {
             StaticType::Metric(dtype) => {
                 (
                     dtype.domain.clone(),
-                    !dtype.result.disjoint(self.owned_builtins.require("Null")?)?,
+                    !dtype.result.disjoint(self.builtins.require("Null")?)?,
                 )
             }
             _ => return Err("support needs a dimension or metric".into()),
         };
         let source = Source::Input(first.cell.clone());
-        let fact = Expr::Node(Box::new(Expression::Field {
-            meta: Default::default(),
+        let fact = Expr::Node(Box::new(Expression { meta: Default::default(), kind: ExpressionKind::Field {
             plan: source.clone(),
-            name: "__typeql_fact_identity".into(),
-        }));
+            name: crate::model::FACT_IDENTITY.into(),
+        } }));
         if matches!(formula.operation, Operation::Fact) {
             self.require_public_fact(&first.cell, &first.value, fetch)?;
             if !matches!(first.value.r#type, StaticType::Set(_)) {
@@ -60,8 +57,7 @@ impl Evaluator {
                 Value::Metric(MetricPlan {
                     shape: crate::model::MetricShape::Scalar,
                     source,
-                    expression: fact.clone(),
-                    formula: fact,
+                    expression: fact,
                     properties: crate::metric_properties::Properties {
                         nullable: false,
                         unused: false,
@@ -76,18 +72,16 @@ impl Evaluator {
             );
         }
         let present = if nullable {
-            Expr::Node(Box::new(Expression::NullCheck {
-                meta: crate::formula::Metadata {
+            Expr::Node(Box::new(Expression { meta: crate::formula::Metadata {
                     negated: Some(true),
                     ..Default::default()
-                },
+                }, kind: ExpressionKind::NullCheck {
                 value: Expr::Input(first.cell.clone()),
-            }))
+            } }))
         } else {
-            Expr::Node(Box::new(Expression::Literal {
-                meta: Default::default(),
+            Expr::Node(Box::new(Expression { meta: Default::default(), kind: ExpressionKind::Literal {
                 value: true.into(),
-            }))
+            } }))
         };
         if matches!(formula.operation, Operation::Defined) {
             let source = if nullable {
@@ -110,28 +104,24 @@ impl Evaluator {
             super::super::identity::BuiltinKind::Unit,
         ));
         let returns = if nullable {
-            unit.union(self.owned_builtins.require("Null")?)?
+            unit.union(self.builtins.require("Null")?)?
         } else {
             unit
         };
-        let expression = Expr::Node(Box::new(Expression::Case {
-            meta: Default::default(),
+        let expression = Expr::Node(Box::new(Expression { meta: Default::default(), kind: ExpressionKind::Case {
             branches: vec![crate::formula::Branch {
                 when: present,
-                then_value: Expr::Node(Box::new(Expression::Literal {
-                    meta: Default::default(),
+                then_value: Expr::Node(Box::new(Expression { meta: Default::default(), kind: ExpressionKind::Literal {
                     value: "unit".into(),
-                })),
+                } })),
             }],
-            default: Expr::Node(Box::new(Expression::Null {
-                meta: Default::default(),
-            })),
-        }));
+            default: Expr::Node(Box::new(Expression { meta: Default::default(), kind: ExpressionKind::Null {} })),
+        } }));
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
                 source,
-                formula: expression.clone(),
+
                 expression,
                 properties: crate::metric_properties::Properties {
                     nullable,

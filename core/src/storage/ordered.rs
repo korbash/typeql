@@ -98,25 +98,6 @@ impl<V: Clone> Rows<V> {
             .map(|(k, v)| (&k.bytes, v))
     }
 }
-impl<V: Clone + PartialEq> Rows<V> {
-    pub fn diff<'a>(
-        &'a self,
-        other: &'a Self,
-    ) -> impl Iterator<Item = im::ordmap::DiffItem<'a, Vec<u8>, V>> {
-        use im::ordmap::DiffItem;
-        self.values.diff(&other.values).map(|d| match d {
-            DiffItem::Add(k, v) => DiffItem::Add(&k.bytes, v),
-            DiffItem::Remove(k, v) => DiffItem::Remove(&k.bytes, v),
-            DiffItem::Update {
-                old: (k, v),
-                new: (nk, nv),
-            } => DiffItem::Update {
-                old: (&k.bytes, v),
-                new: (&nk.bytes, nv),
-            },
-        })
-    }
-}
 impl<V: Clone, Q: AsRef<[u8]> + ?Sized> Index<&Q> for Rows<V> {
     type Output = V;
     fn index(&self, key: &Q) -> &V {

@@ -42,7 +42,7 @@ pub(super) fn complete_at(
     let mut diagnostic = DiagnosticSite::from(location.clone());
     diagnostic.related = related;
     if let Some(formula)=selection {
-        if matches!(formula.operation.condition(), Some(crate::semantic_plan::saved::SelectionCondition::RejectedNameConflict { .. })) {
+        if matches!(formula.operation.condition(), Some(crate::semantic_plan::evaluation::SelectionCondition::RejectedNameConflict { .. })) {
             let mut evaluator=cell_evaluator()?;
             let (_,chosen)=evaluator.select_with_names(&formula,
                 |key|crate::context::with(|c|c.store.cell_selector_bindings(key)),
@@ -60,7 +60,7 @@ pub(super) fn complete_at(
     crate::context::with(|c|c.store.cell_publish_error(&cell,&metadata,&scope,name))?;
     Ok(cell)
 }
-pub(crate) fn cell_evaluator()->Result<crate::semantic_plan::saved::Evaluator> {
+pub(crate) fn cell_evaluator()->Result<crate::semantic_plan::evaluation::Evaluator> {
     use crate::semantic_plan::{identity::{BaseIdentity, BuiltinKind}, values::StaticType, Type};
     let mut types = [BuiltinKind::String,BuiltinKind::Number,BuiltinKind::Bool,BuiltinKind::Null,
         BuiltinKind::Unit,BuiltinKind::Time,BuiltinKind::TimeOfDay,BuiltinKind::Duration,
@@ -72,7 +72,7 @@ pub(crate) fn cell_evaluator()->Result<crate::semantic_plan::saved::Evaluator> {
             types.insert(name,dtype);
         }
     }
-    crate::semantic_plan::saved::Evaluator::new(&types)
+    crate::semantic_plan::evaluation::Evaluator::new(&types)
 }
 #[cfg(test)]
 pub(super) fn cell_type_hash(cell: &CellId) -> Result<String> {

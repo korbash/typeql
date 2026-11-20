@@ -1,11 +1,8 @@
 //! Request-local lowering of canonical physical contracts.
+use crate::formula::ExpressionKind;
 use super::*;
 use crate::storage::bindings::{columns, Contract, Storage};
-impl<R, B> View<'_, R, B>
-where
-    R: FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    B: FnMut(&CellId, &Type) -> Result<model::Plan>,
-{
+impl View<'_> {
     pub(super) fn physical_reference(
         &mut self,
         domain: &Type,
@@ -24,21 +21,19 @@ where
             .map(|pullback| (pullback.parent, pullback.row, pullback.source.clone()))
         {
             if !row || source.plan() != Some(plan) {
-                return self.allocate(crate::formula::Expression::Property {
-                    meta: crate::formula::Metadata {
+                return self.allocate(crate::formula::Expression { meta: crate::formula::Metadata {
                         target_plan: Some(plan),
                         ..Default::default()
-                    },
+                    }, kind: ExpressionKind::Property {
                     parent,
                     name,
-                });
+                } });
             }
         }
-        self.allocate(crate::formula::Expression::Field {
-            meta: Default::default(),
+        self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Field {
             plan,
             name,
-        })
+        } })
     }
     fn physical_column(
         &mut self,
@@ -69,6 +64,7 @@ where
             }),
             expression,
             formula: expression,
+
             unused: false,
             value_type: None,
             type_key: nominal_domain(&dtype.result)?,
@@ -99,9 +95,9 @@ where
             .iter()
             .map(|(name, cell)| self.physical_column(name.clone(), cell, None, table.as_deref()))
             .collect::<Result<Vec<_>>>()?;
-        let identity = Some("__typeql_read_identity".into());
+        let identity = Some(crate::model::READ_IDENTITY.into());
         schema.push(model::Column {
-            name: "__typeql_read_identity".into(),
+            name: crate::model::READ_IDENTITY.into(),
             kind: "any".into(),
             nullable: false,
             unique: true,
@@ -175,10 +171,7 @@ where
             return Err("ambiguous physical implementations; select a single explicit from contract".into());
         }
         let (key, recovery) = candidates.pop().unwrap();
-        let resolved = super::super::values::resolve_source(population, formula, |id| {
-            let (formula, value) = self.load(id)?;
-            Ok((formula, value.value))
-        })?;
+        let resolved = self.resolve_source(population, formula)?;
         let mut base = &resolved;
         while let Source::Filter { input, .. } = base {
             base = input;

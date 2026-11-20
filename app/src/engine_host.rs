@@ -15,7 +15,7 @@ use tokio::{
 use typeql_core::lua_boundary::{
     CallMemo, CodeFileMode, GraphRequest, LuaRequest, StorageRequest,
 };
-use typeql_core::{CoreError, Engine, EngineInputs, Transaction};
+use typeql_core::{CoreError, Engine, EngineInputs, ModulePath, ModulePlan, ModuleStep, Transaction};
 use typeql_protocol::engine::{Call, Codec, Reply, VERSION};
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -39,11 +39,19 @@ enum Message {
     Disconnect(u64),
     Quiesce(u64, Answer<()>),
     RebuildBegin(Answer<()>),
+    PlanModules(ModulePath, Answer<(ModulePlan, ModuleStep)>),
+    ModuleFinished(ModulePlan, ModuleCompletion, Answer<(ModulePlan, ModuleStep)>),
     RebuildFinish(bool, BTreeMap<String, Option<String>>, Answer<RebuildOutcome>),
     Refresh(Workspace, crate::inputs::Snapshot, Answer<()>),
     Stats(Answer<Value>),
     EnvironmentNames(Answer<BTreeSet<String>>),
     Stop,
+}
+
+pub(crate) enum ModuleCompletion {
+    Executed,
+    Failed { module: ModulePath, message: String, dependency: Option<String>, project: bool },
+    ProjectLoaded,
 }
 
 /// Only the child endpoint crosses a process boundary. No listening TCP port.
@@ -155,6 +163,30 @@ impl Host {
                             Some(Message::Disconnect(session)) => state.disconnect(session),
                             Some(Message::Quiesce(session,answer)) => {state.disconnect(session);let _=answer.send(Ok(()));}
                             Some(Message::RebuildBegin(answer)) => {let result=state.rebuild_begin();let _=answer.send(result.map_err(|e|e.to_string()));}
+                            Some(Message::PlanModules(root, answer)) => {
+                                let engine = &state.engines[&1].engine;
+                                let result = engine.plan_modules(Some(root)).and_then(|mut plan| {
+                                    let step = engine.advance_modules(&mut plan, false)?;
+                                    Ok((plan, step))
+                                });
+                                let _ = answer.send(result.map_err(module_error));
+                            }
+                            Some(Message::ModuleFinished(mut plan, completion, answer)) => {
+                                let engine = &state.engines[&1].engine;
+                                let result = (|| {
+                                    let project = match completion {
+                                        ModuleCompletion::Executed => false,
+                                        ModuleCompletion::ProjectLoaded => true,
+                                        ModuleCompletion::Failed { module, message, dependency, project } => {
+                                            engine.record_module_failure(module, message, dependency)?;
+                                            project
+                                        }
+                                    };
+                                    let step = engine.advance_modules(&mut plan, project)?;
+                                    Ok((plan, step))
+                                })();
+                                let _ = answer.send(result.map_err(module_error));
+                            }
                             Some(Message::RebuildFinish(success,pending,answer)) => {let result=state.rebuild_finish(success,pending);let _=answer.send(result.map_err(|e|e.to_string()));}
                             Some(Message::Refresh(workspace, snapshot, answer)) => {
                                 state.refreshes.push_back((workspace, snapshot, answer))
@@ -205,6 +237,32 @@ impl Host {
             .send(Message::RebuildBegin(send))
             .map_err(|e| e.to_string())?;
         receive.recv().map_err(|e| e.to_string())?
+    }
+    pub(crate) fn run_module_plan(
+        &self,
+        root: ModulePath,
+        check: impl Fn() -> Result<(), String>,
+        mut execute: impl FnMut(ModuleStep) -> Result<ModuleCompletion, String>,
+    ) -> Result<(), String> {
+        let wait = |receive: mpsc::Receiver<Result<(ModulePlan, ModuleStep), String>>| loop {
+            check()?;
+            match receive.recv_timeout(std::time::Duration::from_millis(2)) {
+                Ok(result) => break result,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(error) => break Err(error.to_string()),
+            }
+        };
+        let (send, receive) = mpsc::channel();
+        self.sender.send(Message::PlanModules(root, send)).map_err(|e| e.to_string())?;
+        let (mut plan, mut step) = wait(receive)?;
+        while !matches!(step, ModuleStep::Complete) {
+            check()?;
+            let outcome = execute(step)?;
+            let (send, receive) = mpsc::channel();
+            self.sender.send(Message::ModuleFinished(plan, outcome, send)).map_err(|e| e.to_string())?;
+            (plan, step) = wait(receive)?;
+        }
+        Ok(())
     }
     pub(crate) fn rebuild_finish(
         &self,
@@ -453,7 +511,15 @@ enum TransportRequest {
     ModuleFinished {
         name: String,
         success: Option<bool>,
+        failure: Option<ModuleExecutionFailure>,
     },
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleExecutionFailure {
+    path: String,
+    message: String,
 }
 
 impl From<Call> for IncomingCall {
@@ -1214,8 +1280,13 @@ impl State {
             TransportRequest::ModuleExecuting { name, .. } => {
                 self.enter_declaration_scope(name, false)?
             }
-            TransportRequest::ModuleFinished { name, success } => {
-                self.leave_declaration_scope(Some(&name), success)?
+            TransportRequest::ModuleFinished { name, success, failure } => {
+                self.leave_declaration_scope(Some(&name), success)?;
+                if let Some(failure) = failure {
+                    self.engines[&1].engine.record_module_failure(
+                        ModulePath { name, path: failure.path }, failure.message, None,
+                    )?;
+                }
             }
             TransportRequest::Handshake { .. } => unreachable!("handshake handled before binding"),
         }
@@ -1318,6 +1389,14 @@ fn private_pipe(path: &str) -> Result<tokio::net::windows::named_pipe::NamedPipe
         result
     }
 }
+fn module_error(error: CoreError) -> String {
+    if matches!(error, CoreError::InputConflict(_)) {
+        crate::worker::INPUTS_CHANGED.into()
+    } else {
+        error.to_string()
+    }
+}
+
 fn acknowledge(_: ()) -> Value {
     Value::Bool(true)
 }
@@ -1360,7 +1439,6 @@ fn execute_lua(engine: &Engine, request: LuaRequest) -> Result<Value, CoreError>
                 wire_value(engine.module_get(&name, &path)?)
             }
             StorageRequest::ModuleSave(request) => wire_value(engine.save_module_return(request)?),
-            StorageRequest::ModuleWork(request) => wire_value(engine.module_work(request)?),
             StorageRequest::ModuleCallable { key } => wire_value(engine.module_callable(&key)?),
             StorageRequest::NamespaceCallable { namespace, name } => {
                 wire_value(engine.namespace_callable(&namespace, &name)?)
@@ -1381,7 +1459,6 @@ fn execute_lua(engine: &Engine, request: LuaRequest) -> Result<Value, CoreError>
         },
         LuaRequest::ModuleGraph(request) => match request {
             GraphRequest::Append(batch) => engine.name_facts(batch, false).map(acknowledge),
-            GraphRequest::ModuleFailure(failure) => engine.module_failure(failure).map(acknowledge),
             GraphRequest::Diagnostics { path } => {
                 wire_value(engine.declaration_diagnostics(path.as_deref())?)
             }

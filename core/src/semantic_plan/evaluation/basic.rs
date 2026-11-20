@@ -1,4 +1,5 @@
 //! Saved scalar operands adapt current immutable inputs into the shared kernel.
+use crate::formula::ExpressionKind;
 use super::*;
 use cell_operation::{Argument as Syntax, Datum, Scalar};
 use crate::semantic_plan::{basic as kernel, BinaryValue};
@@ -8,18 +9,17 @@ impl Evaluator {
         &self,
         input: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey>>
+    ) -> Result<kernel::Input>
     {
         if let (Value::Literal { expression }, StaticType::Literal(dtype)) = (&input.value.value, &input.value.r#type) {
-            let scalar = crate::semantics::scalar(dtype, self.owned_builtins.require("Null")?, false)?;
-            let arg = Argument::Cell(input.cell.clone());
+            let scalar = crate::semantics::scalar(dtype, self.builtins.require("Null")?, false)?;
+            let arg = Expr::Input(input.cell.clone());
             return Ok(kernel::Input {
                 value: Operand {
-                    expression: arg.clone(),
-                    formula: arg,
+                    expression: arg,
+
                     dtype: scalar.dtype,
-                    temporal_type: scalar.returns.clone(),
-                    inference_type: scalar.returns,
+                    value_type: scalar.returns,
                     shape: crate::model::MetricShape::Scalar,
                     nullable: scalar.nullable,
                     source: Source::Unit,
@@ -30,7 +30,7 @@ impl Evaluator {
                 },
                 literal_value: match expression {
                     Expr::Node(node) => match node.as_ref() {
-                        Expression::Literal { value, .. } => value.clone(),
+                        Expression { kind: ExpressionKind::Literal { value, .. }, .. } => value.clone(),
                         _ => serde_json::Value::Null,
                     },
                     _ => serde_json::Value::Null,
@@ -40,34 +40,28 @@ impl Evaluator {
         let (plan, dtype) = metric(input)?;
         let returns = dtype.result.clone();
         let scalar = crate::semantics::scalar(
-
             &returns,
-            self.owned_builtins.require("Null")?,
+            self.builtins.require("Null")?,
             false,
         )?;
-        let resolved = super::super::values::resolve_source(&plan.source, &input.formula, |id| {
-            let (formula, value) = fetch(id)?;
-            value.validate_inputs(&formula)?;
-            Ok((formula, value.value))
-        })?;
+        let resolved = super::super::values::resolve_source(&plan.source, &input.formula, &mut *fetch)?;
         Ok(kernel::Input {
             value: Operand {
-                expression: Argument::Cell(input.cell.clone()),
-                formula: Argument::Cell(input.cell.clone()),
+                expression: Expr::Input(input.cell.clone()),
+
                 dtype: scalar.dtype,
-                temporal_type: returns.clone(),
-                inference_type: returns,
+                value_type: returns,
                 shape: plan.shape,
                 nullable: plan.properties.nullable,
                 source: Source::Input(input.cell.clone()),
                 source_key: resolved.comparison_key()?,
-                parameter: matches!(&plan.expression,Expr::Node(n) if matches!(n.as_ref(),Expression::Parameter{..})),
+                parameter: matches!(&plan.expression,Expr::Node(n) if matches!(n.as_ref(),Expression { kind: ExpressionKind::Parameter {..}, .. })),
                 literal: false,
                 literal_integral: None,
             },
             literal_value: match &plan.expression {
                 Expr::Node(n) => match n.as_ref() {
-                    Expression::Literal { value, .. } => value.clone(),
+                    Expression { kind: ExpressionKind::Literal { value, .. }, .. } => value.clone(),
                     _ => serde_json::Value::Null,
                 },
                 _ => serde_json::Value::Null,
@@ -78,7 +72,7 @@ impl Evaluator {
         &mut self,
         literal: &Syntax,
         expected: Option<&Type>,
-    ) -> Result<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey>>
+    ) -> Result<kernel::Input>
     {
         let Scalar { kind, value } = literal.scalar().ok_or("unsupported TypeQL literal type ")?;
         let (kind, json) = (*kind, serde_json::Value::from(value.clone()));
@@ -87,23 +81,22 @@ impl Evaluator {
             kind,
             &json,
             expected,
-            &self.owned_builtins,
+            &self.builtins,
             false,
         )?;
-        let carrier = self.owned_builtins.require(kind.builtin())?;
-        let inference_type = if matches!(kind, LiteralKind::Null) {
+        let carrier = self.builtins.require(kind.builtin())?;
+        let value_type = if matches!(kind, LiteralKind::Null) {
             carrier.clone()
         } else {
             carrier.datum_literal(value)?
         };
-        let arg = Argument::Literal(plan.plan);
+        let arg = plan.plan;
         Ok(kernel::Input {
             value: Operand {
-                expression: arg.clone(),
-                formula: arg,
+                expression: arg,
+
                 dtype: plan.dtype,
-                temporal_type: inference_type.clone(),
-                inference_type,
+                value_type,
                 shape: crate::model::MetricShape::Scalar,
                 nullable: plan.nullable,
                 source: Source::Unit,
@@ -156,7 +149,7 @@ impl Evaluator {
                 let predicate=inputs.get(index).ok_or("filter lost its predicate")?;
                 let (_,dtype)=metric(predicate)?;
                 let key = &dtype.result;
-                let boolean=self.owned_builtins.require("Bool")?;let null=self.owned_builtins.require("Null")?;
+                let boolean=self.builtins.require("Bool")?;let null=self.builtins.require("Null")?;
                 let accepted = boolean.union(null)?;
                 if !key.subtype(&accepted)? {return Err("filter predicate must be boolean".into());}
                 return Completed::new(Value::Set{plan:super::super::values::SetPlan::Static(domain.clone()),source:Some(Source::Filter{input:Box::new(Source::Input(first.cell.clone())),predicate:Expr::Input(predicate.cell.clone())})},StaticType::Set(domain.clone()));
@@ -207,11 +200,11 @@ impl Evaluator {
                 }
             }
         }
-        let mut operands: Vec<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey>> = Vec::new();
+        let mut operands: Vec<kernel::Input> = Vec::new();
         for (position, argument) in arguments.iter().enumerate() {
             let expected = kernel::argument_type(
                 &operation, &receiver.value.dtype, position,
-                operands.first().map(|p| &p.value.dtype), &self.owned_builtins,
+                operands.first().map(|p| &p.value.dtype), &self.builtins,
             )?;
             operands.push(if let Some(index) = argument.input() {
                 self.basic_input(
@@ -225,12 +218,11 @@ impl Evaluator {
             });
         }
         let precision = operands.first().and_then(|operand| operand.literal_value.as_f64());
-        let mut output: BinaryValue<_, _, Source, Source> = kernel::apply(
-
+        let mut output: BinaryValue = kernel::apply(
             &operation,
             receiver,
             operands,
-            &self.owned_builtins,
+            &self.builtins,
             method.map(|method| kernel::Public {
                 method,
                 precision,
@@ -238,21 +230,19 @@ impl Evaluator {
         )?;
         if matches!(operation, kernel::Operation::Coalesce | kernel::Operation::Choose) {
             let initial = crate::semantics::scalar(
-
                 &output.returns,
-                self.owned_builtins.require("Null")?,
+                self.builtins.require("Null")?,
                 output.nullable,
             )?
             .returns;
-            let plan = expression(output.formula.clone())?;
-            output.returns = self.infer_formula(&plan, &initial, fetch)?;
-            output.nullable = !output.returns.disjoint(self.owned_builtins.require("Null")?)?;
+            let plan = &output.expression;
+            output.returns = self.infer_formula(plan, &initial, fetch)?;
+            output.nullable = !output.returns.disjoint(self.builtins.require("Null")?)?;
         }
         let result = output.returns;
         let scalar = crate::semantics::scalar(
-
             &result,
-            self.owned_builtins.require("Null")?,
+            self.builtins.require("Null")?,
             output.nullable,
         )?;
         let domain = match &output.source {
@@ -277,12 +267,7 @@ impl Evaluator {
             .filter_map(|input| {
                 metric(input)
                     .ok()
-                    .map(|(plan, _)| crate::metric_properties::ParentProperties {
-                        shape: plan.shape,
-                        nullable: plan.properties.nullable,
-                        unused: plan.properties.unused,
-                        unused_origins: plan.properties.unused_origins.clone(),
-                    })
+                    .map(|(plan, _)| plan.parent_properties())
             })
             .collect::<Vec<_>>();
         let properties = crate::metric_properties::infer_properties(
@@ -300,8 +285,8 @@ impl Evaluator {
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
                 source: output.source,
-                expression: expression(output.expression)?,
-                formula: expression(output.formula)?,
+                expression: output.expression,
+
                 properties,
                 unique: false,
             }),
@@ -315,7 +300,7 @@ impl Evaluator {
     fn explicit_value(&self, receiver: &Input, input: Option<&Input>, literal: bool) -> Result<Completed> {
         let (plan, dtype) = metric(receiver)?;
         crate::metrics::require_scalar(plan.shape, "explicit scalar value")?;
-        let null = self.owned_builtins.require("Null")?;
+        let null = self.builtins.require("Null")?;
         let (expression, result) = if literal {
             let input = input.ok_or("literal expects a scalar value")?;
             let StaticType::Literal(returns) = &input.value.r#type else {
@@ -336,7 +321,7 @@ impl Evaluator {
             let mut expression = Expr::Input(receiver.cell.clone());
             let time = Type::builtin(super::super::identity::BuiltinKind::Time);
             if !source.is_empty()? && target.subtype(&time)? {
-                let day = self.owned_builtins.require("Day")?;
+                let day = self.builtins.require("Day")?;
                 if source.subtype(day)? && !target.subtype(day)? {
                     expression = expression.instant(true);
                 }
@@ -355,8 +340,8 @@ impl Evaluator {
         Completed::new(Value::Metric(MetricPlan {
             shape: plan.shape,
             source: Source::Input(receiver.cell.clone()),
-            expression: expression.clone(),
-            formula: expression,
+            expression: expression,
+
             properties,
             unique: !literal && plan.unique,
         }), StaticType::Metric(MetricType { domain: dtype.domain.clone(), result }))

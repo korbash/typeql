@@ -111,8 +111,12 @@ fn byte_reads_of_lua_files_do_not_use_the_source_semantic_fingerprint() {
     fs::write(&input, "-- changed bytes, same code\nreturn 1\n").unwrap();
     engine.configure(inputs).unwrap();
     engine.command(typeql_core::Transaction::Begin).unwrap();
-    let work = engine.module_work(serde_json::from_value(json!({})).unwrap()).unwrap();
-    assert_eq!(work.iter().map(|module| module.name.as_str()).collect::<Vec<_>>(), ["data"]);
+    let mut plan = engine.plan_modules(None).unwrap();
+    let typeql_core::ModuleStep::Execute(work) = engine.advance_modules(&mut plan, false).unwrap() else {
+        panic!("byte reader must be scheduled");
+    };
+    assert_eq!(work.name, "data");
+    assert!(matches!(engine.advance_modules(&mut plan, false).unwrap(), typeql_core::ModuleStep::Project));
     engine.command(typeql_core::Transaction::Abort).unwrap();
 }
 

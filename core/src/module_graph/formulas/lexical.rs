@@ -26,7 +26,7 @@ impl Graph {
         let key = Self::file_scope_key(path);
         if let Some(binding) = crate::context::with(|c| c.store.cell_name(&key.namespace, &key.storage_name()))? {
             if let Some(formula) = crate::context::with(|c| c.store.cell_formula(&binding.cell))? {
-                if let Some(scope) = crate::semantic_plan::saved::Evaluator::scope_context(&formula) {
+                if let Some(scope) = crate::semantic_plan::evaluation::Evaluator::scope_context(&formula) {
                     return Ok(Some((binding.cell, scope)));
                 }
             }
@@ -63,7 +63,7 @@ impl Graph {
         crate::scope::visible_names(&scope,None,|namespace| {
             let mut members=Vec::new();let mut includes=Vec::new();
             let key=crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:"*".into()};
-            for crate::semantic_plan::saved::NameBinding{name,cell,..} in crate::context::with(|c|c.store.cell_selector_bindings(&key))? {
+            for crate::semantic_plan::evaluation::NameBinding{name,cell,..} in crate::context::with(|c|c.store.cell_selector_bindings(&key))? {
                 if name.starts_with("@include/") {if let crate::semantic_plan::values::Value::Scope(scope)=crate::context::with(|c|c.store.cell_result_required(&cell))?.value {includes.extend(scope.imports);}}
                 else if name!="*" && !name.starts_with('@') && (!objects || !name.contains('\0')) {members.push(name);}
             }
@@ -72,10 +72,10 @@ impl Graph {
         })
     }
     #[cfg(test)]
-    pub(in crate::module_graph) fn lookup_decision(&self, record: &Value, receiver: &CellId, interface: bool) -> Result<crate::semantic_plan::saved::Selection> {
+    pub(in crate::module_graph) fn lookup_decision(&self, record: &Value, receiver: &CellId, interface: bool) -> Result<crate::semantic_plan::evaluation::Selection> {
         self.lookup_decision_for(record["name"].as_str(), &Self::display_scope(record)?, record["location"]["path"].as_str(), receiver, interface)
     }
-    pub(super) fn lookup_decision_for(&self, name: Option<&str>, context: &DisplayScope, path: Option<&str>, receiver: &CellId, interface: bool) -> Result<crate::semantic_plan::saved::Selection> {
+    pub(super) fn lookup_decision_for(&self, name: Option<&str>, context: &DisplayScope, path: Option<&str>, receiver: &CellId, interface: bool) -> Result<crate::semantic_plan::evaluation::Selection> {
         let (scope, _) = self.file_scope_value_for(context, path)?;
         let scope_key = Self::selection_scope_key_for(context, path);
         let formula = CellFormula {

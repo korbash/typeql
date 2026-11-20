@@ -1,11 +1,12 @@
-//! Immutable semantic values. These data carry no native handles, SQL text,
+//! Immutable semantic values. These data carry no external handles, SQL text,
 //! positions or declaration records. All CellId leaves must be formula inputs.
+use crate::formula::ExpressionKind;
 use super::{Expr, Type};
 use crate::storage::{CellFormula, CellId, CellInput};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 type Result<T> = std::result::Result<T, crate::CoreError>;
-pub(crate) type ExpressionPlan = Expr<CellId, Source, Source>;
+pub(crate) type ExpressionPlan = Expr;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Source {
     Unit,
@@ -46,9 +47,18 @@ pub(crate) struct MetricPlan {
     pub shape: crate::model::MetricShape,
     pub source: Source,
     pub expression: ExpressionPlan,
-    pub formula: ExpressionPlan,
     pub properties: crate::metric_properties::Properties,
     pub unique: bool,
+}
+impl MetricPlan {
+    pub(crate) fn parent_properties(&self) -> crate::metric_properties::ParentProperties {
+        crate::metric_properties::ParentProperties {
+            shape: self.shape,
+            nullable: self.properties.nullable,
+            unused: self.properties.unused,
+            unused_origins: self.properties.unused_origins.clone(),
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum SetPlan {
@@ -117,7 +127,7 @@ impl Completed {
         })
     }
 }
-impl Expr<CellId, Source, Source> {
+impl Expr {
     pub(crate) fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
         match self {
             Expr::Input(id) | Expr::PairElement{input:id,..} => visit(id),
@@ -213,8 +223,7 @@ impl Value {
         match self {
             Value::Metric(metric) => {
                 metric.source.visit_inputs(visit)?;
-                metric.expression.visit_inputs(visit)?;
-                metric.formula.visit_inputs(visit)
+                metric.expression.visit_inputs(visit)
             }
             Value::Set { plan, source } => {
                 if let SetPlan::Defined(id) = plan {
@@ -239,12 +248,12 @@ impl Value {
 pub(crate) fn resolve_source(
     source: &Source,
     formula: &CellFormula,
-    mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Value)>,
+    mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
 ) -> Result<Source> {
     fn walk(
         source: &Source,
         formula: &CellFormula,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Value)>,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
         active: &mut BTreeSet<CellId>,
     ) -> Result<Source> {
         match source {
@@ -260,7 +269,8 @@ pub(crate) fn resolve_source(
                     return Err("cycle in immutable source inputs".into());
                 }
                 let (input_formula, value) = fetch(id)?;
-                let source = match value {
+                value.validate_inputs(&input_formula)?;
+                let source = match value.value {
                     Value::Metric(metric) => metric.source,
                     Value::Set {
                         source: Some(source),
@@ -340,7 +350,6 @@ mod tests {
         Value::Metric(MetricPlan {
             shape: crate::model::MetricShape::Scalar,
             source,
-            formula: expression.clone(),
             expression,
             properties: Properties {
                 nullable: false,
@@ -351,12 +360,11 @@ mod tests {
         })
     }
     fn add(left: &str, right: &str) -> ExpressionPlan {
-        Expr::Node(Box::new(Expression::Binary {
-            meta: Metadata::default(),
+        Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Binary {
             operator: Operator::Add,
             left: Expr::Input(CellId(left.into())),
             right: Expr::Input(CellId(right.into())),
-        }))
+        } }))
     }
     #[test]
     fn a_transitive_source_walk_keeps_only_direct_inputs_in_the_saved_descendant() {
@@ -375,11 +383,10 @@ mod tests {
             ),
         );
         for name in ["a", "b", "e"] {
-            let expression = Expr::Node(Box::new(Expression::Field {
-                meta: Metadata::default(),
+            let expression = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Field {
                 plan: Source::Input(CellId("domain".into())),
                 name: name.into(),
-            }));
+            } }));
             cells.insert(
                 CellId(name.into()),
                 (
@@ -410,10 +417,12 @@ mod tests {
         let mut visited = Vec::new();
         let mut fetch = |id: &CellId| {
             visited.push(id.clone());
-            cells
-                .get(id)
-                .cloned()
-                .ok_or_else(|| "missing immutable test input".into())
+            let (formula, value) = cells.get(id).cloned().ok_or("missing immutable test input")?;
+            let dtype = match value {
+                Value::Set { .. } => StaticType::Set(domain.clone()),
+                _ => StaticType::Metric(MetricType { domain: domain.clone(), result: scalar_type("Number") }),
+            };
+            Ok((formula, Completed::new(value, dtype)?))
         };
         let c_source = resolve_source(&source("c"), &d_formula, &mut fetch).unwrap();
         let e_source = resolve_source(&source("e"), &d_formula, &mut fetch).unwrap();
@@ -421,6 +430,7 @@ mod tests {
             crate::storage::canonical_key(&c_source).unwrap(),
             crate::storage::canonical_key(&e_source).unwrap()
         );
+        assert!(resolve_source(&source("a"), &d_formula, &mut fetch).is_err());
         assert!(
             visited.contains(&CellId("a".into())) && visited.contains(&CellId("domain".into()))
         );
@@ -432,7 +442,6 @@ mod tests {
         bad.source = source("a");
         let bad = Completed::new(Value::Metric(bad), completed.r#type).unwrap();
         assert!(bad.validate_inputs(&d_formula).is_err());
-        assert!(resolve_source(&source("a"), &d_formula, |id| Ok(cells[id].clone())).is_err());
     }
     #[test]
     fn a_saved_result_cannot_hide_a_cell_reference_in_an_expression_plan() {
@@ -462,9 +471,13 @@ impl std::fmt::Display for ResolvedSourceKey {
         f.write_str(if self.unit { "unit" } else { "logical source" })
     }
 }
-impl super::SourceKey for ResolvedSourceKey {
-    fn is_unit(&self) -> bool {
+impl ResolvedSourceKey {
+    pub(super) fn is_unit(&self) -> bool {
         self.unit
+    }
+    #[cfg(test)]
+    pub(super) fn fixture(name: &str) -> Self {
+        Self { bytes: name.as_bytes().into(), unit: name == "unit" }
     }
 }
 impl Source {
@@ -490,14 +503,14 @@ pub(crate) fn pair_components(
         let expression=match value.value {Value::Metric(plan) if plan.shape==crate::model::MetricShape::Pair=>plan.expression,Value::Error(cause)=>return Err(cause.into()),_=>return Err("aggregation pair needs owned components".into())};
         let mut expression = expression;
         while let Expr::Node(node) = &expression {
-            if let crate::formula::Expression::Case { branches, .. } = node.as_ref() {
+            if let crate::formula::Expression { kind: ExpressionKind::Case { branches, .. }, .. } = node.as_ref() {
                 expression = branches.first().ok_or("pair guard has no branch")?.then_value.clone();
             } else { break; }
         }
         match expression {
             Expr::Input(input)=>cell=input,
             Expr::Apply { function, .. } => cell=function,
-            Expr::Node(node)=>if let crate::formula::Expression::Pair{values,..}=*node {
+            Expr::Node(node)=>if let crate::formula::Expression { kind: ExpressionKind::Pair {values,..}, .. }=*node {
                 return Ok(values.into_iter().map(|expression|(cell.clone(),formula.clone(),expression)).collect());
             }else{return Err("aggregation pair needs owned components".into())},
             _=>return Err("aggregation pair needs owned components".into()),
@@ -515,7 +528,7 @@ pub(crate) fn is_parameter(cell:&CellId,mut fetch:impl FnMut(&CellId)->Result<(C
         match expression {
             Expr::Input(input)=>cell=input,
             Expr::Apply{function,..}=>cell=function,
-            Expr::Node(node)=>return Ok(matches!(*node,crate::formula::Expression::Parameter{..})),
+            Expr::Node(node)=>return Ok(matches!(*node,crate::formula::Expression { kind: ExpressionKind::Parameter {..}, .. })),
             _=>return Ok(false),
         }
     }

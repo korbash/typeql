@@ -518,32 +518,6 @@ pub(crate) struct CallableDeclaration {
     pub(crate) code: Option<CallableCode>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModulePath {
-    pub(crate) name: String,
-    pub(crate) path: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModuleWorkRequest {
-    pub(crate) modules: Option<Vec<ModulePath>>,
-    #[serde(default)]
-    pub(crate) roots: Vec<ModulePath>,
-    #[serde(default)]
-    pub(crate) exclude: std::collections::BTreeSet<String>,
-    #[serde(default)]
-    pub(crate) finalize: bool,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-pub struct ModuleWork {
-    pub name: String,
-    pub path: String,
-    pub inputs: Vec<String>,
-}
-
 #[derive(Debug, Default, Serialize)]
 pub struct ModuleInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -572,67 +546,48 @@ pub enum OutputKey {
     Number(String),
 }
 
-/// Lua data and symbolic leaves of an executed exported function.
-#[derive(Debug, Deserialize)]
+/// Values crossing the exported-call boundary. Arguments, saved results and
+/// projected hits differ in how they resolve symbolic references.
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", content = "value")]
-pub enum CallOutput {
+pub enum MemoValue<Input> {
     Literal(Option<LuaScalar>),
-    Symbolic { input: DimensionInput, shape: LogicalShape, view: Option<NamespaceView> },
-    Fact { dtype: DimensionInput, literal: LuaDatum, unit: bool, #[serde(default)] annotated: bool },
+    Symbolic { input: Input, shape: LogicalShape, view: Option<NamespaceView> },
+    Fact { dtype: Input, literal: LuaDatum, unit: bool, annotated: bool },
     Namespace(NamespaceView),
-    Container { id: u64, entries: Vec<(OutputKey, CallOutput)> },
-    Alias(u64),
+    List(Vec<MemoValue<Input>>),
+    Map(std::collections::BTreeMap<String, MemoValue<Input>>),
+    Container { path: Vec<OutputKey>, entries: Vec<(OutputKey, MemoValue<Input>)> },
+    Alias(Vec<OutputKey>),
+    Argument(Vec<ArgumentKey>),
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CallFinish {
     pub(crate) key: String,
-    pub(crate) results: Vec<CallOutput>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", content = "value")]
-pub enum CallArgument {
-    Literal(Option<LuaScalar>),
-    Object { input: DimensionInput, view: Option<NamespaceView> },
-    Namespace(NamespaceView),
-    List(Vec<CallArgument>),
-    Map(std::collections::BTreeMap<String, CallArgument>),
+    pub(crate) results: Vec<MemoValue<DimensionInput>>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CallStart {
     pub(crate) code: CallableKey,
-    pub(crate) arguments: Vec<CallArgument>,
+    pub(crate) arguments: Vec<MemoValue<DimensionInput>>,
     pub(crate) reason: Option<String>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum ArgumentKey {
     Index(usize),
     Field(String),
 }
 
-#[derive(Serialize)]
-pub struct ArgumentHandle {
+pub(crate) struct ArgumentHandle {
     pub(crate) path: Vec<ArgumentKey>,
     pub(crate) input: CellInput,
     pub(crate) view: Option<NamespaceView>,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "kind", content = "value")]
-pub enum ProjectedCallOutput {
-    Literal(Option<LuaScalar>),
-    Fact { dtype: CellInput, literal: LuaDatum, unit: bool, annotated: bool },
-    Namespace(NamespaceView),
-    Symbolic { input: CellInput, shape: LogicalShape, view: Option<NamespaceView> },
-    Argument(Vec<ArgumentKey>),
-    Container { path: Vec<OutputKey>, entries: Vec<(OutputKey, ProjectedCallOutput)> },
-    Alias(Vec<OutputKey>),
 }
 
 #[derive(Serialize)]
@@ -643,7 +598,7 @@ pub enum CallMemo {
     Hit {
         key: String,
         hit: bool,
-        outputs: Vec<ProjectedCallOutput>,
+        outputs: Vec<MemoValue<CellInput>>,
     },
 }
 
@@ -805,16 +760,6 @@ pub struct SyntaxState {
     pub errors: Vec<typeql_protocol::lua::SyntaxError>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModuleFailure {
-    pub path: String,
-    pub name: Option<String>,
-    pub message: Option<String>,
-    pub(crate) code: Option<crate::storage::DiagnosticCode>,
-    pub dependency: Option<String>,
-}
-
 /// Operations on the Lua executor wire. The app consumes these at ingress
 /// and calls the typed engine methods.
 #[derive(Deserialize)]
@@ -842,7 +787,6 @@ pub enum StorageRequest {
     ModuleRequire { name: String },
     ModuleGet { name: String, path: String },
     ModuleSave(ModuleSave),
-    ModuleWork(ModuleWorkRequest),
     ModuleCallable { key: CallableKey },
     NamespaceCallable { namespace: String, name: String },
     ExportedCallStart(CallStart),
@@ -854,7 +798,6 @@ pub enum StorageRequest {
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GraphRequest {
     Append(DeclarationBatch),
-    ModuleFailure(ModuleFailure),
     Diagnostics { path: Option<String> },
     Validate {},
     Check { references: Vec<String> },

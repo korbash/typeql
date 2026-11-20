@@ -1,6 +1,8 @@
 //! Canonical exported Lua-call arguments and executable dependencies.
+#[cfg(test)]
+use crate::formula::ExpressionKind;
 use super::*;
-use crate::lua_boundary::{ArgumentHandle, ArgumentKey, CallArgument, CallableKey, DimensionInput, LuaScalar, NamespaceView};
+use crate::lua_boundary::{ArgumentHandle, ArgumentKey, MemoValue, CallableKey, DimensionInput, LuaScalar, NamespaceView};
 
 #[derive(Serialize)]
 enum CanonicalArgument {
@@ -16,30 +18,31 @@ pub(super) fn unavailable(reason: impl std::fmt::Display) -> CoreError {
 }
 fn argument(
     mut path: Vec<ArgumentKey>,
-    value: CallArgument,
+    value: MemoValue<DimensionInput>,
     resolve: &mut impl FnMut(DimensionInput) -> Result<CellInput>,
     handles: &mut Vec<ArgumentHandle>,
 ) -> Result<CanonicalArgument> {
     Ok(match value {
-        CallArgument::Literal(value) => CanonicalArgument::Literal(value),
-        CallArgument::Object { input, view } => {
+        MemoValue::Literal(value) => CanonicalArgument::Literal(value),
+        MemoValue::Symbolic { input, view, .. } => {
             let input = resolve(input)?;
             handles.push(ArgumentHandle { path, input: input.clone(), view: view.clone() });
             CanonicalArgument::Symbol(input, view)
         }
-        CallArgument::List(values) => CanonicalArgument::List(values.into_iter().enumerate().map(|(i, value)| {
+        MemoValue::List(values) => CanonicalArgument::List(values.into_iter().enumerate().map(|(i, value)| {
             path.push(ArgumentKey::Index(i + 1));
             let value = argument(path.clone(), value, resolve, handles);
             path.pop();
             value
         }).collect::<Result<Vec<_>>>()?),
-        CallArgument::Namespace(view) => CanonicalArgument::Namespace(view),
-        CallArgument::Map(values) => CanonicalArgument::Map(values.into_iter().map(|(key, value)| {
+        MemoValue::Namespace(view) => CanonicalArgument::Namespace(view),
+        MemoValue::Map(values) => CanonicalArgument::Map(values.into_iter().map(|(key, value)| {
             path.push(ArgumentKey::Field(key.clone()));
             let value = argument(path.clone(), value, resolve, handles);
             path.pop();
             Ok((key, value?))
         }).collect::<Result<BTreeMap<_, _>>>()?),
+        _ => return Err("invalid memo argument value".into()),
     })
 }
 fn standard(name: &str) -> bool {
@@ -88,7 +91,7 @@ fn source(db: &Store, path: &str, versions: &mut BTreeMap<String, String>) -> Re
 pub(super) fn signature(
     db: &Store,
     key: &CallableKey,
-    arguments: Vec<CallArgument>,
+    arguments: Vec<MemoValue<DimensionInput>>,
     mut resolve: impl FnMut(DimensionInput) -> Result<CellInput>,
 ) -> Result<(String, Vec<ArgumentHandle>)> {
     let code = db.module_callable(key)?.ok_or_else(|| unavailable("exported function is unavailable"))?;
@@ -131,14 +134,14 @@ mod tests {
         let literal=|number| {
             use crate::semantic_plan::{Expr,identity::{BaseIdentity,BuiltinKind},values::{Completed,StaticType,Value as V}};
             let cell=db.cell_put(&CellFormula{ operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::from(json!(number))), inputs:vec![] }).unwrap();
-            let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(number)}));
+            let expression=Expr::Node(Box::new(crate::formula::Expression { meta:Default::default(), kind: ExpressionKind::Literal {value:json!(number)} }));
             db.cell_complete(&cell,&Completed::new(V::Literal{expression},StaticType::Literal(crate::semantic_plan::Type::Base(BaseIdentity::Builtin(BuiltinKind::Number)))).unwrap()).unwrap();cell
         };
         let old=literal(1);let new=literal(2);
         let key=CellNameKey{domain:None,namespace:"core".into(),name:"a".into()};
         for name in ["a","b"] {db.cell_bind("core",name,&CellName{source:None,cell:old.clone(),metadata: Default::default()}).unwrap();}
         let bind = |input: DimensionInput| {
-            let value = CallArgument::Object { input, view: None };
+            let value = MemoValue::Symbolic { input, shape: crate::lua_boundary::LogicalShape::Dimension, view: None };
             let mut handles = Vec::new();
             serde_json::to_value(argument(Vec::new(), value, &mut |input| match input {
                 DimensionInput::Name { key } => Ok(CellInput::Name(key)),

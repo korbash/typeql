@@ -6,6 +6,8 @@
 //!
 //! A position the published revision cannot resolve (an uncaptured or stale
 //! scope, an unknown member) has no descriptor; the client gets an empty reply.
+#[cfg(test)]
+use crate::formula::ExpressionKind;
 use crate::{storage::{DeclarationLocation, NameMetadata, Store}, CoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -14,8 +16,8 @@ use std::{
     sync::Arc,
 };
 mod cell_formula;
-mod owned_metrics;
-use owned_metrics::owned_metric_packet;
+mod metrics;
+use metrics::metric_packet;
 
 #[derive(Clone)]
 pub struct PublishedModel {
@@ -291,7 +293,7 @@ fn inspect_model(
                 let types = TypePresentation::current(engine, store, path)?;
                 let descriptor =
                     binding_descriptor(&key, &binding.cell, &name, &binding.metadata, Some(path));
-                let packet = owned_metric_packet(
+                let packet = metric_packet(
                     store,
                     engine,
                     &types,
@@ -668,7 +670,7 @@ fn read_expression(
             | Reference::Member { .. }
             | Reference::Qualified { .. }),
         ) => {
-            return owned_metrics::read_reference(
+            return metrics::read_reference(
                 store, engine, &types, reference, path, expression,
             );
         }
@@ -776,7 +778,7 @@ fn read_expression(
             return Ok(Value::Null);
         };
         if !rest.is_empty() {
-            return owned_metrics::read_chain(
+            return metrics::read_chain(
                 store,
                 engine,
                 &types,
@@ -815,7 +817,7 @@ fn read_expression(
         ..Default::default()
     };
     let reference_name = parts.last().copied().unwrap_or(&key.name);
-    owned_metrics::owned_cell_packet(
+    metrics::cell_packet(
         store,
         engine,
         &types,
@@ -1028,10 +1030,9 @@ mod saved_explorer_tests {
                     inputs: vec![],
                 })
                 .unwrap();
-            let expr = Expr::Node(Box::new(crate::formula::Expression::Literal {
-                meta: Default::default(),
+            let expr = Expr::Node(Box::new(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Literal {
                 value: json!(7),
-            }));
+            } }));
             store
                 .cell_complete(
                     &cell,
@@ -1039,8 +1040,7 @@ mod saved_explorer_tests {
                         OwnedValue::Metric(MetricPlan {
                             shape: crate::model::MetricShape::Scalar,
                             source: Source::Nominal { domain: number() },
-                            expression: expr.clone(),
-                            formula: expr,
+                            expression: expr,
                             properties: crate::metric_properties::Properties {
                                 nullable: false,
                                 unused: false,
@@ -1172,8 +1172,8 @@ mod saved_explorer_tests {
             engine.0.command(crate::Transaction::Begin).unwrap();
             let formula=CellFormula{ operation: crate::storage::cell_operation::Operation::Fixture("saved-explorer-fixture".into(), crate::storage::cell_operation::Datum::Integer(7)), inputs:vec![] };
             let cell=store.cell_put(&formula).unwrap();
-            let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
-            store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:number()},expression:expression.clone(),formula:expression,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:number(),result:number()})).unwrap()).unwrap();
+            let expression=Expr::Node(Box::new(crate::formula::Expression { meta:Default::default(), kind: ExpressionKind::Literal {value:json!(7)} }));
+            store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:number()},expression:expression.clone(),properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:number(),result:number()})).unwrap()).unwrap();
             for (name,line,doc) in [("first",3,"First export"),("second",9,"Second export")] {
                 store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata: NameMetadata { definition: Some(DeclarationLocation { path: "/sample.lua".into(), line: line }), doc: Some(doc.into()), ..Default::default() }}).unwrap();
             }

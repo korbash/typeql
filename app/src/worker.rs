@@ -2,7 +2,7 @@
 use crate::deadline::{Budget, Deadline};
 pub use crate::platform::file_uri;
 use crate::{
-    engine_host::{Endpoint, Host},
+    engine_host::{Endpoint, Host, ModuleCompletion},
     model_builder::ModelBuilder,
     protocol::{read_message, write_message},
     workspace::Workspace,
@@ -30,6 +30,7 @@ use crate::saved::{
     CliRequest, DiagnosticItem, DiagnosticReport, EditorRead, SavedReply, SavedRequest,
 };
 use typeql_core::read_model::{ExpressionRead, Namespace, Reference};
+use typeql_core::{ModulePath, ModuleStep};
 
 fn read_editor(host: &Host, workspace: &Workspace, request: EditorRead) -> Result<Value, String> {
     let EditorRead {
@@ -309,7 +310,6 @@ pub fn run_remote(
 #[derive(Default)]
 pub struct Worker {
     deadline: Option<Deadline>,
-    retry_modules: std::collections::BTreeSet<String>,
     wave: std::collections::BTreeMap<String, u64>,
     environment: Option<Value>,
     restricted: bool,
@@ -317,9 +317,24 @@ pub struct Worker {
     process: Option<Process>,
     runtime: Option<Arc<ModelBuilder>>,
     builder_host: Option<Host>,
-    module_failures: std::collections::BTreeMap<String, String>,
     executed_modules: std::collections::BTreeSet<String>,
 }
+fn module_result(response: &Value) -> Result<Option<String>, String> {
+    if response["ok"] == true {
+        return Ok(None);
+    }
+    let message = response["error"].as_str().unwrap_or("Module calculation failed");
+    match response["code"].as_str() {
+        Some("resource-limit") => Err(message.into()),
+        Some("input-conflict") => Err(INPUTS_CHANGED.into()),
+        _ => Ok(Some(message.into())),
+    }
+}
+
+fn log_module_failure(workspace: &Workspace, module: &ModulePath, reason: &str) {
+    crate::journal::event(&workspace.root, "module.failed", json!({"name":module.name,"reason":reason}));
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
         self.process.take();
@@ -333,17 +348,10 @@ impl Worker {
     fn wave_begin(&mut self, workspace: &Workspace) {
         self.wave.clear();
         self.executed_modules.clear();
-        self.retry_failed_modules();
         crate::journal::event(&workspace.root, "wave.begin", json!({}));
     }
     fn wave_end(&self, workspace: &Workspace) {
         crate::journal::event(&workspace.root, "wave.end", json!({"counts":self.wave}));
-    }
-    fn retry_failed_modules(&mut self) {
-        // A failed wave can leave an older module export in its private layer.
-        // Retry only when that module is needed; independent documents proceed.
-        self.retry_modules
-            .extend(std::mem::take(&mut self.module_failures).into_keys());
     }
     pub(crate) fn set_environment(&mut self, environment: Option<Value>) {
         if self.environment != environment {
@@ -438,50 +446,50 @@ impl Worker {
         self.deadline = Some(previous.unwrap_or_else(|| Deadline::new(Budget::Rebuild)));
         let result = (|| {
             let host = self.builder_host.as_ref().unwrap().clone();
-            self.modules(workspace, &host, true, false)?;
-            let mut response = self.raw(workspace, &host, "model", json!({}), true)?;
-            while response["ok"] == true && self.modules(workspace, &host, true, true)? {
-                response = self.raw(workspace, &host, "model", json!({}), true)?;
-            }
-            if response["ok"] != true {
-                if matches!(
-                    response["code"].as_str(),
-                    Some("resource-limit" | "input-conflict")
-                ) {
-                    return Err(response["error"]
-                        .as_str()
-                        .unwrap_or("Saved executor failed")
-                        .into());
+            let path = crate::scheduler::module_path(workspace, &workspace.entrypoint)
+                .unwrap_or_else(|| workspace.root.join(workspace.entrypoint.replace('.', "/") + ".lua"));
+            let root = ModulePath { name: workspace.entrypoint.clone(), path: crate::platform::normalized(&path) };
+            let cancellation = self.cancellation.clone();
+            let deadline = self.deadline.unwrap();
+            let check = || {
+                if cancellation.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                    return Err(REQUEST_CANCELLED.into());
                 }
-                let error = response["error"]
-                    .as_str()
-                    .unwrap_or("Saved project failed")
-                    .to_owned();
-                if !self.module_failures.contains_key(&workspace.entrypoint) {
-                    let path = crate::scheduler::module_path(workspace, &workspace.entrypoint)
-                        .unwrap_or_else(|| {
-                            workspace
-                                .root
-                                .join(workspace.entrypoint.replace('.', "/") + ".lua")
-                        });
-                    let recorded = self.raw(
-                        workspace,
-                        &host,
-                        "module_error",
-                        json!({"name":workspace.entrypoint,"path":path,"message":error}),
-                        true,
-                    )?;
-                    if recorded["ok"] != true {
-                        return Err(recorded["error"]
-                            .as_str()
-                            .unwrap_or("Cannot record saved project error")
-                            .into());
+                if Instant::now() >= deadline.at {
+                    return Err(deadline.reason.into());
+                }
+                Ok(())
+            };
+            let mut response = json!({"ok":true});
+            host.run_module_plan(root.clone(), check, |step| {
+                Ok(match step {
+                    ModuleStep::Execute(module) => {
+                        let result = self.raw(workspace, &host, "module", json!({"name":module.name,"model":true}), true)?;
+                        match module_result(&result)? {
+                            None => ModuleCompletion::Executed,
+                            Some(message) => {
+                                log_module_failure(workspace, &module, &message);
+                                ModuleCompletion::Failed { module, message, dependency: None, project: false }
+                            }
+                        }
                     }
-                    self.module_failures
-                        .insert(workspace.entrypoint.clone(), error);
-                }
-                response["ok"] = json!(true);
-            }
+                    ModuleStep::Blocked { module, dependency, message } => {
+                        log_module_failure(workspace, &module, &message);
+                        ModuleCompletion::Failed { module, message, dependency: Some(dependency), project: false }
+                    }
+                    ModuleStep::Project => {
+                        response = self.raw(workspace, &host, "model", json!({}), true)?;
+                        match module_result(&response)? {
+                            None => ModuleCompletion::ProjectLoaded,
+                            Some(message) => {
+                                response["ok"] = json!(true);
+                                ModuleCompletion::Failed { module: root.clone(), message, dependency: None, project: true }
+                            }
+                        }
+                    }
+                    ModuleStep::Complete => unreachable!("only runnable module steps are delivered"),
+                })
+            })?;
             response["wave"] = json!(self.wave);
             response["modules_executed"] = json!(self.executed_modules);
             Ok(response)
@@ -492,144 +500,6 @@ impl Worker {
             crate::journal::event(&workspace.root, "wave.failed", json!({"reason":error}));
         }
         result
-    }
-    // A module is a publication boundary. Revalidate consumers after each child
-    // commit; do not execute the initial transitive dirty list unconditionally.
-    fn modules(
-        &mut self,
-        workspace: &Workspace,
-        host: &Host,
-        builder: bool,
-        finalize: bool,
-    ) -> Result<bool, String> {
-        let mut did_work = false;
-        let mut modules = Vec::new();
-        for module in [workspace.entrypoint.clone()] {
-            if let Some(path) = crate::scheduler::module_path(workspace, &module) {
-                modules.push(json!({"name":module,"path":path}));
-            }
-        }
-        let work = self.raw(
-            workspace,
-            host,
-            "module_work",
-            json!({"roots":modules,"finalize":finalize}),
-            builder,
-        )?;
-        if work["ok"] != true {
-            return Err(work["error"]
-                .as_str()
-                .unwrap_or("Cannot enumerate module work")
-                .into());
-        }
-        let mut rows: Vec<typeql_core::lua_boundary::ModuleWork> =
-            serde_json::from_value(work["result"].clone())
-                .map_err(|error| format!("Invalid module work: {error}"))?;
-        let mut failed = std::collections::BTreeMap::<String, String>::new();
-        let mut completed = std::collections::BTreeSet::new();
-        while !rows.is_empty() {
-            let mut selected = 0;
-            let mut seen = std::collections::BTreeSet::new();
-            while seen.insert(selected) {
-                let dependency = rows[selected]
-                    .inputs
-                    .iter()
-                    .find_map(|name| rows.iter().position(|row| row.name == *name));
-                match dependency {
-                    Some(index) => selected = index,
-                    None => break,
-                }
-            }
-            let module = rows.remove(selected);
-            let name = module.name;
-            let blocked = module
-                .inputs
-                .iter()
-                .find_map(|name| failed.get(name).map(|error| (name, error)));
-            let error = if let Some((_, error)) = blocked {
-                Some(error.clone())
-            } else {
-                match self.raw(
-                    workspace,
-                    host,
-                    "module",
-                    json!({"name":name,"path":module.path,"model":true}),
-                    builder,
-                ) {
-                    Ok(result) if result["ok"] == true => None,
-                    Ok(result) if result["code"] == "resource-limit" => {
-                        return Err(result["error"]
-                            .as_str()
-                            .unwrap_or("Lua executor resource limit")
-                            .into());
-                    }
-                    Ok(result) if result["code"] == "input-conflict" => {
-                        return Err(INPUTS_CHANGED.into())
-                    }
-                    Ok(result) => Some(
-                        result["error"]
-                            .as_str()
-                            .unwrap_or("Module calculation failed")
-                            .to_owned(),
-                    ),
-                    Err(error) if error == REQUEST_CANCELLED || self.cancelled() => {
-                        return Err(REQUEST_CANCELLED.into())
-                    }
-                    Err(error) => return Err(error),
-                }
-            };
-            if let Some(error) = error {
-                let recorded = self.raw(
-                    workspace,
-                    host,
-                    "module_error",
-                    json!({"name":name,"path":module.path,"message":error,"dependency":blocked.map(|(name, _)| name),"code":"module_failure"}),
-                    builder,
-                )?;
-                if recorded["ok"] != true {
-                    return Err(recorded["error"]
-                        .as_str()
-                        .unwrap_or("Cannot record module failure")
-                        .into());
-                }
-                failed.insert(name.clone(), error.clone());
-                self.module_failures.insert(name.clone(), error.clone());
-                crate::journal::event(
-                    &workspace.root,
-                    "module.failed",
-                    json!({"name":name,"reason":error}),
-                );
-            } else {
-                did_work = true;
-                completed.insert(name);
-            }
-            // A failed module also changes its executable inputs. Check the
-            // current queue before any consumer can reuse its cached output.
-            let excluded = completed
-                .iter()
-                .chain(self.module_failures.keys())
-                .collect::<Vec<_>>();
-            let work = self.raw(
-                workspace,
-                host,
-                "module_work",
-                json!({"roots":modules,"exclude":excluded}),
-                builder,
-            )?;
-            if work["ok"] != true {
-                return Err(if work["code"] == "input-conflict" {
-                    INPUTS_CHANGED.to_owned()
-                } else {
-                    work["error"]
-                        .as_str()
-                        .unwrap_or("Cannot revalidate module work")
-                        .to_owned()
-                });
-            }
-            rows = serde_json::from_value(work["result"].clone())
-                .map_err(|error| format!("Invalid module work: {error}"))?;
-        }
-        Ok(did_work)
     }
     fn saved_runtime(&mut self, root: &Path) -> Result<Arc<ModelBuilder>, String> {
         let workspace = Workspace::load(root)?;
@@ -803,7 +673,7 @@ impl Worker {
             };
             write_message(
                 &mut process.input,
-                &json!({"engine":engine.engine,"reset_binding":engine.reset,"operation":operation,"request":request,"report_model_inputs":true,"module_failures":self.module_failures,"retry_modules":self.retry_modules,"builder":builder}),
+                &json!({"engine":engine.engine,"reset_binding":engine.reset,"operation":operation,"request":request,"report_model_inputs":true,"builder":builder}),
             )?;
             let deadline = self.deadline;
             receive_reply(&process.output, self.cancellation.as_ref(), deadline)
@@ -831,7 +701,6 @@ impl Worker {
             for module in value["module_events"].as_array().into_iter().flatten() {
                 if value["ok"] == true && module["executed"] == true {
                     if let Some(name) = module["name"].as_str() {
-                        self.retry_modules.remove(name);
                         self.executed_modules.insert(name.into());
                     }
                 }
@@ -1648,6 +1517,46 @@ return true
                 .contains("Number"),
             "{repaired}"
         );
+    }
+
+    #[test]
+    fn dynamic_require_failure_tracks_the_current_cause_while_other_modules_advance() {
+        let fixture = Fixture::new();
+        let consumer = fixture.root.join("lua/sample/consumer.lua");
+        let child = fixture.root.join("external.lua");
+        let independent = fixture.root.join("lua/sample/z_independent.lua");
+        let independent_source = |dtype: &str| format!(
+            "local tq=require('typeql'); local ns=tq.namespace('independent'); \
+             ns.Row=tq.dimension(tq.String); ns.Row.with_namespace(ns):declare('field',tq.{dtype}); \
+             tq.use(ns); local observed=ns.Row.field; return ns.Row"
+        );
+        fs::write(&consumer, "local name='external'; return require(name)").unwrap();
+        fs::write(&independent, independent_source("String")).unwrap();
+        fs::write(
+            fixture.root.join("lua/sample/project.lua"),
+            "require('sample.z_independent'); return require('sample.consumer')",
+        ).unwrap();
+        let mut worker = Worker::default();
+        let hover = fixture.hover_at(&mut worker, "lua/sample/z_independent.lua", "observed=ns.Row.field");
+        assert!(hover.to_string().contains("String"), "{hover}");
+
+        for (cause, previous, dtype) in [("first failure", "", "Number"), ("second failure", "first failure", "Bool")] {
+            fs::write(&child, format!("error('{cause}')")).unwrap();
+            fs::write(&independent, independent_source(dtype)).unwrap();
+            for path in [&child, &independent] {
+                publish_saved_change(&worker, path).unwrap();
+            }
+            let diagnostics = diagnostic(&mut worker, &fixture.root, &consumer).to_string();
+            assert!(diagnostics.contains(cause), "{diagnostics}");
+            assert!(previous.is_empty() || !diagnostics.contains(previous), "{diagnostics}");
+            let hover = fixture.hover_at(&mut worker, "lua/sample/z_independent.lua", "observed=ns.Row.field");
+            let expected = if dtype == "Bool" { "false | true" } else { dtype };
+            assert!(hover.to_string().contains(expected), "{hover}");
+        }
+
+        fs::write(&child, "return 'Number'").unwrap();
+        publish_saved_change(&worker, &child).unwrap();
+        assert_eq!(diagnostic(&mut worker, &fixture.root, &consumer)["items"], json!([]));
     }
 
     #[test]

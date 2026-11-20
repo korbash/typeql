@@ -1,10 +1,13 @@
 //! Saved inputs for the same semantic operation bodies as declaration calls.
-//! No Lua, native records, current name lookups or persistent scratch metadata.
+//! No Lua, storage lookups, current name lookups or persistent scratch metadata.
+#[cfg(test)]
+use crate::formula::ExpressionKind;
 use super::{
     values::{Completed, ExpressionPlan, MetricPlan, MetricType, Source, StaticType, Value},
     Expr, LiteralKind, Operand, Type,
 };
 use crate::{
+    operations::Evaluation,
     formula::{Expression, Operator},
     storage::{cell_operation::{self, Method, Operation}, CellFormula, CellId, CellInput},
 };
@@ -30,34 +33,12 @@ mod top;
 
 pub(crate) use selection::{SelectionCondition,Selection,NameBinding};
 pub(crate) struct Evaluator {
-    owned_builtins: BTreeMap<String, Type>,
+    builtins: BTreeMap<String, Type>,
 }
 struct Input {
     cell: CellId,
     formula: CellFormula,
     value: Completed,
-}
-#[derive(Clone)]
-enum Argument {
-    Cell(CellId),
-    Literal(ExpressionPlan),
-}
-fn expression(value: Expr<Argument, Source, Source>) -> Result<ExpressionPlan> {
-    match value {
-        Expr::PairElement{input:Argument::Cell(input),index} => Ok(Expr::PairElement{input,index}),
-        Expr::PairElement{..} => Err("literal cannot be a saved pair input".into()),
-        Expr::Input(Argument::Cell(id)) => Ok(Expr::Input(id)),
-        Expr::Input(Argument::Literal(plan)) => Ok(plan),
-        Expr::Apply{function:Argument::Cell(function),receiver:Argument::Cell(receiver)} => Ok(Expr::Apply{function,receiver}),
-        Expr::Apply{..} => Err("literal cannot be a saved application input".into()),
-        Expr::Lookup{function:Argument::Cell(function),receiver:Argument::Cell(receiver),lookup} => Ok(Expr::Lookup{function,receiver,lookup}),
-        Expr::Lookup{..} => Err("lookup inputs require cells".into()),
-        Expr::Node(node) => Ok(Expr::Node(Box::new(node.try_map_refs(
-            &mut expression,
-            &mut Ok,
-            &mut Ok,
-        )?))),
-    }
 }
 fn metric(input: &Input) -> Result<(&MetricPlan, &MetricType)> {
     match (&input.value.value, &input.value.r#type) {
@@ -67,7 +48,7 @@ fn metric(input: &Input) -> Result<(&MetricPlan, &MetricType)> {
 }
 impl Evaluator {
     pub(crate) fn new(types: &BTreeMap<String, Type>) -> Result<Self> {
-        Ok(Self { owned_builtins: types.clone() })
+        Ok(Self { builtins: types.clone() })
     }
     pub(crate) fn evaluate(
         &mut self,
@@ -84,28 +65,17 @@ impl Evaluator {
             Binary { operator, operands } => self.binary(formula, *operator, operands, &mut fetch),
             Product { pair, named, fields } => self.product(formula, *pair, *named, fields, &mut fetch),
             CubePopulation(_) | CubeAxis(_) | CubeLevel | CubeLevelOnKeys(_) => self.cube(formula, &mut fetch),
-            Call { method, arguments } => match method {
-                Method::Sum | Method::Avg | Method::Min | Method::Max | Method::Count | Method::Uniq =>
-                    self.aggregate(formula, *method, arguments, &mut fetch),
-                Method::Cube => self.cube_key(formula, arguments, &mut fetch),
-                Method::Is | Method::IsNot =>
-                    self.membership_call(formula, *method == Method::IsNot, arguments, &mut fetch),
-                Method::Parameter => self.parameter(formula, arguments, &mut fetch),
-                Method::At => self.application_call(formula, arguments, &mut fetch),
-                Method::Asof | Method::Inverse => self.lookup_call(formula, *method, arguments, &mut fetch),
-                Method::RowNumber | Method::Lag => self.window(formula, *method, arguments, &mut fetch),
-                Method::Top => self.top(formula, arguments, &mut fetch),
-                Method::Case => Err(crate::CoreError::Internal("case uses a separate formula recipe".into())),
-                Method::Literal | Method::AsType | Method::Filter | Method::Contains | Method::Coalesce
-                | Method::Choose | Method::Eq | Method::Ne | Method::Lt | Method::Lte | Method::Gt
-                | Method::Gte | Method::And | Method::Or | Method::Not | Method::Round | Method::Lower
-                | Method::Upper | Method::Floor | Method::Ceil | Method::Abs | Method::Substring
-                | Method::RegexpLike | Method::SplitPart | Method::Strip | Method::ToString
-                | Method::ToNumber | Method::ToBoolean | Method::ToDatetime | Method::ToDate
-                | Method::ToTime | Method::ToSecond | Method::ToMinute | Method::ToHour | Method::ToDay
-                | Method::ToWeek | Method::ToMonth | Method::ToQuarter | Method::ToYear
-                | Method::ToTimezone | Method::Diff | Method::InSeconds | Method::InMonths
-                | Method::RemovedApply => self.basic(formula, Some(*method), arguments, &mut fetch),
+            Call { method, arguments } => match method.evaluator() {
+                Evaluation::Aggregate => self.aggregate(formula, *method, arguments, &mut fetch),
+                Evaluation::Cube => self.cube_key(formula, arguments, &mut fetch),
+                Evaluation::Membership => self.membership_call(formula, *method == Method::IsNot, arguments, &mut fetch),
+                Evaluation::Parameter => self.parameter(formula, arguments, &mut fetch),
+                Evaluation::Apply => self.application_call(formula, arguments, &mut fetch),
+                Evaluation::Lookup => self.lookup_call(formula, *method, arguments, &mut fetch),
+                Evaluation::Window => self.window(formula, *method, arguments, &mut fetch),
+                Evaluation::Top => self.top(formula, arguments, &mut fetch),
+                Evaluation::Case => Err(crate::CoreError::Internal("case uses a separate formula recipe".into())),
+                Evaluation::Basic(_) => self.basic(formula, Some(*method), arguments, &mut fetch),
             },
             Unary(_) => self.basic(formula, None, &[], &mut fetch),
             MetricFamily { key, groups } => self.metric_family(formula, key, groups.as_ref(), &mut fetch),
@@ -151,7 +121,7 @@ impl Evaluator {
         }
         let first_type = inputs.iter().find_map(|input| metric(input).ok().map(|(_, dtype)| dtype))
             .ok_or("binary operation requires a metric")?;
-        let null = self.owned_builtins.require("Null")?;
+        let null = self.builtins.require("Null")?;
         let first_result = first_type.result.clone();
         let expected =
             crate::semantics::scalar(&first_result, null, false)?.dtype;
@@ -169,21 +139,20 @@ impl Evaluator {
                 let kind = literal.kind;
                 let value = literal.value.clone().into();
                 let plan = super::binary_literal(
-                    kind, &value, &expected, &self.owned_builtins,
+                    kind, &value, &expected, &self.builtins,
                 )?;
-                let carrier = self.owned_builtins.require(kind.builtin())?;
+                let carrier = self.builtins.require(kind.builtin())?;
                 let dtype = if matches!(kind, LiteralKind::Null) {
                     carrier.to_owned()
                 } else {
                     carrier.literal(&value)?
                 };
-                let arg = Argument::Literal(plan.plan);
+                let arg = plan.plan;
                 operands.push(Operand {
-                    expression: arg.clone(),
-                    formula: arg,
+                    expression: arg,
+
                     dtype: plan.dtype,
-                    temporal_type: dtype.clone(),
-                    inference_type: dtype,
+                    value_type: dtype,
                     shape: crate::model::MetricShape::Scalar,
                     nullable: plan.nullable,
                     source: Source::Unit,
@@ -204,7 +173,7 @@ impl Evaluator {
             operator,
             operands.next().unwrap(),
             operands.next().unwrap(),
-            &self.owned_builtins,
+            &self.builtins,
         )?;
         let scalar =
             crate::semantics::scalar(&result.returns, null, result.nullable)?;
@@ -227,14 +196,7 @@ impl Evaluator {
         };
         let parents = inputs
             .iter()
-            .filter_map(|input| metric(input).ok().map(|(plan, _)| {
-                crate::metric_properties::ParentProperties {
-                    shape: plan.shape,
-                    nullable: plan.properties.nullable,
-                    unused: plan.properties.unused,
-                    unused_origins: plan.properties.unused_origins.clone(),
-                }
-            }))
+            .filter_map(|input| metric(input).ok().map(|(plan, _)| plan.parent_properties()))
             .collect::<Vec<_>>();
         let mut properties = crate::metric_properties::infer_properties(
             crate::metric_properties::PropertyDeclaration {
@@ -251,8 +213,8 @@ impl Evaluator {
         let value = MetricPlan {
             shape: crate::model::MetricShape::Scalar,
             source: result.source,
-            expression: expression(result.expression)?,
-            formula: expression(result.formula)?,
+            expression: result.expression,
+
             properties,
             unique: false,
         };
@@ -344,10 +306,9 @@ mod tests {
         returns: &Type,
         value: i64,
     ) -> CellId {
-        let expression = Expr::Node(Box::new(Expression::Literal {
-            meta: Metadata::default(),
+        let expression = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
             value: json!(value),
-        }));
+        } }));
         insert(
             cells,
             CellFormula { operation: Operation::Fixture("constant-metric".into(), Datum::from(json!({"value":value,"returns":"Integer"}))), inputs: vec![CellInput::Cell(domain.clone())] },
@@ -355,7 +316,7 @@ mod tests {
                 Value::Metric(MetricPlan {
                     shape: crate::model::MetricShape::Scalar,
                     source: Source::Input(domain.clone()),
-                    formula: expression.clone(),
+
                     expression,
                     properties: Properties {
                         nullable: false,
@@ -470,14 +431,14 @@ mod tests {
             (json!(false), LiteralKind::Boolean, "Bool"),
             (json!(""), LiteralKind::String, "String"),
         ] {
-            let null_expr=Expr::Node(Box::new(Expression::Null{meta:Metadata::default()}));
+            let null_expr=Expr::Node(Box::new(Expression { meta:Metadata::default(), kind: ExpressionKind::Null {} }));
             let null=insert(&mut cells,CellFormula{ operation: Operation::Fixture("test-null".into(), Datum::from(json!({"carrier":carrier}))), inputs:vec![CellInput::Cell(domain.clone())] },
-                Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),formula:null_expr.clone(),expression:null_expr,
+                Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),expression:null_expr,
                     properties:Properties{nullable:true,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types["Null"].clone()})).unwrap());
             let formula=CellFormula{ operation: Operation::Call { method: Method::Coalesce, arguments: vec![Syntax::Scalar(Scalar { kind, value: Datum::from(json!(value)) })] }, inputs:vec![CellInput::Cell(null)] };
             let result=evaluate(&mut evaluator,&formula,&cells);let StaticType::Metric(t)=&result.r#type else{panic!("{result:?}")};assert_eq!(crate::storage::canonical_key(&t.domain).unwrap(),crate::storage::canonical_key(&dtype).unwrap());
             let actual=t.result.clone();
-            let expected=evaluator.owned_builtins[carrier].literal(&value).unwrap();
+            let expected=evaluator.builtins[carrier].literal(&value).unwrap();
             assert!(actual.subtype(&expected).unwrap() && expected.subtype(&actual).unwrap());
             let Value::Metric(plan)=&result.value else{panic!("metric")};assert!(!plan.properties.nullable);
             let formula_id=formula.id().unwrap();
@@ -499,7 +460,7 @@ mod tests {
                 let applied=evaluate(&mut evaluator,&application,&cells);
                 if !is_null {assert!(matches!(applied.value,Value::Error(cause) if cause.contains("not applicable to receiver domain")));continue;}
                 let StaticType::Metric(t)=applied.r#type else{panic!("applied metric")};
-                let actual=t.result.clone();let null=evaluator.owned_builtins["Null"].clone();
+                let actual=t.result.clone();let null=evaluator.builtins["Null"].clone();
                 assert!(actual.subtype(&null).unwrap() && null.subtype(&actual).unwrap());
             }
             let different=CellFormula{ operation: Operation::Call { method: Method::Coalesce, arguments: vec![Syntax::Scalar(Scalar { kind, value: Datum::from(json!(value)) }), Syntax::NULL] }, ..formula };
@@ -518,10 +479,10 @@ mod tests {
                 (json!(false), LiteralKind::Boolean, "Bool"),
                 (json!(""), LiteralKind::String, "String"),
             ] {
-                let expression=Expr::Node(Box::new(if condition.is_null(){Expression::Null{meta:Metadata::default()}}else{Expression::Literal{meta:Metadata::default(),value:condition.clone()}}));
-                let flag=insert(&mut cells,CellFormula{ operation: Operation::Fixture("test-condition".into(), Datum::from(condition.clone())), inputs:vec![CellInput::Cell(domain.clone())] },Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),formula:expression.clone(),expression,properties:Properties{nullable:condition.is_null(),unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types[if condition.is_null(){"Null"}else{"Bool"}].clone()})).unwrap());
-                let expression=Expr::Node(Box::new(Expression::Literal{meta:Metadata::default(),value:value.clone()}));
-                let data=insert(&mut cells,CellFormula{ operation: Operation::Fixture("test-data".into(), Datum::from(value.clone())), inputs:vec![CellInput::Cell(domain.clone())] },Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),formula:expression.clone(),expression,properties:Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types[carrier].clone()})).unwrap());
+                let expression=Expr::Node(Box::new(if condition.is_null(){Expression { meta:Metadata::default(), kind: ExpressionKind::Null {} }}else{Expression { meta:Metadata::default(), kind: ExpressionKind::Literal {value:condition.clone()} }}));
+                let flag=insert(&mut cells,CellFormula{ operation: Operation::Fixture("test-condition".into(), Datum::from(condition.clone())), inputs:vec![CellInput::Cell(domain.clone())] },Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),expression,properties:Properties{nullable:condition.is_null(),unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types[if condition.is_null(){"Null"}else{"Bool"}].clone()})).unwrap());
+                let expression=Expr::Node(Box::new(Expression { meta:Metadata::default(), kind: ExpressionKind::Literal {value:value.clone()} }));
+                let data=insert(&mut cells,CellFormula{ operation: Operation::Fixture("test-data".into(), Datum::from(value.clone())), inputs:vec![CellInput::Cell(domain.clone())] },Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),expression,properties:Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types[carrier].clone()})).unwrap());
                 for formula in [
                     CellFormula{ operation: Operation::Call { method: Method::Choose, arguments: vec![Syntax::Scalar(Scalar { kind, value: Datum::from(json!(value)) }), Syntax::NULL] }, inputs:vec![CellInput::Cell(flag.clone())] },
                     CellFormula{ operation: Operation::Call { method: Method::Choose, arguments: vec![Syntax::Input(1), Syntax::NULL] }, inputs:vec![CellInput::Cell(flag),CellInput::Cell(data)] }
@@ -530,11 +491,11 @@ mod tests {
                     let StaticType::Metric(t)=&result.r#type else{panic!("{result:?}")};
                     assert_eq!(crate::storage::canonical_key(&t.domain).unwrap(),crate::storage::canonical_key(&dtype).unwrap());
                     let actual=t.result.clone();
-                    assert_eq!(crate::membership::accepts(&actual,&Datum::from(value.clone()),&evaluator.owned_builtins).unwrap(),condition==json!(true));
-                    let null=evaluator.owned_builtins["Null"].clone();
+                    assert_eq!(crate::membership::accepts(&actual,&Datum::from(value.clone()),&evaluator.builtins).unwrap(),condition==json!(true));
+                    let null=evaluator.builtins["Null"].clone();
                     assert_eq!(!actual.disjoint(&null).unwrap(),condition!=json!(true));
                     let Value::Metric(plan)=&result.value else{panic!("metric")};
-                    assert!(matches!(&plan.expression,Expr::Node(n) if matches!(**n,Expression::Case{..})));
+                    assert!(matches!(&plan.expression,Expr::Node(n) if matches!(**n,Expression { kind: ExpressionKind::Case {..}, .. })));
                     let total=insert(&mut cells,formula,result);
                     use crate::semantic_plan::identity::{BaseIdentity,NominalDeclKey};
                     for (receiver_type,is_null) in [(types["Null"].clone(),true),(Type::Base(BaseIdentity::Declared(NominalDeclKey{namespace:"demo".into(),name:"Outside".into()})),false)] {
@@ -554,7 +515,7 @@ mod tests {
         }
     }
     #[test]
-    fn saved_coalesce_uses_ordered_inference_without_native_state() {
+    fn saved_coalesce_uses_ordered_inference_with_local_inputs() {
         let (types, dtype) = setup();
         let mut evaluator = Evaluator::new(&types).unwrap();
         let mut cells = Cells::new();
@@ -564,10 +525,10 @@ mod tests {
         let result = evaluate(&mut evaluator, &formula, &cells);
         let StaticType::Metric(t) = &result.r#type else { panic!("metric type") };
         let actual=t.result.clone();
-        let null=evaluator.owned_builtins["Null"].clone();
+        let null=evaluator.builtins["Null"].clone();
         assert!(actual.disjoint(&null).unwrap());
-        assert!(crate::membership::accepts(&actual,&Datum::Integer(0),&evaluator.owned_builtins).unwrap());
-        assert!(!crate::membership::accepts(&actual,&Datum::Integer(9),&evaluator.owned_builtins).unwrap());
+        assert!(crate::membership::accepts(&actual,&Datum::Integer(0),&evaluator.builtins).unwrap());
+        assert!(!crate::membership::accepts(&actual,&Datum::Integer(9),&evaluator.builtins).unwrap());
         let wrong=CellFormula{ operation: Operation::Call { method: Method::Coalesce, arguments: vec![Syntax::Scalar(Scalar { kind: LiteralKind::String, value: Datum::String("bad".into()) })] }, ..formula.clone() };
         let failed=evaluate(&mut evaluator,&wrong,&cells);
         assert!(matches!(failed.value,Value::Error(_)));
@@ -577,7 +538,7 @@ mod tests {
         assert_eq!(format!("{:?}",evaluate(&mut evaluator,&dependent,&cells).value),format!("{:?}",failed.value));
         let Value::Metric(plan) = result.value else { panic!("metric plan") };
         let Expr::Node(n) = plan.expression else { panic!("owned plan") };
-        assert!(matches!(*n,Expression::Coalesce{arguments,..} if arguments.len()==2));
+        assert!(matches!(*n,Expression { kind: ExpressionKind::Coalesce {arguments,..}, .. } if arguments.len()==2));
     }
     #[test]
     fn saved_chain_recomputes_values_with_stable_types_and_direct_input_leaves() {
@@ -602,7 +563,7 @@ mod tests {
         let Expr::Node(expression) = plan.expression else {
             panic!("owned binary expression")
         };
-        let Expression::Binary { left, right, .. } = *expression else {
+        let Expression { kind: ExpressionKind::Binary { left, right, .. }, .. } = *expression else {
             panic!("binary expression")
         };
         assert!(matches!(left,Expr::Input(id) if id==c));
@@ -629,13 +590,13 @@ mod tests {
         let Expr::Node(node) = plan.expression else {
             panic!("binary")
         };
-        let Expression::Binary { right, .. } = *node else {
+        let Expression { kind: ExpressionKind::Binary { right, .. }, .. } = *node else {
             panic!("binary")
         };
         let Expr::Node(node) = right else {
             panic!("literal stays owned")
         };
-        assert!(matches!(*node,Expression::Literal {value,..} if value==json!(1)));
+        assert!(matches!(*node,Expression { kind: ExpressionKind::Literal {value,..}, .. } if value==json!(1)));
     }
     #[test]
     fn unsupported_and_internal_failures_never_become_completed_model_errors() {
@@ -705,22 +666,22 @@ mod tests {
     }
 
     #[test]
-    fn direct_input_saved_chain_compiles_like_the_flat_owned_plan_without_native_state() {
+    fn direct_input_saved_chain_compiles_like_the_flat_owned_plan_with_local_inputs() {
         let (types,dtype)=setup();let mut evaluator=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
         let domain=domain(&mut cells,&dtype);
         let field=|cells:&mut Cells,name:&str| {
-            let expression=Expr::Node(Box::new(Expression::Field{meta:Metadata::default(),plan:Source::Input(domain.clone()),name:name.into()}));
+            let expression=Expr::Node(Box::new(Expression { meta:Metadata::default(), kind: ExpressionKind::Field {plan:Source::Input(domain.clone()),name:name.into()} }));
             insert(cells,CellFormula{ operation: Operation::SourceField { key: crate::semantic_plan::identity::MetricDeclKey { namespace: "demo".into(), name: name.into(), domain: String::new() }, kind: FieldKind::Source, unique: false, unused: false }, inputs:vec![CellInput::Cell(domain.clone())] },
-                Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),formula:expression.clone(),expression,
+                Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),expression,
                     properties:Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types["Integer"].clone()})).unwrap())
         };
         let a=field(&mut cells,"a");let b=field(&mut cells,"b");let e=field(&mut cells,"e");
         let formula_c=add(&a,&b);let result_c=evaluate(&mut evaluator,&formula_c,&cells);let c=insert(&mut cells,formula_c,result_c);
         let formula_d=add(&c,&e);let result_d=evaluate(&mut evaluator,&formula_d,&cells);let d=insert(&mut cells,formula_d.clone(),result_d.clone());
         let mut flat=result_d.clone();let Value::Metric(plan)=&mut flat.value else {panic!("metric")};
-        let expression=Expr::Node(Box::new(Expression::Binary{meta:Metadata::default(),operator:Operator::Add,
-            left:Expr::Node(Box::new(Expression::Binary{meta:Metadata::default(),operator:Operator::Add,left:Expr::Input(a.clone()),right:Expr::Input(b.clone())})),right:Expr::Input(e.clone())}));
-        plan.expression=expression.clone();plan.formula=expression;plan.source=Source::Input(a.clone());
+        let expression=Expr::Node(Box::new(Expression { meta:Metadata::default(), kind: ExpressionKind::Binary {operator:Operator::Add,
+            left:Expr::Node(Box::new(Expression { meta:Metadata::default(), kind: ExpressionKind::Binary {operator:Operator::Add,left:Expr::Input(a.clone()),right:Expr::Input(b.clone())} })),right:Expr::Input(e.clone())} }));
+        plan.expression=expression;plan.source=Source::Input(a.clone());
         let flat=insert(&mut cells,CellFormula{ operation: Operation::Fixture("owned-flat".into(), Datum::Null), inputs:vec![CellInput::Cell(a),CellInput::Cell(b),CellInput::Cell(e)] },flat);
         let compile=|id:&CellId,table:&str| {
             let graph=crate::semantic_plan::presentation::graph(id,"total","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value::<crate::model::Plan>(json!({
@@ -841,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_basic_operations_share_types_plans_and_primary_errors_without_native_state() {
+    fn saved_basic_operations_share_types_plans_and_primary_errors_with_local_inputs() {
         let (types,dtype)=setup();let mut evaluator=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
         let domain=domain(&mut cells,&dtype);let a=constant(&mut cells,&domain,&dtype,&types["Integer"],0);
         let formula = |operation| CellFormula { operation, inputs: vec![CellInput::Cell(a.clone())] };
@@ -856,10 +817,10 @@ mod tests {
             let result=evaluate(&mut evaluator,&formula,&cells);result.validate_inputs(&formula).unwrap();
             let StaticType::Metric(dtype)=&result.r#type else{panic!("{result:?}")};
             let actual=dtype.result.clone();let mut wanted=types[expected].clone();
-            if nullable {wanted=wanted.union(evaluator.owned_builtins.get("Null").unwrap()).unwrap();}
+            if nullable {wanted=wanted.union(evaluator.builtins.get("Null").unwrap()).unwrap();}
             assert!(actual.subtype(&wanted).unwrap() && wanted.subtype(&actual).unwrap(),"{actual:?} != {wanted:?}");
             let Value::Metric(plan)=&result.value else{panic!("metric")};assert_eq!(plan.properties.nullable,nullable);
-            let Expr::Node(node)=&plan.expression else{panic!("owned expression")};assert_eq!(match node.as_ref(){Expression::Unary{..}=>"unary",Expression::Compare{..}=>"compare",Expression::NullCheck{..}=>"null_check",Expression::Call{..}=>"call",_=>"other"},tag);
+            let Expr::Node(node)=&plan.expression else{panic!("owned expression")};assert_eq!(match node.as_ref(){Expression { kind: ExpressionKind::Unary {..}, .. }=>"unary",Expression { kind: ExpressionKind::Compare {..}, .. }=>"compare",Expression { kind: ExpressionKind::NullCheck {..}, .. }=>"null_check",Expression { kind: ExpressionKind::Call {..}, .. }=>"call",_=>"other"},tag);
             let repeated=evaluate(&mut evaluator,&formula,&cells);assert_eq!(result.type_hash,repeated.type_hash);
         }
         for (method,hint) in [("eq","x:is()"),("ne","x:is_not()")] {
@@ -868,12 +829,12 @@ mod tests {
             assert!(matches!(result.value,Value::Error(cause) if cause.contains(hint)));
         }
         for (value,returns) in [(json!(false),"Bool"),(json!(0),"Integer"),(json!(""),"String"),(json!(null),"Null")] {
-            let expression=Expr::Node(Box::new(Expression::Literal{meta:Metadata::default(),value:value.clone()}));
-            let cell=insert(&mut cells,CellFormula{ operation: Operation::Fixture("test-value".into(), Datum::from(value.clone())), inputs:vec![CellInput::Cell(domain.clone())] },Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),expression:expression.clone(),formula:expression,properties:Properties{nullable:value.is_null(),unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types[returns].clone()})).unwrap());
+            let expression=Expr::Node(Box::new(Expression { meta:Metadata::default(), kind: ExpressionKind::Literal {value:value.clone()} }));
+            let cell=insert(&mut cells,CellFormula{ operation: Operation::Fixture("test-value".into(), Datum::from(value.clone())), inputs:vec![CellInput::Cell(domain.clone())] },Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),expression:expression.clone(),properties:Properties{nullable:value.is_null(),unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types[returns].clone()})).unwrap());
             let check=CellFormula{ operation: Operation::Call { method: Method::Is, arguments: vec![] }, inputs:vec![CellInput::Cell(cell.clone())] };
             let result=evaluate(&mut evaluator,&check,&cells);
             let Value::Metric(plan)=result.value else{panic!("null check")};assert!(!plan.properties.nullable);
-            assert!(matches!(plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression::NullCheck{value:Expr::Input(id),..} if id==&cell)));
+            assert!(matches!(plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression { kind: ExpressionKind::NullCheck {value:Expr::Input(id),..}, .. } if id==&cell)));
             let unary=CellFormula{ operation: Operation::Call { method: Method::Not, arguments: vec![] }, inputs:vec![CellInput::Cell(cell)] };
             if returns=="Bool" {assert!(matches!(evaluate(&mut evaluator,&unary,&cells).value,Value::Metric(_)));}
         }

@@ -1,6 +1,7 @@
 //! Temporal scalar decoding and typing. Saved and initial construction both
 //! consume this owned plan; transport tables are decoded before typed operands.
-use super::{basic::Input, Expr, SourceKey};
+use crate::formula::ExpressionKind;
+use super::{basic::Input, Expr};
 use crate::{
     formula::{Expression, Metadata, Operator},
     temporal::Builtins,
@@ -156,48 +157,38 @@ pub(crate) struct Plan {
     pub milliseconds: bool,
 }
 impl Plan {
-    pub fn expression<I: Clone, P, S, F, K: SourceKey>(
+    pub fn expression(
         &self,
-        receiver: &Input<I, S, K>,
-        args: &[Input<I, S, K>],
-        formula: bool,
-    ) -> Expr<I, P, F> {
-        let leaf = |v: &Input<I, S, K>| {
-            Expr::Input(if formula {
-                v.value.formula.clone()
-            } else {
-                v.value.expression.clone()
-            })
-        };
+        receiver: &Input,
+        args: &[Input],
+    ) -> Expr {
+        let leaf = |input: &Input| input.value.expression.clone();
         let mut a = leaf(receiver);
         if self.milliseconds {
-            a = Expr::Node(Box::new(Expression::Binary {
-                meta: Metadata::default(),
+            a = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Binary {
                 operator: Operator::Divide,
                 left: a,
-                right: Expr::Node(Box::new(Expression::Literal {
-                    meta: Metadata::default(),
+                right: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
                     value: serde_json::json!(1000),
-                })),
-            }));
+                } })),
+            } }));
         }
         match &self.call {
             None => a,
-            Some(name) => Expr::Node(Box::new(Expression::Call {
-                meta: Metadata::default(),
+            Some(name) => Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Call {
                 name: name.clone(),
                 arguments: std::iter::once(a).chain(args.iter().map(leaf)).collect(),
-            })),
+            } })),
         }
     }
 }
 fn instant(kind: &str) -> bool {
     matches!(kind, "datetime" | "date" | "month" | "year")
 }
-pub(crate) fn plan<I, S, K: SourceKey>(
+pub(crate) fn plan(
     operation: &Operation,
-    receiver: &Input<I, S, K>,
-    args: &[Input<I, S, K>],
+    receiver: &Input,
+    args: &[Input],
     types: &crate::temporal::Types,
 ) -> Result<Plan> {
     let kind = receiver.value.dtype.storage_kind()?;
@@ -220,7 +211,7 @@ pub(crate) fn plan<I, S, K: SourceKey>(
             } else {
                 let method = unit.method();
                 let p =
-                    crate::temporal::method(&receiver.value.temporal_type, method, types)?
+                    crate::temporal::method(&receiver.value.value_type, method, types)?
                         .ok_or_else(|| {
                         crate::CoreError::Invalid(format!("{} requires a temporal metric", method.name()))
                     })?;
@@ -230,7 +221,7 @@ pub(crate) fn plan<I, S, K: SourceKey>(
         Operation::Count { calendar } => {
             let method = if *calendar { Method::InMonths } else { Method::InSeconds };
             let name = method.name();
-            let p = crate::temporal::method(&receiver.value.temporal_type, method, types)?
+            let p = crate::temporal::method(&receiver.value.value_type, method, types)?
                 .ok_or_else(|| {
                     crate::CoreError::Invalid(format!(
                         "{name} requires a {} duration",
@@ -277,7 +268,7 @@ pub(crate) fn plan<I, S, K: SourceKey>(
         }
         Operation::Convert { method, formatted } => {
             if let Some(p) =
-                crate::temporal::method(&receiver.value.temporal_type, *method, types)?
+                crate::temporal::method(&receiver.value.value_type, *method, types)?
             {
                 (p.call, p.returns)
             } else {

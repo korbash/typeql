@@ -47,22 +47,32 @@ pub(crate) fn finish_names(c: &crate::context::CoreContext) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn module_failure(c: &crate::context::CoreContext, failure: crate::lua_boundary::ModuleFailure) -> Result<()> {
+pub(crate) fn module_failure(
+    c: &crate::context::CoreContext,
+    name: Option<&str>,
+    path: &str,
+    message: &str,
+    dependency: Option<&str>,
+) -> Result<()> {
     let mut graph = c.module_graph.borrow_mut();
-    let message = failure.message.as_deref().unwrap_or("Module failed");
-    if let Some(name) = failure.name.as_deref() {
-        if c.store.record_syntax_failure(name, &failure.path, failure.dependency.as_deref(), Some(&module_failure_message(message)))? {
+    if let Some(name) = name {
+        if c.store.record_syntax_failure(name, path, dependency, Some(&module_failure_message(message)))? {
             graph.saved_cell_wave()?;
             return Ok(());
         }
+        c.store.clear_module_attempt_errors(name)?;
     }
-    graph.reject_module(
+    let cell = graph.reject_module(
         None,
-        crate::lua_boundary::DeclarationLocation { path: failure.path, line: 1 },
-        Some(failure.code.unwrap_or(crate::storage::DiagnosticCode::ModuleFailure)),
-        failure.name.as_deref(),
+        crate::lua_boundary::DeclarationLocation { path: path.into(), line: 1 },
+        Some(crate::storage::DiagnosticCode::ModuleFailure),
+        name,
         message,
-    )
+    )?;
+    if let Some(name) = name {
+        c.store.record_failed_execution(name, path, &cell, dependency.is_some())?;
+    }
+    Ok(())
 }
 impl Graph {
     pub(crate) fn saved_cell_wave(&mut self)->Result<crate::storage::CellWave> {
@@ -88,7 +98,7 @@ impl Graph {
     }
     pub(super) fn reject_module(&mut self, reference: Option<&str>, location: crate::lua_boundary::DeclarationLocation,
         code: Option<crate::storage::DiagnosticCode>, owner: Option<&str>, message: &str,
-    ) -> Result<()> {
+    ) -> Result<CellId> {
         let formula = CellFormula { operation: Operation::Error(module_failure_message(message)), inputs: vec![] };
         let cell = complete(formula)?;
         let mut site = DiagnosticSite::from(location);
@@ -96,9 +106,9 @@ impl Graph {
         let metadata = NameMetadata { declared_by: owner.map(str::to_owned), diagnostic: Some(site), ..Default::default() };
         crate::context::with(|c| c.store.cell_publish_error(&cell, &metadata, "", "failure"))?;
         if let Some(reference) = reference {
-            self.values.insert(reference.into(), AddressValue::Cell(cell));
+            self.values.insert(reference.into(), AddressValue::Cell(cell.clone()));
         }
-        Ok(())
+        Ok(cell)
     }
 }
 

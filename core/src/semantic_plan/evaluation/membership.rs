@@ -1,4 +1,5 @@
 //! Current immutable inputs adapt to the shared total-check kernel.
+use crate::formula::ExpressionKind;
 use super::*;
 use cell_operation::{Argument as Syntax, Datum, TableKey};
 use crate::{
@@ -22,23 +23,22 @@ impl Evaluator {
             self.basic_literal(candidate, Some(&window_type))?.value
         };
         crate::metrics::require_scalar(candidate.shape, "window:contains")?;
-        let candidate_type = candidate.dtype.without_null(self.owned_builtins.require("Null")?)?;
-        let window_type = window_type.without_null(self.owned_builtins.require("Null")?)?;
+        let candidate_type = candidate.dtype.without_null(self.builtins.require("Null")?)?;
+        let window_type = window_type.without_null(self.builtins.require("Null")?)?;
         if !candidate_type.subtype(&window_type)? {
             return Err("window:contains expects a value of the parameter's temporal type".into());
         }
-        let parameter = Expr::Input(Argument::Cell(window.cell.clone()));
-        let expression = Expr::Node(Box::new(Expression::RangeContains {
-            meta: Metadata::default(),
+        let parameter = Expr::Input(window.cell.clone());
+        let expression = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::RangeContains {
             parameter,
-            value: Expr::Input(candidate.expression),
-        }));
+            value: candidate.expression,
+        } }));
         self.complete_check(
             super::super::BinaryValue {
-                formula: expression.clone(),
+
                 expression,
                 source: candidate.source,
-                returns: self.owned_builtins.require("Bool")?.clone(),
+                returns: self.builtins.require("Bool")?.clone(),
                 nullable: false,
             },
             inputs,
@@ -71,7 +71,7 @@ impl Evaluator {
         &mut self,
         input: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<Operand<Argument, Source, super::super::values::ResolvedSourceKey>> {
+    ) -> Result<Operand> {
         if matches!(input.value.r#type, StaticType::Metric(_) | StaticType::Literal(_)) {
             let mut value = self.basic_input(input, fetch)?.value;
             if matches!(input.value.r#type, StaticType::Metric(_)) {
@@ -95,7 +95,7 @@ impl Evaluator {
     }
     fn complete_check(
         &mut self,
-        output: super::super::BinaryValue<Argument, Source, Source, Source>,
+        output: super::super::BinaryValue,
         inputs: &[Input],
     ) -> Result<Completed> {
         let domain = match &output.source {
@@ -124,12 +124,7 @@ impl Evaluator {
             .filter_map(|input| {
                 metric(input)
                     .ok()
-                    .map(|(plan, _)| crate::metric_properties::ParentProperties {
-                        shape: plan.shape,
-                        nullable: plan.properties.nullable,
-                        unused: plan.properties.unused,
-                        unused_origins: plan.properties.unused_origins.clone(),
-                    })
+                    .map(|(plan, _)| plan.parent_properties())
             })
             .collect::<Vec<_>>();
         let mut properties = crate::metric_properties::infer_properties(
@@ -148,8 +143,8 @@ impl Evaluator {
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
                 source: output.source,
-                expression: expression(output.expression)?,
-                formula: expression(output.formula)?,
+                expression: output.expression,
+
                 properties,
                 unique: false,
             }),
@@ -162,18 +157,14 @@ impl Evaluator {
     pub(super) fn membership_target(
         &mut self, target: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<(Type, Option<kernel::Population<Argument, Source, Source>>)> {
+    ) -> Result<(Type, Option<kernel::Population>)> {
         let result = match (&target.value.value, &target.value.r#type) {
             (Value::Set { plan, source }, StaticType::Set(dtype)) => {
                 let key = dtype.clone();
                 let kind = key.storage_kind()?;
                 let dynamic = if let Some(source) = source {
                     let resolved =
-                        super::super::values::resolve_source(source, &target.formula, |id| {
-                            let (formula, value) = fetch(id)?;
-                            value.validate_inputs(&formula)?;
-                            Ok((formula, value.value))
-                        })?;
+                        super::super::values::resolve_source(source, &target.formula, &mut *fetch)?;
                     matches!(plan, SetPlan::Defined(_)) || resolved.dynamic_population(true)
                 } else {
                     false
@@ -181,7 +172,7 @@ impl Evaluator {
                 let population = source.as_ref().map(|_| kernel::Population {
                     target: key.clone(),
                     kind,
-                    candidate: Expr::Input(Argument::Cell(target.cell.clone())),
+                    candidate: Expr::Input(target.cell.clone()),
                     source: Source::Input(target.cell.clone()),
                     dynamic,
                     parameter: false,
@@ -196,30 +187,28 @@ impl Evaluator {
                     return Ok((result.clone(), Some(kernel::Population {
                         target: result,
                         kind,
-                        candidate: Expr::Input(Argument::Cell(target.cell.clone())),
+                        candidate: Expr::Input(target.cell.clone()),
                         source: Source::Unit,
                         dynamic: true,
                         parameter: true,
                     })));
                 }
-                if result.subtype(self.owned_builtins.require("Null")?)? {
+                if result.subtype(self.builtins.require("Null")?)? {
                     return Ok((Type::empty(), None));
                 }
                 let key = dtype.domain.clone();
                 let kind = key.storage_kind()?;
                 let source = Source::Input(target.cell.clone());
-                let predicate = Expr::Node(Box::new(Expression::NullCheck {
-                    meta: Metadata {
+                let predicate = Expr::Node(Box::new(Expression { meta: Metadata {
                         negated: Some(true),
                         ..Default::default()
-                    },
+                    }, kind: ExpressionKind::NullCheck {
                     value: Expr::Input(target.cell.clone()),
-                }));
-                let candidate = Expr::Node(Box::new(Expression::Field {
-                    meta: Metadata::default(),
+                } }));
+                let candidate = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Field {
                     plan: source.clone(),
-                    name: "__typeql_fact_identity".into(),
-                }));
+                    name: crate::model::FACT_IDENTITY.into(),
+                } }));
                 (
                     key.clone(),
                     Some(kernel::Population {
@@ -267,10 +256,10 @@ impl Evaluator {
             targets.push(match argument {
                 Syntax::Input(index) | Syntax::Dimension(index) =>
                     self.membership_target(inputs.get(*index).ok_or("is lost a target input")?, fetch)?,
-                _ => (self.basic_literal(argument, None)?.value.inference_type, None),
+                _ => (self.basic_literal(argument, None)?.value.value_type, None),
             });
         }
-        let output = kernel::apply_many(receiver, targets, negated, &self.owned_builtins)?;
+        let output = kernel::apply_many(receiver, targets, negated, &self.builtins)?;
         self.complete_check(output, &inputs)
     }
     pub(super) fn parameter(
@@ -298,9 +287,9 @@ impl Evaluator {
         let description = arguments[1].value().and_then(Datum::as_str)
             .ok_or("parameter description must be a non-empty string")?;
         let scalar =
-            crate::semantics::scalar(&dtype, self.owned_builtins.require("Null")?, false)?;
+            crate::semantics::scalar(&dtype, self.builtins.require("Null")?, false)?;
         let named = self
-            .owned_builtins
+            .builtins
             .iter()
             .find(|(_, t)| **t == scalar.dtype)
             .map(|(name, _)| name.clone());
@@ -333,7 +322,7 @@ impl Evaluator {
         let nullable = scalar.nullable;
         self.complete_check(
             super::super::BinaryValue {
-                formula: expression.clone(),
+
                 expression,
                 source,
                 returns: dtype,

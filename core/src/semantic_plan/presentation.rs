@@ -1,6 +1,7 @@
 //! One-way presentation of immutable owned plans to the existing Rust SQL
 //! compiler. Local expression/plan ids never leave this closed graph and never
-//! become model identity, saved formulas or mutable native plan authority.
+//! become model identity, saved formulas or mutable binding state.
+use crate::formula::ExpressionKind;
 use super::{
     values::{Completed, ExpressionPlan, Source, Value},
     Expr, Lookup, Type,
@@ -19,12 +20,12 @@ pub(crate) fn graph(
     cell: &CellId,
     name: &str,
     dialect: &str,
-    fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    binding: impl FnMut(&CellId, &Type) -> Result<model::Plan>,
+    mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    mut binding: impl FnMut(&CellId, &Type) -> Result<model::Plan>,
 ) -> Result<crate::sql::Graph> {
     let mut view = View {
-        fetch,
-        binding,
+        fetch: &mut fetch,
+        binding: &mut binding,
         expressions: Expressions::standalone(),
         plans: Vec::new(),
         nominal_plans: BTreeMap::new(),
@@ -68,10 +69,10 @@ pub(crate) fn dimension(store:&crate::storage::Store,cell:&CellId,columns:Vec<(S
         if let Value::Error(cause)=&value.value{return Err(cause.clone().into());}
         let id=formula.id()?;temporary.insert(id.clone(),(formula,value));selected.push((name,id));
     }
-    let mut view=View{fetch:|id:&CellId|->Result<(CellFormula,Completed)> {
+    let mut view=View{fetch:&mut |id:&CellId|->Result<(CellFormula,Completed)> {
         if let Some(value)=temporary.get(id){return Ok(value.clone());}
         Ok((store.cell_formula(id)?.ok_or("missing SQL input formula")?,store.cell_result_required(id)?))
-    },binding:|_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),pullbacks:vec![]};
+    },binding:&mut |_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),pullbacks:vec![]};
     let (formula,value)=view.load(cell)?;
     let source=match value.value {
         Value::Set{source:Some(source),..}=>view.source(cell,&formula,&source)?,
@@ -97,28 +98,27 @@ struct Pullback {
     source: model::Source,
     row: bool,
 }
-struct View<'a, R, B> {
+struct View<'a> {
     physical: Option<&'a crate::storage::Store>,
     physical_columns: BTreeMap<(String,CellId),(usize,String)>,
     active_bindings: BTreeSet<String>,
     pullbacks: Vec<Pullback>,
-    fetch: R,
-    binding: B,
+    fetch: &'a mut dyn FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    binding: &'a mut dyn FnMut(&CellId, &Type) -> Result<model::Plan>,
     expressions: Expressions,
     plans: Vec<model::Plan>,
     nominal_plans: BTreeMap<String, usize>,
     cells: BTreeMap<CellId, usize>,
     active: BTreeSet<CellId>,
 }
-impl<R, B> View<'_, R, B>
-where
-    R: FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    B: FnMut(&CellId, &Type) -> Result<model::Plan>,
-{
+impl View<'_> {
     fn load(&mut self, id: &CellId) -> Result<(CellFormula, Completed)> {
         let (formula, value) = (self.fetch)(id)?;
         value.validate_inputs(&formula)?;
         Ok((formula, value))
+    }
+    fn resolve_source(&mut self, source: &Source, formula: &CellFormula) -> Result<Source> {
+        super::values::resolve_source(source, formula, &mut self.fetch)
     }
     fn checked(formula: &CellFormula, id: &CellId) -> Result<()> {
         if formula
@@ -159,7 +159,7 @@ where
             && matches!(&value.r#type, super::values::StaticType::Metric(dtype) if bindings::has_nominal(&dtype.result));
         let expression = match value.value {
             Value::Metric(plan) if matches!(plan.source, Source::Cube { .. })
-                && matches!(&plan.expression, Expr::Node(node) if matches!(node.as_ref(), crate::formula::Expression::Aggregate{..})) =>
+                && matches!(&plan.expression, Expr::Node(node) if matches!(node.as_ref(), crate::formula::Expression { kind: ExpressionKind::Aggregate {..}, .. })) =>
             {
                 let result = self.cube_metric(id, &formula, &plan.source, plan.expression)?;
                 self.active.remove(id);
@@ -173,12 +173,11 @@ where
             Value::Set {
                 source: Some(source),
                 ..
-            } => Expr::Node(Box::new(crate::formula::Expression::Field {
-                meta: Default::default(),
+            } => Expr::Node(Box::new(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Field {
                 plan: source,
-                name: "__typeql_fact_identity".into(),
-            })),
-            Value::Set {plan:super::values::SetPlan::Static(domain),source:None} => Expr::Node(Box::new(crate::formula::Expression::Field{meta:Default::default(),plan:Source::Nominal{domain},name:"__typeql_fact_identity".into()})),
+                name: crate::model::FACT_IDENTITY.into(),
+            } })),
+            Value::Set {plan:super::values::SetPlan::Static(domain),source:None} => Expr::Node(Box::new(crate::formula::Expression { meta:Default::default(), kind: ExpressionKind::Field {plan:Source::Nominal{domain},name:crate::model::FACT_IDENTITY.into()} })),
             Value::Error(cause) => return Err(cause.into()),
             _ => return Err("expression input is not a metric or literal".into()),
         };
@@ -220,28 +219,30 @@ where
                 self.lookup(&function, &receiver, lookup)
             }
             Expr::Node(mut node) => {
+                // Field names are used by type inference. SQL projects the same
+                // tuple positions without lowering the metadata as extra columns.
+                node.meta_mut().named_fields = None;
                 let population = match node.as_mut() {
-                    crate::formula::Expression::Window { meta, .. } => meta.source_type.take(),
-                    crate::formula::Expression::Top { input_source, .. } => input_source.take(),
+                    crate::formula::Expression { meta, kind: ExpressionKind::Window { .. } } => meta.source_type.take(),
+                    crate::formula::Expression { kind: ExpressionKind::Top { input_source, .. }, .. } => input_source.take(),
                     _ => None,
                 };
                 if let Some(population) = population {
                     return self.window(owner, formula, population, node);
                 }
-                if let crate::formula::Expression::Call { name, arguments, .. } = node.as_ref() {
+                if let crate::formula::Expression { kind: ExpressionKind::Call { name, arguments, .. }, .. } = node.as_ref() {
                     if (name.starts_with("tuple_left_") || name.starts_with("tuple_right_")) && arguments.len() == 1 {
                         if let Expr::Input(input) = &arguments[0] {
                             Self::checked(formula, input)?;
                             if matches!(self.load(input)?.1.value,Value::Metric(plan) if plan.shape==crate::model::MetricShape::Pair) {
                                 let tuple = self.pair_cell(input, PairView::Tuple)?;
-                                return self.allocate(crate::formula::Expression::Call {
-                                    meta: Default::default(), name: name.clone(), arguments: vec![tuple],
-                                });
+                                return self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Call { name: name.clone(), arguments: vec![tuple],
+                                } });
                             }
                         }
                     }
                 }
-                if let crate::formula::Expression::Field { plan, name, .. } = node.as_ref() {
+                if let crate::formula::Expression { kind: ExpressionKind::Field { plan, name, .. }, .. } = node.as_ref() {
                     let key = self.resolved_source_key(plan, formula)?;
                     if let Some((parent, source, row)) = self
                         .pullbacks
@@ -253,35 +254,33 @@ where
                         if matches!(
                             formula.operation,
                             Operation::SourceField { kind: FieldKind::Identity | FieldKind::IdentityRepresentation, .. }
-                        ) || name == "__typeql_fact_identity"
+                        ) || name == crate::model::FACT_IDENTITY
                         {
                             return Ok(parent);
                         }
                         let value = if row {
-                            crate::formula::Expression::Field {
-                                meta: Default::default(),
+                            crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Field {
                                 plan: source.plan().ok_or("row pullback needs a plan source")?,
                                 name: name.clone(),
-                            }
+                            } }
                         } else {
                             let target = self.source(owner, formula, plan)?;
                             let name=if self.physical.is_some() {
                                 let (_,value)=self.load(owner)?;
                                 if let Value::Metric(metric)=value.value {let key=self.source_key(&metric.source,formula)?;self.physical_columns.get(&(key,owner.clone())).map(|(_,column)|column.clone()).unwrap_or_else(||name.clone())}else{name.clone()}
                             }else{name.clone()};
-                            crate::formula::Expression::Property {
-                                meta: crate::formula::Metadata {
+                            crate::formula::Expression { meta: crate::formula::Metadata {
                                     target_plan: target.plan(),
                                     source_type: Some(FormulaSource::Data(Box::new(target))),
                                     ..Default::default()
-                                },
+                                }, kind: ExpressionKind::Property {
                                 parent,
                                 name,
-                            }
+                            } }
                         };
                         return self.allocate(value);
                     }
-                    if name == "__typeql_fact_identity" {
+                    if name == crate::model::FACT_IDENTITY {
                         let source = self.source(owner, formula, plan)?;
                         if source.tag == "unit" {
                             return self.unit_value();
@@ -297,16 +296,14 @@ where
                             return match population.dimensions.as_slice() {
                                 [key] => Ok(*key),
                                 keys if !keys.is_empty() => {
-                                    self.allocate(crate::formula::Expression::Call {
-                                        meta: Default::default(),
+                                    self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Call {
                                         name: "tuple".into(),
                                         arguments: keys.to_vec(),
-                                    })
+                                    } })
                                 }
-                                _ => self.allocate(crate::formula::Expression::Literal {
-                                    meta: Default::default(),
+                                _ => self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Literal {
                                     value: 1.into(),
-                                }),
+                                } }),
                             };
                         }
                     }
@@ -319,15 +316,15 @@ where
                 node.visit_refs(
                     &mut |value| {
                         let independent = match node.as_ref() {
-                            crate::formula::Expression::Aggregate { .. } => true,
-                            crate::formula::Expression::InQuery { candidate, .. } => {
+                            crate::formula::Expression { kind: ExpressionKind::Aggregate {..}, .. } => true,
+                            crate::formula::Expression { kind: ExpressionKind::InQuery { candidate, .. }, .. } => {
                                 std::ptr::eq(value, candidate)
                             }
-                            crate::formula::Expression::MetricRelation {
+                            crate::formula::Expression { kind: ExpressionKind::MetricRelation {
                                 key,
                                 value: metric,
                                 ..
-                            } => std::ptr::eq(value, key) || std::ptr::eq(value, metric),
+                            }, .. } => std::ptr::eq(value, key) || std::ptr::eq(value, metric),
                             _ => false,
                         };
                         expressions.push((value.clone(), independent));
@@ -378,22 +375,20 @@ where
                 )?;
                 // Pre-group source filters and nullable key checks lower to the
                 // SQL compiler's existing aggregate predicate slot.
-                if let crate::formula::Expression::Aggregate {
-                    meta,
+                if let crate::formula::Expression { meta, kind: ExpressionKind::Aggregate {
                     metric_source: Some(FormulaSource::Data(source)),
                     ..
-                } = &mut node
+                } } = &mut node
                 {
                     if let Some(predicate) = source.dimension_filter {
                         meta.dimension_filter = Some(match meta.dimension_filter {
                             None => predicate,
                             Some(previous) => {
-                                let condition = crate::formula::Expression::Boolean {
-                                    meta: Default::default(),
+                                let condition = crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Boolean {
                                     operator: crate::formula::Operator::And,
                                     left: previous,
                                     right: predicate,
-                                };
+                                } };
                                 self.expressions.add(condition)?
                             }
                         });
@@ -419,10 +414,7 @@ where
         source: &Source,
         formula: &CellFormula,
     ) -> Result<super::values::ResolvedSourceKey> {
-        super::values::resolve_source(source, formula, |id| {
-            let (formula, value) = self.load(id)?;
-            Ok((formula, value.value))
-        })?
+        self.resolve_source(source, formula)?
         .comparison_key()
     }
     fn apply(&mut self, function: &CellId, receiver: &CellId) -> Result<usize> {
@@ -437,17 +429,16 @@ where
     ) -> Result<usize> {
         use crate::formula::{Expression, Metadata};
         let source = self.source(owner, formula, &population)?;
-        let identity = Expr::Node(Box::new(Expression::Field {
-            meta: Metadata::default(),
+        let identity = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Field {
             plan: population,
-            name: "__typeql_fact_identity".into(),
-        }));
+            name: crate::model::FACT_IDENTITY.into(),
+        } }));
         // Compute the window on its own population, then use fact identity to
         // carry its value through filters, aggregate consumers and composition.
         let parent = self.expression(owner, formula, identity.clone())?;
         let (key, value, source) = self.independent(|view| {
             let key = view.expression(owner, formula, identity)?;
-            if let Expression::Top { value, by, other, limit, .. } = *window {
+            if let Expression { kind: ExpressionKind::Top { value, by, other, limit, .. }, .. } = *window {
                 let category = view.expression(owner, formula, value)?;
                 let score = view.expression(owner, formula, by)?;
                 let fallback = view.expression(owner, formula, other)?;
@@ -460,13 +451,12 @@ where
                 Ok((key, value, source))
             }
         })?;
-        self.allocate(Expression::MetricRelation {
-            meta: Metadata { name: Some("window".into()), ..Default::default() },
+        self.allocate(Expression { meta: Metadata { name: Some("window".into()), ..Default::default() }, kind: ExpressionKind::MetricRelation {
             parent,
             key,
             value,
             value_source: FormulaSource::Data(Box::new(source)),
-        })
+        } })
     }
     fn rank_categories(
         &mut self,
@@ -495,9 +485,8 @@ where
                 expression: Some(expression), ..Default::default()
             });
         }
-        let mut column = |name: &str| self.allocate(Expression::Field {
-            meta: Default::default(), plan: id, name: name.into(),
-        });
+        let mut column = |name: &str| self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Field { plan: id, name: name.into(),
+        } });
         let key = column("value")?;
         let value = column("category")?;
         let by = column("score")?;
@@ -510,10 +499,9 @@ where
             (value, other)
         };
         let source = model::Source { tag: "plan".into(), id: Some(id), ..Default::default() };
-        let value = self.allocate(Expression::Top {
-            meta: Default::default(), value, by, other, limit,
+        let value = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Top { value, by, other, limit,
             input_source: Some(FormulaSource::Data(Box::new(source.clone()))),
-        })?;
+        } })?;
         Ok((key, value, source))
     }
     fn lookup(&mut self, function: &CellId, receiver: &CellId, lookup: Lookup) -> Result<usize> {
@@ -532,28 +520,25 @@ where
                 ),
                 Lookup::Inverse => {
                     let key = view.cell(function)?;
-                    let value = view.expression(function, &formula, Expr::Node(Box::new(Expression::Field {
-                        meta: Metadata::default(),
+                    let value = view.expression(function, &formula, Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Field {
                         plan: plan.source,
-                        name: "__typeql_fact_identity".into(),
-                    })))?;
+                        name: crate::model::FACT_IDENTITY.into(),
+                    } })))?;
                     (key, value, None, "inverse")
                 }
             };
-            view.allocate(Expression::MetricRelation {
-                meta: Metadata { asof, name: Some(name.into()), ..Default::default() },
+            view.allocate(Expression { meta: Metadata { asof, name: Some(name.into()), ..Default::default() }, kind: ExpressionKind::MetricRelation {
                 parent,
                 key,
                 value,
                 value_source: FormulaSource::Data(Box::new(source)),
-            })
+            } })
         })
     }
     fn unit_value(&mut self) -> Result<usize> {
-        self.allocate(crate::formula::Expression::Literal {
-            meta: Default::default(),
+        self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Literal {
             value: "unit".into(),
-        })
+        } })
     }
     fn function_component(&mut self, function: &CellId, component: Option<PairView>) -> Result<usize> {
         match component { Some(view) => self.pair_cell(function, view), None => self.cell(function) }
@@ -575,27 +560,27 @@ where
                 self.apply_component(&function, &receiver, Some(view))
             }
             Expr::Node(node) => match *node {
-                E::Pair { values, .. } => match view {
+                E { kind: ExpressionKind::Pair { values, .. }, .. } => match view {
                     PairView::Element(index) => self.expression(owner, formula, values.into_iter().nth(index).ok_or("pair component is out of bounds")?),
                     PairView::Tuple => {
                         let mut values = values.into_iter();
                         let mut tuple = self.expression(owner, formula, values.next().ok_or("pair has no components")?)?;
                         for value in values {
                             let right = self.expression(owner, formula, value)?;
-                            tuple = self.allocate(E::Call { meta: Default::default(), name: "tuple".into(), arguments: vec![tuple, right] })?;
+                            tuple = self.allocate(E { meta: Default::default(), kind: ExpressionKind::Call { name: "tuple".into(), arguments: vec![tuple, right] } })?;
                         }
                         Ok(tuple)
                     }
                 },
-                E::Case { branches, default, .. } => {
+                E { kind: ExpressionKind::Case { branches, default, .. }, .. } => {
                     let branches = branches.into_iter().map(|branch| Ok(crate::formula::Branch {
                         when: self.expression(owner, formula, branch.when)?,
                         then_value: self.pair_expression(owner, formula, branch.then_value, view)?,
                     })).collect::<Result<Vec<_>>>()?;
                     let default = self.pair_expression(owner, formula, default, view)?;
-                    self.allocate(E::Case { meta: Default::default(), branches, default })
+                    self.allocate(E { meta: Default::default(), kind: ExpressionKind::Case { branches, default } })
                 }
-                E::Null { .. } => self.allocate(E::Null { meta: Default::default() }),
+                E { kind: ExpressionKind::Null {..}, .. } => self.allocate(E { meta: Default::default(), kind: ExpressionKind::Null {} }),
                 _ => Err("pair needs owned components".into()),
             },
             _ => Err("pair needs owned components".into()),
@@ -620,14 +605,11 @@ where
             Value::Error(cause) => return Err(cause.into()),
             _ => return Err("application receiver has no logical source".into()),
         };
-        let from = super::values::resolve_source(&function_source, &function_formula, |id| {
-            let (formula, value) = self.load(id)?;
-            Ok((formula, value.value))
-        })?;
+        let from = self.resolve_source(&function_source, &function_formula)?;
         let from_key = from.comparison_key()?;
         let receiver_key = self.resolved_source_key(&receiver_source, &receiver_formula)?;
         if row && self.physical.is_some() && component.is_none() {
-            let resolved=super::values::resolve_source(&receiver_source,&receiver_formula,|id|{let(formula,value)=self.load(id)?;Ok((formula,value.value))})?;
+            let resolved=self.resolve_source(&receiver_source, &receiver_formula)?;
             let mut base=&resolved;while let Source::Filter{input,..}=base{base=input;}
             if let Source::Nominal{domain}=base {
                 // An inherited declaration may be implemented on an exact
@@ -648,7 +630,7 @@ where
         // columns. An explicit application into a branch is a key lookup;
         // flattening it onto the union row would read nonexistent columns.
         if row {
-            let population=super::values::resolve_source(&receiver_source,&receiver_formula,|id|{let(formula,value)=self.load(id)?;Ok((formula,value.value))})?;
+            let population=self.resolve_source(&receiver_source, &receiver_formula)?;
             let mut receiver_base=&population;while let Source::Filter{input,..}=receiver_base{receiver_base=input;}
             let mut function_base=&from;while let Source::Filter{input,..}=function_base{function_base=input;}
             let separate_nominal=matches!((function_base,receiver_base),(Source::Nominal{domain:a},Source::Nominal{domain:b}) if a.hash()?!=b.hash()?);
@@ -657,7 +639,7 @@ where
         let mut parent = self.cell(receiver)?;
         let mut source = self.source(receiver, &receiver_formula, &receiver_source)?;
         if row {
-            let receiver_population=super::values::resolve_source(&receiver_source,&receiver_formula,|id|{let(formula,value)=self.load(id)?;Ok((formula,value.value))})?;
+            let receiver_population=self.resolve_source(&receiver_source, &receiver_formula)?;
             let mut underlying_receiver=&receiver_population;while let Source::Filter{input,..}=underlying_receiver{underlying_receiver=input;}
             let underlying_receiver_key=underlying_receiver.comparison_key()?;
             if let Some(outer) = self
@@ -681,15 +663,13 @@ where
         }
         if matches!(underlying, Source::Cube { .. } | Source::CubeLevel { .. }) {
             let target = self.source(function, &function_formula, &function_source)?;
-            let key = self.allocate(crate::formula::Expression::Field {
-                meta: Default::default(), plan: target.plan().ok_or("group level has no population")?,
-                name: "__typeql_fact_identity".into(),
-            })?;
+            let key = self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Field { plan: target.plan().ok_or("group level has no population")?,
+                name: crate::model::FACT_IDENTITY.into(),
+            } })?;
             let value = self.independent(|view| view.function_component(function, component))?;
-            return self.allocate(crate::formula::Expression::MetricRelation {
-                meta: Default::default(), parent, key, value,
+            return self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::MetricRelation { parent, key, value,
                 value_source: FormulaSource::Data(Box::new(target)),
-            });
+            } });
         }
         if matches!(underlying, Source::Group { .. }) {
             let target = self.source(function, &function_formula, &function_source)?;
@@ -702,21 +682,19 @@ where
             }
             let key = match grouped.dimensions.as_slice() {
                 [key] => *key,
-                keys if !keys.is_empty() => self.allocate(crate::formula::Expression::Call {
-                    meta: Default::default(),
+                keys if !keys.is_empty() => self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Call {
                     name: "tuple".into(),
                     arguments: keys.to_vec(),
-                })?,
+                } })?,
                 _ => self.unit_value()?,
             };
             let value = self.independent(|view| view.function_component(function, component))?;
-            return self.allocate(crate::formula::Expression::MetricRelation {
-                meta: Default::default(),
+            return self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::MetricRelation {
                 parent,
                 key,
                 value,
                 value_source: FormulaSource::Data(Box::new(target)),
-            });
+            } });
         }
         self.pullbacks.push(Pullback {
             from: underlying.comparison_key()?,
@@ -730,10 +708,7 @@ where
     }
     fn source_key(&mut self, source: &Source, formula: &CellFormula) -> Result<String> {
         use sha2::{Digest, Sha256};
-        let resolved = super::values::resolve_source(source, formula, |id| {
-            let (formula, value) = self.load(id)?;
-            Ok((formula, value.value))
-        })?;
+        let resolved = self.resolve_source(source, formula)?;
         Ok(format!(
             "owned:{:x}",
             Sha256::digest(crate::storage::canonical_key(&resolved)?)
@@ -758,15 +733,14 @@ where
     ) -> Result<(model::Source, usize)> {
         let Source::Cube { input, axes, schema } = source else { unreachable!() };
         let input = self.source(owner, formula, input)?;
-        let mut facts = vec![self.allocate(crate::formula::Expression::Literal {
-            meta: Default::default(), value: Type::Cube(schema.clone()).hash()?.into(),
-        })?];
+        let mut facts = vec![self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Literal { value: Type::Cube(schema.clone()).hash()?.into(),
+        } })?];
         let mut dimensions = Vec::new();
         for (axis, (role, definition)) in axes.iter().zip(&schema.roles) {
             use crate::formula::Expression;
             let axis = self.expression(owner, formula, axis.clone())?;
             let axis = match self.expressions.get(axis) {
-                Some(Expression::Cube { value, .. }) => *value,
+                Some(Expression { kind: ExpressionKind::Cube { value, .. }, .. }) => *value,
                 _ => axis,
             };
             let axis = if let Some(domain) = bindings::nominal_domain(&definition.dtype)? {
@@ -778,43 +752,37 @@ where
             };
             let exact = self.exact_key(axis)?;
             // SQL must retain two independent roles even for GROUP BY (f, f).
-            let role = self.allocate(Expression::Literal { meta: Default::default(), value: role.clone().into() })?;
-            let key = self.allocate(Expression::Call {
-                meta: Default::default(), name: "tuple".into(), arguments: vec![role, axis, exact],
-            })?;
+            let role = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Literal { value: role.clone().into() } })?;
+            let key = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Call { name: "tuple".into(), arguments: vec![role, axis, exact],
+            } })?;
             let flag = if definition.rolled {
-                dimensions.push(self.allocate(Expression::Cube { meta: Default::default(), value: key })?);
-                Some(self.allocate(Expression::GroupingFlag { meta: Default::default(), value: key })?)
+                dimensions.push(self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Cube { value: key } })?);
+                Some(self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::GroupingFlag { value: key } })?)
             } else {
                 dimensions.push(key);
                 None
             };
             let projection = self.tuple_element(key, 1, "any")?;
             let exact = self.tuple_element(key, 2, "any")?;
-            let present = self.allocate(Expression::Literal { meta: Default::default(), value: 0.into() })?;
-            let included = self.allocate(Expression::Call {
-                meta: Default::default(), name: "tuple".into(), arguments: vec![present, projection, exact],
-            })?;
+            let present = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Literal { value: 0.into() } })?;
+            let included = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Call { name: "tuple".into(), arguments: vec![present, projection, exact],
+            } })?;
             let fact = if let Some(flag) = flag {
-                let omitted = self.allocate(Expression::Literal { meta: Default::default(), value: 1.into() })?;
-                let absent = self.allocate(Expression::Call {
-                    meta: Default::default(), name: "tuple".into(), arguments: vec![omitted],
-                })?;
-                let when = self.allocate(Expression::Compare {
-                    meta: Default::default(), operator: crate::formula::Operator::Equal, left: flag, right: omitted,
-                })?;
-                self.allocate(Expression::Case {
-                    meta: Default::default(), branches: vec![crate::formula::Branch { when, then_value: absent }],
+                let omitted = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Literal { value: 1.into() } })?;
+                let absent = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Call { name: "tuple".into(), arguments: vec![omitted],
+                } })?;
+                let when = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Compare { operator: crate::formula::Operator::Equal, left: flag, right: omitted,
+                } })?;
+                self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Case { branches: vec![crate::formula::Branch { when, then_value: absent }],
                     default: included,
-                })?
+                } })?
             } else {
                 included
             };
             facts.push(fact);
         }
-        let identity = self.allocate(crate::formula::Expression::Call {
-            meta: Default::default(), name: "tuple".into(), arguments: facts,
-        })?;
+        let identity = self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Call { name: "tuple".into(), arguments: facts,
+        } })?;
         Ok((model::Source {
             tag: "group".into(),
             dimension_filter: input.dimension_filter,
@@ -846,45 +814,40 @@ where
     ) -> Result<usize> {
         let population = self.source(owner, formula, source)?;
         let (group, key) = self.cube_group(owner, formula, source)?;
-        let parent = self.allocate(crate::formula::Expression::Field {
-            meta: Default::default(), plan: population.plan().ok_or("cube has no population")?,
-            name: "__typeql_fact_identity".into(),
-        })?;
+        let parent = self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Field { plan: population.plan().ok_or("cube has no population")?,
+            name: crate::model::FACT_IDENTITY.into(),
+        } })?;
         let aggregate = self.independent(|view| view.expression(owner, formula, expression))?;
         let mut aggregate = self.expressions.get(aggregate).ok_or("missing cube aggregate")?.clone();
-        let crate::formula::Expression::Aggregate { dimensions, .. } = &mut aggregate else {
+        let crate::formula::Expression { kind: ExpressionKind::Aggregate { dimensions, .. }, .. } = &mut aggregate else {
             return Err("expected a cube aggregate".into());
         };
         *dimensions = group.dimensions.clone();
         let value = self.allocate(aggregate)?;
-        self.allocate(crate::formula::Expression::MetricRelation {
-            meta: Default::default(), parent, key, value, value_source: FormulaSource::Data(Box::new(group)),
-        })
+        self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::MetricRelation { parent, key, value, value_source: FormulaSource::Data(Box::new(group)),
+        } })
     }
     fn tuple_element(&mut self, tuple: usize, index: usize, kind: &str) -> Result<usize> {
         use crate::formula::Expression;
-        let index = self.allocate(Expression::Literal { meta: Default::default(), value: index.into() })?;
-        self.allocate(Expression::Call {
-            meta: Default::default(), name: format!("tuple_element_{kind}"), arguments: vec![tuple, index],
-        })
+        let index = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Literal { value: index.into() } })?;
+        self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Call { name: format!("tuple_element_{kind}"), arguments: vec![tuple, index],
+        } })
     }
     fn exact_key(&mut self, value: usize) -> Result<usize> {
-        self.allocate(crate::formula::Expression::Call {
-            meta: Default::default(), name: crate::sql::EXACT_KEY.into(), arguments: vec![value],
-        })
+        self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Call { name: crate::sql::EXACT_KEY.into(), arguments: vec![value],
+        } })
     }
     fn keyed_value(&mut self, carrier: usize, key: usize) -> Result<usize> {
-        self.allocate(crate::formula::Expression::Call {
-            meta: Default::default(), name: crate::sql::KEYED_VALUE.into(), arguments: vec![carrier, key],
-        })
+        self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Call { name: crate::sql::KEYED_VALUE.into(), arguments: vec![carrier, key],
+        } })
     }
     fn cube_axis_projection(&mut self, carrier: usize) -> Result<usize> {
         use crate::formula::Expression;
         let mut projection = carrier;
-        if let Some(Expression::Case { branches, .. }) = self.expressions.get(carrier) {
+        if let Some(Expression { kind: ExpressionKind::Case { branches, .. }, .. }) = self.expressions.get(carrier) {
             projection = branches.first().ok_or("missing cube axis branch")?.then_value;
         }
-        let Some(Expression::Call { arguments, .. }) = self.expressions.get(projection) else {
+        let Some(Expression { kind: ExpressionKind::Call { arguments, .. }, .. }) = self.expressions.get(projection) else {
             return Err("missing cube axis projection".into());
         };
         let axis = *arguments.first().ok_or("missing cube axis fact")?;
@@ -907,9 +870,8 @@ where
             let index = if bindings::has_nominal(&definition.dtype)
                 && bindings::nominal_domain(&definition.dtype)?.is_none() { 2 } else { 1 };
             let projection = self.tuple_element(axis, index, "any")?;
-            let expression = self.allocate(Expression::Call {
-                meta: Default::default(), name: "to_json".into(), arguments: vec![projection],
-            })?;
+            let expression = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Call { name: "to_json".into(), arguments: vec![projection],
+            } })?;
             entries.push(crate::sql::Entry { name: key.clone(), expression });
             if let Some(name) = &grouping {
                 let expression = self.tuple_element(axis, 0, "number")?;
@@ -934,9 +896,8 @@ where
             let Value::Metric(plan) = value.value else { return Err("cube level requires a metric".into()); };
             let population = self.source(metric, &formula, &plan.source)?;
             let input = population.plan().ok_or("cube level has no input")?;
-            let identity = self.allocate(Expression::Field {
-                meta: Default::default(), plan: input, name: "__typeql_fact_identity".into(),
-            })?;
+            let identity = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Field { plan: input, name: crate::model::FACT_IDENTITY.into(),
+            } })?;
             let mut axes = Vec::new();
             let mut conditions = population.dimension_filter.into_iter().collect::<Vec<_>>();
             for (index, role) in schema.roles.keys().enumerate() {
@@ -944,18 +905,15 @@ where
                 let axis = self.tuple_element(identity, index + 1, "any")?;
                 if present { axes.push(self.tuple_element(axis, 1, "any")?); }
                 let flag = self.tuple_element(axis, 0, "number")?;
-                let expected = self.allocate(Expression::Literal {
-                    meta: Default::default(), value: usize::from(!present).into(),
-                })?;
-                conditions.push(self.allocate(Expression::Compare {
-                    meta: Default::default(), operator: Operator::Equal, left: flag, right: expected,
-                })?);
+                let expected = self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Literal { value: usize::from(!present).into(),
+                } })?;
+                conditions.push(self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Compare { operator: Operator::Equal, left: flag, right: expected,
+                } })?);
             }
             let mut keys = axes.into_iter();
             let id_value = if let Some(first) = keys.next() {
-                keys.try_fold(first, |left, right| self.allocate(Expression::Call {
-                    meta: Default::default(), name: "tuple".into(), arguments: vec![left, right],
-                }))?
+                keys.try_fold(first, |left, right| self.allocate(Expression { meta: Default::default(), kind: ExpressionKind::Call { name: "tuple".into(), arguments: vec![left, right],
+                } }))?
             } else {
                 self.unit_value()?
             };
@@ -1038,7 +996,7 @@ where
                     let mut branches=Vec::new();
                     for part in parts {
                         let population=self.source(owner,formula,part)?;
-                        let identity=self.expression(owner,formula,Expr::Node(Box::new(crate::formula::Expression::Field{meta:Default::default(),plan:part.clone(),name:"__typeql_fact_identity".into()})))?;
+                        let identity=self.expression(owner,formula,Expr::Node(Box::new(crate::formula::Expression { meta:Default::default(), kind: ExpressionKind::Field {plan:part.clone(),name:crate::model::FACT_IDENTITY.into()} })))?;
                         let branch=if population.grouping().is_some() {
                             self.plan("result",Some(population),None,None,identity)?
                         } else {
@@ -1057,7 +1015,7 @@ where
                         };
                         branches.push(branch);
                     }
-                    let identity=self.allocate(crate::formula::Expression::Null{meta:Default::default()})?;
+                    let identity=self.allocate(crate::formula::Expression { meta:Default::default(), kind: ExpressionKind::Null {} })?;
                     let id=self.plan("union",None,None,None,identity)?;
                     let kinds = branches.iter().map(|id| self.plans[*id - 1].schema[0].kind.as_str())
                         .collect::<BTreeSet<_>>();
@@ -1082,20 +1040,17 @@ where
                     let mut roles = Vec::new();
                     for component in [left.as_ref(), right.as_ref()] {
                         let population = self.source(owner, formula, component)?;
-                        let identity = self.expression(owner, formula, Expr::Node(Box::new(crate::formula::Expression::Field {
-                            meta: Default::default(), plan: component.clone(), name: "__typeql_fact_identity".into(),
-                        })))?;
+                        let identity = self.expression(owner, formula, Expr::Node(Box::new(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Field { plan: component.clone(), name: crate::model::FACT_IDENTITY.into(),
+                        } })))?;
                         roles.push(self.plan("result", Some(population), None, None, identity)?);
                     }
                     let mut parts = Vec::new();
                     for role in &roles {
-                        parts.push(self.allocate(crate::formula::Expression::Field {
-                            meta: Default::default(), plan: *role, name: "value".into(),
-                        })?);
+                        parts.push(self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Field { plan: *role, name: "value".into(),
+                        } })?);
                     }
-                    let identity = self.allocate(crate::formula::Expression::Call {
-                        meta: Default::default(), name: "tuple".into(), arguments: parts,
-                    })?;
+                    let identity = self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Call { name: "tuple".into(), arguments: parts,
+                    } })?;
                     let id = self.plan("cross", None, Some(roles[0]), Some(roles[1]), identity)?;
                     self.nominal_plans.insert(key, id);
                     id
@@ -1107,12 +1062,11 @@ where
                 let input = self.source(owner, formula, input)?;
                 let predicate = self.expression(owner, formula, predicate.clone())?;
                 let predicate = if let Some(previous) = input.dimension_filter {
-                    let condition = crate::formula::Expression::Boolean {
-                        meta: Default::default(),
+                    let condition = crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Boolean {
                         operator: crate::formula::Operator::And,
                         left: previous,
                         right: predicate,
-                    };
+                    } };
                     self.expressions.add(condition)?
                 } else {
                     predicate

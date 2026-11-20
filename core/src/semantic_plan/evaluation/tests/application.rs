@@ -1,3 +1,4 @@
+use crate::formula::ExpressionKind;
 use super::*;
 use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
 fn nominal(name: &str) -> Type {
@@ -33,7 +34,7 @@ fn set(cells: &mut Cells, dtype: &Type) -> CellId {
 }
 fn nullable(e: &mut Evaluator, dtype: &Type) -> Type {
     let dtype = dtype.clone();
-    let null = e.owned_builtins["Null"].clone();
+    let null = e.builtins["Null"].clone();
     let dtype = dtype.union(&null).unwrap();
     dtype.clone()
 }
@@ -47,11 +48,10 @@ fn field(
     optional: bool,
 ) -> CellId {
     let source_plan = Source::Input(source.clone());
-    let expression = Expr::Node(Box::new(Expression::Field {
-        meta: Metadata::default(),
+    let expression = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Field {
         plan: source_plan.clone(),
         name: name.into(),
-    }));
+    } }));
     insert(
         cells,
         CellFormula {
@@ -69,8 +69,8 @@ fn field(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
                 source: source_plan,
-                expression: expression.clone(),
-                formula: expression,
+                expression: expression,
+
                 properties: Properties {
                     nullable: optional,
                     unused: false,
@@ -148,7 +148,7 @@ fn strict_application_checks_null_wider_disjoint_unknown_and_keeps_direct_source
     let f = member(&null, &function);
     let result = evaluate(&mut e, &f, &cells);
     assert!(
-        matches!(&metric_plan(&result).expression,Expr::Node(node) if matches!(node.as_ref(),Expression::Null{..}))
+        matches!(&metric_plan(&result).expression,Expr::Node(node) if matches!(node.as_ref(),Expression { kind: ExpressionKind::Null {..}, .. }))
     );
     let StaticType::Metric(dtype) = result.r#type else {
         panic!("null metric")
@@ -281,15 +281,13 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
         false,
         false,
     );
-    let predicate = Expr::Node(Box::new(Expression::Compare {
-        meta: Metadata::default(),
+    let predicate = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Compare {
         operator: Operator::Greater,
         left: Expr::Input(amount.clone()),
-        right: Expr::Node(Box::new(Expression::Literal {
-            meta: Metadata::default(),
+        right: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
             value: json!(0),
-        })),
-    }));
+        } })),
+    } }));
     let (mut f, mut value) = cells[&amount].clone();
     f.operation = Operation::Fixture("filtered-amount".into(), cell_operation::Datum::Null);
     let Value::Metric(plan) = &mut value.value else {
@@ -365,15 +363,13 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
     );
     let source = Source::Filter {
         input: Box::new(Source::Input(users.clone())),
-        predicate: Expr::Node(Box::new(Expression::Compare {
-            meta: Metadata::default(),
+        predicate: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Compare {
             operator: Operator::Greater,
             left: Expr::Input(amount.clone()),
-            right: Expr::Node(Box::new(Expression::Literal {
-                meta: Metadata::default(),
+            right: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
                 value: json!(0),
-            })),
-        })),
+            } })),
+        } })),
     };
     let (mut f, mut completed) = cells[&label].clone();
     f.operation = Operation::Fixture("filtered-label".into(), cell_operation::Datum::Null);
@@ -511,15 +507,13 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     };
     plan.source = Source::Filter {
         input: Box::new(Source::Input(users.clone())),
-        predicate: Expr::Node(Box::new(Expression::Compare {
-            meta: Metadata::default(),
+        predicate: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Compare {
             operator: Operator::Greater,
             left: Expr::Input(amount),
-            right: Expr::Node(Box::new(Expression::Literal {
-                meta: Metadata::default(),
+            right: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
                 value: 0.into(),
-            })),
-        })),
+            } })),
+        } })),
     };
     let filtered = insert(&mut cells, f, result);
     let declaration = CellFormula { operation: crate::storage::cell_operation::Operation::Formula { unique: false, cube_measure: false }, inputs: vec![CellInput::Cell(users), CellInput::Cell(filtered)] };
@@ -556,11 +550,11 @@ fn compound_function_domain_guards_its_whole_population_on_a_wider_receiver() {
     assert_eq!(dtype.domain.hash().unwrap(),wider.hash().unwrap());
     assert_eq!(dtype.result.hash().unwrap(),nullable(&mut e,&types["Integer"]).hash().unwrap());
     let Expr::Node(guard)=&plan.expression else {panic!("guard")};
-    let Expression::Case{branches,..}=guard.as_ref() else {panic!("case")};
+    let Expression { kind: ExpressionKind::Case {branches,..}, .. }=guard.as_ref() else {panic!("case")};
     let Expr::Node(check)=&branches[0].when else {panic!("check")};
-    let Expression::Coalesce{arguments,..}=check.as_ref() else {panic!("total check")};
+    let Expression { kind: ExpressionKind::Coalesce {arguments,..}, .. }=check.as_ref() else {panic!("total check")};
     let Expr::Node(query)=&arguments[0] else {panic!("query")};
-    assert!(matches!(query.as_ref(),Expression::InQuery{candidate_source:Source::Input(id),..} if id==&function));
+    assert!(matches!(query.as_ref(),Expression { kind: ExpressionKind::InQuery {candidate_source:Source::Input(id),..}, .. } if id==&function));
 }
 
 #[test]
@@ -582,7 +576,7 @@ fn defined_union_function_domain_keeps_predicates_when_its_static_type_matches_u
     let StaticType::Metric(dtype)=&result.r#type else {panic!("metric")};
     assert_eq!(dtype.domain.hash().unwrap(),user.hash().unwrap());
     assert_eq!(dtype.result.hash().unwrap(),number_type.hash().unwrap());
-    assert!(matches!(&plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression::Case{..})));
+    assert!(matches!(&plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression { kind: ExpressionKind::Case {..}, .. })));
     let exact=evaluate(&mut e,&member(&domain,&function),&cells);
     assert!(!metric_plan(&exact).properties.nullable,"the exact same population needs no outside-domain guard");
 }

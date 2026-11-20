@@ -1,7 +1,7 @@
 use super::dates::{scalar, temporal_types};
 use super::*;
 fn literal(e: &mut Evaluator, cells: &mut Cells, value: Json) -> CellId {
-    let carrier = e.owned_builtins[if value.is_null() {
+    let carrier = e.builtins[if value.is_null() {
         "Null"
     } else if value.is_boolean() {
         "Bool"
@@ -131,7 +131,7 @@ fn ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filteri
     );
     let result = evaluate(&mut e, &f, &cells);
     let actual = result_type(&result).clone();
-    let expected = e.owned_builtins["Bool"].clone();
+    let expected = e.builtins["Bool"].clone();
     assert!(
         actual.subtype(&expected).unwrap() && expected.subtype(&actual).unwrap(),
         "static exhaustive sets exclude only the unreachable default: {result:?}"
@@ -139,7 +139,7 @@ fn ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filteri
     let incomplete = case(&side, &[(buy, yes)], &null);
     let result = evaluate(&mut e, &incomplete, &cells);
     let key = result_type(&result).clone();
-    assert!(!key.disjoint(&e.owned_builtins["Null"]).unwrap());
+    assert!(!key.disjoint(&e.builtins["Null"]).unwrap());
 }
 fn result_type_for_literal(cells: &Cells, id: &CellId) -> Type {
     let StaticType::Literal(dtype) = &cells[id].1.r#type else {

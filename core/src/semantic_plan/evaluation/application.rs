@@ -1,4 +1,5 @@
 //! Project direct immutable member/call inputs into the composition kernel.
+use crate::formula::ExpressionKind;
 use super::*;
 use cell_operation::{Argument as Syntax, Datum, TableKey};
 use crate::{
@@ -39,7 +40,7 @@ impl Evaluator {
             (Value::Set { .. }, StaticType::Set(dtype)) =>
                 (dtype, dtype.clone(), Source::Input(receiver.clone())),
             (Value::Literal { .. }, StaticType::Literal(dtype)) =>
-                (dtype, self.owned_builtins.require("Unit")?.clone(), Source::Unit),
+                (dtype, self.builtins.require("Unit")?.clone(), Source::Unit),
             (Value::Error(cause), _) => return Err(cause.clone().into()),
             _ => return Err(format!("{name} needs a scalar receiver").into()),
         };
@@ -58,11 +59,7 @@ impl Evaluator {
                 }
                 _ => return Err("asof expects one receiver and optional fallback".into()),
             };
-            let source = super::super::values::resolve_source(&plan.source, &function_formula, |id| {
-                let (formula, value) = fetch(id)?;
-                value.validate_inputs(&formula)?;
-                Ok((formula, value.value))
-            })?;
+            let source = super::super::values::resolve_source(&plan.source, &function_formula, &mut *fetch)?;
             if !matches!(source, Source::Group { dimensions, .. } if dimensions.len() == 1) {
                 return Err("asof requires exactly one grouping key".into());
             }
@@ -82,14 +79,14 @@ impl Evaluator {
             }
             (Lookup::Inverse, &dtype.result, &dtype.domain)
         };
-        let null = self.owned_builtins.require("Null")?;
+        let null = self.builtins.require("Null")?;
         let nonnull = receiver_type.without_null(null)?;
         if !nonnull.subtype(key)? {
             return Err(format!("{name} receiver is incompatible with the lookup key").into());
         }
         let empty = nonnull.is_empty()?;
         let (expression, result) = if empty {
-            (Expr::Node(Box::new(Expression::Null { meta: Metadata::default() })), null.clone())
+            (Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Null {} })), null.clone())
         } else {
             let result = result.union(null)?;
             (Expr::Lookup { function: function.clone(), receiver: receiver.clone(), lookup }, result)
@@ -100,7 +97,7 @@ impl Evaluator {
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
                 source,
-                formula: expression.clone(),
+
                 expression,
                 properties,
                 unique: false,
@@ -181,11 +178,7 @@ impl Evaluator {
         let source = Source::Input(selected_id.clone());
         let (selected_formula, _) = fetch(selected_id)?;
         let resolved =
-            super::super::values::resolve_source(&plan.source, &selected_formula, |id| {
-                let (formula, value) = fetch(id)?;
-                value.validate_inputs(&formula)?;
-                Ok((formula, value.value))
-            })?;
+            super::super::values::resolve_source(&plan.source, &selected_formula, &mut *fetch)?;
         // Defined(f) proves an observation for f. A known populated group
         // with identical input and keys also proves a non-null observation
         // for any aggregate whose input is non-null on every fact in that group.
@@ -208,9 +201,9 @@ impl Evaluator {
             }
             if !defined && plan.properties.nullable && matches!(&resolved, Source::Group { dimensions, .. } if !dimensions.is_empty()) {
                 if let (Some(source), Expr::Node(node)) = (source, &plan.expression) {
-                    if let Expression::Aggregate { metric, .. } = node.as_ref() {
+                    if let Expression { kind: ExpressionKind::Aggregate { metric, .. }, .. } = node.as_ref() {
                         let observed = match metric {
-                            Expr::Node(node) => matches!(node.as_ref(), Expression::Literal { value, .. } if !value.is_null()),
+                            Expr::Node(node) => matches!(node.as_ref(), Expression { kind: ExpressionKind::Literal { value, .. }, .. } if !value.is_null()),
                             Expr::Input(input) => {
                                 let (formula, value) = fetch(input)?;
                                 value.validate_inputs(&formula)?;
@@ -220,18 +213,14 @@ impl Evaluator {
                         };
                         if observed {
                             let (formula, _) = fetch(receiver_id)?;
-                            let population = super::super::values::resolve_source(source, &formula, |id| {
-                                let (formula, value) = fetch(id)?;
-                                value.validate_inputs(&formula)?;
-                                Ok((formula, value.value))
-                            })?;
+                            let population = super::super::values::resolve_source(source, &formula, &mut *fetch)?;
                             defined = resolved.covers(&population)?;
                         }
                     }
                 }
             }
             if defined {
-                result = result.without_null(self.owned_builtins.require("Null")?)?;
+                result = result.without_null(self.builtins.require("Null")?)?;
             }
         }
         // Aggregates already account for empty observations in their result.
@@ -251,11 +240,10 @@ impl Evaluator {
         let population = Population {
             target: metric_domain.clone(),
             kind: metric_domain.storage_kind()?,
-            candidate: Expr::Node(Box::new(Expression::Field {
-                meta: Metadata::default(),
+            candidate: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Field {
                 plan: source.clone(),
-                name: "__typeql_fact_identity".into(),
-            })),
+                name: crate::model::FACT_IDENTITY.into(),
+            } })),
             source,
             dynamic,
             parameter: false,
@@ -269,7 +257,7 @@ impl Evaluator {
                 result,
                 population,
             },
-            &self.owned_builtins,
+            &self.builtins,
         )?;
         let mut properties = plan.properties.clone();
         properties.nullable = output.analysis.nullable;
@@ -290,7 +278,7 @@ impl Evaluator {
                 } else {
                     Source::Input(receiver_id.clone())
                 },
-                formula: output.expression.clone(),
+
                 expression: output.expression,
                 properties,
                 unique,

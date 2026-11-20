@@ -291,7 +291,7 @@ pub(crate) fn select(
     store: &Store,
     cell: &CellId,
     scope: &DisplayScope,
-) -> Result<crate::semantic_plan::saved::Selection> {
+) -> Result<crate::semantic_plan::evaluation::Selection> {
     let key = CellNameKey {
         domain: None,
         namespace: crate::scope::FILE_SCOPES.into(),

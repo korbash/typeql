@@ -1,4 +1,5 @@
 //! Logical unions share this body during construction and substitution.
+use crate::formula::ExpressionKind;
 use super::*;
 use crate::semantic_plan::values::SetPlan;
 impl Evaluator {
@@ -12,7 +13,7 @@ impl Evaluator {
                 else if matches!(value.r#type,StaticType::Metric(_)) {
                     let input=Input{cell:id.clone(),formula:f,value};
                     let (key,population)=self.membership_target(&input,fetch)?;
-                    let source=population.map(|population|population.source).unwrap_or_else(||Source::Filter{input:Box::new(Source::Input(id.clone())),predicate:Expr::Node(Box::new(Expression::Literal{meta:Default::default(),value:false.into()}))});
+                    let source=population.map(|population|population.source).unwrap_or_else(||Source::Filter{input:Box::new(Source::Input(id.clone())),predicate:Expr::Node(Box::new(Expression { meta:Default::default(), kind: ExpressionKind::Literal {value:false.into()} }))});
                     (key,source)
                 } else {return Err("one_of expects dimensions or metrics as Defined(f)".into())};
             dtype = dtype.union(&key)?;

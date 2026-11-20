@@ -1,3 +1,4 @@
+use crate::formula::ExpressionKind;
 use super::*;
 pub(super) fn reference(graph: &Graph, value: &Value) -> Result<CellId> {
     let input = serde_json::from_value(value.clone()).map_err(|error| CoreError::Invalid(error.to_string()))?;
@@ -66,7 +67,7 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
         for name in ["amount","flag","text","missing"] {
             let selected=reference(&graph, &json!(format!("@typeql:{name}")))?;
             let value = c.store.cell_result_required(&selected)?;
-            assert!(matches!(value.value, OwnedValue::Metric(plan) if matches!(&plan.expression, crate::semantic_plan::Expr::Node(field) if matches!(field.as_ref(), crate::formula::Expression::Field { name: column, .. } if column == name))));
+            assert!(matches!(value.value, OwnedValue::Metric(plan) if matches!(&plan.expression, crate::semantic_plan::Expr::Node(field) if matches!(field.as_ref(), crate::formula::Expression { kind: ExpressionKind::Field { name: column, .. }, .. } if column == name))));
             let cell=complete(CellFormula { operation: crate::storage::cell_operation::Operation::Member(crate::storage::cell_operation::Member::default()), inputs:vec![crate::storage::CellInput::Cell(domain.clone()),crate::storage::CellInput::Cell(selected)] })?;
             graph.values.insert(format!("@typeql:input-{name}"),AddressValue::Cell(cell));
         }

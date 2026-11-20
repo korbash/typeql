@@ -669,7 +669,7 @@ impl Store {
         let mut conflicts=Vec::new();
         let formula=self.cell_formula(cell)?.ok_or("error without a formula")?;
         if let Some(condition)=formula.operation.condition() {
-            if let crate::semantic_plan::saved::SelectionCondition::RejectedNameConflict{conflicts:groups}=condition {
+            if let crate::semantic_plan::evaluation::SelectionCondition::RejectedNameConflict{conflicts:groups}=condition {
                 for group in groups {for key in &group.bindings {
                     if let Some(binding)=self.cell_name(&key.namespace,&key.storage_name())? {
                         conflicts.extend(binding.metadata.related(Some(format!("{}.{}", key.namespace, key.name))).map(Some));
@@ -685,7 +685,7 @@ impl Store {
                     if binding.name!=key.name {continue;}
                     let domain=match binding.domain {
                         Some(domain)=>Some(domain),
-                        None=>crate::semantic_plan::saved::Evaluator::metric_shape(&candidate.cell,|id|Ok((self.cell_formula(id)?.ok_or("missing diagnostic candidate")?,self.cell_result_required(id)?)))?
+                        None=>crate::semantic_plan::evaluation::Evaluator::metric_shape(&candidate.cell,|id|Ok((self.cell_formula(id)?.ok_or("missing diagnostic candidate")?,self.cell_result_required(id)?)))?
                             .map(|shape|shape.domain.hash()).transpose()?,
                     };
                     let rejected=self.cell_formula(&candidate.cell)?.and_then(|formula|formula.operation.condition().cloned()).is_some_and(|condition|condition.metrics().contains(key));
@@ -754,8 +754,8 @@ impl Store {
     }
     /// One selector source for leaf candidates and namespace range facts.
     /// '*' is an unbound names.users subscription, never a copied catalogue Cell.
-    pub(crate) fn cell_selector_bindings(&self,key:&NameKey)->Result<Vec<crate::semantic_plan::saved::NameBinding>> {
-        let rows=if key.domain.as_deref()==Some("*") {self.cell_metric_family(&key.namespace,&key.name)?.into_iter().map(|(name,value)|crate::semantic_plan::saved::NameBinding{name,cell:value.cell,source:value.source}).collect::<Vec<_>>()}else if key.name=="*" {self.cell_members(&key.namespace)?.into_iter().map(|(name,value)|crate::semantic_plan::saved::NameBinding{name,cell:value.cell,source:value.source}).collect::<Vec<_>>()}else {self.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().map(|value|crate::semantic_plan::saved::NameBinding{name:key.name.clone(),cell:value.cell,source:value.source}).collect()};
+    pub(crate) fn cell_selector_bindings(&self,key:&NameKey)->Result<Vec<crate::semantic_plan::evaluation::NameBinding>> {
+        let rows=if key.domain.as_deref()==Some("*") {self.cell_metric_family(&key.namespace,&key.name)?.into_iter().map(|(name,value)|crate::semantic_plan::evaluation::NameBinding{name,cell:value.cell,source:value.source}).collect::<Vec<_>>()}else if key.name=="*" {self.cell_members(&key.namespace)?.into_iter().map(|(name,value)|crate::semantic_plan::evaluation::NameBinding{name,cell:value.cell,source:value.source}).collect::<Vec<_>>()}else {self.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().map(|value|crate::semantic_plan::evaluation::NameBinding{name:key.name.clone(),cell:value.cell,source:value.source}).collect()};
         Ok(rows.into_iter().collect::<BTreeSet<_>>().into_iter().collect())
     }
     fn cell_metric_family(&self,namespace:&str,name:&str)->Result<Vec<(String,Name)>> {

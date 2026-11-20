@@ -1,14 +1,16 @@
 //! Terminal saved metrics are described from owned results. No native source or
 //! expression reconstruction, physical binding, publication, or reader writes.
+#[cfg(test)]
+use crate::formula::ExpressionKind;
 use super::*;
 use crate::semantic_plan::{
-    saved::Selection,
+    evaluation::Selection,
     values::{StaticType, Value as OwnedValue},
 };
 use crate::storage::cell_operation::{
     AccessScope, Argument, Datum, Interface, Member, Method, Operation, Scalar,
 };
-pub(super) fn owned_metric_packet(
+pub(super) fn metric_packet(
     store: &Store,
     engine: &crate::Engine,
     types: &TypePresentation,
@@ -21,9 +23,9 @@ pub(super) fn owned_metric_packet(
         path: Some(path.into()),
         ..Default::default()
     };
-    owned_cell_packet(store, engine, types, cell, name, &scope, binding)
+    cell_packet(store, engine, types, cell, name, &scope, binding)
 }
-pub(super) fn owned_cell_packet(
+pub(super) fn cell_packet(
     store: &Store,
     engine: &crate::Engine,
     types: &TypePresentation,
@@ -47,7 +49,7 @@ pub(super) fn owned_cell_packet(
         reference_name
     };
     let selection = engine.with(|| crate::dimension_display::select(store, cell, scope))?;
-    owned_metric_view(
+    metric_view(
         store,
         engine,
         types,
@@ -58,7 +60,7 @@ pub(super) fn owned_cell_packet(
         scope.path.as_deref(),
     )
 }
-fn owned_metric_view(
+fn metric_view(
     store: &Store,
     engine: &crate::Engine,
     types: &TypePresentation,
@@ -188,7 +190,7 @@ fn ambiguity_message(
 /// same selector and kernels as construction, and never publish Cells or Names.
 struct Reader<'a> {
     store: &'a Store,
-    evaluator: crate::semantic_plan::saved::Evaluator,
+    evaluator: crate::semantic_plan::evaluation::Evaluator,
     views: std::collections::BTreeMap<
         crate::storage::CellId,
         (
@@ -262,7 +264,7 @@ impl Reader<'_> {
         current: crate::storage::CellId,
         name: Option<&str>,
         namespace: Option<&str>,
-    ) -> Result<crate::semantic_plan::saved::Selection, CoreError> {
+    ) -> Result<crate::semantic_plan::evaluation::Selection, CoreError> {
         use crate::storage::{CellFormula, CellInput, CellNameKey};
         let scope = CellNameKey {
             domain: None,
@@ -449,7 +451,7 @@ impl Reader<'_> {
     ) -> Result<Value, CoreError> {
         let decision = self.select(current.clone(), None, namespace)?;
         let completed = self.fetch(&current)?.1;
-        owned_metric_view(
+        metric_view(
             self.store,
             engine,
             types,
@@ -544,7 +546,7 @@ mod tests {
         storage::{CellFormula, CellName},
     };
     #[test]
-    fn owned_terminal_metric_reads_need_no_native_binding_and_preserve_current_names_without_writes(
+    fn terminal_metric_reads_preserve_current_names_without_writes_or_bindings(
     ) {
         let owner = crate::Engine::memory().unwrap();
         let number = Type::Base(BaseIdentity::Builtin(BuiltinKind::Number));
@@ -560,8 +562,8 @@ mod tests {
             owner.0.store.cell_complete(&declared,&Completed::new(OwnedValue::Set{plan:crate::semantic_plan::values::SetPlan::Static(domain_type.clone()),source:None},StaticType::Set(domain_type.clone())).unwrap()).unwrap();
             owner.0.store.cell_bind("sample","Input",&CellName{source:None,cell:declared,metadata: NameMetadata { definition: Some(DeclarationLocation { path: "/sample.lua".into(), line: 3 }), ..Default::default() }}).unwrap();
             let cell=owner.0.store.cell_put(&CellFormula{ operation: Operation::Fixture("saved-metric-read-fixture".into(), crate::storage::cell_operation::Datum::Integer(7)), inputs:vec![] }).unwrap();
-            let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
-            owner.0.store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:domain_type.clone()},formula:expression.clone(),expression,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:domain_type.clone(),result:number.clone()})).unwrap()).unwrap();
+            let expression=Expr::Node(Box::new(crate::formula::Expression { meta:Default::default(), kind: ExpressionKind::Literal {value:json!(7)} }));
+            owner.0.store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:domain_type.clone()},expression,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:domain_type.clone(),result:number.clone()})).unwrap()).unwrap();
             for name in ["first","second"] {owner.0.store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata: NameMetadata { doc: Some(name.into()), definition: Some(DeclarationLocation { path: "/sample.lua".into(), line: 1 }), ..Default::default() }}).unwrap();}
             let scope=crate::scope::FileScope::default();let formula=CellFormula{operation: Operation::Scope(scope.clone()), inputs: vec![]};let scope_cell=owner.0.store.cell_put(&formula).unwrap();owner.0.store.cell_complete(&scope_cell,&Completed::new(OwnedValue::Scope(scope),StaticType::Scope).unwrap()).unwrap();owner.0.store.cell_bind(crate::scope::FILE_SCOPES,"/sample.lua",&CellName{source:None,cell:scope_cell,metadata: Default::default()}).unwrap();
             owner.0.command(crate::Transaction::Commit).unwrap();cell
@@ -585,7 +587,7 @@ mod tests {
                     .unwrap();
                 let binding =
                     binding_descriptor(&key, &selected.cell, name, &selected.metadata, None);
-                let packet = owned_metric_packet(
+                let packet = metric_packet(
                     &reader,
                     &engine,
                     &types,
@@ -617,7 +619,7 @@ mod tests {
                     .any(|entry| entry["name"] == "sum"));
                 assert_eq!(
                     packet,
-                    owned_metric_packet(
+                    metric_packet(
                         &reader,
                         &engine,
                         &types,

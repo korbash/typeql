@@ -6,7 +6,7 @@ use crate::{
     scope::FileScope,
     semantic_plan::{
         identity::{BaseIdentity, MetricDeclKey, NominalDeclKey},
-        saved::SelectionCondition,
+        evaluation::SelectionCondition,
         LiteralKind, Type,
     },
 };
@@ -409,42 +409,4 @@ pub(crate) struct Component {
     pub value: Argument,
 }
 
-macro_rules! methods {
-    ($($variant:ident => $name:literal),+ $(,)?) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-        pub(crate) enum Method {
-            $($variant,)+
-            RemovedApply,
-        }
-        impl Method {
-            pub(crate) fn from_name(value: &str) -> Option<Self> {
-                match value {
-                    $($name => Some(Self::$variant),)+
-                    _ => None,
-                }
-            }
-            pub(crate) fn name(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $name,)+
-                    Self::RemovedApply => "call",
-                }
-            }
-        }
-    }
-}
-
-methods! {
-    Sum => "sum", Avg => "avg", Min => "min", Max => "max", Count => "count", Uniq => "uniq",
-    Cube => "cube", Is => "is", IsNot => "is_not", Parameter => "parameter",
-    At => "at", Asof => "asof", Inverse => "inverse", RowNumber => "row_number", Lag => "lag",
-    Top => "top", Case => "case", Literal => "literal", AsType => "as_type", Filter => "filter",
-    Contains => "contains", Coalesce => "coalesce", Choose => "choose", Eq => "eq", Ne => "ne",
-    Lt => "lt", Lte => "lte", Gt => "gt", Gte => "gte", And => "and_", Or => "or_", Not => "not_",
-    Round => "round", Lower => "lower", Upper => "upper", Floor => "floor", Ceil => "ceil",
-    Abs => "abs", Substring => "substring", RegexpLike => "regexp_like", SplitPart => "split_part",
-    Strip => "strip", ToString => "to_string", ToNumber => "to_number", ToBoolean => "to_boolean",
-    ToDatetime => "to_datetime", ToDate => "to_date", ToTime => "to_time", ToSecond => "to_second",
-    ToMinute => "to_minute", ToHour => "to_hour", ToDay => "to_day", ToWeek => "to_week",
-    ToMonth => "to_month", ToQuarter => "to_quarter", ToYear => "to_year",
-    ToTimezone => "to_timezone", Diff => "diff", InSeconds => "in_seconds", InMonths => "in_months",
-}
+pub(crate) use crate::operations::Method;

@@ -25,15 +25,13 @@ function M.evaluate(message)
     local operation=message.operation
     local execute=function() return N.command(function()
       local S=require('typeql.lsp.session')
-      session=S.new(message.module_failures,message.retry_modules,not message.builder)
+      session=S.new(not message.builder)
       session.builder=message.builder
       local request=message.request;request._session=session
       local operation=message.operation
       local result
-      if operation=='module_work' then result=N.request{operation='storage',method='module_work',modules=request.modules,roots=request.roots,exclude=request.exclude,finalize=request.finalize}
-      elseif operation=='module_error' then result=N.request{operation='module_graph',method='module_failure',name=request.name,path=request.path,message=request.message,code=request.code,dependency=request.dependency}
-      elseif operation=='module' then
-        local run=function() return session.module(request.name,request.force==true) end
+      if operation=='module' then
+        local run=function() return session.module(request.name) end
         N.model_factory(run)
         result=true
       elseif operation=='model' then session.project();result=true

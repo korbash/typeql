@@ -1,6 +1,8 @@
-//! Owned operation plans. Input leaves are formal inputs of the containing
-//! formula; nested nodes never introduce stored cell edges or native ids.
+//! Operation plans use formal inputs of the containing cell formula.
+use crate::formula::ExpressionKind;
 use crate::formula::{Expression, Metadata, Operator};
+use crate::storage::CellId;
+use values::{ResolvedSourceKey, Source};
 pub(crate) mod aggregate;
 pub(crate) mod application;
 pub(crate) mod basic;
@@ -11,7 +13,7 @@ pub(crate) mod inference;
 pub(crate) mod membership;
 pub(crate) mod presentation;
 pub(crate) mod product;
-pub(crate) mod saved;
+pub(crate) mod evaluation;
 mod types;
 pub(crate) mod values;
 use crate::temporal::Builtins;
@@ -23,32 +25,30 @@ pub(crate) enum Lookup {
     Inverse,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(bound(deserialize = "I: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
-pub(crate) enum Expr<I, P = (), S = ()> {
-    Input(I),
+pub(crate) enum Expr {
+    Input(CellId),
     Apply {
-        function: I,
-        receiver: I,
+        function: CellId,
+        receiver: CellId,
     },
     Lookup {
-        function: I,
-        receiver: I,
+        function: CellId,
+        receiver: CellId,
         lookup: Lookup,
     },
     /// A product component retains its containing Cell as the formal input.
     PairElement {
-        input: I,
+        input: CellId,
         index: usize,
     },
-    Node(Box<Expression<Expr<I, P, S>, P, S>>),
+    Node(Box<Expression<Expr, Source, Source>>),
 }
-impl<I, P, S> Expr<I, P, S> {
+impl Expr {
     fn call(name: &str, arguments: Vec<Self>) -> Self {
-        Self::Node(Box::new(Expression::Call {
-            meta: Metadata::default(),
+        Self::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Call {
             name: name.into(),
             arguments,
-        }))
+        } }))
     }
     fn instant(self, calendar_date: bool) -> Self {
         if calendar_date {
@@ -80,9 +80,7 @@ pub(crate) struct Binary {
 impl Binary {
     /// The same owned algebra is used for declaration arguments and saved
     /// formula inputs. All type/source checks precede this final lowering.
-    pub(crate) fn plan<I, P, S>(self, left: I, right: I) -> Expr<I, P, S> {
-        let left = Expr::Input(left);
-        let right = Expr::Input(right);
+    pub(crate) fn plan(self, left: Expr, right: Expr) -> Expr {
         let plan = match self.temporal {
             TemporalBinary::Elapsed {
                 left_date,
@@ -97,11 +95,10 @@ impl Binary {
                 left_date,
             } => {
                 let right = if negate {
-                    Expr::Node(Box::new(Expression::Unary {
-                        meta: Metadata::default(),
+                    Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Unary {
                         operator: Operator::Subtract,
                         operand: right,
-                    }))
+                    } }))
                 } else {
                     right
                 };
@@ -114,12 +111,11 @@ impl Binary {
                     vec![left.instant(left_date), right],
                 )
             }
-            TemporalBinary::Ordinary => Expr::Node(Box::new(Expression::Binary {
-                meta: Metadata::default(),
+            TemporalBinary::Ordinary => Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Binary {
                 operator: self.operator,
                 left,
                 right,
-            })),
+            } })),
         };
         if self.date_result {
             Expr::call("cast_date", vec![plan])
@@ -141,15 +137,15 @@ mod tests {
             temporal: TemporalBinary::Ordinary,
             date_result: false,
         })
-        .plan::<_, (), ()>(a.clone(), b.clone()) else {
+        .plan(Expr::Input(a.clone()), Expr::Input(b.clone())) else {
             panic!("binary node")
         };
-        let Expression::Binary {
+        let Expression { kind: ExpressionKind::Binary {
             operator,
             left,
             right,
             ..
-        } = *node
+        }, .. } = *node
         else {
             panic!("binary operation")
         };
@@ -159,51 +155,39 @@ mod tests {
     }
 }
 
-/// An input operand is a semantic value and a formal leaf. Its source is supplied
-/// by an adapter; operation semantics never consult Catalog or native records.
-pub(crate) trait SourceKey: PartialEq + std::fmt::Display {
-    fn is_unit(&self) -> bool;
-}
-impl SourceKey for String {
-    fn is_unit(&self) -> bool {
-        self == "unit"
-    }
-}
-pub(crate) struct Operand<I, Source, Key = String> {
-    pub expression: I,
-    pub formula: I,
+/// A typed operand with its expression and exact logical source.
+pub(crate) struct Operand {
+    pub expression: Expr,
     pub dtype: Type,
-    pub temporal_type: Type,
-    pub inference_type: Type,
+    pub value_type: Type,
     pub shape: crate::model::MetricShape,
     pub nullable: bool,
     pub source: Source,
-    pub source_key: Key,
+    pub source_key: ResolvedSourceKey,
     pub parameter: bool,
     pub literal: bool,
     pub literal_integral: Option<bool>,
 }
-pub(crate) struct BinaryValue<I, Source, P, S> {
-    pub expression: Expr<I, P, S>,
-    pub formula: Expr<I, P, S>,
+pub(crate) struct BinaryValue {
+    pub expression: Expr,
     pub source: Source,
     pub returns: Type,
     pub nullable: bool,
 }
 /// Complete binary semantics over typed operands.
-pub(crate) fn binary<I, Source: Clone, P, S, Key: SourceKey>(
+pub(crate) fn binary(
     operator: Operator,
-    mut left: Operand<I, Source, Key>,
-    mut right: Operand<I, Source, Key>,
+    mut left: Operand,
+    mut right: Operand,
     types: &crate::temporal::Types,
-) -> Result<BinaryValue<I, Source, P, S>, crate::CoreError> {
+) -> Result<BinaryValue, crate::CoreError> {
     use crate::temporal::BinaryAction;
     let name = if operator == Operator::Concat {
         ".."
     } else {
         operator.as_str()
     };
-    let temporal = crate::temporal::binary(name, &left.temporal_type, &right.temporal_type, types)?;
+    let temporal = crate::temporal::binary(name, &left.value_type, &right.value_type, types)?;
     if temporal.as_ref().is_some_and(|p| p.swap) {
         std::mem::swap(&mut left, &mut right);
     }
@@ -254,8 +238,8 @@ pub(crate) fn binary<I, Source: Clone, P, S, Key: SourceKey>(
         })?;
         crate::semantics::binary_type(crate::semantics::BinaryType {
             operator: Some(operator),
-            left: &left.inference_type,
-            right: &right.inference_type,
+            left: &left.value_type,
+            right: &right.value_type,
             integer: types.require("Integer")?,
             null: types.require("Null")?,
             left_literal_integral: left.literal_integral,
@@ -300,7 +284,6 @@ pub(crate) fn binary<I, Source: Clone, P, S, Key: SourceKey>(
     };
     Ok(BinaryValue {
         expression: lowering.plan(left.expression, right.expression),
-        formula: lowering.plan(left.formula, right.formula),
         source,
         returns,
         nullable,
@@ -312,8 +295,7 @@ mod binary_tests {
     use super::*;
     use crate::storage::CellId;
     #[test]
-    fn saved_cell_operands_use_binary_semantics_without_catalog_or_arena() {
-        // No CoreContext is entered: any hidden catalog/Arena read would fail.
+    fn binary_semantics_accepts_explicit_operands() {
         use crate::semantic_plan::identity::BuiltinKind::*;
         let number = Type::builtin(Number);
         let mut integer = Type::syntax("refinement");
@@ -327,28 +309,26 @@ mod binary_tests {
                 .collect();
         types.insert("Integer".into(), integer.clone());
         let operand = |id: &str| Operand {
-            expression: CellId(id.into()),
-            formula: CellId(id.into()),
+            expression: Expr::Input(CellId(id.into())),
             dtype: integer.clone(),
-            temporal_type: integer.clone(),
-            inference_type: integer.clone(),
+            value_type: integer.clone(),
             shape: crate::model::MetricShape::Scalar,
             nullable: false,
-            source: CellId(id.into()),
-            source_key: "Item".to_owned(),
+            source: Source::Input(CellId(id.into())),
+            source_key: ResolvedSourceKey::fixture("Item"),
             parameter: false,
             literal: false,
             literal_integral: None,
         };
-        let result: BinaryValue<_, _, (), ()> =
+        let result: BinaryValue =
             binary(Operator::Add, operand("a"), operand("b"), &types).unwrap();
         assert_eq!(result.returns, integer);
         assert!(!result.nullable);
-        assert_eq!(result.source, CellId("a".into()));
+        assert!(matches!(result.source, Source::Input(id) if id.0 == "a"));
         let Expr::Node(node) = result.expression else {
             panic!("owned binary result")
         };
-        let Expression::Binary { left, right, .. } = *node else {
+        let Expression { kind: ExpressionKind::Binary { left, right, .. }, .. } = *node else {
             panic!("binary AST")
         };
         assert!(matches!(left,Expr::Input(id) if id==CellId("a".into())));
@@ -373,21 +353,20 @@ impl LiteralKind {
         }
     }
 }
-pub(crate) struct LiteralValue<I, P, S> {
-    pub plan: Expr<I, P, S>,
+pub(crate) struct LiteralValue {
+    pub plan: Expr,
     pub dtype: Type,
     pub nullable: bool,
 }
-/// Literal checks and construction are shared by native calls and saved inputs.
 /// Arithmetic temporal operands retain the literal's actual carrier. A plain
 /// number cannot become an instant or duration merely by sharing its receiver.
 /// Other anchoring (including nominal comparisons) stays with its caller.
-pub(crate) fn binary_literal<I, P, S>(
+pub(crate) fn binary_literal(
     kind: LiteralKind,
     value: &serde_json::Value,
     expected: &Type,
     types: &crate::temporal::Types,
-) -> Result<LiteralValue<I, P, S>, crate::CoreError> {
+) -> Result<LiteralValue, crate::CoreError> {
     let expected = if crate::temporal::is_temporal(expected, types)? {
         None
     } else {
@@ -395,13 +374,13 @@ pub(crate) fn binary_literal<I, P, S>(
     };
     literal(kind, value, expected, types, false)
 }
-pub(crate) fn literal<I, P, S>(
+pub(crate) fn literal(
     kind: LiteralKind,
     value: &serde_json::Value,
     expected: Option<&Type>,
     types: &crate::temporal::Types,
     display_names: bool,
-) -> Result<LiteralValue<I, P, S>, crate::CoreError> {
+) -> Result<LiteralValue, crate::CoreError> {
     let carrier = types.require(kind.builtin())?;
     let dtype = expected.unwrap_or(carrier);
     let is_null = matches!(kind, LiteralKind::Null);
@@ -415,22 +394,19 @@ pub(crate) fn literal<I, P, S>(
         if display_names { &expected_kind } else { "" },
     )?;
     let plan = if is_null {
-        Expr::Node(Box::new(Expression::Null {
-            meta: Metadata::default(),
-        }))
+        Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Null {} }))
     } else {
         let nonfinite = value["nonfinite"] == true;
-        Expr::Node(Box::new(Expression::Literal {
-            meta: Metadata {
+        Expr::Node(Box::new(Expression { meta: Metadata {
                 nonfinite: nonfinite.then_some(true),
                 ..Default::default()
-            },
+            }, kind: ExpressionKind::Literal {
             value: if nonfinite {
                 serde_json::Value::Null
             } else {
                 value.clone()
             },
-        }))
+        } }))
     };
     Ok(LiteralValue {
         plan,

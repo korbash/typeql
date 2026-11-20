@@ -1,10 +1,10 @@
 //! Set union operates on facts, independently of the visible projection.
 //! Carry an exact (not hashed) identity through views, then remove repeated
 //! occurrences before any consumer can count, aggregate or navigate the union.
+use crate::formula::ExpressionKind;
 use super::*;
 
-pub(super) const FACT: &str = "__typeql_fact_identity";
-pub(super) const KEY: &str = "__typeql_fact_key";
+pub(super) use crate::model::{FACT_IDENTITY as FACT, FACT_KEY as KEY};
 const COUNT: &str = "__typeql_fact_variants";
 
 pub(super) fn has_fact_domain(plan: &Plan) -> bool {
@@ -21,15 +21,14 @@ impl Compiler {
             return Ok(Some(self.tag_fact(id, domain.clone())?));
         }
         let expression = match expression {
-            Expression::Top { value, .. } if self.fact_key(value)?.is_some() => {
-                Expression::Call {
-                    meta: Default::default(), name: TOP_KEY.into(), arguments: vec![id],
-                }
+            Expression { kind: ExpressionKind::Top { value, .. }, .. } if self.fact_key(value)?.is_some() => {
+                Expression { meta: Default::default(), kind: ExpressionKind::Call { name: TOP_KEY.into(), arguments: vec![id],
+                } }
             }
-            Expression::Call { name, arguments, .. } if name == KEYED_VALUE => {
+            Expression { kind: ExpressionKind::Call { name, arguments, .. }, .. } if name == KEYED_VALUE => {
                 return arguments.get(1).copied().map(Some).ok_or("missing projected fact key".into());
             }
-            Expression::Call { meta, name, mut arguments } if name == "tuple" => {
+            Expression { meta, kind: ExpressionKind::Call { name, mut arguments } } if name == "tuple" => {
                 let mut typed = false;
                 for value in &mut arguments {
                     if let Some(key) = self.fact_key(*value)? {
@@ -38,30 +37,29 @@ impl Compiler {
                     }
                 }
                 if !typed { return Ok(None); }
-                Expression::Call { meta, name, arguments }
+                Expression { meta, kind: ExpressionKind::Call { name, arguments } }
             }
-            Expression::Field { plan, name, .. } if name == FACT => {
+            Expression { kind: ExpressionKind::Field { plan, name, .. }, .. } if name == FACT => {
                 let population = self.plan(plan)?;
                 if population.tag == "union" {
-                    Expression::Field {
-                        meta: Default::default(), plan, name: KEY.into(),
-                    }
+                    Expression { meta: Default::default(), kind: ExpressionKind::Field { plan, name: KEY.into(),
+                    } }
                 } else if has_fact_domain(&population) {
                     return Ok(Some(self.tag_fact(id, population.fact_domain.unwrap())?));
                 } else {
                     return Ok(None);
                 }
             }
-            Expression::Field { plan, name, .. } => {
+            Expression { kind: ExpressionKind::Field { plan, name, .. }, .. } => {
                 return self.column_fact_key(plan, &name, id);
             }
-            Expression::Property { meta, name, .. } => {
+            Expression { meta, kind: ExpressionKind::Property { name, .. } } => {
                 return match meta.target_plan {
                     Some(plan) => self.column_fact_key(plan, &name, id),
                     None => Ok(None),
                 };
             }
-            Expression::Case { meta, mut branches, mut default } => {
+            Expression { meta, kind: ExpressionKind::Case { mut branches, mut default } } => {
                 let mut typed = false;
                 for branch in &mut branches {
                     if let Some(key) = self.fact_key(branch.then_value)? {
@@ -74,18 +72,18 @@ impl Compiler {
                     typed = true;
                 }
                 if !typed { return Ok(None); }
-                Expression::Case { meta, branches, default }
+                Expression { meta, kind: ExpressionKind::Case { branches, default } }
             }
-            Expression::MetricRelation { meta, parent, key, value, value_source } => {
+            Expression { meta, kind: ExpressionKind::MetricRelation { parent, key, value, value_source } } => {
                 let Some(value) = self.fact_key(value)? else { return Ok(None); };
-                Expression::MetricRelation { meta, parent, key, value, value_source }
+                Expression { meta, kind: ExpressionKind::MetricRelation { parent, key, value, value_source } }
             }
-            Expression::Coalesce { meta, ref arguments } => {
+            Expression { meta, kind: ExpressionKind::Coalesce { ref arguments } } => {
                 let keys = arguments.iter().map(|id| self.fact_key(*id)).collect::<Result<Vec<_>>>()?;
                 if keys.iter().all(Option::is_none) { return Ok(None); }
                 let arguments = keys.into_iter().zip(arguments)
                     .map(|(key, value)| key.unwrap_or(*value)).collect();
-                Expression::Coalesce { meta, arguments }
+                Expression { meta, kind: ExpressionKind::Coalesce { arguments } }
             }
             _ => return Ok(None),
         };
@@ -115,26 +113,22 @@ impl Compiler {
             }
         }
         let domain = self.fact_domain_label("group".into());
-        let tag = self.graph.expressions.add(Expression::Literal {
-            meta: Default::default(), value: domain.into(),
-        })?;
+        let tag = self.graph.expressions.add(Expression { meta: Default::default(), kind: ExpressionKind::Literal { value: domain.into(),
+        } })?;
         let mut arguments = vec![tag];
         for key in keys {
             arguments.push(self.fact_key(*key)?.unwrap_or(*key));
         }
-        self.graph.expressions.add(Expression::Call {
-            meta: Default::default(), name: "tuple".into(), arguments,
-        })
+        self.graph.expressions.add(Expression { meta: Default::default(), kind: ExpressionKind::Call { name: "tuple".into(), arguments,
+        } })
     }
 
     fn tag_fact(&mut self, value: Id, domain: String) -> Result<Id> {
         let domain = self.fact_domain_label(domain);
-        let tag = self.graph.expressions.add(Expression::Literal {
-            meta: Default::default(), value: domain.into(),
-        })?;
-        self.graph.expressions.add(Expression::Call {
-            meta: Default::default(), name: KEY.into(), arguments: vec![tag, value],
-        })
+        let tag = self.graph.expressions.add(Expression { meta: Default::default(), kind: ExpressionKind::Literal { value: domain.into(),
+        } })?;
+        self.graph.expressions.add(Expression { meta: Default::default(), kind: ExpressionKind::Call { name: KEY.into(), arguments: vec![tag, value],
+        } })
     }
 
     fn fact_domain_label(&mut self, key: String) -> String {

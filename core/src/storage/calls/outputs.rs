@@ -1,28 +1,18 @@
 //! Immutable memo output data. Logical leaves are Names, never native handles.
 //! Container paths preserve aliasing and return slots; they are not cell IDs.
+#[cfg(test)]
+use crate::formula::ExpressionKind;
 use super::*;
 #[cfg(test)]
 use crate::semantic_plan::Type;
-use crate::lua_boundary::{CallOutput, DimensionInput, LogicalShape, LuaDatum, LuaScalar, NamespaceView, OutputKey as Key};
+use crate::lua_boundary::{DimensionInput, MemoValue, OutputKey as Key};
 
 pub(in crate::storage) const CACHE_PREFIX: &str = "@project/calls/";
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value")]
-pub(super) enum Output {
-    Literal(Option<LuaScalar>),
-    Fact { dtype: CellNameKey, literal: LuaDatum, unit: bool, #[serde(default)] annotated: bool },
-    Namespace(NamespaceView),
-    Name { key: CellNameKey, shape: LogicalShape, view: Option<NamespaceView> },
-    Container {
-        path: Vec<Key>,
-        entries: Vec<(Key, Output)>,
-    },
-    Alias(Vec<Key>),
-}
+pub(super) type Output = MemoValue<CellNameKey>;
 struct Capture<'a> {
     db: &'a Store,
     namespace: String,
-    containers: BTreeMap<u64, Vec<Key>>,
+    containers: BTreeSet<Vec<Key>>,
     anonymous: BTreeMap<CellId, CellNameKey>,
     roots: Vec<(CellNameKey, CellId)>,
 }
@@ -51,24 +41,24 @@ impl Capture<'_> {
     }
     fn value(
         &mut self,
-        syntax: CallOutput,
+        syntax: MemoValue<DimensionInput>,
         path: Vec<Key>,
         resolve: &mut impl FnMut(DimensionInput) -> Result<CellInput>,
     ) -> Result<Output> {
         Ok(match syntax {
-            CallOutput::Literal(value) => Output::Literal(value),
-            CallOutput::Symbolic { input, shape, view } => {
+            MemoValue::Literal(value) => Output::Literal(value),
+            MemoValue::Symbolic { input, shape, view } => {
                 let key = self.leaf(resolve(input)?, &path)?;
-                Output::Name { key, shape, view }
+                Output::Symbolic { input: key, shape, view }
             }
-            CallOutput::Fact { dtype, literal, unit, annotated } => {
+            MemoValue::Fact { dtype, literal, unit, annotated } => {
                 let dtype = self.leaf(resolve(dtype)?, &path)?;
                 Output::Fact { dtype, literal, unit, annotated }
             }
-            CallOutput::Namespace(namespace) => Output::Namespace(namespace),
-            CallOutput::Container { id, entries } => {
-                if self.containers.insert(id, path.clone()).is_some() {
-                    return Err("duplicate Lua return table".into());
+            MemoValue::Namespace(namespace) => Output::Namespace(namespace),
+            MemoValue::Container { path: address, entries } => {
+                if path != address || !self.containers.insert(path.clone()) {
+                    return Err("invalid Lua return table address".into());
                 }
                 let entries = entries.into_iter().map(|(key, value)| {
                     let mut child = path.clone();
@@ -77,8 +67,9 @@ impl Capture<'_> {
                 }).collect::<Result<Vec<_>>>()?;
                 Output::Container { path, entries }
             }
-            CallOutput::Alias(id) => Output::Alias(self.containers.get(&id)
-                .ok_or("missing Lua return table alias")?.clone()),
+            MemoValue::Alias(path) if self.containers.contains(&path) => Output::Alias(path),
+            MemoValue::Alias(_) => return Err("missing Lua return table alias".into()),
+            _ => return Err("invalid memo return value".into()),
         })
     }
 }
@@ -86,13 +77,13 @@ pub(super) fn capture(
     db: &Store,
     key: &str,
     caller: &str,
-    results: Vec<CallOutput>,
+    results: Vec<MemoValue<DimensionInput>>,
     mut resolve: impl FnMut(DimensionInput) -> Result<CellInput>,
 ) -> Result<Vec<Output>> {
     let mut capture = Capture {
         db,
         namespace: format!("{CACHE_PREFIX}{key}"),
-        containers: BTreeMap::new(),
+        containers: BTreeSet::new(),
         anonymous: BTreeMap::new(),
         roots: Vec::new(),
     };
@@ -119,7 +110,7 @@ pub(super) fn capture(
 pub(super) fn cache_names(outputs: &[Output]) -> BTreeSet<CellNameKey> {
     fn collect(value: &Output, keys: &mut BTreeSet<CellNameKey>) {
         match value {
-            Output::Name { key, .. } | Output::Fact { dtype: key, .. } if key.namespace.starts_with(CACHE_PREFIX) => {
+            Output::Symbolic { input: key, .. } | Output::Fact { dtype: key, .. } if key.namespace.starts_with(CACHE_PREFIX) => {
                 keys.insert(key.clone());
             }
             Output::Container { entries, .. } => {
@@ -141,6 +132,7 @@ pub(super) fn cache_names(outputs: &[Output]) -> BTreeSet<CellNameKey> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use crate::lua_boundary::{LogicalShape, LuaScalar};
     fn module(db: &Store, name: &str) {
         db.save_module(&crate::storage::modules::ModuleRecord {
                 name: name.into(),
@@ -163,10 +155,9 @@ mod tests {
             .cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(7)), inputs: vec![] })
             .unwrap();
         let value = V::Literal {
-            expression: Expr::Node(Box::new(crate::formula::Expression::Literal {
-                meta: Default::default(),
+            expression: Expr::Node(Box::new(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Literal {
                 value: json!(7),
-            })),
+            } })),
         };
         db.cell_complete(
             &cell,
@@ -182,13 +173,13 @@ mod tests {
     #[test]
     fn literals_containers_aliases_and_nil_keep_their_data_shape() {
         let db = Store::memory().unwrap();
-        let table = CallOutput::Container { id: 1, entries: vec![
-            (Key::Number("1".into()), CallOutput::Literal(Some(LuaScalar::Integer(0)))),
-            (Key::Number("2".into()), CallOutput::Literal(None)),
-            (Key::String("flag".into()), CallOutput::Literal(Some(LuaScalar::Boolean(false)))),
-            (Key::String("empty".into()), CallOutput::Literal(Some(LuaScalar::String(String::new())))),
+        let table = MemoValue::Container { path: vec![Key::Return(0)], entries: vec![
+            (Key::Number("1".into()), MemoValue::Literal(Some(LuaScalar::Integer(0)))),
+            (Key::Number("2".into()), MemoValue::Literal(None)),
+            (Key::String("flag".into()), MemoValue::Literal(Some(LuaScalar::Boolean(false)))),
+            (Key::String("empty".into()), MemoValue::Literal(Some(LuaScalar::String(String::new())))),
         ]};
-        let outputs = capture(&db, "key", "caller", vec![table, CallOutput::Alias(1)], |_| unreachable!()).unwrap();
+        let outputs = capture(&db, "key", "caller", vec![table, MemoValue::Alias(vec![Key::Return(0)])], |_| unreachable!()).unwrap();
         let Output::Container { path, entries } = &outputs[0] else {
             panic!("container lost")
         };
@@ -233,8 +224,8 @@ mod tests {
             DimensionInput::Cell { cell } => Ok(CellInput::Cell(cell)),
             _ => unreachable!(),
         };
-        let values = || vec![CallOutput::Symbolic { input: DimensionInput::Cell { cell: cell.clone() }, shape: LogicalShape::Metric, view:None },
-            CallOutput::Symbolic { input: DimensionInput::Cell { cell: cell.clone() }, shape: LogicalShape::Metric, view:None }];
+        let values = || vec![MemoValue::Symbolic { input: DimensionInput::Cell { cell: cell.clone() }, shape: LogicalShape::Metric, view:None },
+            MemoValue::Symbolic { input: DimensionInput::Cell { cell: cell.clone() }, shape: LogicalShape::Metric, view:None }];
         for name in ["a", "b"] {
             module(&db, name);
         }
@@ -245,7 +236,7 @@ mod tests {
         let roots = cache_names(&first);
         assert_eq!(roots.len(), 1);
         let root = roots.iter().next().unwrap();
-        assert!(matches!((&first[0],&first[1]),(Output::Name{key:a,..},Output::Name{key:b,..})if a==b));
+        assert!(matches!((&first[0],&first[1]),(Output::Symbolic{input:a,..},Output::Symbolic{input:b,..})if a==b));
         db.saved_name_scope("b", true, true).unwrap();
         // code::signature includes the actual caller module. Distinct callers
         // have distinct existing memo Names while sharing one immutable cell.
@@ -297,8 +288,7 @@ pub(super) fn project(
     db: &Store,
     outputs: &[Output],
     handles: &[crate::lua_boundary::ArgumentHandle],
-) -> Result<Vec<crate::lua_boundary::ProjectedCallOutput>> {
-    use crate::lua_boundary::ProjectedCallOutput as Projected;
+) -> Result<Vec<MemoValue<CellInput>>> {
 
     fn reference(db: &Store, key: &CellNameKey) -> Result<CellInput> {
         if key.namespace.starts_with(CACHE_PREFIX) {
@@ -309,28 +299,29 @@ pub(super) fn project(
     }
 
     fn project_value(db: &Store, output: &Output, handles: &[crate::lua_boundary::ArgumentHandle])
-        -> Result<Projected>
+        -> Result<MemoValue<CellInput>>
     {
         Ok(match output {
-            Output::Name { key, shape, view } => {
+            Output::Symbolic { input: key, shape, view } => {
                 let input = reference(db, key)?;
                 match handles.iter().find(|handle| handle.input == input && handle.view == *view) {
-                    Some(handle) => Projected::Argument(handle.path.clone()),
-                    None => Projected::Symbolic { input, shape: *shape, view: view.clone() },
+                    Some(handle) => MemoValue::Argument(handle.path.clone()),
+                    None => MemoValue::Symbolic { input, shape: *shape, view: view.clone() },
                 }
             }
-            Output::Namespace(view) => Projected::Namespace(view.clone()),
-            Output::Fact { dtype, literal, unit, annotated } => Projected::Fact {
+            Output::Namespace(view) => MemoValue::Namespace(view.clone()),
+            Output::Fact { dtype, literal, unit, annotated } => MemoValue::Fact {
                 dtype: reference(db, dtype)?, literal: literal.clone(), unit: *unit, annotated: *annotated,
             },
-            Output::Container { path, entries } => Projected::Container {
+            Output::Container { path, entries } => MemoValue::Container {
                 path: path.clone(),
                 entries: entries.iter().map(|(key, value)| {
                     Ok((key.clone(), project_value(db, value, handles)?))
                 }).collect::<Result<Vec<_>>>()?,
             },
-            Output::Literal(value) => Projected::Literal(value.clone()),
-            Output::Alias(path) => Projected::Alias(path.clone()),
+            Output::Literal(value) => MemoValue::Literal(value.clone()),
+            Output::Alias(path) => MemoValue::Alias(path.clone()),
+            _ => return Err("invalid stored memo return value".into()),
         })
     }
 

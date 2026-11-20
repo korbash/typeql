@@ -1,4 +1,4 @@
-//! Proven identities of nominal type leaves. Display names, carriers and native
+//! Proven identities of nominal type leaves. Display names, carriers and runtime
 //! allocation handles cannot establish identity.
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

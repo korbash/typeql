@@ -2,6 +2,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+
+pub(crate) const FACT_IDENTITY: &str = "__typeql_fact_identity";
+pub(crate) const FACT_KEY: &str = "__typeql_fact_key";
+pub(crate) const READ_IDENTITY: &str = "__typeql_read_identity";
 type Id = usize;
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Source {

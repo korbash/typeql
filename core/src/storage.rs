@@ -22,6 +22,7 @@ pub(crate) use cells::PROJECT_NAMESPACES;
 pub(crate) use cells::{Formula as CellFormula, Wave as CellWave};
 pub use cells::{Name as CellName, User as CellUser};
 mod modules;
+pub use modules::{ModulePath, ModulePlan, ModuleStep};
 mod name_metadata;
 pub use name_metadata::{CellDiagnostic, NameMetadata};
 pub(crate) use name_metadata::{DeclarationPhase, DiagnosticCode, DiagnosticSite, DiagnosticSubject, ImportLocation, NameKind, RelatedLocation};
@@ -95,7 +96,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 51; // Typed Name metadata.
+const SCHEMA_VERSION: u32 = 52; // Canonical metric expressions and formula metadata.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 24; // Prove registration on exact metric domains.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -209,6 +210,7 @@ pub(crate) struct Store {
     row_write_bytes: std::cell::Cell<u64>,
     command_inputs: RefCell<HashSet<String>>,
     command_environment: RefCell<HashSet<String>>,
+    module_changes: RefCell<std::collections::BTreeSet<String>>,
     module_inputs: RefCell<std::collections::BTreeMap<String, modules::CodeInputs>>,
     command_bytes: RefCell<std::collections::BTreeMap<String, Option<String>>>,
     loaded_sources: RefCell<std::collections::HashMap<String, String>>,
@@ -233,6 +235,7 @@ impl Store {
         self.command_inputs.borrow_mut().clear();
         self.command_environment.borrow_mut().clear();
         self.module_inputs.borrow_mut().clear();
+        self.module_changes.borrow_mut().clear();
         self.command_bytes.borrow_mut().clear();
         self.loaded_sources.borrow_mut().clear();
         self.file_cache.borrow_mut().clear();
@@ -343,6 +346,7 @@ impl Store {
             command_inputs: Default::default(),
             command_environment: Default::default(),
             module_inputs: Default::default(),
+            module_changes: Default::default(),
             command_bytes: Default::default(),
             loaded_sources: Default::default(),
             file_cache: Default::default(),
@@ -460,7 +464,7 @@ impl Store {
         if self.transaction.borrow().is_some() || self.read_transaction.borrow().is_some() {
             return Err("storage command already active".into());
         }
-        *self.read_transaction.borrow_mut() = Some(ReadTransaction::Disk(
+        *self.read_transaction.borrow_mut() = Some(ReadTransaction(
             self.database
                 .borrow()
                 .as_ref()
