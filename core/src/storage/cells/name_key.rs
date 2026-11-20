@@ -80,9 +80,18 @@ pub enum ProjectName {
     Composition(CellId),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub enum NameKey {
+macro_rules! name_key {
+    ($($variants:tt)*) => {
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum NameKey { $($variants)* }
+
+        #[derive(Serialize, Deserialize)]
+        #[serde(remote = "NameKey", tag = "kind", content = "value", rename_all = "snake_case")]
+        enum WireNameKey { $($variants)* }
+    };
+}
+
+name_key! {
     Object {
         namespace: NameNamespace,
         name: String,
@@ -459,6 +468,50 @@ impl std::fmt::Display for NameKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (namespace, name, _) = self.label();
         write!(f, "{namespace}.{name}")
+    }
+}
+
+impl Serialize for NameKey {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            WireNameKey::serialize(self, serializer)
+        } else {
+            serializer.serialize_bytes(&self.storage_key())
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for NameKey {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct KeyVisitor;
+        impl<'de> serde::de::Visitor<'de> for KeyVisitor {
+            type Value = NameKey;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a tagged name or a compact name key")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> std::result::Result<NameKey, A::Error> {
+                WireNameKey::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+
+            fn visit_bytes<E: serde::de::Error>(
+                self,
+                key: &[u8],
+            ) -> std::result::Result<NameKey, E> {
+                NameKey::read_storage_key(key).map_err(E::custom)
+            }
+        }
+        // Serde may buffer fields of enclosing tagged variants.
+        deserializer.deserialize_any(KeyVisitor)
     }
 }
 
