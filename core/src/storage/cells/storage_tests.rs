@@ -44,8 +44,8 @@ fn name_keys_survive_the_compact_formula_codec_in_scopes_and_conflicts() {
     let scope = CellId::fixture("scope");
     let keys = vec![
         NameKey::object(namespace.clone(), "orders"),
-        NameKey::metric(namespace.clone(), "amount", "exact-domain".into()),
-        NameKey::metric(columns.clone(), "amount", "decoder-domain".into()),
+        NameKey::metric(namespace.clone(), "amount", CellId::fixture("exact-domain")),
+        NameKey::metric(columns.clone(), "amount", CellId::fixture("decoder-domain")),
         NameKey::Include {
             namespace: namespace.clone(),
             view: scope,
@@ -111,7 +111,7 @@ fn name_keys_survive_the_compact_formula_codec_in_scopes_and_conflicts() {
         assert_eq!(codec::read_formula(&bytes).unwrap(), formula);
     }
 
-    let exact_address = json!({"namespace":"sales","name":"amount","domain":"exact-domain"});
+    let exact_address = json!({"kind":"metric","value":{"namespace":"sales","name":"amount","domain":CellId::fixture("exact-domain")}});
     assert_eq!(serde_json::to_value(&keys[1]).unwrap(), exact_address);
     assert_eq!(
         serde_json::from_value::<NameKey>(exact_address).unwrap(),
@@ -123,7 +123,7 @@ fn name_keys_survive_the_compact_formula_codec_in_scopes_and_conflicts() {
 fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
     let path = path();
     let cell;
-    let key = NameKey::metric("имя/😀", "x", "exact-domain".into());
+    let key = NameKey::metric("имя/😀", "x", CellId::fixture("exact-domain"));
     {
         let db = Store::open(&path).unwrap();
         cell = literal(&db, 1);
@@ -216,10 +216,13 @@ fn namespace_and_metric_ranges_separate_prefixes_domains_and_unicode() {
     assert_eq!(
         db.cell_selector_bindings(&family)
             .unwrap()
-            .iter()
-            .map(|row| row.key.fixture_name())
-            .collect::<Vec<_>>(),
-        vec!["x\0d", "x\0dd"]
+            .into_iter()
+            .map(|row| row.key)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            NameKey::fixture("a", "x\0d"),
+            NameKey::fixture("a", "x\0dd")
+        ])
     );
     assert!(db.cell_name("a", "x\0missing").unwrap().is_none());
     assert!(db.cell_name("a", "x\0d").unwrap().is_some());
@@ -229,10 +232,13 @@ fn namespace_and_metric_ranges_separate_prefixes_domains_and_unicode() {
     assert_eq!(
         db.cell_selector_bindings(&family)
             .unwrap()
-            .iter()
-            .map(|row| row.key.fixture_name())
-            .collect::<Vec<_>>(),
-        vec!["x\0dd", "x\0😀"]
+            .into_iter()
+            .map(|row| row.key)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            NameKey::fixture("a", "x\0dd"),
+            NameKey::fixture("a", "x\0😀")
+        ])
     );
     db.abort().unwrap();
     db.begin().unwrap();

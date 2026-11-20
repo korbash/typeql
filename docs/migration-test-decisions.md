@@ -4309,3 +4309,11 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 - direct_input_saved_chain_compiles_like_the_flat_owned_plan_with_local_inputs selects the typed table variant and keeps the same SQL and read-count assertions.
 - universal_literal_formulas_are_source_free_and_nominal_formulas_retain_their_population checks the typed Unit source.
 - The SQL fixture adapter destructures typed table and finite-values plans. Fixture rows and assertions are preserved.
+- name_keys_survive_the_compact_formula_codec_in_scopes_and_conflicts asserts the tagged key representation and typed exact domain.
+- binary_graph_reopens_with_exact_alias_owners_and_compact_rows uses a typed metric domain and retains the binary row checks.
+- namespace_and_metric_ranges_separate_prefixes_domains_and_unicode compares exact variant membership by domain cell ID, without relying on their lexical hash order.
+- occupied_metric_key_waits_on_the_existing_names_users_index builds exact domain cells, retains the vacancy and refcount assertions.
+- changing_realization_does_not_invalidate_a_logical_member uses the declaration domain cell in the metric key.
+- namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue uses the saved declaration domain cell.
+- saved_metric_links_distinguish_domains_and_never_fall_back_after_removal uses exact serialized domain cell IDs for the two locators.
+- uses the embedded worker contract checks ABI 10 for the tagged Lua name-key representation.

@@ -1370,7 +1370,7 @@ mod tests {
                         key: crate::semantic_plan::identity::MetricDeclKey {
                             namespace: "demo".into(),
                             name: name.into(),
-                            domain: String::new(),
+                            domain,
                         },
                         kind: FieldKind::Source,
                         unique: false,

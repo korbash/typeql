@@ -274,7 +274,7 @@ fn independent_runs_and_positions_preserve_cell_identity() {
         assert_eq!(old, &new);
     }
     for (namespace, index) in [("models.a", 0), ("models.b", 2)] {
-        let name_reference = json!({"$typeql_name":{"namespace":namespace,"name":"Status"}});
+        let name_reference = json!({"$typeql_name":{"kind":"object","value":{"namespace":namespace,"name":"Status"}}});
 
         engine.with(|| {
             crate::context::with(|c| {
@@ -489,15 +489,13 @@ fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
     engine
         .with(|| {
             crate::context::with(|c| {
-                use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
-                let domain = BaseIdentity::Declared(NominalDeclKey {
-                    namespace: "models.a".into(),
-                    name: "Status".into(),
-                });
-                let value_key =
-                    crate::storage::CellNameKey::metric("models.a", "value", domain.key()?);
-                let extra_key =
-                    crate::storage::CellNameKey::metric("models.a", "extra", domain.key()?);
+                let domain = c
+                    .store
+                    .cell_get_name(&crate::storage::CellNameKey::object("models.a", "Status"))?
+                    .expect("domain declaration")
+                    .cell;
+                let value_key = crate::storage::CellNameKey::metric("models.a", "value", domain);
+                let extra_key = crate::storage::CellNameKey::metric("models.a", "extra", domain);
                 for (key, owner) in [(&value_key, "one"), (&extra_key, "two")] {
                     let candidate = c.store.cell_get_name(key)?.expect("exact candidate");
                     assert_eq!(candidate.metadata.owner(), owner);

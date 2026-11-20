@@ -42,7 +42,7 @@ pub(crate) struct NominalDeclKey {
 pub(crate) struct MetricDeclKey {
     pub namespace: String,
     pub name: String,
-    pub domain: String,
+    pub domain: crate::storage::CellId,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum BaseIdentity {
@@ -64,10 +64,6 @@ impl BaseIdentity {
 
 impl MetricDeclKey {
     pub(crate) fn name_key(&self) -> crate::storage::CellNameKey {
-        crate::storage::CellNameKey::metric(
-            self.namespace.clone(),
-            self.name.clone(),
-            self.domain.clone(),
-        )
+        crate::storage::CellNameKey::metric(self.namespace.clone(), self.name.clone(), self.domain)
     }
 }

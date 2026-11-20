@@ -69,7 +69,7 @@ fn field(
                     key: crate::semantic_plan::identity::MetricDeclKey {
                         namespace: "demo".into(),
                         name: name.into(),
-                        domain: String::new(),
+                        domain: *source,
                     },
                     kind: cell_operation::FieldKind::Identity,
                     unique: false,

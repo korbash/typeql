@@ -68,7 +68,8 @@ impl NameNamespace {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum ProjectName {
     Namespace(String),
     DefaultNamespace(String),
@@ -79,7 +80,8 @@ pub enum ProjectName {
     Composition(CellId),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum NameKey {
     Object {
         namespace: NameNamespace,
@@ -88,7 +90,7 @@ pub enum NameKey {
     Metric {
         namespace: NameNamespace,
         name: String,
-        domain: String,
+        domain: CellId,
     },
     Include {
         namespace: NameNamespace,
@@ -126,7 +128,7 @@ impl NameKey {
     pub(crate) fn metric(
         namespace: impl Into<NameNamespace>,
         name: impl Into<String>,
-        domain: String,
+        domain: CellId,
     ) -> Self {
         Self::Metric {
             namespace: namespace.into(),
@@ -146,7 +148,7 @@ impl NameKey {
         }
     }
 
-    pub(crate) fn domain(&self) -> Option<&str> {
+    pub(crate) fn domain(&self) -> Option<&CellId> {
         match self {
             Self::Metric { domain, .. } => Some(domain),
             _ => None,
@@ -229,7 +231,7 @@ impl NameKey {
                 domain,
             } => {
                 let mut key = Self::metric_prefix(namespace, name);
-                push_segment(&mut key, domain);
+                key.extend(domain.0);
                 key
             }
             Self::Include { namespace, view } => {
@@ -325,7 +327,7 @@ impl NameKey {
                     1 => Self::Metric {
                         namespace,
                         name: input.string()?,
-                        domain: input.string()?,
+                        domain: input.cell()?,
                     },
                     2 => Self::Include {
                         namespace,
@@ -388,8 +390,9 @@ impl NameKey {
         Ok(key)
     }
 
-    pub(crate) fn address(&self) -> NameAddress {
-        let (namespace, name, domain) = match self {
+    /// Legacy spelling of labels in diagnostic and inspection output.
+    pub(crate) fn label(&self) -> (String, String, Option<String>) {
+        match self {
             Self::Object { namespace, name } => {
                 (namespace.address().into_owned(), name.clone(), None)
             }
@@ -400,18 +403,16 @@ impl NameKey {
             } => (
                 namespace.address().into_owned(),
                 name.clone(),
-                Some(domain.clone()),
+                Some(domain.to_string()),
             ),
             Self::Include { namespace, view } => (
                 namespace.address().into_owned(),
                 format!("@include/{view}"),
                 None,
             ),
-            Self::MetricFamily { namespace, name } => (
-                namespace.address().into_owned(),
-                name.clone(),
-                Some("*".into()),
-            ),
+            Self::MetricFamily { namespace, name } => {
+                (namespace.address().into_owned(), name.clone(), None)
+            }
             Self::NamespaceMembers { namespace } => {
                 (namespace.address().into_owned(), "*".into(), None)
             }
@@ -450,89 +451,14 @@ impl NameKey {
                 }
                 ProjectName::Composition(domain) => (domain.to_string(), "*".into(), None),
             },
-        };
-        NameAddress {
-            namespace,
-            name,
-            domain,
-        }
-    }
-}
-
-/// Existing Lua and inspection packets carry flat addresses. Range users and
-/// project rows use their canonical typed address in binary storage.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct NameAddress {
-    pub namespace: String,
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub domain: Option<String>,
-}
-
-impl NameAddress {
-    pub(crate) fn key(self) -> NameKey {
-        // Module returns are passed through Lua as opaque symbolic addresses.
-        if self.namespace == "@project/module-returns" {
-            return NameKey::Project(ProjectName::ModuleReturn(self.name));
-        }
-        match self.domain {
-            Some(domain) => NameKey::metric(self.namespace, self.name, domain),
-            None => NameKey::object(self.namespace, self.name),
         }
     }
 }
 
 impl std::fmt::Display for NameKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let address = self.address();
-        write!(f, "{}.{}", address.namespace, address.name)
-    }
-}
-
-impl Serialize for NameKey {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        if serializer.is_human_readable() {
-            self.address().serialize(serializer)
-        } else {
-            serializer.serialize_bytes(&self.storage_key())
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for NameKey {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        struct Visitor;
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = NameKey;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a name address map or typed name address bytes")
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                map: A,
-            ) -> std::result::Result<NameKey, A::Error> {
-                NameAddress::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-                    .map(NameAddress::key)
-            }
-
-            fn visit_bytes<E: serde::de::Error>(
-                self,
-                value: &[u8],
-            ) -> std::result::Result<NameKey, E> {
-                NameKey::read_storage_key(value).map_err(E::custom)
-            }
-        }
-        // Serde buffers internally tagged enum fields. The resulting
-        // deserializer does not retain the outer codec's human-readable flag.
-        deserializer.deserialize_any(Visitor)
+        let (namespace, name, _) = self.label();
+        write!(f, "{namespace}.{name}")
     }
 }
 
@@ -588,16 +514,20 @@ impl NameKey {
             _ => {}
         }
         match name.split_once('\0') {
-            Some((name, domain)) => Self::metric(namespace, name, domain.into()),
+            Some((name, domain)) => Self::metric(
+                namespace,
+                name,
+                domain.parse().unwrap_or_else(|_| CellId::fixture(domain)),
+            ),
             None => Self::object(namespace, name),
         }
     }
 
     pub(crate) fn fixture_name(&self) -> String {
-        let address = self.address();
-        match address.domain {
-            Some(domain) => format!("{}\0{domain}", address.name),
-            None => address.name,
+        let (_, name, domain) = self.label();
+        match domain {
+            Some(domain) => format!("{name}\0{domain}"),
+            None => name,
         }
     }
 }

@@ -17,7 +17,6 @@ pub(crate) mod bindings;
 mod calls;
 mod cells;
 pub(crate) use cells::operation as cell_operation;
-pub(crate) use cells::NameAddress;
 pub use cells::{CellId, Input as CellInput, NameKey as CellNameKey, NameNamespace, ProjectName};
 pub(crate) use cells::{Formula as CellFormula, Wave as CellWave};
 pub use cells::{Name as CellName, User as CellUser};
@@ -99,7 +98,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 57; // Shared typed literals use one value encoding.
+const SCHEMA_VERSION: u32 = 58; // Exact metric name keys carry declaration cells.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 25; // Direct membership narrowing and named group keys.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -164,7 +163,6 @@ fn codec_hash() -> String {
     )
 }
 /// Canonical inputs use typed fields, ordered tuples and BTreeMap collections.
-/// Literal/transport JSON maps are ordered by the core's serde_json contract.
 pub(crate) fn canonical_key<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
     encode(value)
 }

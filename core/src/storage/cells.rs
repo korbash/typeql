@@ -7,7 +7,6 @@ use crate::formula::ExpressionKind;
 use serde_json::Value;
 mod name_key;
 mod names;
-pub(crate) use name_key::NameAddress;
 pub use name_key::{NameKey, NameNamespace, ProjectName};
 mod codec;
 pub(crate) mod operation;

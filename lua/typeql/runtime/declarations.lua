@@ -68,7 +68,10 @@ function M.reference(value,slot)
 end
 function M.returned_dimension(input)
   local D=require('typeql.dimensions.core')
-  local value=D.sets.symbol(input.Name and input.Name.name or 'Result')
+  local key=input.Name
+  local name=key and (key.kind=='object' or key.kind=='metric') and key.value.name
+  if key and key.kind=='project' and key.value.kind=='module_return' then name=key.value.value end
+  local value=D.sets.symbol(name or 'Result')
   local state=D.sets.state(value)
   state.name_reference=input.Name
   state.cell_reference=input.Cell

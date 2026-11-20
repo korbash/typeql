@@ -65,6 +65,16 @@ impl Domain {
         Self::resolve(upper, source, formula, fetch).map(Some)
     }
 
+    pub(crate) fn declaration_cell(formula: &CellFormula) -> Option<CellId> {
+        match (&formula.operation, formula.inputs.first()) {
+            (
+                Operation::Formula { .. } | Operation::LiftLiteral | Operation::SourceField { .. },
+                Some(CellInput::Cell(input)),
+            ) => Some(*input),
+            _ => None,
+        }
+    }
+
     pub(crate) fn metric(
         formula: &CellFormula,
         value: &Completed,
@@ -72,14 +82,9 @@ impl Domain {
     ) -> Result<Option<Self>> {
         // Declaration domains are authoritative even when the metric body
         // failed, or when a literal body uses the Unit execution source.
-        if matches!(
-            formula.operation,
-            Operation::Formula { .. } | Operation::LiftLiteral | Operation::SourceField { .. }
-        ) {
-            if let Some(CellInput::Cell(input)) = formula.inputs.first() {
-                let (formula, value) = fetch(input)?;
-                return Self::dimension(&formula, &value, fetch);
-            }
+        if let Some(input) = Self::declaration_cell(formula) {
+            let (formula, value) = fetch(&input)?;
+            return Self::dimension(&formula, &value, fetch);
         }
         let (StaticType::Metric(dtype), Value::Metric(plan)) = (&value.r#type, &value.value) else {
             return Ok(None);

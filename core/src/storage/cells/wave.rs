@@ -173,12 +173,12 @@ impl Store {
                             candidate.cell == *new && candidate.metadata.owner() == module
                         })
                     {
-                        let address = target.address();
+                        let (namespace, name, _) = target.label();
                         changed.extend(self.cell_publish_error(
                             new,
                             &candidate.metadata,
-                            &address.namespace,
-                            &address.name,
+                            &namespace,
+                            &name,
                         )?);
                     }
                 }
@@ -299,13 +299,13 @@ impl Store {
                         &new,
                     )?
                 {
-                    let address = key.address();
+                    let (namespace, name, _) = key.label();
                     for (error_key, module) in self.cell_root_users(&candidate.cell)? {
                         if matches!(error_key, NameKey::Diagnostic { .. }) {
                             if let Some(error) = self.cell_get_name(&error_key)? {
                                 if error.metadata.diagnostic_subject().is_some_and(|subject| {
-                                    subject.scope.as_deref() == Some(&address.namespace)
-                                        && subject.name.as_deref() == Some(&address.name)
+                                    subject.scope.as_deref() == Some(&namespace)
+                                        && subject.name.as_deref() == Some(&name)
                                 }) {
                                     self.cell_remove_candidate(
                                         &error_key,
@@ -319,8 +319,8 @@ impl Store {
                     changed.extend(self.cell_publish_error(
                         &new,
                         &candidate.metadata,
-                        &address.namespace,
-                        &address.name,
+                        &namespace,
+                        &name,
                     )?);
                     changed.insert(key);
                 }
@@ -785,13 +785,39 @@ mod metric_retarget_tests {
     #[test]
     fn occupied_metric_key_waits_on_the_existing_names_users_index() {
         let store = Store::memory().unwrap();
-        let metric = |domain: Type, value: i64| {
+        let domain_cell = |dtype: &Type| {
             let formula = Formula {
-                operation: operation::Operation::Fixture(
-                    "retargeted metric".into(),
-                    operation::Datum::Integer(value),
-                ),
+                operation: operation::Operation::Set(operation::SetRecipe::Structural(
+                    dtype.clone(),
+                )),
                 inputs: vec![],
+            };
+            let cell = store.cell_put(&formula).unwrap();
+            let completed = Completed::new(
+                Value::Set {
+                    plan: crate::semantic_plan::values::SetPlan::Static(dtype.clone()),
+                    source: None,
+                },
+                StaticType::Set(dtype.clone()),
+            )
+            .unwrap();
+            store.cell_complete(&cell, &completed).unwrap();
+            cell
+        };
+        let metric = |domain: Type, value: i64| {
+            let declaration = domain_cell(&domain);
+            let formula = Formula {
+                operation: operation::Operation::SourceField {
+                    key: crate::semantic_plan::identity::MetricDeclKey {
+                        namespace: "demo".into(),
+                        name: format!("fixture{value}"),
+                        domain: declaration,
+                    },
+                    kind: operation::FieldKind::Source,
+                    unique: false,
+                    unused: false,
+                },
+                inputs: vec![Input::Cell(declaration)],
             };
             let cell = store.cell_put(&formula).unwrap();
             let expression = Expr::Node(Box::new(crate::formula::Expression {
@@ -828,17 +854,8 @@ mod metric_retarget_tests {
         let original = metric(narrow.clone(), 1);
         let occupied = metric(broad.clone(), 2);
         let replacement = metric(broad.clone(), 3);
-        let key = |domain| {
-            NameKey::metric(
-                "demo",
-                "score",
-                crate::semantic_plan::domains::Domain::typed(domain)
-                    .key()
-                    .unwrap(),
-            )
-        };
-        let previous = key(narrow);
-        let target = key(broad);
+        let previous = NameKey::metric("demo", "score", domain_cell(&narrow));
+        let target = NameKey::metric("demo", "score", domain_cell(&broad));
         for (key, cell, owner) in [
             (&previous, original, "consumer"),
             (&target, occupied, "provider"),

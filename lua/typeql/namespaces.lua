@@ -42,7 +42,7 @@ function M.restore(state)
           return definitions.namespace_function(nil,saved)
         end
       end
-      return declarations.returned_dimension{ Name={namespace=ns.name,name=key} }
+      return declarations.returned_dimension{ Name={kind='object',value={namespace=ns.name,name=key}} }
     end,
     __newindex=function(self,name,value)
       local ns=spaces[self];local where=D().scope.location()

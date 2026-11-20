@@ -9,9 +9,7 @@
 #[cfg(test)]
 use crate::formula::ExpressionKind;
 use crate::{
-    storage::{
-        CellNameKey as Key, DeclarationLocation, NameAddress, NameMetadata, ProjectName, Store,
-    },
+    storage::{CellNameKey as Key, DeclarationLocation, NameMetadata, ProjectName, Store},
     CoreError,
 };
 use serde::{Deserialize, Serialize};
@@ -92,13 +90,23 @@ pub struct SavedDiagnostic {
     pub range: Option<typeql_protocol::lua::SyntaxRange>,
 }
 
-fn inventory_name(address: NameAddress) -> (String, String) {
+fn inventory_name(key: &Key) -> (String, String) {
     // Preserve the historical inventory wire spelling. Graph addresses do not use it.
-    let name = match address.domain {
-        Some(domain) => format!("{}\0{domain}", address.name),
-        None => address.name,
+    let (namespace, name, domain) = key.label();
+    let name = match domain {
+        Some(domain) => format!("{name}\0{domain}"),
+        None => name,
     };
-    (address.namespace, name)
+    (namespace, name)
+}
+
+pub(crate) fn saved_name_key(
+    address: &typeql_protocol::protocol::SavedAddress,
+) -> Result<Key, CoreError> {
+    Ok(match &address.domain {
+        Some(domain) => Key::metric(&address.namespace, &address.name, domain.parse()?),
+        None => Key::object(&address.namespace, &address.name),
+    })
 }
 
 impl PublishedModel {
@@ -196,7 +204,7 @@ impl PublishedModel {
         let mut names: BTreeMap<String, Vec<NameCandidate>> = BTreeMap::new();
         for (key, binding) in rows {
             let is_error = matches!(key, Key::Diagnostic { .. });
-            let name = inventory_name(key.address()).1;
+            let name = inventory_name(&key).1;
             let metadata = &binding.metadata;
             let location = metadata
                 .diagnostic()
@@ -226,7 +234,7 @@ impl PublishedModel {
             .cell_names()?
             .into_iter()
             .map(|(key, binding)| {
-                let (namespace, name) = inventory_name(key.address());
+                let (namespace, name) = inventory_name(&key);
                 (namespace, name, binding)
             })
             .collect())
@@ -236,7 +244,7 @@ impl PublishedModel {
         let store = Store::reader(self)?;
         let mut cells = CellInventory::new();
         for (key, binding) in store.cell_names()? {
-            let (scope, name) = inventory_name(key.address());
+            let (scope, name) = inventory_name(&key);
             let path = binding
                 .metadata
                 .definition()
@@ -458,12 +466,7 @@ fn open_saved(
         options,
     } = request;
     address.validate().map_err(CoreError::Invalid)?;
-    let key = NameAddress {
-        namespace: address.namespace.clone(),
-        name: address.name.clone(),
-        domain: address.domain.clone(),
-    }
-    .key();
+    let key = saved_name_key(&address)?;
     let candidate = store
         .cell_get_name(&key)?
         .filter(|candidate| candidate.cell.to_string() == address.cell)
@@ -914,12 +917,12 @@ pub(crate) fn binding_descriptor(
     metadata: &NameMetadata,
     imported_in: Option<&str>,
 ) -> BindingView {
-    let address = key.address();
+    let (namespace, exported_name, domain) = key.label();
     BindingView {
         cell: cell.to_string(),
-        namespace: address.namespace,
-        domain: address.domain,
-        exported_name: address.name,
+        namespace,
+        domain,
+        exported_name,
         effective_name: effective.into(),
         imported_in: imported_in.map(str::to_owned),
         definition: metadata.definition().cloned(),
@@ -1147,7 +1150,7 @@ mod saved_explorer_tests {
                     cell: cell.to_string(),
                     namespace: "sample".into(),
                     name: "score".into(),
-                    domain: domain.map(str::to_owned),
+                    domain: domain.map(|label| crate::storage::CellId::fixture(label).to_string()),
                 },
                 options: None,
                 document_url: None,
@@ -1161,7 +1164,10 @@ mod saved_explorer_tests {
                 .unwrap();
             let opened = serde_json::to_value(result).unwrap();
             assert_eq!(opened["document"]["description"], domain);
-            assert_eq!(opened["document"]["saved"]["domain"], domain);
+            assert_eq!(
+                opened["document"]["saved"]["domain"],
+                crate::storage::CellId::fixture(domain).to_string()
+            );
             typeql_protocol::contract::validate("ExplorerOpened", &opened).unwrap();
         }
         assert!(engine.published().unwrap().explorer(open(None)).is_err());

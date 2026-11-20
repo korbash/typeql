@@ -236,7 +236,7 @@ impl Graph {
                     CellInput::Cell(crate::context::with(|c| source.selection.cell(&c.store))?),
                 ],
             })?;
-            let key = CellNameKey::metric(namespace.clone(), name, cell.to_string());
+            let key = CellNameKey::metric(namespace.clone(), name, cell);
             crate::context::with(|c| {
                 c.store.cell_put_name(
                     &key,

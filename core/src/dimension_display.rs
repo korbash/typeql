@@ -65,12 +65,7 @@ pub(crate) fn read(store: &Store, engine: &Engine, request: DisplayRequest) -> R
     let cell = match request.selector {
         DisplayTarget::Name { saved: address } => {
             address.validate().map_err(CoreError::Invalid)?;
-            let key = crate::storage::NameAddress {
-                namespace: address.namespace,
-                name: address.name,
-                domain: address.domain,
-            }
-            .key();
+            let key = crate::read_model::saved_name_key(&address)?;
             let candidate = store
                 .cell_get_name(&key)?
                 .filter(|candidate| candidate.cell.to_string() == address.cell)

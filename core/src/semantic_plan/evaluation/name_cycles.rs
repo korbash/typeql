@@ -31,7 +31,7 @@ impl Evaluator {
             return Ok(None);
         };
         let domain = if let Some(domain) = key.domain() {
-            Some(domain.to_owned())
+            Some(domain.to_string())
         } else if let Some(dtype) = Self::metric_shape(cell, &mut *fetch)? {
             Some(dtype.domain.hash()?)
         } else if let StaticType::Set(dtype) = value.r#type {
