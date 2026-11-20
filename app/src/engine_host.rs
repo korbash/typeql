@@ -12,7 +12,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::mpsc as channel,
 };
-use typeql_core::lua_boundary::{CallMemo, CodeFileMode, GraphRequest, LuaRequest, StorageRequest};
+use typeql_core::lua_boundary::{CallMemo, LuaRequest, LuaResponse, StorageRequest};
 use typeql_core::{
     CoreError, Engine, EngineInputs, ModulePath, ModulePlan, ModuleStep, Transaction,
 };
@@ -1293,15 +1293,13 @@ impl State {
             engine.owner = Some(session);
         }
         match incoming {
-            Ok(IncomingRequest::Lua(LuaRequest::Storage(StorageRequest::ExportedCallStart(
-                request,
-            )))) => engine.engine.start_exported_call(request).and_then(|memo| {
-                if measured && matches!(memo, CallMemo::Hit { .. }) {
+            Ok(IncomingRequest::Lua(request)) => {
+                let response = engine.engine.execute(request)?;
+                if measured && matches!(response, LuaResponse::CallMemo(CallMemo::Hit { .. })) {
                     self.rebuild_memo_hits += 1;
                 }
-                wire_value(memo)
-            }),
-            Ok(IncomingRequest::Lua(request)) => execute_lua(&engine.engine, request),
+                wire_value(response)
+            }
             Ok(IncomingRequest::Transport(_)) => unreachable!("transport handled at ingress"),
             Err(error) => Err(error),
         }
@@ -1437,68 +1435,8 @@ fn private_pipe(path: &str) -> Result<tokio::net::windows::named_pipe::NamedPipe
         result
     }
 }
-fn acknowledge(_: ()) -> Value {
-    Value::Bool(true)
-}
-
 fn wire_value(value: impl serde::Serialize) -> Result<Value, CoreError> {
     serde_json::to_value(value).map_err(|error| CoreError::Internal(error.to_string()))
-}
-
-fn execute_lua(engine: &Engine, request: LuaRequest) -> Result<Value, CoreError> {
-    match request {
-        LuaRequest::Storage(request) => match request {
-            StorageRequest::File {
-                path,
-                loaded_source,
-            } => engine
-                .observe_file(&path, loaded_source.as_deref())
-                .map(acknowledge),
-            StorageRequest::FileBytes { path } => engine
-                .observe_code_file(&path, CodeFileMode::Bytes)
-                .map(acknowledge),
-            StorageRequest::LuaCodeFile { path } => engine
-                .observe_code_file(&path, CodeFileMode::Source)
-                .map(acknowledge),
-            StorageRequest::Environment { name, hash } => {
-                engine.observe_environment(&name, hash).map(acknowledge)
-            }
-            StorageRequest::RuntimeSource { path, source } => {
-                engine.runtime_source(path, source).map(acknowledge)
-            }
-            StorageRequest::InputVersions {} => wire_value(engine.input_versions()?),
-            StorageRequest::ModuleRequire { name } => {
-                engine.observe_require(&name).map(acknowledge)
-            }
-            StorageRequest::ModuleGet { name, path } => {
-                wire_value(engine.module_get(&name, &path)?)
-            }
-            StorageRequest::ModuleSave(request) => wire_value(engine.save_module_return(request)?),
-            StorageRequest::ModuleCallable { key } => wire_value(engine.module_callable(&key)?),
-            StorageRequest::NamespaceCallableUsed { key } => {
-                engine.observe_namespace_callable(&key).map(acknowledge)
-            }
-            StorageRequest::ExportedCallCancel { key } => {
-                engine.cancel_exported_call(&key).map(acknowledge)
-            }
-            StorageRequest::ExportedCallFinish(request) => {
-                engine.finish_exported_call(request).map(acknowledge)
-            }
-            StorageRequest::Stats {} => wire_value(engine.storage_stats()?),
-            StorageRequest::Begin { .. }
-            | StorageRequest::Commit {}
-            | StorageRequest::Abort {}
-            | StorageRequest::ExportedCallStart(_) => {
-                unreachable!("coordinated by the engine owner")
-            }
-        },
-        LuaRequest::ModuleGraph(request) => match request {
-            GraphRequest::Append(batch) => engine.name_facts(batch, false).map(acknowledge),
-            GraphRequest::Check { references } => {
-                engine.check_references(&references).map(acknowledge)
-            }
-        },
-    }
 }
 
 async fn frame(input: &mut (impl AsyncRead + Unpin)) -> Result<Option<(Codec, Vec<Call>)>, String> {

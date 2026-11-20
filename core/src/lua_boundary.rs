@@ -1023,3 +1023,82 @@ pub enum GraphRequest {
     Append(DeclarationBatch),
     Check { references: Vec<String> },
 }
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum LuaResponse {
+    Acknowledged(bool),
+    InputVersions(std::collections::BTreeMap<String, Option<String>>),
+    ModuleInfo(ModuleInfo),
+    ModuleOutput(ModuleOutput),
+    Callable(Option<CallableCode>),
+    CallMemo(CallMemo),
+    Stats(crate::StorageStats),
+}
+
+impl crate::Engine {
+    pub fn execute(&self, request: LuaRequest) -> Result<LuaResponse, crate::CoreError> {
+        let acknowledge = |()| LuaResponse::Acknowledged(true);
+        match request {
+            LuaRequest::Storage(request) => match request {
+                StorageRequest::File {
+                    path,
+                    loaded_source,
+                } => self
+                    .observe_file(&path, loaded_source.as_deref())
+                    .map(acknowledge),
+                StorageRequest::FileBytes { path } => self
+                    .observe_code_file(&path, CodeFileMode::Bytes)
+                    .map(acknowledge),
+                StorageRequest::LuaCodeFile { path } => self
+                    .observe_code_file(&path, CodeFileMode::Source)
+                    .map(acknowledge),
+                StorageRequest::Environment { name, hash } => {
+                    self.observe_environment(&name, hash).map(acknowledge)
+                }
+                StorageRequest::RuntimeSource { path, source } => {
+                    self.runtime_source(path, source).map(acknowledge)
+                }
+                StorageRequest::InputVersions {} => {
+                    self.input_versions().map(LuaResponse::InputVersions)
+                }
+                StorageRequest::ModuleRequire { name } => {
+                    self.observe_require(&name).map(acknowledge)
+                }
+                StorageRequest::ModuleGet { name, path } => {
+                    self.module_get(&name, &path).map(LuaResponse::ModuleInfo)
+                }
+                StorageRequest::ModuleSave(request) => self
+                    .save_module_return(request)
+                    .map(LuaResponse::ModuleOutput),
+                StorageRequest::ModuleCallable { key } => {
+                    self.module_callable(&key).map(LuaResponse::Callable)
+                }
+                StorageRequest::NamespaceCallableUsed { key } => {
+                    self.observe_namespace_callable(&key).map(acknowledge)
+                }
+                StorageRequest::ExportedCallCancel { key } => {
+                    self.cancel_exported_call(&key).map(acknowledge)
+                }
+                StorageRequest::ExportedCallFinish(request) => {
+                    self.finish_exported_call(request).map(acknowledge)
+                }
+                StorageRequest::Stats {} => self.storage_stats().map(LuaResponse::Stats),
+                StorageRequest::ExportedCallStart(request) => {
+                    self.start_exported_call(request).map(LuaResponse::CallMemo)
+                }
+                StorageRequest::Begin { .. }
+                | StorageRequest::Commit {}
+                | StorageRequest::Abort {} => {
+                    Err("Lua transaction requests require the engine owner".into())
+                }
+            },
+            LuaRequest::ModuleGraph(request) => match request {
+                GraphRequest::Append(batch) => self.name_facts(batch, false).map(acknowledge),
+                GraphRequest::Check { references } => {
+                    self.check_references(&references).map(acknowledge)
+                }
+            },
+        }
+    }
+}
