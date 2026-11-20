@@ -4355,3 +4355,8 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 - aborted_sessions_reject_implicit_work_until_explicit_begin — uses the common Literal packet for the aborted module output.
 - oversized_reply_returns_an_error_instead_of_holding_the_session — sends the large result in the common Literal packet.
 - external_sigkill_rolls_back_an_uncommitted_module_result — uses the common Literal packet for the previous module output.
+
+- rejects_unknown_variants_bad_reference_types_and_unknown_fields — exercises the typed expression deserializer.
+- absent_required_references_are_errors_and_optional_metadata_stays_optional — decodes the expression without an intermediate formula map.
+- fields_and_call_names_are_not_duplicated_in_metadata_on_reload — exercises typed Serde and retains field precedence.
+- one_walk_handles_branches_named_fields_and_source_dimensions — exercises the production reference mapper and visitor instead of a test-only walker.
