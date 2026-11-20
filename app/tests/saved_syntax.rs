@@ -1,4 +1,7 @@
-include!("support/saved_lsp.rs");
+use super::saved_lsp::{string_hover, Lsp};
+use serde_json::{json, Value};
+use std::fs;
+use typeql_lsp::platform::file_uri;
 
 const PROVIDER: &str = "local tq=require('typeql')\n\
 local ns=tq.namespace('bad');tq.set_default_namespace(ns);tq.use(ns)\n\

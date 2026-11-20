@@ -9,6 +9,9 @@ opt-level = 1
 debug = 1
 incremental = true
 
+[profile.test]
+opt-level = 0
+
 [profile.full-debug]
 inherits = "dev"
 debug = 2

@@ -1,4 +1,11 @@
-include!("support/saved_lsp.rs");
+use super::saved_lsp::{model, string_hover, Lsp, SOURCE};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+use typeql_lsp::platform::file_uri;
+
 #[test]
 fn did_change_without_save_uses_disk_hover() {
     let mut lsp = Lsp::baseline();

@@ -1,4 +1,4 @@
-include!("lsp_binary.rs");
+use super::lsp_binary::lsp_test_binary;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -12,27 +12,25 @@ use typeql_lsp::{
     platform::file_uri,
     protocol::{read_message, write_message},
 };
-const SOURCE: &str =
+pub(super) const SOURCE: &str =
     "require('demo.model');local tq=require('typeql');tq.use('demo')\nlocal value=tq.namespace('demo').Item.field\nlocal result=value\n";
-struct Lsp {
-    root: PathBuf,
-    target: Option<(PathBuf, usize, usize)>,
+pub(super) struct Lsp {
+    pub(super) root: PathBuf,
+    pub(super) target: Option<(PathBuf, usize, usize)>,
     child: Child,
     input: ChildStdin,
     replies: mpsc::Receiver<Value>,
     reader: Option<std::thread::JoinHandle<()>>,
     notifications: Vec<Value>,
 }
-// Shared by several test binaries; each uses a subset of the helpers.
-#[allow(dead_code)]
 impl Lsp {
-    fn new(delay: f64) -> Self {
+    pub(super) fn new(delay: f64) -> Self {
         Self::policy(delay, false)
     }
-    fn policy(delay: f64, restricted: bool) -> Self {
+    pub(super) fn policy(delay: f64, restricted: bool) -> Self {
         Self::configured(delay, restricted, false)
     }
-    fn configured(delay: f64, restricted: bool, dependency: bool) -> Self {
+    pub(super) fn configured(delay: f64, restricted: bool, dependency: bool) -> Self {
         let root = std::env::temp_dir().join(format!("typeql-host-lsp-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("demo")).unwrap();
         let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -68,7 +66,7 @@ impl Lsp {
         fs::write(root.join("demo/model.lua"), source).unwrap();
         Self::connect(root, restricted)
     }
-    fn connect(root: PathBuf, restricted: bool) -> Self {
+    pub(super) fn connect(root: PathBuf, restricted: bool) -> Self {
         Self::capabilities(root, restricted, true)
     }
     fn capabilities(root: PathBuf, restricted: bool, pull: bool) -> Self {
@@ -118,11 +116,15 @@ impl Lsp {
         lsp.send(json!({"method":"initialized","params":{}}));
         lsp
     }
-    fn send(&mut self, value: Value) {
+    pub(super) fn send(&mut self, value: Value) {
         write_message(&mut self.input, &value).unwrap();
     }
-    fn response(&mut self, id: i64) -> Value {
-        if let Some(index) = self.notifications.iter().position(|value| value["id"] == id) {
+    pub(super) fn response(&mut self, id: i64) -> Value {
+        if let Some(index) = self
+            .notifications
+            .iter()
+            .position(|value| value["id"] == id)
+        {
             return self.notifications.remove(index);
         }
         let deadline = Instant::now() + Duration::from_secs(120);
@@ -140,24 +142,7 @@ impl Lsp {
             self.notifications.push(value);
         }
     }
-    fn diagnostic_notification(&mut self, version: i64, has_errors: bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !self.notifications.iter().any(|event| {
-            event["method"] == "textDocument/publishDiagnostics"
-                && event["params"]["uri"] == self.uri()
-                && event["params"]["version"] == version
-                && event["params"]["diagnostics"]
-                    .as_array()
-                    .is_some_and(|items| !items.is_empty() == has_errors)
-        }) {
-            let message = self
-                .replies
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("current push diagnostic did not arrive");
-            self.notifications.push(message);
-        }
-    }
-    fn uri(&self) -> String {
+    pub(super) fn uri(&self) -> String {
         file_uri(
             &self
                 .target
@@ -166,46 +151,43 @@ impl Lsp {
                 .unwrap_or_else(|| self.root.join("view.lua")),
         )
     }
-    fn open(&mut self, source: &str) {
+    pub(super) fn open(&mut self, source: &str) {
         fs::write(self.root.join("view.lua"), source).unwrap();
         self.send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":self.uri(),"text":source,"version":1}}}));
     }
-    fn change(&mut self, version: i64, source: &str) {
+    pub(super) fn change(&mut self, version: i64, source: &str) {
         self.send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":self.uri(),"version":version},"contentChanges":[{"text":source}]}}));
     }
     /// Hover reads only the model (architecture §7). view.lua is a consumer
     /// outside it, so these scenarios hover the saved `Item.field` reference.
-    fn hover(&mut self, id: i64) {
-        let (path, line, character) = self
-            .target
-            .clone()
-            .unwrap_or_else(|| {
-                let path=self.root.join("demo/model.lua");
-                let source=fs::read_to_string(&path).unwrap();
-                let offset=source.rfind("ns.Item.field").unwrap()+9;
-                let line=source[..offset].matches('\n').count();
-                let character=offset-source[..offset].rfind('\n').map_or(0,|i|i+1);
-                (path,line,character)
-            });
+    pub(super) fn hover(&mut self, id: i64) {
+        let (path, line, character) = self.target.clone().unwrap_or_else(|| {
+            let path = self.root.join("demo/model.lua");
+            let source = fs::read_to_string(&path).unwrap();
+            let offset = source.rfind("ns.Item.field").unwrap() + 9;
+            let line = source[..offset].matches('\n').count();
+            let character = offset - source[..offset].rfind('\n').map_or(0, |i| i + 1);
+            (path, line, character)
+        });
         self.send(json!({"id":id,"method":"textDocument/hover","params":{"textDocument":{"uri":file_uri(&path)},"position":{"line":line,"character":character}}}));
     }
-    fn hover_ready(&mut self, id: i64) -> Value {
+    pub(super) fn hover_ready(&mut self, id: i64) -> Value {
         self.hover(id);
         let reply = self.response(id);
         assert!(reply.get("error").is_none(), "{reply}");
         reply
     }
-    fn wait_file(&self, name: &str) {
+    pub(super) fn wait_file(&self, name: &str) {
         let deadline = Instant::now() + Duration::from_secs(15);
         while !matches!(fs::read(self.root.join(name)),Ok(bytes) if !bytes.is_empty()) {
             assert!(Instant::now() < deadline, "missing {name}");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
-    fn builds(&self) -> usize {
+    pub(super) fn builds(&self) -> usize {
         fs::read(self.root.join("builds")).unwrap_or_default().len()
     }
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         self.send(json!({"id":99,"method":"shutdown","params":null}));
         assert!(self.response(99).get("result").is_some());
         self.send(json!({"method":"exit"}));
@@ -254,7 +236,7 @@ impl Drop for Lsp {
         }
     }
 }
-fn model(delay: f64, dtype: &str) -> String {
+pub(super) fn model(delay: f64, dtype: &str) -> String {
     let delay = if delay == 0.0 {
         String::new()
     } else {
@@ -263,7 +245,7 @@ fn model(delay: f64, dtype: &str) -> String {
     format!("local tq=require('typeql');\ntq.use('demo')\nlocal f=assert(io.open('builds','a'));f:write('x');f:close();{delay}\nlocal ns=tq.namespace('demo');ns.Item=tq.dimension(tq.Number)\nns.Item.with_namespace(ns):declare('field',tq.{dtype})\nlocal field=ns.Item.field\nreturn true\n")
 }
 
-fn string_hover(reply: &Value) {
+pub(super) fn string_hover(reply: &Value) {
     assert!(
         reply["result"]["contents"]["value"]
             .as_str()
@@ -271,10 +253,8 @@ fn string_hover(reply: &Value) {
         "{reply}"
     );
 }
-// Shared by several test binaries; each uses a subset of the helpers.
-#[allow(dead_code)]
 impl Lsp {
-    fn saved(&mut self, path: &str, source: &str) {
+    pub(super) fn saved(&mut self, path: &str, source: &str) {
         fs::write(self.root.join(path), source).unwrap();
         let uri = file_uri(&self.root.join(path));
         self.send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":uri}}}));
@@ -290,26 +270,26 @@ impl Lsp {
             self.notifications.push(value);
         }
     }
-    fn report(&mut self) -> Value {
+    pub(super) fn report(&mut self) -> Value {
         self.send(json!({"id":900,"method":"typeql/rebuildReport","params":{}}));
         let value = self.response(900);
         assert!(value.get("error").is_none(), "{value}");
         value["result"].clone()
     }
-    fn baseline() -> Self {
+    pub(super) fn baseline() -> Self {
         let mut lsp = Self::new(0.);
         lsp.open(SOURCE);
         string_hover(&lsp.hover_ready(2));
         lsp
     }
-    fn cli(&self, command: &str) -> std::process::Output {
+    pub(super) fn cli(&self, command: &str) -> std::process::Output {
         Command::new(lsp_test_binary())
-        .arg(command)
-        .current_dir(&self.root)
-        .env("TYPEQL_SELECTED_LAUNCHER", "test")
-        .env_remove("TYPEQL_ROOT")
-        .env_remove("TYPEQL_STORE_FILE")
-        .output()
-        .unwrap()
+            .arg(command)
+            .current_dir(&self.root)
+            .env("TYPEQL_SELECTED_LAUNCHER", "test")
+            .env_remove("TYPEQL_ROOT")
+            .env_remove("TYPEQL_STORE_FILE")
+            .output()
+            .unwrap()
     }
 }

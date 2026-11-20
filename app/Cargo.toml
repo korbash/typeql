@@ -4,6 +4,7 @@ version = "0.3.0"
 edition = "2021"
 publish = false
 default-run = "typeql-lsp"
+autotests = false
 
 # Keep backtraces useful without embedding full type/variable information in
 # every test binary. Incremental compilation remains enabled.
@@ -62,6 +63,10 @@ ignore = "0.4"
 
 [lib]
 path = "src/lib.rs"
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
 
 [build-dependencies]
 sha2 = "0.10"

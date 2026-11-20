@@ -8,7 +8,9 @@
 //! early publication -> module_replacement_keeps_outputs_redeclared_after_a_foreign_reference;
 //! presentation -> namespace_memo_presentation_tracks_current_source_without_changing_identity.
 //! C1-C4 and old barrier/lexical-nominal cases are superseded by that active suite.
-include!("support/saved_lsp.rs");
+use super::{lsp_binary::lsp_test_binary, saved_lsp::Lsp};
+use serde_json::{json, Value};
+use std::{fs, process::Command};
 
 fn assert_clean_rebuild(lsp: &Lsp) {
     let report = lsp.rebuild();

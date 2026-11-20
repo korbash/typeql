@@ -12,7 +12,7 @@ use typeql_lsp::{
     protocol::{read_message, write_message},
 };
 
-include!("support/lsp_binary.rs");
+use super::lsp_binary::lsp_test_binary;
 
 struct Fixture(PathBuf);
 impl Fixture {

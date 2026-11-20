@@ -1,5 +1,5 @@
 //! Production owner transport, lifecycle and failed rebuilds, across real processes.
-include!("support/lsp_binary.rs");
+use super::lsp_binary::lsp_test_binary;
 use serde_json::{json, Value};
 use std::{
     fs,

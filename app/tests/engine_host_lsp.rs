@@ -1,4 +1,11 @@
-include!("support/saved_lsp.rs");
+use super::saved_lsp::{model, string_hover, Lsp, SOURCE};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+use typeql_lsp::platform::file_uri;
+
 #[test]
 fn saved_input_change_during_build_restarts_once_for_the_new_version() {
     let mut lsp = Lsp::baseline();
@@ -134,7 +141,8 @@ fn shutdown_of_an_idle_builder_cannot_lose_an_input_notification() {
 #[cfg(unix)]
 #[test]
 fn root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it() {
-    use std::os::unix::net::UnixStream;
+    use std::{io::BufReader, os::unix::net::UnixStream};
+    use typeql_lsp::protocol::{read_message, write_message};
     let mut first = Lsp::new(0.0);
     first.open(SOURCE);
     string_hover(&first.hover_ready(2));

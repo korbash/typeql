@@ -27,7 +27,7 @@ web-check: zed-check
 run:
 	bin/typeql --run "$(SCRIPT)" $(ARGS)
 layout-check:
-	cargo test --manifest-path app/Cargo.toml --test project_layout -- --ignored --nocapture
+	cargo test --manifest-path app/Cargo.toml --test integration -- --ignored --nocapture --exact project_layout::separate_project_runtime
 package:
 	cargo run --manifest-path tools/typeql-dev/Cargo.toml -- package
 cache:

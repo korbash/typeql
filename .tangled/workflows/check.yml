@@ -37,8 +37,8 @@ steps:
       npm --prefix web test
       CHROMIUM_PATH="$(command -v chromium)" npm --prefix web run test:e2e
   - name: Independent consumer
-    command: cargo test --manifest-path app/Cargo.toml --test project_layout -- --ignored --nocapture
+    command: make layout-check
   - name: Verify generated SDK package
     command: |
       cargo run --manifest-path tools/typeql-dev/Cargo.toml -- package
-      TYPEQL_TEST_PACKAGE="$PWD/dist/typeql-linux-$(uname -m)" cargo test --manifest-path app/Cargo.toml --test packaging --test project_layout -- --ignored --nocapture
+      TYPEQL_TEST_PACKAGE="$PWD/dist/typeql-linux-$(uname -m)" cargo test --manifest-path app/Cargo.toml --test integration -- --ignored --nocapture --exact packaging::generated_package_has_no_native_lua_dependency_and_valid_checksums project_layout::separate_project_runtime

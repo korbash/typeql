@@ -1,0 +1,24 @@
+mod build_cache;
+mod cli;
+mod declarations_api;
+mod dependency_lock;
+mod dev_cargo_environment;
+mod diagnostic_retention;
+mod embedded_lua;
+mod engine_host_lsp;
+mod file_visibility;
+mod lsp_cancellation;
+mod lsp_inputs;
+mod lsp_security;
+mod packaging;
+mod persistent_model;
+mod project_layout;
+mod saved_rebuild;
+mod saved_syntax;
+mod target_acceptance;
+mod workspace_owner;
+
+#[path = "support/lsp_binary.rs"]
+mod lsp_binary;
+#[path = "support/saved_lsp.rs"]
+mod saved_lsp;

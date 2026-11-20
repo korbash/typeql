@@ -174,7 +174,8 @@ fn rust(sdk: &Path, project: &str, production: bool, diagnostics: &mut Vec<Strin
     ]);
     // These integration suites exercise production deadlines and launch the
     // release LSP directly. Keep their dependency explicit when ordering stages.
-    let production_suites = "binary(=saved_rebuild) | binary(=engine_host_lsp) | binary(=persistent_model) | binary(=workspace_owner) | binary(=lsp_security)";
+    let production_suites =
+        "kind(test) & test(/^(saved_rebuild|engine_host_lsp|persistent_model|workspace_owner|lsp_security)::/)";
     // Saved-file A1-A8 and B1-B4 acceptance runs in the production suite.
     let filter = if project == "app" {
         format!(

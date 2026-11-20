@@ -1,9 +1,8 @@
-# Used by typeql-dev gate for the app crate only: nextest rejects filters that
-# name binaries absent from the crate being tested.
+# App-specific retries and concurrency for the process-spawning integration suite.
 [profile.default]
 retries = 0
 
-# Integration test binaries start real LSP, owner and Lua worker processes and
+# Integration tests start real LSP, owner and Lua worker processes and
 # use wall-clock deadlines, so they are sensitive to machine load. Bound their
 # parallelism (3 of 4 cores) and allow one retry. Unit tests in the library keep
 # failing on the first error.

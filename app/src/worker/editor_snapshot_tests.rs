@@ -41,6 +41,54 @@ fn example_workspace(root: &Path) {
     .unwrap();
 }
 
+struct SnapshotWorkspaces {
+    root: PathBuf,
+    logs: PathBuf,
+}
+
+impl SnapshotWorkspaces {
+    fn cleanup(&self) -> Result<(), Box<dyn std::error::Error>> {
+        for model in fs::read_dir(&self.root)? {
+            let model = model?;
+            let root = model.path();
+            let state = root.join(".typeql");
+            if state.join("workspace-owner-start.lock").try_exists()? {
+                let workspace = crate::workspace::Workspace::load(&root)?;
+                crate::workspace_owner::stop(&workspace)?;
+            }
+            let logs = self.logs.join(model.file_name());
+            for name in ["logs", "workspace-owner.log"] {
+                let source = state.join(name);
+                if source.try_exists()? {
+                    fs::create_dir_all(&logs)?;
+                    fs::rename(source, logs.join(name))?;
+                }
+            }
+        }
+        fs::remove_dir_all(&self.root)?;
+        if self.logs.is_dir() {
+            eprintln!("editor snapshot logs retained at {}", self.logs.display());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SnapshotWorkspaces {
+    fn drop(&mut self) {
+        if let Err(error) = self.cleanup() {
+            let message = format!(
+                "editor snapshot workspace cleanup failed at {}: {error}",
+                self.root.display()
+            );
+            if std::thread::panicking() {
+                eprintln!("{message}");
+            } else {
+                panic!("{message}");
+            }
+        }
+    }
+}
+
 fn first_difference(a: &Value, b: &Value, path: &str) -> Option<String> {
     if a == b {
         return None;
@@ -394,14 +442,21 @@ fn public_examples_editor_snapshot_equivalence() {
         "Snapshot artifacts belong outside the public SDK"
     );
     let artifacts = output.parent().unwrap();
-    let base = artifacts.join(format!(
-        "workspace-{}-{}",
+    let fixture_id = format!(
+        "{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
-    ));
+    );
+    let root = artifacts.join(format!("workspace-{fixture_id}"));
+    fs::create_dir_all(artifacts).unwrap();
+    fs::create_dir(&root).unwrap();
+    let workspaces = SnapshotWorkspaces {
+        root,
+        logs: artifacts.join(format!("typeql-editor-logs-{fixture_id}")),
+    };
     // Each workspace has one entrypoint. Independent example projects must
     // not be evaluated as buffers belonging to examples.project's model.
     // Keep these names in sync with EDITOR_MODELS in tools/typeql-dev/src/gate.rs.
@@ -449,7 +504,7 @@ fn public_examples_editor_snapshot_equivalence() {
         {
             continue;
         }
-        let root = base.join(name);
+        let root = workspaces.root.join(name);
         example_workspace(&root);
         if let Some(wrapper) = wrapper {
             fs::write(root.join("project.lua"), wrapper).unwrap();

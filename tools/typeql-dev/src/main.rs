@@ -42,7 +42,15 @@ fn build(sdk: &Path, release: bool) -> Result<()> {
         "app",
         "build",
         if release {
-            &["--release", "--bin", "typeql-lsp"]
+            &[
+                "--release",
+                "--features",
+                "sql-check",
+                "--bin",
+                "typeql-lsp",
+                "--bin",
+                "typeql-check",
+            ]
         } else {
             &["--bin", "typeql-lsp"]
         },
@@ -51,18 +59,6 @@ fn build(sdk: &Path, release: bool) -> Result<()> {
         copy(
             &sdk.join(server("release")),
             &sdk.join(format!("bin/typeql{}", env::consts::EXE_SUFFIX)),
-        )?;
-        cargo(
-            sdk,
-            "app",
-            "build",
-            &[
-                "--release",
-                "--features",
-                "sql-check",
-                "--bin",
-                "typeql-check",
-            ],
         )?;
         copy(
             &sdk.join(format!(
