@@ -632,13 +632,15 @@ impl Worker {
             SavedRequest::Inspect(target) => host
                 .published()?
                 .inspect(target)
-                .map(SavedReply::Inspection)
-                .map_err(core_error),
+                .map_err(core_error)
+                .and_then(|reply| crate::saved::wire(reply).map_err(RequestFailure::from))
+                .map(SavedReply::Inspection),
             SavedRequest::InspectModel(selector) => host
                 .published()?
                 .inspect_model(selector)
-                .map(SavedReply::ModelInspection)
-                .map_err(core_error),
+                .map_err(core_error)
+                .and_then(|reply| crate::saved::wire(reply).map_err(RequestFailure::from))
+                .map(SavedReply::ModelInspection),
             SavedRequest::Schema => host
                 .published()?
                 .schema()
@@ -647,8 +649,9 @@ impl Worker {
             SavedRequest::Explorer(request) => host
                 .published()?
                 .explorer(*request)
-                .map(SavedReply::Explorer)
-                .map_err(core_error),
+                .map_err(core_error)
+                .and_then(|reply| crate::saved::wire(reply).map_err(RequestFailure::from))
+                .map(SavedReply::Explorer),
             SavedRequest::Lua(request) => {
                 self.run_cli(workspace, &host, request).map(SavedReply::Lua)
             }

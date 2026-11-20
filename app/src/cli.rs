@@ -6,8 +6,7 @@ use crate::{
 use serde_json::{json, Map, Value};
 use std::fs;
 use typeql_core::read_model::{
-    DisplayRequest, DisplayTarget, ExplorerOutput, ExplorerRequest, InspectSelector,
-    SavedDisplayScope,
+    DisplayRequest, DisplayTarget, ExplorerRequest, InspectSelector, SavedDisplayScope,
 };
 use typeql_protocol::protocol::SavedAddress;
 fn inspect_saved(w: Workspace, name: &str, as_json: bool) -> Result<Value> {
@@ -207,12 +206,10 @@ fn compile_saved(
     request: DisplayRequest,
 ) -> Result<typeql_core::read_model::CompiledProjection> {
     let request = SavedRequest::Explorer(Box::new(ExplorerRequest::Compile(request)));
-    let SavedReply::Explorer(ExplorerOutput::Compiled(result)) =
-        model.execute_saved(request, || false)?
-    else {
+    let SavedReply::Explorer(result) = model.execute_saved(request, || false)? else {
         return Err("Unexpected saved SQL response".into());
     };
-    Ok(*result)
+    serde_json::from_value(result).map_err(|error| error.to_string())
 }
 
 pub fn run(command: &str, args: &[String]) -> Result<i32> {

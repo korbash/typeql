@@ -53,8 +53,6 @@ pub struct Link {
     pub common_functions: Option<Vec<MethodDescription>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved: Option<SavedAddress>,
-    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
-    pub cell_formula: Option<InspectedFormula>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nullable: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -187,6 +185,8 @@ pub struct Graph {
 pub struct Document {
     #[serde(flatten)]
     pub link: Link,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub cell_formula: Option<InspectedFormula>,
     #[serde(default)]
     pub types: Vec<Link>,
     #[serde(default)]

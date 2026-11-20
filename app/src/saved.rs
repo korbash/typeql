@@ -3,8 +3,8 @@ use crate::{platform, protocol::Explorer, syntax};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use typeql_core::read_model::{
-    ExplorerOutput, ExplorerRequest, ExportSite, InspectSelector, InspectTarget, Inspection,
-    ModelInspection, Reference, SavedSource, SchemaTable,
+    ExplorerRequest, ExportSite, InspectSelector, InspectTarget, Reference, SavedSource,
+    SchemaTable,
 };
 use typeql_protocol::lua::{SyntaxPosition, SyntaxRange};
 
@@ -116,24 +116,26 @@ pub(crate) enum SavedRequest {
     deny_unknown_fields
 )]
 pub(crate) enum SavedReply {
+    // Presentation replies are encoded before crossing the workspace-owner channel.
     Editor(Value),
     Diagnostic(DiagnosticReport),
-    Inspection(Inspection),
-    ModelInspection(ModelInspection),
+    Inspection(Value),
+    ModelInspection(Value),
     Schema(Vec<SchemaTable>),
-    Explorer(ExplorerOutput),
+    Explorer(Value),
     Lua(Value),
 }
 
 impl SavedReply {
     pub(crate) fn wire(self) -> Result<Value, String> {
         match self {
-            Self::Editor(reply) | Self::Lua(reply) => Ok(reply),
+            Self::Editor(reply)
+            | Self::Lua(reply)
+            | Self::Inspection(reply)
+            | Self::ModelInspection(reply)
+            | Self::Explorer(reply) => Ok(reply),
             Self::Diagnostic(reply) => wire(reply),
-            Self::Inspection(reply) => wire(reply),
-            Self::ModelInspection(reply) => wire(reply),
             Self::Schema(reply) => wire(reply),
-            Self::Explorer(reply) => wire(reply),
         }
     }
 }

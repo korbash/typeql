@@ -519,9 +519,9 @@ fn open_saved(
             functions: Some(Vec::new()),
             common_functions: Some(Vec::new()),
             saved: Some(address.clone()),
-            cell_formula: Some(InspectedFormula(formula)),
             ..Link::default()
         },
+        cell_formula: Some(InspectedFormula(formula)),
         type_label: result.name.clone(),
         types: vec![result],
         source: domain.map(type_link).transpose()?,
