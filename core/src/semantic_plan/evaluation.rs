@@ -64,7 +64,7 @@ impl Evaluator {
     ) -> Result<Completed> {
         use Operation::*;
         let value = match &formula.operation {
-            Defined | Fact | Witness => self.support(formula, &mut fetch),
+            Defined | Witness => self.support(formula, &mut fetch),
             GroupKey(index) => self.group_key(formula, *index, &mut fetch),
             ImplementationRead(_) | ImplementationColumn(_) => {
                 self.implementation(formula, &mut fetch)

@@ -144,7 +144,7 @@ do
   Bot:declare('id',tq.String,{inverse=true})
   saved.bind(Bot,{'id'},'external_bots')
   local actor=tq.one_of{ns.User,ns.Bot}
-  actor.with_namespace(provider).is_bot=actor:fact():is(ns.Bot)
+  actor.with_namespace(provider).is_bot=actor:is(ns.Bot)
   queries.renamed = User
 end
 
@@ -157,7 +157,7 @@ do
   saved.bind(User,{'id'},'membership_alias_users',{{id='a'},{id='b'}})
   local aliases=scope('fact_aliases')
   local out=User.with_namespace(aliases)
-  out.user=User:fact()
+  out.user=User.id:inverse(User.id)
   out.user_id=out.user
   local filtered=User:filter(out.user:is(out.user_id)).with_namespace(ns:only{'id'})
   queries.aliases = filtered

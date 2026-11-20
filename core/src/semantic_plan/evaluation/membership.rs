@@ -8,6 +8,45 @@ use crate::{
 };
 use cell_operation::{Argument as Syntax, Datum, TableKey};
 impl Evaluator {
+    pub(super) fn filtered_domain(
+        &mut self,
+        receiver: &Input,
+        predicate: &Input,
+        domain: &Type,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Type> {
+        let Operation::Call {
+            method: Method::Is,
+            arguments,
+        } = &predicate.formula.operation
+        else {
+            return Ok(domain.clone());
+        };
+        let [Syntax::Dimension(index) | Syntax::Input(index)] = arguments.as_slice() else {
+            return Ok(domain.clone());
+        };
+        let Some(CellInput::Cell(tested)) = predicate.formula.inputs.first() else {
+            return Ok(domain.clone());
+        };
+        if tested != &receiver.cell {
+            return Ok(domain.clone());
+        }
+        let Some(CellInput::Cell(target)) = predicate.formula.inputs.get(*index) else {
+            return Ok(domain.clone());
+        };
+        let (_, target) = fetch(target)?;
+        let StaticType::Set(target) = target.r#type else {
+            return Ok(domain.clone());
+        };
+        if target.subtype(domain)? {
+            Ok(target)
+        } else if domain.subtype(&target)? {
+            Ok(domain.clone())
+        } else {
+            domain.intersection(&target)
+        }
+    }
+
     pub(super) fn range_contains(
         &mut self,
         window: &Input,

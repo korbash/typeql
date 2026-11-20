@@ -150,8 +150,8 @@ Item:from(stored,function(read)
   out.id=raw.id;out.account=raw.account
   return out
 end,{identity='id'})
-local out=Item.with_namespace(tq.file_namespace('shown'))
-out.key=Item:fact()
+local keys=tq.defined(Item:count{by=Item})
+local out=keys.with_namespace(tq.file_namespace('shown')):keys{key=1}
 return out
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
@@ -335,6 +335,16 @@ bot:declare('name',tq.String)
     assert_eq!(report["errors"], json!([]), "{report}");
     assert_eq!(report["attempt"]["barriers"], 0, "{report}");
     let view = display(&model, "demo/model.lua");
+    for name in ["id", "name"] {
+        let selected = view["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|column| column["name"] == name)
+            .unwrap();
+        assert_eq!(selected["binding"]["cell"], metric(&report, "bots", name));
+        assert_ne!(selected["binding"]["cell"], metric(&report, "core", name));
+    }
     let selected = view["columns"]
         .as_array()
         .unwrap()
@@ -367,7 +377,6 @@ fn declared_bot_subtype_keeps_five_inherited_and_two_specific_bindings() {
 }
 
 #[test]
-#[ignore = "step 5: direct-fact membership filtering does not yet prove the nominal subtype"]
-fn direct_fact_filter_keeps_five_inherited_and_two_specific_bindings() {
-    assert_seven_bot_columns("User:filter(User:fact():is(Bot))");
+fn membership_filter_keeps_five_inherited_and_two_specific_bindings() {
+    assert_seven_bot_columns("User:filter(User:is(Bot))");
 }

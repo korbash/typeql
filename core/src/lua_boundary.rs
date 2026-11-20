@@ -311,9 +311,6 @@ pub(crate) enum SdkOperator {
     Defined {
         value: DimensionInput,
     },
-    Fact {
-        value: DimensionInput,
-    },
     GroupKey {
         value: DimensionInput,
         index: usize,
@@ -363,7 +360,6 @@ impl SdkOperator {
             Self::CubeAxis { .. } => "cube_axis",
             Self::CubeLevel { .. } => "cube_level",
             Self::Defined { .. } => "defined",
-            Self::Fact { .. } => "fact",
             Self::GroupKey { .. } => "group_key",
             Self::Witness { .. } => "witness",
             Self::BindingSource { .. } => "binding_source",

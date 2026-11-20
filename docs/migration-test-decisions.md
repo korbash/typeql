@@ -3361,7 +3361,7 @@ Lua-тестов. Динамических SQL-отсрочек
 | `warmup_spec`: records derive, physical sources and reverse builders without synchronous exchanges | `records physical representations and one explicit decoder call without barriers` проверяет один вызов builder, сырой PUBLIC_ID, восстановление amount из amount_cents и ноль барьеров. Nullable ссылки и явный inverse отдельно в `d9_binding_runtime_keeps_relation_references_direct_and_nullable_rows_present` и `declared_inverse_navigates_identity_and_returns_null_for_a_missing_key`. |
 | `warmup_spec`: records SDK rows, imports, grouping keys and results without synchronous exchanges | Объединён с `construction_barriers.lua` на examples.dimensions, `normalizes symbolic support to Unit and uses their defined facts`, `includes mixed tuples in either field order and displays constants on an explicit domain` и `spec.sql_suite` products/imports/set_union. Они покрывают Defined и свидетелей, ложные значения, конечные строки, кортежи, повторный union, группировки и непосредственный показ. p:values, tq.result и порядковые ключи прежнего результата сняты. |
 | `warmup_spec`: resolves projected contract types before hashing and keeps unused fields out of selected data | Объединён с `d1_named_bases_are_independent_and_computed_formulas_share`, `public_projection_value_type_name_rebinding_errors_and_repair_use_saved_parent` и `does not read an unselected property through the selected source`. Проверяются точный тип и hash сохранённого выражения, перепривязка входа, отсутствие hidden в SQL и исходная ошибка его чтения. Анонимное p:derive поле и восстановление его DTO сняты. |
-| `warmup_spec`: keeps inherited metrics after narrowing and prefers the more specific declarations | `declared_bot_subtype_keeps_five_inherited_and_two_specific_bindings` проверяет все семь колонок и конкретные победившие namespace на объявленной подобласти Bot. Отдельная `direct_fact_filter_keeps_five_inherited_and_two_specific_bindings` сохраняет полный контракт для `User:filter(User:fact():is(Bot))`; её причина и текущие победители указаны ниже. Изначальные семь SQL запросов примера не менялись. |
+| `warmup_spec`: keeps inherited metrics after narrowing and prefers the more specific declarations | `declared_bot_subtype_keeps_five_inherited_and_two_specific_bindings` и активный `membership_filter_keeps_five_inherited_and_two_specific_bindings` проверяют семь колонок и точные ячейки `Bot.id` / `Bot.name` на объявленном `Bot` и после `User:filter(User:is(Bot))`. |
 | `warmup_spec`: keeps conversion formats and temporal method arguments in symbolic calls | `preserves conversion arguments from symbolic calls in compiled SQL` проверяет девять выходных метрик, 1000, YYYY-MM-DD, 999.99, needle, hour и UTC после символьного построения. Ошибки unit и точные временные типы — `keeps scalar temporal formats, units and arguments` и `temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hover_without_consumer_lua`. |
 | `warmup_spec`: retains anonymous type names and declared aliases when publishing member compositions | Снята проверка Definition DTO, восстановления id и объекта Member Composition. Анонимный nullable и точные aliases проверяют `saved_type_aliases_format_exact_nullable_and_shortest_union_covers` и `saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports`; именованные поля отображаются в `h_reverse_sources_example_executes_composite_keys_nulls_filters_and_archive_priority` и `public_dimension_product_sources_and_projections_rebind_without_consumer_lua`. |
 | `warmup_spec`: prefers group keys to ambiguous applicable declarations in editor catalogues | Снят старый автоматический приоритет ключа :keys и metric catalogue. Именованные роли общего ключа и явный выбор отображения проверяют `saved_cube_sql_counts_original_rows_and_keeps_equal_user_keys_in_distinct_roles` и `partial_cube_keeps_fixed_axis_and_rename_keeps_grouping_identity`; настоящую неоднозначность проверяет `d9_ambiguity_is_an_error_and_inapplicable_names_are_not_columns`. |
@@ -4220,3 +4220,50 @@ project 7/7 и reverse 19/20 (`False`/`True`). Позиции, остально�
 Строки Rust рабочего кода 49 108 → 46 632, Rust-тестов 24 986 → 24 066,
 Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 Статических пропусков 11 → 11.
+
+## Доступ к ключам групп и этапы SQL
+
+| Тест или фикстура | Изменение |
+|---|---|
+| `filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fields` | Одна диагностика отсутствующего обратимого ключа и один JOIN по номинальному ключу. |
+| `nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_populations` | JOIN по паре номинального типа и значения с явным ключом справа. |
+| `saved_aggregate_family_empty_keys_fact_count_and_original_error_repair` | Тег агрегата проверяется как типизированная операция. |
+| `h_execution_local_row_identity_cannot_be_a_user_identity_value` | Чтение через объявленный id и отказ при попытке сгруппировать физические строки по внутреннему ключу. |
+| `h_catalog_duplicates_are_preserved_until_an_explicit_grouped_decoder` | Имя обратимого id берётся из проекции ключа явной группировки. |
+| `selected_inverse_key_changes_recovered_facts_and_invalid_key_repairs` | Показ выбранного обратимого ключа через явную группировку с прежними значениями 1 и 99. |
+| `declared_bot_subtype_keeps_five_inherited_and_two_specific_bindings` | Проверка точных ячеек Bot.id и Bot.name. |
+| `membership_filter_keeps_five_inherited_and_two_specific_bindings` | Включён после миграции с fact() на User:is(Bot), проверяются семь колонок и те же ячейки. |
+| `saved_type_inspection_preserves_temporal_precision_and_nullable_windows` | Час группы читается из объявленной проекции ключа. |
+| `saved_scope_selection_keeps_broad_specific_partial_and_renamed_results` | Идентичность читается через явный обратимый ключ, учитывается nullable результат inverse. |
+| `saved_group_and_cube_windows_order_population_keys` | Именованный ключ дня, окно по суммам и отдельная проверка GROUP BY для проекции из другого фильтра. |
+| `saved_top_ranks_summed_categories_and_labels_every_original_row` | Проекция именованного ключа bucket сохраняет суммы и кратность. |
+| `saved_top_requires_a_compatible_fallback_and_positive_limit` | Источник категории задаётся именованным ключом группировки. |
+| `e1_e3_aggregate_observations_keep_zero_null_temporal_types_and_unit` | Тот же набор данных проверяет явный справочник групп и Defined(total). |
+| `h_builtin_examples_catalogs_and_typed_sql_keep_original_expected_rows` | Семь запросов dimensions и девять builtins используют прямое is и именованные ключи. |
+| `hides the old name from a renamed namespace view` | Проверка принадлежности выполняется прямо над текущим фактом. |
+| `uses the embedded worker contract` | Проверяется ABI 9. |
+| `sql.compile_contracts.aliases` | Проверка алиаса номинальной метрики через явный обратимый id. |
+| `sql.compile_contracts.renamed` | Производитель объявления использует прямой is. |
+| `sql.imports.membership` | Сохранённая номинальная ссылка строится явным inverse. |
+| `sql.imports.identity_aliases` | Сохранённая номинальная ссылка строится явным inverse. |
+| `sql.imports decoded keys` | Физические копии схлопываются по проецируемому исходному ключу. |
+| `sql.nominal_identity.actor_values` | ID читается по объявленной метрике соответствующей ветки. |
+| `sql.nominal_identity.projected` | Неявный fact заменён чтением того же именованного ID. |
+| `sql.nominal_identity.grouped` | Ключ группы с номинальными ветками опубликован в namespace. |
+| `sql.nominal_identity.alias_group` | Ключ равных алиасов публикуется как именованная проекция. |
+| `sql.finite_actors.actors` | ID читается по метрике ветки User или Bot. |
+| `sql.finite_actors.nested` | ID читается по метрике каждой из трёх номинальных веток. |
+| `sql.finite_actors.other` | ID читается по метрике каждой ветки Service или Bot. |
+| `sql.finite_actors.bot_flags` | Флаг принадлежности использует прямой is. |
+| `sql.normalization.actors` | ID читается через объявленные метрики User и Bot. |
+| `sql.normalization.nested` | ID читается через объявленные метрики User, Bot и Service. |
+| `sql.normalization.filtered` | Принадлежность области Bot сохраняет чтение bot.id. |
+| `sql.normalization.actor_names` | ID и имя получены из именованных метрик. |
+| `sql.set_union.groups` | Проекция ключа опубликована до объединения повторяющихся схем групп. |
+| `reverse_source_copies_fixture` | Две физические копии используют один ключ raw.native_id при декодировании. |
+| `reverse_source_model_fixture` | Сгруппированные legacy ID подставляются в явный составной обратимый ключ. |
+| `strict editor project` | Снимок без встроенного fact() и с актуальными объявлениями и позициями. |
+| `strict editor schema` | Снимок без встроенного fact() и с актуальными объявлениями и позициями. |
+| `strict editor dimensions` | Снимок без встроенного fact() и с актуальными объявлениями и позициями. |
+| `strict editor builtins` | Снимок без встроенного fact() и с актуальными объявлениями и позициями. |
+| `strict editor reverse` | Снимок без встроенного fact() и с актуальными объявлениями и позициями. |

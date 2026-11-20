@@ -42,36 +42,6 @@ impl Evaluator {
             _ => return Err("support needs a dimension or metric".into()),
         };
         let source = Source::Input(first.cell.clone());
-        let fact = Expr::Node(Box::new(Expression {
-            meta: Default::default(),
-            kind: ExpressionKind::Field {
-                plan: source.clone(),
-                name: crate::model::FACT_IDENTITY.into(),
-            },
-        }));
-        if matches!(formula.operation, Operation::Fact) {
-            self.require_public_fact(&first.cell, &first.value, fetch)?;
-            if !matches!(first.value.r#type, StaticType::Set(_)) {
-                return Err("fact expects a dimension".into());
-            }
-            return Completed::new(
-                Value::Metric(MetricPlan {
-                    shape: crate::model::MetricShape::Scalar,
-                    source,
-                    expression: fact,
-                    properties: crate::metric_properties::Properties {
-                        nullable: false,
-                        unused: false,
-                        unused_origins: None,
-                    },
-                    unique: true,
-                }),
-                StaticType::Metric(MetricType {
-                    domain: domain.clone(),
-                    result: domain,
-                }),
-            );
-        }
         let present = if nullable {
             Expr::Node(Box::new(Expression {
                 meta: crate::formula::Metadata {

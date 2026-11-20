@@ -161,6 +161,7 @@ impl Evaluator {
                 if !key.subtype(&accepted)? {
                     return Err("filter predicate must be boolean".into());
                 }
+                let domain = self.filtered_domain(first, predicate, domain, &mut *fetch)?;
                 return Completed::new(
                     Value::Set {
                         plan: super::super::values::SetPlan::Static(domain.clone()),
@@ -169,7 +170,7 @@ impl Evaluator {
                             predicate: Expr::Input(predicate.cell.clone()),
                         }),
                     },
-                    StaticType::Set(domain.clone()),
+                    StaticType::Set(domain),
                 );
             }
         }

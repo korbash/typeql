@@ -16,9 +16,8 @@ A:from(a, function(read)
   local raw = read.with_namespace(a.columns)
   local key = raw.id
   local grouped = tq.defined(read:count{by=key})
-  local out = grouped.with_namespace(decoded)
+  local out = grouped.with_namespace(decoded):keys{id=1}
   -- Copies have identical values for each declared key.
-  out.id = grouped:fact()
   out.amount = raw.amount:min{by=key}
   out.backend = raw.backend:min{by=key}
   return out
@@ -54,7 +53,7 @@ Person:declare('id', tq.String, {inverse=true})
 local people = Person:materialized_as{database='fixture',table='ImportPeople'}
 fixture.bind(Person, {namespace='sql.imports.people',source=people}, function(out,raw) out.id = raw.id end)
 local aliases = Person.with_namespace(tq.file_namespace('aliases'))
-aliases.user = Person:fact()
+aliases.user = Person.id:inverse(Person.id)
 aliases.user_id = aliases.user
 local selected = Person:filter(Person.id:eq('u1'))
 query('membership', Person, {id=Person.id,selected=aliases.user:is(selected)})

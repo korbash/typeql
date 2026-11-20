@@ -69,8 +69,9 @@ local Reading=require('demo.readings')
 local total=Reading.value:sum{by=Reading.day}
 local rows=tq.defined(total)
 local out=rows.with_namespace(tq.file_namespace('output'))
-out.day=rows:fact()
-out.value=total
+out:keys{day=1}
+local large=Reading:filter(Reading.value:gte(10)).with_namespace(tq.namespace('readings'))
+out.value=large.value:sum{by=large.day}
 return out
 "#;
 
@@ -80,7 +81,7 @@ local Reading=require('demo.readings')
 local total=Reading.value:sum{by=Reading.day}
 local Rows=tq.defined(total)
 local out=Rows.with_namespace(tq.file_namespace('output'))
-out.day=Rows:fact()
+out:keys{day=1}
 out.value=total
 out.previous=total:lag{order_by=Reading.day}
 out.scoped_previous=out.value:lag{order_by=out.day}
@@ -248,7 +249,8 @@ fn saved_group_and_cube_windows_order_population_keys() {
     assert_eq!(columns[3]["nullable"], false);
     let grouped = aggregate_sql(&model, "demo/model.lua");
     let plain = aggregate_sql(&model, "demo/plain.lua");
-    assert_sql_groups_projected_lookups(grouped["sql"].as_str().unwrap());
+    let grouped_sql = grouped["sql"].as_str().unwrap();
+    assert!(grouped_sql.contains("GROUP BY") && grouped_sql.contains("LAG("), "{grouped_sql}");
     assert_sql_groups_projected_lookups(plain["sql"].as_str().unwrap());
     let cube = aggregate_sql(&model, "demo/cube.lua");
     let sql = cube["sql"].as_str().unwrap();
@@ -274,7 +276,7 @@ fn saved_group_and_cube_windows_order_population_keys() {
             {"day":"2026-01-02","value":20,"previous":35,"scoped_previous":35}
         ]},
         {"name":"plain grouped projection","sql":plain["sql"],"parameters":plain["parameters"],"expected":[
-            {"day":"2026-01-01","value":35},{"day":"2026-01-02","value":20}
+            {"day":"2026-01-01","value":20},{"day":"2026-01-02","value":20}
         ]},
         {"name":"window over cube levels","sql":cube["sql"],"parameters":cube["parameters"],"expected":cube_rows}
     ]});

@@ -376,7 +376,6 @@ impl Reader<'_> {
                     });
                 }
                 let operation = match method.as_str() {
-                    "fact" if call_arguments.is_empty() => Operation::Fact,
                     "defined" if call_arguments.is_empty() => Operation::Defined,
                     "witness" if call_arguments.is_empty() => Operation::Witness,
                     method => Operation::Call {

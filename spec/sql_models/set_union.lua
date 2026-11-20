@@ -43,8 +43,9 @@ count('independent_count', tq.one_of{first_base,copied_base})
 
 local total = A.amount:sum{by=A.optional}
 local grouped = tq.defined(total)
+local keys = grouped.with_namespace(tq.file_namespace('group_keys')):keys{key=1}
 local groups = tq.one_of{grouped,grouped}
-query('groups', groups, {key=groups:fact(), total=total})
+query('groups', groups, {key=keys.key, total=total})
 
 local by = {key=A.optional:cube()}
 local cube_view = tq.namespace('sql.union.cube')

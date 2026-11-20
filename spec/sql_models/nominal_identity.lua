@@ -15,9 +15,10 @@ local Bot, bot = catalog('Bot', tq.String, {bot_type=tq.String, comment=tq.Strin
 })
 local Actor = tq.one_of{User,Bot}
 local actor = Actor.with_namespace(schema)
+local actor_id = Actor:case{{User,user.id},{Bot,bot.id}}
 query('actors', Actor, {kind=actor.bot_type})
-query('actor_values', Actor, {id=Actor:fact(), kind=actor.bot_type})
-query('projected', tq.defined(actor.bot_type), {id=Actor:fact(), kind=actor.bot_type})
+query('actor_values', Actor, {id=actor_id, kind=actor.bot_type})
+query('projected', tq.defined(actor.bot_type), {id=actor_id, kind=actor.bot_type})
 
 local Deal, deal = catalog('Deal', tq.Integer, {actor_id=tq.String | nil, variant=tq.String}, {
   {id=6,actor_id='shared',variant='user'},
@@ -35,7 +36,8 @@ query('references', Deal, {
 
 local total = Deal:count{by=reference}
 local grouped = tq.defined(total)
-local key = grouped:fact()
+local keys = grouped.with_namespace(tq.file_namespace('group_keys')):keys{actor=1}
+local key = keys.actor
 query('grouped', grouped, {id=key,total=total,kind=key.bot_type})
 query('group_lookup', Deal, {id=deal.id,total=reference.total})
 
@@ -49,7 +51,8 @@ local alias_reference = alias_deal.aliased:choose(
 )
 local alias_count = AliasDeal:count{by=alias_reference}
 local alias_groups = tq.defined(alias_count)
-query('alias_group', alias_groups, {id=alias_groups:fact(),total=alias_count})
+local alias_keys = alias_groups.with_namespace(tq.file_namespace('alias_keys')):keys{id=1}
+query('alias_group', alias_groups, {id=alias_keys.id,total=alias_count})
 
 local by = {buyer=reference:cube(),seller=reference:cube()}
 local cube_view = tq.file_namespace('actor_cube')

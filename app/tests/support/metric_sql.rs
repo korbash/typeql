@@ -79,3 +79,32 @@ return observed
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
+
+#[test]
+fn fact_is_an_ordinary_metric_name_and_the_old_call_is_rejected() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.use('facts')
+ns.Row=tq.dimension(tq.Number)
+local row=ns.Row.with_namespace(ns)
+row:declare('fact',tq.String)
+local out=ns.Row.with_namespace(tq.file_namespace('out'))
+out.shown=ns.Row.fact
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let view = display(&model, "demo/model.lua");
+    assert_eq!(column_names(&view), vec!["shown"]);
+    let report = model.save(
+        "demo/model.lua",
+        &source.replace("ns.Row.fact", "ns.Row:fact()"),
+    );
+    assert!(
+        report["errors"]
+            .to_string()
+            .contains("metric call has been removed"),
+        "{report}"
+    );
+}

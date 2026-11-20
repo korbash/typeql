@@ -173,7 +173,6 @@ pub(super) fn view(formula: &CellFormula) -> Value {
             )
         }
         Defined => ("defined", Value::Null),
-        Fact => ("fact", Value::Null),
         GroupKey(index) => ("group-key", json!(index)),
         Witness => ("witness", Value::Null),
         CubePopulation(by) => ("cube-population", json!({"by":argument(by)})),

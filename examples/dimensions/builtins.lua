@@ -12,8 +12,7 @@ local function catalog(name,values)
   schema:from(source,function(read)
     local raw=read.with_namespace(source.columns)
     local grouped=tq.defined(read:count{by=raw.value})
-    local out=grouped.with_namespace(decoded);out.value=grouped:fact()
-    return out
+    return grouped.with_namespace(decoded):keys{value=1}
   end,{identity='value'})
   return dimension
 end
@@ -21,8 +20,8 @@ local Europe=catalog('Europe',{'DE','FR','DE'})
 local Asia=catalog('Asia',{'JP','SG'})
 local Channels=catalog('Channels',{'email','bot'})
 local Countries=tq.one_of{Europe,Asia}
-local shared=Countries:filter(Countries:fact():is(Europe))
-local outside=Countries:filter(Countries:fact():is(Europe):not_())
+local shared=Countries:filter(Countries:is(Europe))
+local outside=Countries:filter(Countries:is(Europe):not_())
 local combined=tq.namespace('builtin_countries')
 Countries.with_namespace(combined).value=Countries:case{
   {Europe,Europe.with_namespace(ns).value},{Asia,Asia.with_namespace(ns).value},
@@ -70,5 +69,5 @@ temporal.optional_hour=event.optional_at:to_hour();temporal.aligned_hour=event.a
 local key=tq.pair(day,event.active)
 local daily_amount=event.amount:sum{by=key};local Daily=tq.defined(daily_amount);exports.daily=Daily
 local daily=exports.daily.with_namespace(tq.namespace('builtin_query.daily'))
-daily.day=Daily:fact().left;daily.active=Daily:fact().right;daily.total=daily_amount;daily.count=Event:count{by=key}
+daily:keys{day=1,active=2};daily.total=daily_amount;daily.count=Event:count{by=key}
 return values

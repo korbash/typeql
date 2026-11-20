@@ -210,7 +210,6 @@ impl Methods<'_> {
                     "declare",
                     "with_namespace",
                     "keys",
-                    "fact",
                     "from",
                     "materialized_as",
                     Method::Is.name(),
@@ -222,7 +221,6 @@ impl Methods<'_> {
                 &[
                     "declare",
                     "with_namespace",
-                    "keys",
                     "defined",
                     Method::At.name(),
                     Method::Asof.name(),

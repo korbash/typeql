@@ -16,8 +16,7 @@ return function(label)
   Event.with_namespace(schema):from(source,function(read)
     local raw=read.with_namespace(source.columns)
     local events=tq.defined(read:count{by=raw.native_id})
-    local out=events.with_namespace(decoded)
-    out.id=events:fact()
+    local out=events.with_namespace(decoded):keys{id=1}
     out.amount=(raw.units/100):min{by=raw.native_id}
     return out
   end,{identity='id'})

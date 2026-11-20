@@ -194,7 +194,7 @@ keys.avg=Event.duration:avg{by=hour}
 local count=Event:count{by=hour}
 local Rows=tq.defined(count)
 local grouped=Rows.with_namespace(tq.namespace('observed'))
-grouped.group_hour=Rows:fact()
+grouped:keys{group_hour=1}
 grouped.group_count=count
 grouped.group_previous=grouped.group_count:lag{order_by=hour}
 grouped.group_delta=grouped.group_count-grouped.group_previous
@@ -526,7 +526,7 @@ user_out.email=user.email
 user_out.phone=user.phone
 user_out.reference=user.reference
 user_out.reference_id=user.reference.id
-user_out.identity_fact=User:fact()
+user_out.identity_fact=user.id:inverse(user.id)
 user_out.same_fact=user_out.identity_fact
 user_out.identity=user.id
 Bot.with_namespace(out).specific=Bot.value
@@ -535,7 +535,7 @@ mixed.with_namespace(out).partial_price=mixed_view.price
 mixed.with_namespace(out).partial_double=mixed_view.double_price
 filtered.with_namespace(out).filtered_price=filtered.price
 local flags=tq.one_of{User,base.Other}
-flags.with_namespace(renamed).is_bot=flags:fact():is(Bot)
+flags.with_namespace(renamed).is_bot=flags:is(Bot)
 user_out.renamed_flag=User.with_namespace(renamed:only{'is_bot'}).is_bot
 local family=(User|base.Other).with_namespace(alternate)
 family:declare('family',tq.Number)
@@ -557,8 +557,8 @@ return user_out
             ("phone", "Null|String"),
             ("reference", "Null|original.User"),
             ("reference_id", "Null|Number"),
-            ("identity_fact", "original.User"),
-            ("same_fact", "original.User"),
+            ("identity_fact", "Null|original.User"),
+            ("same_fact", "Null|original.User"),
             ("identity", "Number"),
             ("specific", "String"),
             ("missing", "Null"),

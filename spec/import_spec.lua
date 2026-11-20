@@ -18,7 +18,7 @@ describe('Explicit metric imports',function()
     Bot:declare('id',tq.String,{inverse=true})
     require('spec.saved_support').bind(Bot,{'id'},'external_bots')
     local actor=tq.one_of{ns.User,ns.Bot}
-    actor.with_namespace(provider).is_bot=actor:fact():is(ns.Bot)
+    actor.with_namespace(provider).is_bot=actor:is(ns.Bot)
     local imported=User.with_namespace(provider:only{'label','is_bot'}:rename{label='labelled'})
     expect.raises('no metric label',function() return imported.label end)
   end)

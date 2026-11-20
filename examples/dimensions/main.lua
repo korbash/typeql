@@ -17,17 +17,18 @@ profiles.id=user.id;profiles.email=user.email;profiles.registered=user.registrat
 local WithConfirmation=tq.defined(user.confirmed)
 local confirmed=query('confirmed',WithConfirmation)
 confirmed.id=user.id;confirmed.confirmed=user.confirmed
-local revenue=deal.amount:sum{by=deal.buyer.email}
+local email=deal.buyer.email:lower()
+local revenue=deal.amount:sum{by=email}
 local Sales=tq.defined(revenue)
-local sales=query('sales',Sales)
-sales.email=Sales:fact();sales.revenue=revenue;sales.deals=Deal:count{by=deal.buyer.email}
+local sales=query('sales',Sales):keys{email=1}
+sales.revenue=revenue;sales.deals=Deal:count{by=email}
 local bot_rows=query('bots',Bot)
 bot_rows.name=Bot.with_namespace(bots).name
 local related=query('inverse',Deal)
 related.deal=deal.id;related.email=deal.buyer.email
 local membership=query('membership',User)
-membership.id=user.id;membership.present=User:fact():is(WithConfirmation);membership.email_is_null=user.email:is()
-local OnlyBots=User:filter(User:fact():is(Bot))
+membership.id=user.id;membership.present=User:is(WithConfirmation);membership.email_is_null=user.email:is()
+local OnlyBots=User:filter(User:is(Bot))
 local narrowed=query('narrowed',OnlyBots)
 narrowed.id=user.id;narrowed.name=Bot.with_namespace(bots).name;narrowed.upper_name=Bot.with_namespace(bots).upper_name
 return profiles

@@ -50,9 +50,10 @@ return function(label,mode,copies)
         return value:count{by=key}:gt(0):choose(value:min{by=key},nil)
       end
       old_rows=tq.defined(old_rows:count{by=key})
-      old_values={id=old_rows:fact(),time=raw.recorded_at:min{by=key},amount=(raw.units/100):min{by=key},comment=optional(raw.note),enabled=optional(raw.enabled)}
+      old_values={time=raw.recorded_at:min{by=key},amount=(raw.units/100):min{by=key},comment=optional(raw.note),enabled=optional(raw.enabled)}
     end
     local old=old_rows.with_namespace(old_decoded)
+    if copies then old:keys{group_id=1};old_values.id=old.group_id end
     old.id=tq.tuple{source='old',native_id=old_values.id}
     old.source='old';old.native_id=old_values.id;old.time=old_values.time
     old.amount=old_values.amount;old.comment=old_values.comment;old.enabled=old_values.enabled

@@ -72,7 +72,6 @@ pub(crate) enum Operation {
         fields: Vec<Component>,
     },
     Defined,
-    Fact,
     GroupKey(usize),
     Witness,
     CubePopulation(Argument),

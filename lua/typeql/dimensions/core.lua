@@ -66,9 +66,6 @@ local methods={}
 function methods:filter(predicate)
   return require('typeql.runtime.declarations').builtin(self,'filter',{predicate})
 end
-function methods:fact()
-  return require('typeql.runtime.declarations').support('fact',self)
-end
 -- Normalize a metric's support, never its truthiness. Bool false is defined.
 function M.witness(value)
   if value==nil then return nil end

@@ -15,7 +15,7 @@ tq.use('reading_buckets')
 local total=Reading.value:sum{by=Reading.bucket}
 local groups=tq.defined(total)
 local out=groups.with_namespace(tq.file_namespace('output'))
-out.bucket=groups:fact()
+out:keys{bucket=1}
 out.value=total
 require('demo.row_keys')
 require('demo.cube')
@@ -52,7 +52,7 @@ local Reading=require('demo.readings')
 local score=Reading.value:sum{by=Reading.sensor}
 local Rows=tq.defined(score)
 local out=Rows.with_namespace(tq.file_namespace('output'))
-out.category=Rows:fact()
+out:keys{category=1}
 out.score=score
 out.bucket=out.category:top{by=out.score,limit=1,other='Other'}
 return out
