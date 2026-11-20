@@ -49,7 +49,6 @@ fn shutdown_of_one_client_preserves_the_owner_and_other_client() {
 }
 
 #[test]
-#[ignore = "step 2: changing an imported SDK type returns empty hover instead of Bool; restore discovered module-input scheduling through users"]
 fn a_dependency_discovered_during_build_keeps_its_prebuild_input_version() {
     let mut lsp = Lsp::configured(0.0, false, true);
     lsp.open(SOURCE);
@@ -59,7 +58,7 @@ fn a_dependency_discovered_during_build_keeps_its_prebuild_input_version() {
     assert!(
         reply["result"]["contents"]["value"]
             .as_str()
-            .is_some_and(|s| s.contains("Bool")),
+            .is_some_and(|s| s.contains("**metric:** [`false | true`]")),
         "{reply}"
     );
     assert_eq!(lsp.report()["attempt"]["status"], "success");
@@ -214,7 +213,6 @@ fn invalid_cold_definition_is_a_request_error_and_the_server_keeps_serving() {
 }
 
 #[test]
-#[ignore = "step 2: changing a closed imported SDK dependency leaves hover empty; restore saved dependency scheduling through users"]
 fn a_closed_dependency_changed_on_disk_recalculates_without_reopening() {
     let mut lsp = Lsp::configured(0.0, false, true);
     lsp.open(SOURCE);
@@ -242,15 +240,14 @@ fn a_closed_dependency_changed_on_disk_recalculates_without_reopening() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Reading a common snapshot alone is insufficient: the private queue must
-    // also finish a diagnostic command without reopening the closed buffer.
+    // Diagnostics must also finish without reopening the dependency.
     loop {
         lsp.send(json!({"id":4,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":lsp.uri()}}}));
         let response = lsp.response(4);
         if response["error"]["code"] == -32802 {
             assert!(
                 Instant::now() < deadline,
-                "private context never became ready: {response}"
+                "diagnostics never completed: {response}"
             );
             std::thread::sleep(Duration::from_millis(50));
             continue;

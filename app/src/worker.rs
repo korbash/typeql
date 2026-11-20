@@ -1647,7 +1647,6 @@ return true
     }
 
     #[test]
-    #[ignore = "step 2: changed byte input leaves the field String instead of Number; restore byte-read module scheduling through users"]
     fn saved_user_byte_reads_invalidate_after_function_metadata_scans() {
         let fixture = Fixture::new();
         let path = fixture.root.join("lua/sample/project.lua");
@@ -1797,13 +1796,6 @@ return true
         (elapsed, report)
     }
     #[test]
-    #[ignore = "step 2: legacy module cutoff executes the project as well as the edited module; restore exact one-module scheduling through users"]
-    fn change_propagation_one_module_legacy_cutoff() {
-        let (_, report) = generated_change_propagation(1, None);
-        assert_eq!(report["modules_executed"], 1, "{report}");
-    }
-
-    #[test]
     fn change_propagation_one_module() {
         generated_change_propagation(1, None);
     }
@@ -1812,51 +1804,6 @@ return true
     #[ignore = "step 7: isolated release 20k budget acceptance"]
     fn change_propagation_full_twenty_thousand_declarations() {
         generated_change_propagation(200, Some(Duration::from_secs(1)));
-    }
-
-    #[test]
-    #[ignore = "step 2: changed imported SDK type leaves the factory field String instead of Bool; restore module input scheduling through users"]
-    fn imported_sdk_values_refresh_through_the_project_factory() {
-        let fixture = Fixture::new();
-        let path = fixture.root.join("lua/sample/kind.lua");
-        fs::write(&path, "return require('typeql').String").unwrap();
-        fs::write(fixture.root.join("lua/sample/model.lua"),"local tq=require('typeql')\nlocal kind=require('sample.kind')\nreturn function(p) local selected=tostring(kind)=='String' and tq.String or tq.Bool;local Model=p:dimension{name='Fixture',identity=tq.Number,metrics={field=tq.returns(selected)}};return Model end\n").unwrap();
-        fs::write(fixture.root.join("lua/sample/project.lua"),"local tq=require('typeql')\nlocal model=require('sample.model')\nreturn function() local p=tq.project();return {project=p,base={Model=model(p)}} end\n").unwrap();
-        let mut worker = Worker::default();
-        let initial = fixture.hover_at(&mut worker, "lua/sample/model.lua", "Model end");
-        assert!(
-            initial["contents"]["value"]
-                .as_str()
-                .unwrap_or("")
-                .contains("String"),
-            "{initial}"
-        );
-        let edited = "return require('typeql').Bool";
-        let documents = std::collections::HashMap::from([(
-            file_uri(&path),
-            crate::requests::Document {
-                text: edited.into(),
-                version: Some(1),
-                probe_offsets: syntax::probe_offsets(edited).unwrap(),
-            },
-        )]);
-        save_and_rebuild(&mut worker, &fixture.root, &documents).unwrap();
-        assert_eq!(
-            rebuild_report(&worker)["factory_calls"]
-                .as_u64()
-                .unwrap_or(0),
-            1,
-            "{:?}",
-            worker.wave
-        );
-        let updated = fixture.hover_at(&mut worker, "lua/sample/model.lua", "Model end");
-        assert!(
-            updated["contents"]["value"]
-                .as_str()
-                .unwrap_or("")
-                .contains("Bool"),
-            "{updated}"
-        );
     }
 
     #[test]
@@ -1950,32 +1897,6 @@ return true
         )]);
         save_and_rebuild(&mut worker, &fixture.root, &documents).unwrap();
         (fixture, worker)
-    }
-
-    #[test]
-    #[ignore = "step 2: legacy constructor/module cutoff executes two modules instead of one; restore saved-call memo and module scheduling criteria through users"]
-    fn unchanged_module_constructors_preserve_legacy_execution_counters() {
-        let (_fixture, worker) = changed_constructor_outputs();
-        assert_eq!(
-            rebuild_report(&worker)["modules_executed"],
-            1,
-            "{:?}",
-            worker.wave
-        );
-        assert_eq!(
-            rebuild_report(&worker)["factory_calls"],
-            1,
-            "{:?}",
-            worker.wave
-        );
-        assert_eq!(
-            rebuild_report(&worker)["constructor_calls"],
-            2,
-            "{:?}",
-            worker.wave
-        );
-        assert_eq!(rebuild_report(&worker)["memo_hits"], 1, "{:?}", worker.wave);
-        assert_eq!(rebuild_report(&worker)["barriers"], 0, "{:?}", worker.wave);
     }
 
     #[test]

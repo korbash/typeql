@@ -3894,3 +3894,26 @@ name_cycles,scopes,selection,top,window}.rs`. Добавились
 Сохранена исходная отсрочка шага 6 в Lua. Проверка SQL прошла 136 сценариев
 в 16 группах. Во всех шести проверках сборки примеров ноль семантических
 барьеров. Эталоны редактора и предел 1800 ms сохранены.
+
+## Проверки шага 2 после перехода на сохранённый граф
+
+База `62f4eb99f20a66f961f08055c5300d3a2a8e5ed0`. Сняты шесть оставшихся
+пропусков шага 2. Три проверки снова активны, три прежних тела удалены.
+
+| Тест | Решение |
+|---|---|
+| `a_dependency_discovered_during_build_keeps_its_prebuild_input_version` | Сохранение модуля `demo.types` по-прежнему меняет поле с `String` на `Bool` через обычный `require`. Исходный тест уже получал новый тип, который hover показывает как `false \| true`. Проверка требует этот точный тип метрики и успешную попытку пересборки. |
+| `a_closed_dependency_changed_on_disk_recalculates_without_reopening` | Исходный тест прошёл со снятым ignore. Уведомление наблюдателя диска меняет поле с `String` на `Number` без повторного открытия зависимости. Сохранены ожидание нового hover, исходный срок и проверка чистой диагностики. |
+| `saved_user_byte_reads_invalidate_after_function_metadata_scans` | Исходный тест прошёл со снятым ignore. Чтение через `io.open` обновляет тип поля с `String` на `Number` и вызывает ровно ещё одно выполнение модуля. |
+| `change_propagation_one_module_legacy_cutoff` | Удалена проверка числа выполнений Lua для прежнего project entrypoint. `change_propagation_one_module` оставляет тот же сценарий редактирования с новым hover и ячейками. `one_of_twenty_saved_modules_executes_and_rebuilds_only_users` проверяет точный список затронутых модулей и счётчики текущего графа. |
+| `imported_sdk_values_refresh_through_the_project_factory` | Удалены прежний `p:dimension`, ветвление Lua по `tostring` символического типа и счётчик вызовов project factory. Активные тесты LSP выше сохраняют обновление импортированного SDK-типа через `require` и `Dimension:declare`. |
+| `unchanged_module_constructors_preserve_legacy_execution_counters` | Удалён прежний набор счётчиков project factory. `unchanged_module_constructors_reuse_saved_cell_outputs` проверяет обновлённый hover в том же fixture. `c2_anonymous_factory_outputs_follow_graph_rewrites_and_survive_another_memo_hit` проверяет сохранённый результат, повторное попадание в memo и отсутствие повторного выполнения тела вызова. |
+
+`namespace_saved_provider_substitution_repairs_original_errors_without_consumer_lua`
+сохраняет проверку распространения по графу имён и ячеек. Изменение
+поставщика исправляет downstream-формулы без выполнения Lua потребителя.
+Исторические сценарии 2k и 20k и их бюджеты сохранены.
+
+Rust production LOC 47 412, Rust test LOC 23 892 → 23 810, Lua SDK LOC
+2 539, ignore/skip 17 → 11. В `core/src` 61 Rust-файл с `serde_json`.
+В Lua SDK 19 мест запросов и 22 литеральные пары operation/method.
