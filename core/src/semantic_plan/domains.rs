@@ -1,13 +1,16 @@
 //! Exact logical populations for name identity and selection. Bounds and proofs
 //! are temporary reads of immutable inputs, never another saved dependency graph.
-use crate::formula::ExpressionKind;
 use super::{
     values::{resolve_source, Completed, ExpressionPlan, Source, StaticType, Value},
     Expr, Type,
 };
+use crate::formula::ExpressionKind;
 use crate::{
     formula::Expression,
-    storage::{cell_operation::{Member, Operation}, CellFormula, CellId, CellInput},
+    storage::{
+        cell_operation::{Member, Operation},
+        CellFormula, CellId, CellInput,
+    },
 };
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::BTreeMap};
@@ -107,10 +110,16 @@ impl Domain {
     /// Base declarations already have canonical identities. Other keys
     /// address exact population recipes, whose equality still needs proof.
     pub(crate) fn key(&self) -> Result<String> {
-        if let Source::Nominal { domain: Type::Base(identity) } = &self.source {
+        if let Source::Nominal {
+            domain: Type::Base(identity),
+        } = &self.source
+        {
             return identity.key();
         }
-        Ok(format!("{:x}", Sha256::digest(crate::storage::canonical_key(&self.source)?)))
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(crate::storage::canonical_key(&self.source)?)
+        ))
     }
 
     pub(crate) fn covers(&self, receiver: &Self) -> Result<bool> {
@@ -140,7 +149,8 @@ impl Domain {
         if ab || ba || self.disjoint(other)? {
             return Ok(Compatibility::Compatible);
         }
-        if self.has_facts_outside(other)? && other.has_facts_outside(self)?
+        if self.has_facts_outside(other)?
+            && other.has_facts_outside(self)?
             && (self.has_facts_inside(other)? || other.has_facts_inside(self)?)
         {
             return Ok(Compatibility::Overlap);
@@ -260,8 +270,13 @@ fn nominal_witnesses(domain: &Type) -> Vec<Type> {
     match domain {
         Type::Base(_) => vec![domain.clone()],
         Type::Set(node) => match node.as_ref() {
-            crate::sets::Node::Union { parts } => parts.iter().flat_map(nominal_witnesses).collect(),
-            crate::sets::Node::Literal { primitive: Type::Base(_), .. } => vec![domain.clone()],
+            crate::sets::Node::Union { parts } => {
+                parts.iter().flat_map(nominal_witnesses).collect()
+            }
+            crate::sets::Node::Literal {
+                primitive: Type::Base(_),
+                ..
+            } => vec![domain.clone()],
             _ => vec![],
         },
         _ => Vec::new(),
@@ -271,7 +286,10 @@ fn nominal_witnesses(domain: &Type) -> Vec<Type> {
 fn constant(predicate: &ExpressionPlan) -> Option<bool> {
     match predicate {
         Expr::Node(node) => match node.as_ref() {
-            Expression { kind: ExpressionKind::Literal { value, .. }, .. } => value.as_bool(),
+            Expression {
+                kind: ExpressionKind::Literal { value, .. },
+                ..
+            } => value.as_bool(),
             _ => None,
         },
         _ => None,
@@ -285,8 +303,14 @@ fn contradictory(a: &ExpressionPlan, b: &ExpressionPlan) -> Result<bool> {
         return Ok(false);
     };
     if let (
-        Expression { meta: am, kind: ExpressionKind::NullCheck { value: a,} },
-        Expression { meta: bm, kind: ExpressionKind::NullCheck { value: b,} },
+        Expression {
+            meta: am,
+            kind: ExpressionKind::NullCheck { value: a },
+        },
+        Expression {
+            meta: bm,
+            kind: ExpressionKind::NullCheck { value: b },
+        },
     ) = (a.as_ref(), b.as_ref())
     {
         return Ok(
@@ -295,18 +319,26 @@ fn contradictory(a: &ExpressionPlan, b: &ExpressionPlan) -> Result<bool> {
         );
     }
     if let (
-        Expression { kind: ExpressionKind::Compare {
-            operator: a,
-            left: al,
-            right: ar,
+        Expression {
+            kind:
+                ExpressionKind::Compare {
+                    operator: a,
+                    left: al,
+                    right: ar,
+                    ..
+                },
             ..
-        }, .. },
-        Expression { kind: ExpressionKind::Compare {
-            operator: b,
-            left: bl,
-            right: br,
+        },
+        Expression {
+            kind:
+                ExpressionKind::Compare {
+                    operator: b,
+                    left: bl,
+                    right: br,
+                    ..
+                },
             ..
-        }, .. },
+        },
     ) = (a.as_ref(), b.as_ref())
     {
         let opposite = matches!(
@@ -339,7 +371,10 @@ pub(super) fn is_group_key(
     let Source::Group { dimensions, .. } = source else {
         return Ok(false);
     };
-    let mut keys = PopulationKeys { fetch, memo: BTreeMap::new() };
+    let mut keys = PopulationKeys {
+        fetch,
+        memo: BTreeMap::new(),
+    };
     let key = crate::storage::canonical_key(&keys.expression(key.clone())?)?;
     for dimension in dimensions {
         let dimension = keys.expression(dimension.clone())?;
@@ -376,8 +411,7 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
             }
             inputs.push(self.cell(input)?);
         }
-        let key = if matches!(formula.operation, Operation::NamedValue { .. })
-            && inputs.len() == 1
+        let key = if matches!(formula.operation, Operation::NamedValue { .. }) && inputs.len() == 1
         {
             inputs.pop().unwrap()
         } else if let (

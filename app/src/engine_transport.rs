@@ -84,7 +84,9 @@ impl Transport {
     }
     pub fn begin_command(&mut self) -> Result<Value, CoreError> {
         let mut call = serde_json::json!({"operation":"storage","method":"begin"});
-        if let Some(path) = &self.script_path { call["script_path"] = serde_json::json!(path); }
+        if let Some(path) = &self.script_path {
+            call["script_path"] = serde_json::json!(path);
+        }
         self.exchange(call)
     }
     /// A transport-local node address, never a semantic identity or a memo key.
@@ -110,7 +112,9 @@ impl Transport {
                 call["method"].as_str().unwrap_or("")
             );
             *self.totals.construction_methods.entry(method).or_default() += 1;
-            return Err(CoreError::Invalid("semantic results are available only when inspecting a built model".into()));
+            return Err(CoreError::Invalid(
+                "semantic results are available only when inspecting a built model".into(),
+            ));
         }
         self.exchange(call)
     }
@@ -248,10 +252,7 @@ impl Transport {
         self.totals.synchronous_exchanges += 1;
         self.totals.exchange_ns += start.elapsed().as_nanos() as u64;
         self.totals.host_ns += reply.host_ns;
-        let write = matches!(
-            key.as_str(),
-            "storage:module_save"
-        );
+        let write = matches!(key.as_str(), "storage:module_save");
         let entry = self.totals.methods.entry(key).or_default();
         entry.0 += 1;
         entry.1 += reply.host_ns;
@@ -275,10 +276,7 @@ impl Transport {
 fn construction_query(call: &Value) -> bool {
     match call["operation"].as_str().unwrap_or("") {
         "storage" | "transport" | "diagnostics" => false,
-        "module_graph" => matches!(
-            call["method"].as_str(),
-            Some("check" | "diagnostics")
-        ),
+        "module_graph" => matches!(call["method"].as_str(), Some("check" | "diagnostics")),
         _ => true,
     }
 }

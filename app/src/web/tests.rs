@@ -94,7 +94,9 @@ impl QueryBackend for PendingBackend {
 async fn http_disconnect_cancels_sql_and_releases_query_limit() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let directory = Directory::new();
-    fs::write(directory.0.join("model.lua"), r#"local tq=require('typeql')
+    fs::write(
+        directory.0.join("model.lua"),
+        r#"local tq=require('typeql')
 local ns=tq.namespace('core')
 ns.Item=tq.dimension(tq.Number)
 local Item=ns.Item.with_namespace(ns)
@@ -110,7 +112,9 @@ Item:from(source,function(read)
 end,{identity='id'})
 local observed=Item.field
 return Item
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     fs::write(
         directory.0.join("typeql.json"),
         json!({"library":repository,"entrypoint":"model"}).to_string(),
@@ -118,7 +122,8 @@ return Item
     .unwrap();
     let model = crate::model_builder::ModelBuilder::owned(
         crate::workspace::Workspace::load(&directory.0).unwrap(),
-    ).unwrap();
+    )
+    .unwrap();
     model.register_owner();
     let selector = json!({"path":"model.lua"});
     let settings =
@@ -149,7 +154,13 @@ return Item
     .await
     .unwrap();
     assert!(compiled["generation"].is_string(), "{compiled}");
-    assert!(compiled["sql"].as_str().unwrap().contains("\"main\".\"items\""), "{compiled}");
+    assert!(
+        compiled["sql"]
+            .as_str()
+            .unwrap()
+            .contains("\"main\".\"items\""),
+        "{compiled}"
+    );
     let repeated: Value = post(
         &client,
         &base,
@@ -169,7 +180,9 @@ return Item
     let mut stale = payload.clone();
     stale["generation"] = json!("stale");
     assert_eq!(
-        post(&client, &base, &token, "/api/execute", stale).await.status(),
+        post(&client, &base, &token, "/api/execute", stale)
+            .await
+            .status(),
         409,
     );
     let path = "/api/execute".to_owned();
@@ -241,18 +254,11 @@ async fn http_request_after_recorded_save_does_not_share_older_work() {
     )
     .unwrap();
     let settings = Settings::with_environment(root, Default::default()).unwrap();
-    let model = crate::model_builder::ModelBuilder::owned(
-        crate::workspace::Workspace::load(root).unwrap(),
-    )
-    .unwrap();
+    let model =
+        crate::model_builder::ModelBuilder::owned(crate::workspace::Workspace::load(root).unwrap())
+            .unwrap();
     model.register_owner();
-    let app = App::new(
-        settings,
-        Arc::new(Fixture),
-        4310,
-        ACCESS.into(),
-    )
-    .unwrap();
+    let app = App::new(settings, Arc::new(Fixture), 4310, ACCESS.into()).unwrap();
     let before = model.report().unwrap();
     let old_key = app.request_key("same expression").unwrap();
     let (began, mut started) = tokio::sync::mpsc::channel(1);
@@ -269,7 +275,11 @@ async fn http_request_after_recorded_save_does_not_share_older_work() {
             .await
     });
     started.recv().await.unwrap();
-    fs::write(&path,"local tq=require('typeql');tq.namespace('fixture').changed=tq.Number;return true").unwrap();
+    fs::write(
+        &path,
+        "local tq=require('typeql');tq.namespace('fixture').changed=tq.Number;return true",
+    )
+    .unwrap();
     model.did_save(&path).unwrap();
     let new_key = app.request_key("same expression").unwrap();
     let mut second = Box::pin(app.queue.run(new_key, |_| Ok(json!("new"))));

@@ -10,24 +10,43 @@ impl Evaluator {
         member: &cell_operation::Member,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
-        let cell = formula.inputs.iter().find_map(|input| match input {
-            CellInput::Cell(cell) => Some(cell), _ => None,
-        }).ok_or("projection has no parent")?;
+        let cell = formula
+            .inputs
+            .iter()
+            .find_map(|input| match input {
+                CellInput::Cell(cell) => Some(cell),
+                _ => None,
+            })
+            .ok_or("projection has no parent")?;
         let (parent_formula, parent) = fetch(cell)?;
         parent.validate_inputs(&parent_formula)?;
-        self.require_public_fact(cell,&parent,fetch)?;
+        self.require_public_fact(cell, &parent, fetch)?;
         if let Value::Error(cause) = &parent.value {
             return Completed::new(Value::Error(cause.clone()), StaticType::Error);
         }
         let (domain, result, mut properties) = match (&parent.value, &parent.r#type) {
             (Value::Metric(plan), StaticType::Metric(dtype)) => {
-                if !matches!(plan.shape, crate::model::MetricShape::Scalar | crate::model::MetricShape::Pair { .. }) {
+                if !matches!(
+                    plan.shape,
+                    crate::model::MetricShape::Scalar | crate::model::MetricShape::Pair { .. }
+                ) {
                     return Err("projection requires a scalar product or pair".into());
                 }
-                (dtype.domain.clone(), dtype.result.clone(), plan.properties.clone())
+                (
+                    dtype.domain.clone(),
+                    dtype.result.clone(),
+                    plan.properties.clone(),
+                )
             }
-            (Value::Set { .. }, StaticType::Set(dtype)) => (dtype.clone(), dtype.clone(),
-                crate::metric_properties::Properties {nullable: false, unused: false, unused_origins: None}),
+            (Value::Set { .. }, StaticType::Set(dtype)) => (
+                dtype.clone(),
+                dtype.clone(),
+                crate::metric_properties::Properties {
+                    nullable: false,
+                    unused: false,
+                    unused_origins: None,
+                },
+            ),
             _ => return Err("projection requires a product dimension or metric value".into()),
         };
         let null = self.builtins.require("Null")?.to_owned();
@@ -35,18 +54,23 @@ impl Evaluator {
         let path = super::super::product::projection_path(&result, name, &null)?
             .ok_or_else(|| crate::CoreError::Invalid(format!("no metric {name} in scope")))?;
         let expression = Expr::Input(cell.clone());
-        let (expression, returns) = super::super::product::project(
-            expression, &result, &path, &null,
-        )?;
+        let (expression, returns) =
+            super::super::product::project(expression, &result, &path, &null)?;
         let nullable = !returns.disjoint(&null)?;
         properties.nullable = nullable;
-        Completed::new(Value::Metric(MetricPlan {
-            shape: crate::model::MetricShape::Scalar,
-            source: Source::Input(cell.clone()),
-            expression, properties, unique: false,
-        }), StaticType::Metric(MetricType {
-            domain, result: returns,
-        }))
+        Completed::new(
+            Value::Metric(MetricPlan {
+                shape: crate::model::MetricShape::Scalar,
+                source: Source::Input(cell.clone()),
+                expression,
+                properties,
+                unique: false,
+            }),
+            StaticType::Metric(MetricType {
+                domain,
+                result: returns,
+            }),
+        )
     }
     pub(super) fn product(
         &mut self,
@@ -76,7 +100,9 @@ impl Evaluator {
         let mut names = Vec::new();
         let mut parents = Vec::new();
         for field in fields {
-            if named { names.push(field.name.clone().ok_or("missing field name")?); }
+            if named {
+                names.push(field.name.clone().ok_or("missing field name")?);
+            }
             let value = if let Some(index) = field.value.input() {
                 let input = inputs.get(index).ok_or("product lost an input")?;
                 match (&input.value.value, &input.value.r#type) {
@@ -84,7 +110,9 @@ impl Evaluator {
                         parents.push(plan.parent_properties());
                         self.basic_input(input, fetch)?.value
                     }
-                    (Value::Literal { .. }, StaticType::Literal(_)) => self.basic_input(input, fetch)?.value,
+                    (Value::Literal { .. }, StaticType::Literal(_)) => {
+                        self.basic_input(input, fetch)?.value
+                    }
                     _ => return Err("product requires scalar metrics".into()),
                 }
             } else {
@@ -97,15 +125,14 @@ impl Evaluator {
             for value in &values {
                 contains_rollup |= super::aggregate::cube_marker(&value.expression, fetch)?;
             }
-            crate::model::MetricShape::Pair { components: values.len(), contains_rollup }
+            crate::model::MetricShape::Pair {
+                components: values.len(),
+                contains_rollup,
+            }
         } else {
             crate::model::MetricShape::Scalar
         };
-        let result = super::super::product::apply(
-            pair,
-            named.then_some(names.as_slice()),
-            values,
-        )?;
+        let result = super::super::product::apply(pair, named.then_some(names.as_slice()), values)?;
         let domain = match &result.source {
             Source::Input(id) => match &inputs
                 .iter()

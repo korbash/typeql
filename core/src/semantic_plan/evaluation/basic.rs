@@ -1,17 +1,18 @@
 //! Saved scalar operands adapt current immutable inputs into the shared kernel.
-use crate::formula::ExpressionKind;
 use super::*;
-use cell_operation::{Argument as Syntax, Datum, Scalar};
+use crate::formula::ExpressionKind;
 use crate::semantic_plan::{basic as kernel, BinaryValue};
 use crate::temporal::Builtins;
+use cell_operation::{Argument as Syntax, Datum, Scalar};
 impl Evaluator {
     pub(super) fn basic_input(
         &self,
         input: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<kernel::Input>
-    {
-        if let (Value::Literal { expression }, StaticType::Literal(dtype)) = (&input.value.value, &input.value.r#type) {
+    ) -> Result<kernel::Input> {
+        if let (Value::Literal { expression }, StaticType::Literal(dtype)) =
+            (&input.value.value, &input.value.r#type)
+        {
             let scalar = crate::semantics::scalar(dtype, self.builtins.require("Null")?, false)?;
             let arg = Expr::Input(input.cell.clone());
             return Ok(kernel::Input {
@@ -30,7 +31,10 @@ impl Evaluator {
                 },
                 literal_value: match expression {
                     Expr::Node(node) => match node.as_ref() {
-                        Expression { kind: ExpressionKind::Literal { value, .. }, .. } => value.clone(),
+                        Expression {
+                            kind: ExpressionKind::Literal { value, .. },
+                            ..
+                        } => value.clone(),
                         _ => serde_json::Value::Null,
                     },
                     _ => serde_json::Value::Null,
@@ -39,12 +43,9 @@ impl Evaluator {
         }
         let (plan, dtype) = metric(input)?;
         let returns = dtype.result.clone();
-        let scalar = crate::semantics::scalar(
-            &returns,
-            self.builtins.require("Null")?,
-            false,
-        )?;
-        let resolved = super::super::values::resolve_source(&plan.source, &input.formula, &mut *fetch)?;
+        let scalar = crate::semantics::scalar(&returns, self.builtins.require("Null")?, false)?;
+        let resolved =
+            super::super::values::resolve_source(&plan.source, &input.formula, &mut *fetch)?;
         Ok(kernel::Input {
             value: Operand {
                 expression: Expr::Input(input.cell.clone()),
@@ -61,7 +62,10 @@ impl Evaluator {
             },
             literal_value: match &plan.expression {
                 Expr::Node(n) => match n.as_ref() {
-                    Expression { kind: ExpressionKind::Literal { value, .. }, .. } => value.clone(),
+                    Expression {
+                        kind: ExpressionKind::Literal { value, .. },
+                        ..
+                    } => value.clone(),
                     _ => serde_json::Value::Null,
                 },
                 _ => serde_json::Value::Null,
@@ -72,18 +76,10 @@ impl Evaluator {
         &mut self,
         literal: &Syntax,
         expected: Option<&Type>,
-    ) -> Result<kernel::Input>
-    {
+    ) -> Result<kernel::Input> {
         let Scalar { kind, value } = literal.scalar().ok_or("unsupported TypeQL literal type ")?;
         let (kind, json) = (*kind, serde_json::Value::from(value.clone()));
-        let plan = super::super::literal(
-
-            kind,
-            &json,
-            expected,
-            &self.builtins,
-            false,
-        )?;
+        let plan = super::super::literal(kind, &json, expected, &self.builtins, false)?;
         let carrier = self.builtins.require(kind.builtin())?;
         let value_type = if matches!(kind, LiteralKind::Null) {
             carrier.clone()
@@ -124,8 +120,14 @@ impl Evaluator {
             let (formula, value) = fetch(cell)?;
             value.validate_inputs(&formula)?;
             if let Value::Error(cause) = &value.value {
-                if operation_is_literal && matches!(formula.operation, Operation::TypedLiteral { .. }) && cause.kind == crate::error::SemanticErrorKind::InvalidLiteral {
-                    return Err(format!("literal does not belong to the declared dimension: {cause}").into());
+                if operation_is_literal
+                    && matches!(formula.operation, Operation::TypedLiteral { .. })
+                    && cause.kind == crate::error::SemanticErrorKind::InvalidLiteral
+                {
+                    return Err(format!(
+                        "literal does not belong to the declared dimension: {cause}"
+                    )
+                    .into());
                 }
                 return Completed::new(Value::Error(cause.clone()), StaticType::Error);
             }
@@ -143,16 +145,32 @@ impl Evaluator {
             return self.explicit_value(first, inputs.get(1), operation_is_literal);
         }
         if method == Some(Method::Filter) {
-            if let StaticType::Set(domain)=&first.value.r#type {
-                if arguments.len()!=1 {return Err("filter requires one predicate".into());}
-                let index=arguments[0].input().ok_or("filter requires a symbolic predicate")?;
-                let predicate=inputs.get(index).ok_or("filter lost its predicate")?;
-                let (_,dtype)=metric(predicate)?;
+            if let StaticType::Set(domain) = &first.value.r#type {
+                if arguments.len() != 1 {
+                    return Err("filter requires one predicate".into());
+                }
+                let index = arguments[0]
+                    .input()
+                    .ok_or("filter requires a symbolic predicate")?;
+                let predicate = inputs.get(index).ok_or("filter lost its predicate")?;
+                let (_, dtype) = metric(predicate)?;
                 let key = &dtype.result;
-                let boolean=self.builtins.require("Bool")?;let null=self.builtins.require("Null")?;
+                let boolean = self.builtins.require("Bool")?;
+                let null = self.builtins.require("Null")?;
                 let accepted = boolean.union(null)?;
-                if !key.subtype(&accepted)? {return Err("filter predicate must be boolean".into());}
-                return Completed::new(Value::Set{plan:super::super::values::SetPlan::Static(domain.clone()),source:Some(Source::Filter{input:Box::new(Source::Input(first.cell.clone())),predicate:Expr::Input(predicate.cell.clone())})},StaticType::Set(domain.clone()));
+                if !key.subtype(&accepted)? {
+                    return Err("filter predicate must be boolean".into());
+                }
+                return Completed::new(
+                    Value::Set {
+                        plan: super::super::values::SetPlan::Static(domain.clone()),
+                        source: Some(Source::Filter {
+                            input: Box::new(Source::Input(first.cell.clone())),
+                            predicate: Expr::Input(predicate.cell.clone()),
+                        }),
+                    },
+                    StaticType::Set(domain.clone()),
+                );
             }
         }
         let mut receiver = self.basic_input(first, fetch)?;
@@ -170,11 +188,18 @@ impl Evaluator {
             if let Some(temporal) = super::super::dates::decode(method, &kind, &mut arguments)? {
                 kernel::Operation::Date(temporal)
             } else {
-                let descriptor = kernel::method(method, &kind, arguments.len()).ok_or_else(|| {
-                    crate::CoreError::Internal(format!("saved call method {} has no evaluator", method.name()))
-                })?;
+                let descriptor =
+                    kernel::method(method, &kind, arguments.len()).ok_or_else(|| {
+                        crate::CoreError::Internal(format!(
+                            "saved call method {} has no evaluator",
+                            method.name()
+                        ))
+                    })?;
                 if descriptor.default_zero && arguments.is_empty() {
-                    arguments.push(Syntax::Scalar(Scalar { kind: LiteralKind::Number, value: Datum::Integer(0) }));
+                    arguments.push(Syntax::Scalar(Scalar {
+                        kind: LiteralKind::Number,
+                        value: Datum::Integer(0),
+                    }));
                 }
                 descriptor.operation
             }
@@ -185,12 +210,8 @@ impl Evaluator {
         // non-unit argument before performing source compatibility checks.
         for argument in &arguments {
             if let Some(index) = argument.input() {
-                let peer = self.basic_input(
-                    inputs
-                        .get(index)
-                        .ok_or("call lost a metric input")?,
-                    fetch,
-                )?;
+                let peer =
+                    self.basic_input(inputs.get(index).ok_or("call lost a metric input")?, fetch)?;
                 if receiver.value.source_key == Source::Unit.comparison_key()?
                     && peer.value.source_key != Source::Unit.comparison_key()?
                 {
@@ -203,32 +224,32 @@ impl Evaluator {
         let mut operands: Vec<kernel::Input> = Vec::new();
         for (position, argument) in arguments.iter().enumerate() {
             let expected = kernel::argument_type(
-                &operation, &receiver.value.dtype, position,
-                operands.first().map(|p| &p.value.dtype), &self.builtins,
+                &operation,
+                &receiver.value.dtype,
+                position,
+                operands.first().map(|p| &p.value.dtype),
+                &self.builtins,
             )?;
             operands.push(if let Some(index) = argument.input() {
-                self.basic_input(
-                    inputs
-                        .get(index)
-                        .ok_or("call lost a metric input")?,
-                    fetch,
-                )?
+                self.basic_input(inputs.get(index).ok_or("call lost a metric input")?, fetch)?
             } else {
                 self.basic_literal(argument, expected.as_ref())?
             });
         }
-        let precision = operands.first().and_then(|operand| operand.literal_value.as_f64());
+        let precision = operands
+            .first()
+            .and_then(|operand| operand.literal_value.as_f64());
         let mut output: BinaryValue = kernel::apply(
             &operation,
             receiver,
             operands,
             &self.builtins,
-            method.map(|method| kernel::Public {
-                method,
-                precision,
-            }),
+            method.map(|method| kernel::Public { method, precision }),
         )?;
-        if matches!(operation, kernel::Operation::Coalesce | kernel::Operation::Choose) {
+        if matches!(
+            operation,
+            kernel::Operation::Coalesce | kernel::Operation::Choose
+        ) {
             let initial = crate::semantics::scalar(
                 &output.returns,
                 self.builtins.require("Null")?,
@@ -240,11 +261,8 @@ impl Evaluator {
             output.nullable = !output.returns.disjoint(self.builtins.require("Null")?)?;
         }
         let result = output.returns;
-        let scalar = crate::semantics::scalar(
-            &result,
-            self.builtins.require("Null")?,
-            output.nullable,
-        )?;
+        let scalar =
+            crate::semantics::scalar(&result, self.builtins.require("Null")?, output.nullable)?;
         let domain = match &output.source {
             Source::Input(id) => metric(
                 inputs
@@ -264,11 +282,7 @@ impl Evaluator {
         };
         let parents = inputs
             .iter()
-            .filter_map(|input| {
-                metric(input)
-                    .ok()
-                    .map(|(plan, _)| plan.parent_properties())
-            })
+            .filter_map(|input| metric(input).ok().map(|(plan, _)| plan.parent_properties()))
             .collect::<Vec<_>>();
         let properties = crate::metric_properties::infer_properties(
             crate::metric_properties::PropertyDeclaration {
@@ -297,7 +311,12 @@ impl Evaluator {
         )
     }
 
-    fn explicit_value(&self, receiver: &Input, input: Option<&Input>, literal: bool) -> Result<Completed> {
+    fn explicit_value(
+        &self,
+        receiver: &Input,
+        input: Option<&Input>,
+        literal: bool,
+    ) -> Result<Completed> {
         let (plan, dtype) = metric(receiver)?;
         crate::metrics::require_scalar(plan.shape, "explicit scalar value")?;
         let null = self.builtins.require("Null")?;
@@ -314,7 +333,10 @@ impl Evaluator {
             let source = dtype.result.without_null(null)?;
             if !source.subtype(target)? {
                 let name = target.base_name().unwrap_or("type");
-                return Err(format!("as_type cannot prove {name}; use a conversion or rounding operation").into());
+                return Err(format!(
+                    "as_type cannot prove {name}; use a conversion or rounding operation"
+                )
+                .into());
             }
             let target = target.without_null(null)?;
             let mut expression = Expr::Input(receiver.cell.clone());
@@ -336,13 +358,19 @@ impl Evaluator {
         };
         let mut properties = plan.properties.clone();
         properties.nullable = !result.disjoint(null)?;
-        Completed::new(Value::Metric(MetricPlan {
-            shape: plan.shape,
-            source: Source::Input(receiver.cell.clone()),
-            expression: expression,
+        Completed::new(
+            Value::Metric(MetricPlan {
+                shape: plan.shape,
+                source: Source::Input(receiver.cell.clone()),
+                expression: expression,
 
-            properties,
-            unique: !literal && plan.unique,
-        }), StaticType::Metric(MetricType { domain: dtype.domain.clone(), result }))
+                properties,
+                unique: !literal && plan.unique,
+            }),
+            StaticType::Metric(MetricType {
+                domain: dtype.domain.clone(),
+                result,
+            }),
+        )
     }
 }

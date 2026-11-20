@@ -1,6 +1,6 @@
 //! Formula result typing and projection rules for the dimension front end.
-use crate::sets::Component;
 use crate::semantic_plan::Type;
+use crate::sets::Component;
 pub(crate) struct BinaryType<'a> {
     pub operator: Option<crate::formula::Operator>,
     pub left: &'a Type,
@@ -13,19 +13,16 @@ pub(crate) struct BinaryType<'a> {
     pub nullable: bool,
 }
 /// Integer arithmetic preserves the exact result type when proved.
-pub(crate) fn binary_type(
-    request: BinaryType<'_>,
-) -> Result<Option<Type>, crate::CoreError> {
+pub(crate) fn binary_type(request: BinaryType<'_>) -> Result<Option<Type>, crate::CoreError> {
     use crate::formula::Operator;
     let a = request.left.without_null(request.null)?;
     let b = request.right.without_null(request.null)?;
-    let integral =
-        |t: &Type, literal: Option<bool>| -> Result<bool, crate::CoreError> {
-            match literal {
-                Some(value) => Ok(value),
-                None => t.subtype(request.integer),
-            }
-        };
+    let integral = |t: &Type, literal: Option<bool>| -> Result<bool, crate::CoreError> {
+        match literal {
+            Some(value) => Ok(value),
+            None => t.subtype(request.integer),
+        }
+    };
     if matches!(
         request.operator,
         Some(Operator::Add | Operator::Subtract | Operator::Multiply)
@@ -49,12 +46,24 @@ pub(crate) struct ScalarType<T> {
     pub nullable: bool,
 }
 
-pub(crate) fn scalar(dtype: &Type, null: &Type, add_null: bool) -> Result<ScalarType<Type>, crate::CoreError> {
+pub(crate) fn scalar(
+    dtype: &Type,
+    null: &Type,
+    add_null: bool,
+) -> Result<ScalarType<Type>, crate::CoreError> {
     let nullable = !dtype.disjoint(null)? || add_null;
     let value = dtype.without_null(null)?;
-    let returns = if add_null { dtype.union(null)? } else { dtype.clone() };
+    let returns = if add_null {
+        dtype.union(null)?
+    } else {
+        dtype.clone()
+    };
     Ok(ScalarType {
-        dtype: if value.is_empty()? { null.clone() } else { value },
+        dtype: if value.is_empty()? {
+            null.clone()
+        } else {
+            value
+        },
         returns,
         nullable,
     })
@@ -91,10 +100,17 @@ pub(crate) fn storage_capabilities(dtype: &Type, kind: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut at = dtype;
     loop {
-        if let Some(crate::sets::Predicate::Temporal { kind: crate::temporal::Kind::Instant, unit, .. }) = at.predicate() {
+        if let Some(crate::sets::Predicate::Temporal {
+            kind: crate::temporal::Kind::Instant,
+            unit,
+            ..
+        }) = at.predicate()
+        {
             names.push(unit.map_or("", |unit| unit.name()));
         }
-        let Some(parent) = at.refinement_parent() else { break };
+        let Some(parent) = at.refinement_parent() else {
+            break;
+        };
         at = parent;
     }
     let mut owned: Vec<String> = result.into_iter().map(|s| format!("typeql.{s}")).collect();
@@ -114,9 +130,17 @@ mod storage_tests {
 
     #[test]
     fn storage_representation_does_not_create_semantic_inheritance() {
-        let dtype = Type::Base(BaseIdentity::Declared(NominalDeclKey { namespace: "demo".into(), name: "item".into() }));
+        let dtype = Type::Base(BaseIdentity::Declared(NominalDeclKey {
+            namespace: "demo".into(),
+            name: "item".into(),
+        }));
         let number = Type::builtin(BuiltinKind::Number);
-        assert_eq!(dtype.storage_kind_with(&mut |_| Ok(Some("number".into()))).unwrap(), "number");
+        assert_eq!(
+            dtype
+                .storage_kind_with(&mut |_| Ok(Some("number".into())))
+                .unwrap(),
+            "number"
+        );
         assert!(dtype.disjoint(&number).unwrap());
     }
 
@@ -131,13 +155,18 @@ mod storage_tests {
 }
 
 /// Public integer result rule shared by declaration and owned operation adapters.
-pub(crate) fn integer_operation(method: crate::storage::cell_operation::Method, precision:Option<f64>)->bool {
+pub(crate) fn integer_operation(
+    method: crate::storage::cell_operation::Method,
+    precision: Option<f64>,
+) -> bool {
     use crate::storage::cell_operation::Method::*;
-    matches!(method,Floor|Ceil) || method==Round && precision.unwrap_or(0.)<=0.
+    matches!(method, Floor | Ceil) || method == Round && precision.unwrap_or(0.) <= 0.
 }
 
 /// The named product rule used by set requests and owned value construction.
-pub(crate) fn product_fields<T: Clone>(fields: &[(String, T)]) -> Result<Vec<Component<T>>, crate::CoreError> {
+pub(crate) fn product_fields<T: Clone>(
+    fields: &[(String, T)],
+) -> Result<Vec<Component<T>>, crate::CoreError> {
     if fields.len() < 2 {
         return Err("named product expects at least two fields".into());
     }
@@ -176,7 +205,10 @@ mod typed_algebra_tests {
         let null = Type::builtin(Null);
         let literal = |value| number.literal(&value).unwrap();
         assert_eq!(literal(2.into()), literal(serde_json::json!(2.0)));
-        assert_ne!(literal(9007199254740992_i64.into()), literal(9007199254740993_i64.into()));
+        assert_ne!(
+            literal(9007199254740992_i64.into()),
+            literal(9007199254740993_i64.into())
+        );
         assert_eq!(null.without_null(&null).unwrap(), Type::empty());
         let scalar = scalar(&number, &null, true).unwrap();
         assert_eq!(scalar.dtype, number);
@@ -190,15 +222,36 @@ mod typed_algebra_tests {
         let string = Type::builtin(String);
         let null = Type::builtin(Null);
         let pair = number.product(&string);
-        let product = pair.named_product(&[("amount".into(), number.clone()), ("currency".into(), string.clone())]).unwrap();
-        let reordered = pair.named_product(&[("currency".into(), string.clone()), ("amount".into(), number.clone())]).unwrap();
-        let other = pair.named_product(&[("count".into(), number.clone()), ("currency".into(), string)]).unwrap();
+        let product = pair
+            .named_product(&[
+                ("amount".into(), number.clone()),
+                ("currency".into(), string.clone()),
+            ])
+            .unwrap();
+        let reordered = pair
+            .named_product(&[
+                ("currency".into(), string.clone()),
+                ("amount".into(), number.clone()),
+            ])
+            .unwrap();
+        let other = pair
+            .named_product(&[
+                ("count".into(), number.clone()),
+                ("currency".into(), string),
+            ])
+            .unwrap();
         assert_eq!(product, reordered);
         assert!(product.disjoint(&other).unwrap());
         assert!(product.disjoint(&pair).unwrap());
-        assert_eq!(product.named_path("amount", &null).unwrap(), Some(vec!["left".into()]));
+        assert_eq!(
+            product.named_path("amount", &null).unwrap(),
+            Some(vec!["left".into()])
+        );
         assert_eq!(product.named_path("_size", &null).unwrap(), None);
-        assert_eq!(pair.component("left", false, &null).unwrap(), Some(number.clone()));
+        assert_eq!(
+            pair.component("left", false, &null).unwrap(),
+            Some(number.clone())
+        );
         assert!(!pair.subtype(&number).unwrap());
     }
 }

@@ -12,10 +12,10 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::mpsc as channel,
 };
-use typeql_core::lua_boundary::{
-    CallMemo, CodeFileMode, GraphRequest, LuaRequest, StorageRequest,
+use typeql_core::lua_boundary::{CallMemo, CodeFileMode, GraphRequest, LuaRequest, StorageRequest};
+use typeql_core::{
+    CoreError, Engine, EngineInputs, ModulePath, ModulePlan, ModuleStep, Transaction,
 };
-use typeql_core::{CoreError, Engine, EngineInputs, ModulePath, ModulePlan, ModuleStep, Transaction};
 use typeql_protocol::engine::{Call, Codec, Reply, VERSION};
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -36,14 +36,30 @@ enum Message {
     Connect(Answer<Endpoint>),
     Bind(u64, bool, Answer<EngineBinding>),
     Script(u64, ScriptEnvironment, Answer<u64>),
-    Batch(u64, Vec<IncomingCall>, tokio::sync::oneshot::Sender<Vec<Reply>>),
+    Batch(
+        u64,
+        Vec<IncomingCall>,
+        tokio::sync::oneshot::Sender<Vec<Reply>>,
+    ),
     Disconnect(u64),
     Quiesce(u64, Answer<()>),
     RebuildBegin(Answer<()>),
     PlanModules(ModulePath, Answer<(ModulePlan, ModuleStep), RequestFailure>),
-    ModuleFinished(ModulePlan, ModuleCompletion, Answer<(ModulePlan, ModuleStep), RequestFailure>),
-    RebuildFinish(bool, BTreeMap<String, Option<String>>, Answer<RebuildOutcome>),
-    Refresh(Workspace, crate::inputs::Snapshot, Answer<(), RequestFailure>),
+    ModuleFinished(
+        ModulePlan,
+        ModuleCompletion,
+        Answer<(ModulePlan, ModuleStep), RequestFailure>,
+    ),
+    RebuildFinish(
+        bool,
+        BTreeMap<String, Option<String>>,
+        Answer<RebuildOutcome>,
+    ),
+    Refresh(
+        Workspace,
+        crate::inputs::Snapshot,
+        Answer<(), RequestFailure>,
+    ),
     Stats(Answer<Value>),
     EnvironmentNames(Answer<BTreeSet<String>>),
     Stop,
@@ -51,7 +67,12 @@ enum Message {
 
 pub(crate) enum ModuleCompletion {
     Executed,
-    Failed { module: ModulePath, message: String, dependency: Option<String>, project: bool },
+    Failed {
+        module: ModulePath,
+        message: String,
+        dependency: Option<String>,
+        project: bool,
+    },
     ProjectLoaded,
 }
 
@@ -251,13 +272,17 @@ impl Host {
             }
         };
         let (send, receive) = mpsc::channel();
-        self.sender.send(Message::PlanModules(root, send)).map_err(|e| e.to_string())?;
+        self.sender
+            .send(Message::PlanModules(root, send))
+            .map_err(|e| e.to_string())?;
         let (mut plan, mut step) = wait(receive)?;
         while !matches!(step, ModuleStep::Complete) {
             check()?;
             let outcome = execute(step)?;
             let (send, receive) = mpsc::channel();
-            self.sender.send(Message::ModuleFinished(plan, outcome, send)).map_err(|e| e.to_string())?;
+            self.sender
+                .send(Message::ModuleFinished(plan, outcome, send))
+                .map_err(|e| e.to_string())?;
             (plan, step) = wait(receive)?;
         }
         Ok(())
@@ -373,7 +398,11 @@ impl Host {
     ) -> Result<u64, String> {
         let (send, receive) = mpsc::channel();
         self.sender
-            .send(Message::Script(session, ScriptEnvironment::from(environment), send))
+            .send(Message::Script(
+                session,
+                ScriptEnvironment::from(environment),
+                send,
+            ))
             .map_err(|e| e.to_string())?;
         receive.recv().map_err(|e| e.to_string())?
     }
@@ -428,7 +457,6 @@ impl Host {
             .recv_timeout(std::time::Duration::from_secs(3))
             .map_err(|e| e.to_string())?
     }
-
 }
 
 struct OwnedEngine {
@@ -449,7 +477,6 @@ impl Session {
     fn saved_script(&self) -> bool {
         self.script && self.engine == Some(1)
     }
-
 }
 enum ScriptEnvironment {
     Inherited,
@@ -586,7 +613,11 @@ struct State {
     methods: BTreeMap<String, (u64, u64)>,
     engine_hash: String,
     snapshot: crate::inputs::Snapshot,
-    refreshes: VecDeque<(Workspace, crate::inputs::Snapshot, Answer<(), RequestFailure>)>,
+    refreshes: VecDeque<(
+        Workspace,
+        crate::inputs::Snapshot,
+        Answer<(), RequestFailure>,
+    )>,
     scripts: VecDeque<(u64, ScriptEnvironment, Answer<u64>)>,
     rebuilding: bool,
     rebuild_failed: bool,
@@ -615,7 +646,10 @@ impl State {
                 .configure_snapshot(inputs, self.snapshot.clone())
                 .map_err(|e| e.to_string())?;
             engine.executor_session = Some(session);
-            engine.engine.command(Transaction::Begin).map_err(|e| e.to_string())?;
+            engine
+                .engine
+                .command(Transaction::Begin)
+                .map_err(|e| e.to_string())?;
             engine.owner = Some(session);
             let entry = self.sessions.get_mut(&session).unwrap();
             entry.engine = Some(1);
@@ -861,12 +895,7 @@ impl State {
                 || self.sessions.values().any(|s| s.engine == Some(*id))
         });
     }
-    fn bind_engine(
-        &mut self,
-        session: u64,
-        builder: bool,
-        answer: Answer<EngineBinding>,
-    ) {
+    fn bind_engine(&mut self, session: u64, builder: bool, answer: Answer<EngineBinding>) {
         let result = (|| {
             if !self.sessions.contains_key(&session) {
                 return Err("engine session disconnected".into());
@@ -887,7 +916,11 @@ impl State {
         if self.rebuilding {
             return Err("rebuild already active".into());
         }
-        self.engines.get_mut(&1).unwrap().engine.command(Transaction::Begin)?;
+        self.engines
+            .get_mut(&1)
+            .unwrap()
+            .engine
+            .command(Transaction::Begin)?;
         self.engines.get(&1).unwrap().engine.saved_rebuild(true);
         self.name_scopes.clear();
         self.rebuilding = true;
@@ -1287,11 +1320,20 @@ impl State {
             TransportRequest::ModuleExecuting { name, .. } => {
                 self.enter_declaration_scope(name, false)?
             }
-            TransportRequest::ModuleFinished { name, success, failure } => {
+            TransportRequest::ModuleFinished {
+                name,
+                success,
+                failure,
+            } => {
                 self.leave_declaration_scope(Some(&name), success)?;
                 if let Some(failure) = failure {
                     self.engines[&1].engine.record_module_failure(
-                        ModulePath { name, path: failure.path }, failure.message, None,
+                        ModulePath {
+                            name,
+                            path: failure.path,
+                        },
+                        failure.message,
+                        None,
                     )?;
                 }
             }
@@ -1435,7 +1477,9 @@ fn execute_lua(engine: &Engine, request: LuaRequest) -> Result<Value, CoreError>
             }
             StorageRequest::ModuleSave(request) => wire_value(engine.save_module_return(request)?),
             StorageRequest::ModuleCallable { key } => wire_value(engine.module_callable(&key)?),
-            StorageRequest::NamespaceCallableUsed { key } => engine.observe_namespace_callable(&key).map(acknowledge),
+            StorageRequest::NamespaceCallableUsed { key } => {
+                engine.observe_namespace_callable(&key).map(acknowledge)
+            }
             StorageRequest::ExportedCallCancel { key } => {
                 engine.cancel_exported_call(&key).map(acknowledge)
             }
@@ -1559,7 +1603,13 @@ async fn connection(
         };
         let (answer, result) = tokio::sync::oneshot::channel();
         let notifications = calls.iter().map(|call| call.notification).collect();
-        if sender.send(Message::Batch(session, calls.into_iter().map(IncomingCall::from).collect(), answer)).is_err()
+        if sender
+            .send(Message::Batch(
+                session,
+                calls.into_iter().map(IncomingCall::from).collect(),
+                answer,
+            ))
+            .is_err()
             || responses.send((codec, notifications, result)).is_err()
         {
             break;
@@ -1780,7 +1830,11 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
     "#.replace("SYNCHRONOUS", if synchronous { "true" } else { "false" })).unwrap();
             let mut probe = Client::new(&host);
             probe.command("begin");
-            assert!(probe.call(json!({"operation":"storage","method":"input_versions"})).ok);
+            assert!(
+                probe
+                    .call(json!({"operation":"storage","method":"input_versions"}))
+                    .ok
+            );
             probe.command("abort");
             drop(probe);
             let mut command = std::process::Command::new(crate::platform::worker_binary().unwrap());
@@ -1797,7 +1851,11 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
             assert!(root.join("callback-completed").is_file());
             let mut client = Client::new(&host);
             client.command("begin");
-            assert!(client.call(json!({"operation":"storage","method":"input_versions"})).ok);
+            assert!(
+                client
+                    .call(json!({"operation":"storage","method":"input_versions"}))
+                    .ok
+            );
             let published = host.published.read().unwrap();
             let exported = published
                 .as_ref()
@@ -1850,7 +1908,8 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         let output = "x".repeat(6 * 1024 * 1024);
         assert!(c.call(json!({"operation":"storage","method":"module_save","name":"large",
             "path":path,"output":{"kind":"Scalar","value":output},"callables":{},"requires":[],"conservative":[]})).ok);
-        let request = json!({"operation":"storage","method":"module_get","name":"large","path":path});
+        let request =
+            json!({"operation":"storage","method":"module_get","name":"large","path":path});
         assert!(c.call(request.clone()).ok);
         // A batch can exceed the frame bound even though each reply fits.
         let calls = vec![request; 3];

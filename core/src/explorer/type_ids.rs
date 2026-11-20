@@ -15,4 +15,3 @@ pub(crate) fn encode(dtype: &Type) -> Result<String, CoreError> {
         .map_err(|error| CoreError::Internal(error.to_string()))?;
     Ok(format!("set:{}", hex(&bytes)))
 }
-

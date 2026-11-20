@@ -20,7 +20,11 @@ impl Fixture {
             json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
         )
         .unwrap();
-        fs::write(root.join("lua/demo/model.lua"),"local tq=require('typeql');tq.namespace('owner');return true").unwrap();
+        fs::write(
+            root.join("lua/demo/model.lua"),
+            "local tq=require('typeql');tq.namespace('owner');return true",
+        )
+        .unwrap();
         Self(root)
     }
     fn command(&self) -> Command {
@@ -261,9 +265,9 @@ fn http_uses_saved_files_and_exposes_no_environment() {
         .json()
         .unwrap();
     assert!(session.get("environment").is_none());
-    let offset=source.rfind("ns.Item.field").unwrap()+"ns.Item.".len();
-    let prefix=&source[..offset];
-    let position=json!({"line":prefix.matches('\n').count(),"character":prefix.rsplit('\n').next().unwrap().len()});
+    let offset = source.rfind("ns.Item.field").unwrap() + "ns.Item.".len();
+    let prefix = &source[..offset];
+    let position = json!({"line":prefix.matches('\n').count(),"character":prefix.rsplit('\n').next().unwrap().len()});
     let response=http.post(format!("{url}/api/code/lsp")).header("x-typeql-token",token).json(&json!({"operation":"hover","path":"lua/demo/model.lua","source":source,"position":position})).send().unwrap();
     let status = response.status();
     let body = response.text().unwrap();

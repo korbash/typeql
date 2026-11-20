@@ -5,7 +5,10 @@ fn provider(offset: u64, raw: &str) -> String {
 }
 const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\nlocal f=assert(io.open('apply-consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nDeal.with_namespace(out).label=Deal.buyer.label\nDeal.with_namespace(out).missing=Deal.buyer.label:is()\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
-    published_body(model,model.rpc("typeql/inspect", json!({"cell":named(report,"out",name)})))
+    published_body(
+        model,
+        model.rpc("typeql/inspect", json!({"cell":named(report,"out",name)})),
+    )
 }
 fn saved(model: &Model, report: &Value) {
     assert_eq!(

@@ -1,10 +1,7 @@
 //! Typed tables over a saved redb transaction or sparse atomic writer staging.
 //! Staging holds changed records until the workspace rebuild commits.
 use super::staging::{Layer, Multi, Normal};
-use redb::{
-    Key, MultimapTableHandle, ReadableMultimapTable, ReadableTable,
-    TableHandle, Value,
-};
+use redb::{Key, MultimapTableHandle, ReadableMultimapTable, ReadableTable, TableHandle, Value};
 use std::{
     borrow::Borrow,
     cell::RefCell,
@@ -112,10 +109,22 @@ type Values<V> = std::vec::IntoIter<Result<Guard<V>, E>>;
 pub(super) struct Memory(Rc<RefCell<Layer>>);
 impl Memory {
     fn normal(&self, name: &str) -> Arc<Normal> {
-        self.0.as_ref().borrow().normal.get(name).cloned().unwrap_or_default()
+        self.0
+            .as_ref()
+            .borrow()
+            .normal
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
     }
     fn multi(&self, name: &str) -> Arc<Multi> {
-        self.0.as_ref().borrow().multi.get(name).cloned().unwrap_or_default()
+        self.0
+            .as_ref()
+            .borrow()
+            .multi
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
     }
     fn normal_write(&self, name: &str, edit: impl FnOnce(&mut Normal) -> bool) -> Result<(), E> {
         let mut state = self.0.borrow_mut();
@@ -237,15 +246,12 @@ impl WriteTransaction {
         })
     }
 
-
-
     pub(super) fn write_epoch(&self) -> Option<u64> {
         match self {
             Self::Memory { state, .. } => Some(state.as_ref().borrow().writes),
             Self::Disk(_) => None,
         }
     }
-
 
     pub(super) fn open_table<K: Key + 'static, V: Value + 'static>(
         &self,
@@ -397,11 +403,7 @@ fn memory_multi<'a, K: Key + 'static, V: Key + 'static>(
     if base.is_none() && !write && !delta.cleared && !delta.created && delta.rows.is_empty() {
         return Err(redb::TableError::TableDoesNotExist(name));
     }
-    Ok(MultiTable::Memory {
-        base,
-        state,
-        name,
-    })
+    Ok(MultiTable::Memory { base, state, name })
 }
 pub(super) enum Table<'a, K: Key + 'static, V: Value + 'static> {
     Read(redb::ReadOnlyTable<K, V>),
@@ -473,17 +475,25 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                     .map(|table| table.get(key))
                     .transpose()?
                     .flatten();
-                let same = common.as_ref().is_some_and(|entry| V::as_bytes(&entry.value()).as_ref() == bytes.as_ref());
+                let same = common
+                    .as_ref()
+                    .is_some_and(|entry| V::as_bytes(&entry.value()).as_ref() == bytes.as_ref());
                 state.normal_write(name, |d| {
                     let key = K::as_bytes(key);
                     if same && !d.cleared {
                         d.rows.remove(key.as_ref()).is_some()
-                    } else if d.rows.get(key.as_ref()).and_then(Option::as_deref)
+                    } else if d
+                        .rows
+                        .get(key.as_ref())
+                        .and_then(Option::as_deref)
                         .is_some_and(|old| old.as_slice() == bytes.as_ref())
                     {
                         false
                     } else {
-                        d.rows.insert(key.as_ref().to_vec(), Some(Arc::new(bytes.as_ref().to_vec())));
+                        d.rows.insert(
+                            key.as_ref().to_vec(),
+                            Some(Arc::new(bytes.as_ref().to_vec())),
+                        );
                         true
                     }
                 })?;
@@ -676,20 +686,43 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
     /// Unconditional native-table updates preserve the last staged intent. The
     /// caller does not need membership; only graph owners use known transitions.
     pub(super) fn insert<'k, 'v>(
-        &mut self, key: impl Borrow<K::SelfType<'k>>, value: impl Borrow<V::SelfType<'v>>,
-    ) -> Result<(), E> { self.change(key.borrow(), value.borrow(), true, false) }
+        &mut self,
+        key: impl Borrow<K::SelfType<'k>>,
+        value: impl Borrow<V::SelfType<'v>>,
+    ) -> Result<(), E> {
+        self.change(key.borrow(), value.borrow(), true, false)
+    }
     pub(super) fn remove<'k, 'v>(
-        &mut self, key: impl Borrow<K::SelfType<'k>>, value: impl Borrow<V::SelfType<'v>>,
-    ) -> Result<(), E> { self.change(key.borrow(), value.borrow(), false, false) }
+        &mut self,
+        key: impl Borrow<K::SelfType<'k>>,
+        value: impl Borrow<V::SelfType<'v>>,
+    ) -> Result<(), E> {
+        self.change(key.borrow(), value.borrow(), false, false)
+    }
     /// A formula, exact Name or execution observation already proves the prior
     /// membership. No search of a dependency's high-fanout reverse list is needed.
     pub(super) fn transition<'k, 'v>(
-        &mut self, key: impl Borrow<K::SelfType<'k>>, value: impl Borrow<V::SelfType<'v>>, adding: bool,
-    ) -> Result<(), E> { self.change(key.borrow(), value.borrow(), adding, true) }
-    fn change<'k, 'v>(&mut self, key: &K::SelfType<'k>, value: &V::SelfType<'v>, adding: bool, known: bool) -> Result<(), E> {
+        &mut self,
+        key: impl Borrow<K::SelfType<'k>>,
+        value: impl Borrow<V::SelfType<'v>>,
+        adding: bool,
+    ) -> Result<(), E> {
+        self.change(key.borrow(), value.borrow(), adding, true)
+    }
+    fn change<'k, 'v>(
+        &mut self,
+        key: &K::SelfType<'k>,
+        value: &V::SelfType<'v>,
+        adding: bool,
+        known: bool,
+    ) -> Result<(), E> {
         match self {
             Self::Write(table) => {
-                if adding { table.insert(key, value)?; } else { table.remove(key, value)?; }
+                if adding {
+                    table.insert(key, value)?;
+                } else {
+                    table.remove(key, value)?;
+                }
                 Ok(())
             }
             Self::Memory { state, name, .. } => state.multi_write(name, |delta| {
@@ -703,7 +736,9 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
                     cancelled || inserted
                 } else {
                     let cancelled = edits.add.remove(&value).is_some();
-                    let inserted = (!known || !cancelled) && !edits.cleared && !delta.cleared
+                    let inserted = (!known || !cancelled)
+                        && !edits.cleared
+                        && !delta.cleared
                         && edits.remove.insert(value).is_none();
                     cancelled || inserted
                 };
@@ -739,7 +774,8 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
                     let keybytes = K::as_bytes(key);
                     if common && !d.cleared {
                         let edits = d.rows.entry(keybytes.as_ref().to_vec()).or_default();
-                        let changed = !edits.cleared || !edits.add.is_empty() || !edits.remove.is_empty();
+                        let changed =
+                            !edits.cleared || !edits.add.is_empty() || !edits.remove.is_empty();
                         edits.cleared = true;
                         edits.add.clear();
                         edits.remove.clear();
@@ -779,10 +815,9 @@ mod tests {
         };
         Memory(state.clone())
             .normal_write("files", |table| {
-                table.rows.insert(
-                    b"fixture".to_vec(),
-                    Some(Arc::new(b"private".to_vec())),
-                );
+                table
+                    .rows
+                    .insert(b"fixture".to_vec(), Some(Arc::new(b"private".to_vec())));
                 true
             })
             .unwrap();
@@ -816,9 +851,13 @@ mod tests {
             );
             let saved = disk(database.begin_write().unwrap());
             {
-                let mut edges = saved.open_multimap_table(super::super::cells::users::NAME_USERS).unwrap();
+                let mut edges = saved
+                    .open_multimap_table(super::super::cells::users::NAME_USERS)
+                    .unwrap();
                 for value in 0u64..size {
-                    edges.insert(b"fixture!".as_slice(), value.to_be_bytes().as_slice()).unwrap();
+                    edges
+                        .insert(b"fixture!".as_slice(), value.to_be_bytes().as_slice())
+                        .unwrap();
                 }
             }
             saved.commit().unwrap();
@@ -845,11 +884,23 @@ mod tests {
                         .unwrap();
                     let target = if index == 0 { 1_999 } else { 19_999 };
                     {
-                        let mut edges = tx.open_multimap_table(super::super::cells::users::NAME_USERS).unwrap();
+                        let mut edges = tx
+                            .open_multimap_table(super::super::cells::users::NAME_USERS)
+                            .unwrap();
                         if value % 2 == 0 {
-                            edges.remove(b"fixture!".as_slice(), (target as u64).to_be_bytes().as_slice()).unwrap();
+                            edges
+                                .remove(
+                                    b"fixture!".as_slice(),
+                                    (target as u64).to_be_bytes().as_slice(),
+                                )
+                                .unwrap();
                         } else {
-                            edges.insert(b"fixture!".as_slice(), (target as u64).to_be_bytes().as_slice()).unwrap();
+                            edges
+                                .insert(
+                                    b"fixture!".as_slice(),
+                                    (target as u64).to_be_bytes().as_slice(),
+                                )
+                                .unwrap();
                         }
                     }
                     let started = std::time::Instant::now();

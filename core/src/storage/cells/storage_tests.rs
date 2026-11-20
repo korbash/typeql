@@ -2,7 +2,13 @@ use super::*;
 use serde_json::json;
 
 fn literal(db: &Store, value: u64) -> CellId {
-    let formula = Formula { operation: crate::storage::cell_operation::Operation::Fixture("storage-fixture".into(), crate::storage::cell_operation::Datum::from(json!(value))), inputs: vec![] };
+    let formula = Formula {
+        operation: crate::storage::cell_operation::Operation::Fixture(
+            "storage-fixture".into(),
+            crate::storage::cell_operation::Datum::from(json!(value)),
+        ),
+        inputs: vec![],
+    };
     let cell = db.cell_put(&formula).unwrap();
     db.cell_complete(&cell, &super::test_result(json!(value)))
         .unwrap();
@@ -32,46 +38,85 @@ fn name_keys_survive_the_compact_formula_codec_in_scopes_and_conflicts() {
     use operation::{Member, Operation};
 
     let namespace = NameNamespace::Public("sales".into());
-    let columns = NameNamespace::Columns { binding: "decoder".into() };
+    let columns = NameNamespace::Columns {
+        binding: "decoder".into(),
+    };
     let scope = CellId::fixture("scope");
     let keys = vec![
         NameKey::object(namespace.clone(), "orders"),
         NameKey::metric(namespace.clone(), "amount", "exact-domain".into()),
         NameKey::metric(columns.clone(), "amount", "decoder-domain".into()),
-        NameKey::Include { namespace: namespace.clone(), view: scope },
-        NameKey::MetricFamily { namespace: namespace.clone(), name: "amount".into() },
-        NameKey::NamespaceMembers { namespace: columns.clone() },
+        NameKey::Include {
+            namespace: namespace.clone(),
+            view: scope,
+        },
+        NameKey::MetricFamily {
+            namespace: namespace.clone(),
+            name: "amount".into(),
+        },
+        NameKey::NamespaceMembers {
+            namespace: columns.clone(),
+        },
         NameKey::FileScope("demo.lua".into()),
         NameKey::QualifiedScope,
-        NameKey::Diagnostic { module: "demo".into(), name: "problem".into() },
-        NameKey::MetricValidation { module: "demo".into(), namespace: namespace.clone(), name: None },
-        NameKey::MetricValidation { module: "demo".into(), namespace, name: Some("amount".into()) },
+        NameKey::Diagnostic {
+            module: "demo".into(),
+            name: "problem".into(),
+        },
+        NameKey::MetricValidation {
+            module: "demo".into(),
+            namespace: namespace.clone(),
+            name: None,
+        },
+        NameKey::MetricValidation {
+            module: "demo".into(),
+            namespace,
+            name: Some("amount".into()),
+        },
         NameKey::Project(ProjectName::Namespace("sales".into())),
         NameKey::Project(ProjectName::DefaultNamespace("demo.lua".into())),
         NameKey::Project(ProjectName::Binding("decoder".into())),
-        NameKey::Project(ProjectName::BindingInput { binding: "decoder".into(), slot: "selection".into() }),
+        NameKey::Project(ProjectName::BindingInput {
+            binding: "decoder".into(),
+            slot: "selection".into(),
+        }),
         NameKey::Project(ProjectName::ModuleReturn("demo".into())),
-        NameKey::Project(ProjectName::CallOutput { call: "factory".into(), name: "amount".into() }),
+        NameKey::Project(ProjectName::CallOutput {
+            call: "factory".into(),
+            name: "amount".into(),
+        }),
         NameKey::Project(ProjectName::Composition(scope)),
     ];
     let scopes = Operation::Scope(crate::scope::FileScope {
-        imports: vec![crate::scope::Import { namespace: columns, views: Vec::new() }],
+        imports: vec![crate::scope::Import {
+            namespace: columns,
+            views: Vec::new(),
+        }],
     });
     let conflict = Operation::Member(Member {
         condition: Some(SelectionCondition::RejectedNameConflict {
-            conflicts: vec![NameConflict { name: "ambiguous".into(), bindings: keys.clone() }],
+            conflicts: vec![NameConflict {
+                name: "ambiguous".into(),
+                bindings: keys.clone(),
+            }],
         }),
         ..Default::default()
     });
     for operation in [scopes, conflict] {
-        let formula = Formula { operation, inputs: keys.iter().cloned().map(Input::Name).collect() };
+        let formula = Formula {
+            operation,
+            inputs: keys.iter().cloned().map(Input::Name).collect(),
+        };
         let bytes = codec::formula(&formula).unwrap();
         assert_eq!(codec::read_formula(&bytes).unwrap(), formula);
     }
 
     let exact_address = json!({"namespace":"sales","name":"amount","domain":"exact-domain"});
     assert_eq!(serde_json::to_value(&keys[1]).unwrap(), exact_address);
-    assert_eq!(serde_json::from_value::<NameKey>(exact_address).unwrap(), keys[1]);
+    assert_eq!(
+        serde_json::from_value::<NameKey>(exact_address).unwrap(),
+        keys[1]
+    );
 }
 
 #[test]
@@ -82,11 +127,12 @@ fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
     {
         let db = Store::open(&path).unwrap();
         cell = literal(&db, 1);
-        db.cell_put_name(&key, &candidate(&cell))
-            .unwrap();
+        db.cell_put_name(&key, &candidate(&cell)).unwrap();
         let mut alias = candidate(&cell);
         alias.source = Some(key.clone());
-        alias.metadata = alias.metadata.with_owner(NameOwner::from_module("alias-owner"));
+        alias.metadata = alias
+            .metadata
+            .with_owner(NameOwner::from_module("alias-owner"));
         db.cell_bind("aliases", "x", &alias).unwrap();
         db.commit().unwrap();
         let database = db.database.borrow();
@@ -163,7 +209,10 @@ fn namespace_and_metric_ranges_separate_prefixes_domains_and_unicode() {
     assert_eq!(db.cell_members("a").unwrap().len(), 6);
     assert_eq!(db.cell_members("aa").unwrap().len(), 1);
     assert_eq!(db.cell_members("😀").unwrap()[0].0, "имя");
-    let family = NameKey::MetricFamily { namespace: "a".into(), name: "x".into() };
+    let family = NameKey::MetricFamily {
+        namespace: "a".into(),
+        name: "x".into(),
+    };
     assert_eq!(
         db.cell_selector_bindings(&family)
             .unwrap()
@@ -257,14 +306,27 @@ fn one_declaration_edit_has_ten_record_mutations_without_membership_copies() {
     assert_eq!(stats.writes, 10, "{stats:?}");
     assert_eq!(
         stats.write_tables,
-        ["cells.formulas", "cells.results", "cells.users", "cells.refcount", "names", "meta"]
-            .into_iter().zip([2, 2, 2, 2, 1, 1]).map(|(table, writes)| (table.into(), writes)).collect()
+        [
+            "cells.formulas",
+            "cells.results",
+            "cells.users",
+            "cells.refcount",
+            "names",
+            "meta"
+        ]
+        .into_iter()
+        .zip([2, 2, 2, 2, 1, 1])
+        .map(|(table, writes)| (table.into(), writes))
+        .collect()
     );
     {
         let database = db.database.borrow();
         let tx = database.as_ref().unwrap().begin_read().unwrap();
         use redb::{ReadableDatabase, TableHandle};
-        assert!(tx.list_tables().unwrap().all(|table| !table.name().starts_with("multimaps.")));
+        assert!(tx
+            .list_tables()
+            .unwrap()
+            .all(|table| !table.name().starts_with("multimaps.")));
     }
     db.begin().unwrap();
     assert!(db.cell_formula(&old).unwrap().is_none());
@@ -316,31 +378,84 @@ fn failed_binary_graph_rebuild_keeps_pending_and_published_names_until_retry() {
 
 #[test]
 fn file_scope_is_one_canonical_row_and_keeps_name_subscriptions_on_reopen() {
-    let path=path();let file="/canonical-scope.lua";let scope_name = NameKey::FileScope(file.into());
+    let path = path();
+    let file = "/canonical-scope.lua";
+    let scope_name = NameKey::FileScope(file.into());
     let scope;
     {
-        let db=Store::open(&path).unwrap();
-        let value=crate::scope::FileScope::default();
-        scope=db.cell_put(&Formula{ operation: crate::storage::cell_operation::Operation::Scope(value.clone()), inputs:vec![] }).unwrap();
-        db.cell_complete(&scope,&crate::semantic_plan::values::Completed::new(crate::semantic_plan::values::Value::Scope(value),crate::semantic_plan::values::StaticType::Scope).unwrap()).unwrap();
-        db.cell_bind(crate::scope::FILE_SCOPES,file,&candidate(&scope)).unwrap();
-        let reader=db.cell_put(&Formula{ operation: crate::storage::cell_operation::Operation::Fixture("test".into(), crate::storage::cell_operation::Datum::Integer(0)), inputs:vec![Input::Name(scope_name.clone())] }).unwrap();
-        db.cell_complete(&reader,&super::test_result(json!(0))).unwrap();db.cell_bind("fixture","reader",&candidate(&reader)).unwrap();
+        let db = Store::open(&path).unwrap();
+        let value = crate::scope::FileScope::default();
+        scope = db
+            .cell_put(&Formula {
+                operation: crate::storage::cell_operation::Operation::Scope(value.clone()),
+                inputs: vec![],
+            })
+            .unwrap();
+        db.cell_complete(
+            &scope,
+            &crate::semantic_plan::values::Completed::new(
+                crate::semantic_plan::values::Value::Scope(value),
+                crate::semantic_plan::values::StaticType::Scope,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        db.cell_bind(crate::scope::FILE_SCOPES, file, &candidate(&scope))
+            .unwrap();
+        let reader = db
+            .cell_put(&Formula {
+                operation: crate::storage::cell_operation::Operation::Fixture(
+                    "test".into(),
+                    crate::storage::cell_operation::Datum::Integer(0),
+                ),
+                inputs: vec![Input::Name(scope_name.clone())],
+            })
+            .unwrap();
+        db.cell_complete(&reader, &super::test_result(json!(0)))
+            .unwrap();
+        db.cell_bind("fixture", "reader", &candidate(&reader))
+            .unwrap();
         db.commit().unwrap();
-        let database=db.database.borrow();let tx=database.as_ref().unwrap().begin_read().unwrap();
+        let database = db.database.borrow();
+        let tx = database.as_ref().unwrap().begin_read().unwrap();
         use redb::ReadableDatabase;
-        assert!(tx.open_table(FILE_SCOPES).unwrap().get(file).unwrap().is_some());
-        assert!(tx.open_table(CELL_NAMES).unwrap().get(scope_name.storage_key().as_slice()).unwrap().is_none());
+        assert!(tx
+            .open_table(FILE_SCOPES)
+            .unwrap()
+            .get(file)
+            .unwrap()
+            .is_some());
+        assert!(tx
+            .open_table(CELL_NAMES)
+            .unwrap()
+            .get(scope_name.storage_key().as_slice())
+            .unwrap()
+            .is_none());
     }
     {
-        let db=Store::open(&path).unwrap();
-        assert_eq!(db.cell_name(crate::scope::FILE_SCOPES,file).unwrap().unwrap().cell,scope);
-        assert_eq!(db.cell_members(crate::scope::FILE_SCOPES).unwrap().len(),1);
-        assert_eq!(db.name_users(&scope_name).unwrap().len(),1);
-        assert_eq!(db.cell_refcount(&scope).unwrap(),1);
-        db.cell_unbind(crate::scope::FILE_SCOPES,file).unwrap();db.cell_collect_garbage().unwrap();
-        assert!(db.cell_formula(&scope).unwrap().is_none());db.abort().unwrap();db.begin().unwrap();
-        assert_eq!(db.cell_name(crate::scope::FILE_SCOPES,file).unwrap().unwrap().cell,scope);
+        let db = Store::open(&path).unwrap();
+        assert_eq!(
+            db.cell_name(crate::scope::FILE_SCOPES, file)
+                .unwrap()
+                .unwrap()
+                .cell,
+            scope
+        );
+        assert_eq!(db.cell_members(crate::scope::FILE_SCOPES).unwrap().len(), 1);
+        assert_eq!(db.name_users(&scope_name).unwrap().len(), 1);
+        assert_eq!(db.cell_refcount(&scope).unwrap(), 1);
+        db.cell_unbind(crate::scope::FILE_SCOPES, file).unwrap();
+        db.cell_collect_garbage().unwrap();
+        assert!(db.cell_formula(&scope).unwrap().is_none());
+        db.abort().unwrap();
+        db.begin().unwrap();
+        assert_eq!(
+            db.cell_name(crate::scope::FILE_SCOPES, file)
+                .unwrap()
+                .unwrap()
+                .cell,
+            scope
+        );
     }
     std::fs::remove_file(path).unwrap();
 }

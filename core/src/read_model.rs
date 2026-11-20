@@ -8,7 +8,12 @@
 //! scope, an unknown member) has no descriptor; the client gets an empty reply.
 #[cfg(test)]
 use crate::formula::ExpressionKind;
-use crate::{storage::{CellNameKey as Key, DeclarationLocation, NameAddress, NameMetadata, ProjectName, Store}, CoreError};
+use crate::{
+    storage::{
+        CellNameKey as Key, DeclarationLocation, NameAddress, NameMetadata, ProjectName, Store,
+    },
+    CoreError,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -119,8 +124,9 @@ impl PublishedModel {
                     .map(Box::new)
                     .map(ExplorerOutput::Compiled)
             }
-            ExplorerRequest::Graph(_) =>
-                Err("Explorer requires a saved Name, Cell or returned dimension".into()),
+            ExplorerRequest::Graph(_) => {
+                Err("Explorer requires a saved Name, Cell or returned dimension".into())
+            }
         })
     }
 
@@ -175,7 +181,9 @@ impl PublishedModel {
         let store = Store::reader(self)?;
         let (namespace, name) = match target {
             InspectTarget::Cell { cell } => {
-                let Ok(id) = cell.parse() else { return Ok(Inspection::Cell(None)) };
+                let Ok(id) = cell.parse() else {
+                    return Ok(Inspection::Cell(None));
+                };
                 let Some(formula) = store.cell_formula(&id)? else {
                     return Ok(Inspection::Cell(None));
                 };
@@ -200,7 +208,10 @@ impl PublishedModel {
             let is_error = matches!(key, Key::Diagnostic { .. });
             let name = inventory_name(key.address()).1;
             let metadata = &binding.metadata;
-            let location = metadata.diagnostic().map(|site| &site.location).or(metadata.definition());
+            let location = metadata
+                .diagnostic()
+                .map(|site| &site.location)
+                .or(metadata.definition());
             names.entry(name).or_default().push(NameCandidate {
                 cell: binding.cell.to_string(),
                 location: InspectionLocation {
@@ -221,10 +232,14 @@ impl PublishedModel {
     }
 
     pub fn names(&self) -> Result<Vec<(String, String, crate::storage::CellName)>, CoreError> {
-        Ok(Store::reader(self)?.cell_names()?.into_iter().map(|(key, binding)| {
-            let (namespace, name) = inventory_name(key.address());
-            (namespace, name, binding)
-        }).collect())
+        Ok(Store::reader(self)?
+            .cell_names()?
+            .into_iter()
+            .map(|(key, binding)| {
+                let (namespace, name) = inventory_name(key.address());
+                (namespace, name, binding)
+            })
+            .collect())
     }
 
     pub fn cells(&self) -> Result<CellInventory, CoreError> {
@@ -232,7 +247,10 @@ impl PublishedModel {
         let mut cells = CellInventory::new();
         for (key, binding) in store.cell_names()? {
             let (scope, name) = inventory_name(key.address());
-            let path = binding.metadata.definition().map(|location| location.path.as_str());
+            let path = binding
+                .metadata
+                .definition()
+                .map(|location| location.path.as_str());
             let module = path
                 .map(|path| store.module_namespace(path))
                 .unwrap_or_else(|| scope.clone());
@@ -258,7 +276,10 @@ impl PublishedModel {
         self.with_reader(|store, engine| inspect_model(store, engine, selector))
     }
 
-    pub fn expression(&self, mut request: ExpressionRead) -> Result<Option<ExpressionView>, CoreError> {
+    pub fn expression(
+        &self,
+        mut request: ExpressionRead,
+    ) -> Result<Option<ExpressionView>, CoreError> {
         self.with_reader(|store, engine| {
             if store.module_unavailable(&request.path)? {
                 return Ok(None);
@@ -289,9 +310,10 @@ fn inspect_model(
             crate::dimension_display::returned_dimension(store, &path, &mut scope)?
         }
         InspectSelector::Name { namespace, name } => {
-            let mut bindings =
-                store.cell_namespace_members(&namespace.clone().into())?.into_iter()
-                    .filter(|(key, _)| key.member().is_some_and(|(_, member)| member == name));
+            let mut bindings = store
+                .cell_namespace_members(&namespace.clone().into())?
+                .into_iter()
+                .filter(|(key, _)| key.member().is_some_and(|(_, member)| member == name));
             let (key, binding) = bindings.next().ok_or("unknown saved name")?;
             if bindings.next().is_some() {
                 return Err("saved name has multiple declaration domains".into());
@@ -300,7 +322,10 @@ fn inspect_model(
             if let OwnedValue::Error(cause) = completed.value {
                 return Err(cause.into());
             }
-            let path = binding.metadata.definition().map_or("", |location| location.path.as_str());
+            let path = binding
+                .metadata
+                .definition()
+                .map_or("", |location| location.path.as_str());
             if matches!(completed.r#type, StaticType::Metric(_)) {
                 let types = TypePresentation::current(engine, store, path)?;
                 let descriptor =
@@ -443,8 +468,15 @@ fn open_saved(
         options,
     } = request;
     address.validate().map_err(CoreError::Invalid)?;
-    let key = NameAddress { namespace: address.namespace.clone(), name: address.name.clone(), domain: address.domain.clone() }.key();
-    let candidate = store.cell_get_name(&key)?.filter(|candidate| candidate.cell.to_string() == address.cell)
+    let key = NameAddress {
+        namespace: address.namespace.clone(),
+        name: address.name.clone(),
+        domain: address.domain.clone(),
+    }
+    .key();
+    let candidate = store
+        .cell_get_name(&key)?
+        .filter(|candidate| candidate.cell.to_string() == address.cell)
         .ok_or("Сохранённое имя удалено или изменено. Откройте новую ссылку из редактора.")?;
     let formula = store
         .cell_formula(&candidate.cell)?
@@ -458,7 +490,10 @@ fn open_saved(
     let presentation = TypePresentation::current(
         engine,
         store,
-        candidate.metadata.definition().map_or("", |location| location.path.as_str()),
+        candidate
+            .metadata
+            .definition()
+            .map_or("", |location| location.path.as_str()),
     )?;
     let type_link = |dtype: &crate::semantic_plan::Type| -> Result<Link, CoreError> {
         let form = presentation.owned(engine, store, dtype)?;
@@ -470,7 +505,11 @@ fn open_saved(
         })
     };
     let result = type_link(result)?;
-    let definition = candidate.metadata.definition().cloned().map(Definition::from);
+    let definition = candidate
+        .metadata
+        .definition()
+        .cloned()
+        .map(Definition::from);
     let mut doc = Document {
         link: Link {
             name: address.name.clone(),
@@ -507,7 +546,10 @@ fn open_saved(
         StaticType::Set(crate::semantic_plan::Type::Cube(_))
     ) {
         let scope = crate::lua_boundary::DisplayScope {
-            path: candidate.metadata.definition().map(|location| location.path.clone()),
+            path: candidate
+                .metadata
+                .definition()
+                .map(|location| location.path.clone()),
             ..Default::default()
         };
         let display = crate::dimension_display::project(store, engine, &candidate.cell, &scope)?;
@@ -617,7 +659,9 @@ fn namespace_address(
         Namespace::Global(name) => Some(name.clone()),
         Namespace::Module(module) => store.saved_namespace_return(module)?,
         Namespace::File(suffix) => Some(crate::file_namespace_name(
-            &store.canonical_file_path(path), "", suffix.as_deref(),
+            &store.canonical_file_path(path),
+            "",
+            suffix.as_deref(),
         )),
     })
 }
@@ -656,11 +700,17 @@ fn read_expression(
                 Literal::Nil => BuiltinKind::Null,
             };
             let form = types.owned(engine, store, &Type::builtin(kind))?;
-            return Ok(Some(ExpressionView::Fact { name: expression.clone(), r#type: form }));
+            return Ok(Some(ExpressionView::Fact {
+                name: expression.clone(),
+                r#type: form,
+            }));
         }
         Some(Reference::LuaGlobal(name)) => {
             return Ok(Some(ExpressionView::Function(FunctionView {
-                name: name.clone(), parameters: Vec::new(), variadic: true, declaration: None,
+                name: name.clone(),
+                parameters: Vec::new(),
+                variadic: true,
+                declaration: None,
             })));
         }
         Some(
@@ -670,9 +720,8 @@ fn read_expression(
             | Reference::Member { .. }
             | Reference::Qualified { .. }),
         ) => {
-            return metrics::read_reference(
-                store, engine, &types, reference, path, expression,
-            ).map(Some);
+            return metrics::read_reference(store, engine, &types, reference, path, expression)
+                .map(Some);
         }
         Some(Reference::Namespace {
             qualification: Some(qualification),
@@ -690,7 +739,9 @@ fn read_expression(
         let mut matches = std::collections::BTreeSet::new();
         for key in store.source_export_names(path)? {
             if let Some(binding) = store.cell_get_name(&key)? {
-                let Some(location) = binding.metadata.definition() else { continue };
+                let Some(location) = binding.metadata.definition() else {
+                    continue;
+                };
                 if key.public_export()
                     && key.member().is_some_and(|(_, actual)| actual == name)
                     && location.line == *line as u64 + 1
@@ -718,7 +769,9 @@ fn read_expression(
             return Ok(None);
         };
         if !sdk
-            && store.cell_get_name(&Key::Project(ProjectName::Namespace(address.clone())))?.is_none()
+            && store
+                .cell_get_name(&Key::Project(ProjectName::Namespace(address.clone())))?
+                .is_none()
         {
             return Ok(None);
         }
@@ -754,7 +807,11 @@ fn read_expression(
                     StaticType::Callable => (NamespaceMemberKind::Function, None),
                     _ => continue,
                 };
-                entries.push(NamespaceMember { name, kind, type_label });
+                entries.push(NamespaceMember {
+                    name,
+                    kind,
+                    type_label,
+                });
             }
             return Ok(Some(ExpressionView::Namespace {
                 name: if sdk { "typeql".into() } else { address },
@@ -771,7 +828,10 @@ fn read_expression(
                     parameters: callable.parameters.clone(),
                     variadic: callable.variadic,
                     declaration: Some(FunctionDeclaration {
-                        definition: DeclarationLocation { path: callable.path.clone(), line: callable.line as u64 },
+                        definition: DeclarationLocation {
+                            path: callable.path.clone(),
+                            line: callable.line as u64,
+                        },
                         description: callable.description.clone(),
                         details: None,
                     }),
@@ -790,12 +850,10 @@ fn read_expression(
                 rest,
                 path,
                 namespace.as_deref(),
-            ).map(Some);
+            )
+            .map(Some);
         }
-        (
-            Key::object(&address, name),
-            candidate.cell.clone(),
-        )
+        (Key::object(&address, name), candidate.cell.clone())
     };
     let (_, exported_name) = key.member().ok_or("expected a namespace member")?;
     let binding = store
@@ -813,9 +871,18 @@ fn read_expression(
                 parameters: code.parameters,
                 variadic: code.vararg,
                 declaration: Some(FunctionDeclaration {
-                    definition: DeclarationLocation { path: code.path, line: code.line },
-                    description: code.documentation.as_ref().and_then(|doc| doc.description.clone()),
-                    details: Some(FunctionDetails { fallbacks: code.fallbacks, documentation: code.documentation }),
+                    definition: DeclarationLocation {
+                        path: code.path,
+                        line: code.line,
+                    },
+                    description: code
+                        .documentation
+                        .as_ref()
+                        .and_then(|doc| doc.description.clone()),
+                    details: Some(FunctionDetails {
+                        fallbacks: code.fallbacks,
+                        documentation: code.documentation,
+                    }),
                 }),
             })));
         }
@@ -914,7 +981,9 @@ impl TypePresentation {
         use crate::semantic_plan::{identity::BaseIdentity, values::StaticType, Type};
         // Definition fallback only: visible alias spelling is still chosen by
         // describe from the exact saved file Scope. No global alias search.
-        let named_definition = |namespace: &str, name: &str| -> Result<Option<DeclarationLocation>, CoreError> {
+        let named_definition = |namespace: &str,
+                                name: &str|
+         -> Result<Option<DeclarationLocation>, CoreError> {
             let Some(binding) = store.cell_get_name(&Key::object(namespace, name))? else {
                 return Ok(None);
             };
@@ -1039,9 +1108,10 @@ mod saved_explorer_tests {
                     inputs: vec![],
                 })
                 .unwrap();
-            let expr = Expr::Node(Box::new(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Literal {
-                value: json!(7),
-            } }));
+            let expr = Expr::Node(Box::new(crate::formula::Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Literal { value: json!(7) },
+            }));
             store
                 .cell_complete(
                     &cell,
@@ -1177,16 +1247,66 @@ mod saved_explorer_tests {
         let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
             store.clone(),
         )));
-        let cell=engine.with(|| {
+        let cell = engine.with(|| {
             engine.0.command(crate::Transaction::Begin).unwrap();
-            let formula=CellFormula{ operation: crate::storage::cell_operation::Operation::Fixture("saved-explorer-fixture".into(), crate::storage::cell_operation::Datum::Integer(7)), inputs:vec![] };
-            let cell=store.cell_put(&formula).unwrap();
-            let expression=Expr::Node(Box::new(crate::formula::Expression { meta:Default::default(), kind: ExpressionKind::Literal {value:json!(7)} }));
-            store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:number()},expression:expression.clone(),properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:number(),result:number()})).unwrap()).unwrap();
-            for (name,line,doc) in [("first",3,"First export"),("second",9,"Second export")] {
-                store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata: NameMetadata::fixture("fixture", Some(DeclarationLocation { path: "/sample.lua".into(), line: line }), Some(doc.into()))}).unwrap();
+            let formula = CellFormula {
+                operation: crate::storage::cell_operation::Operation::Fixture(
+                    "saved-explorer-fixture".into(),
+                    crate::storage::cell_operation::Datum::Integer(7),
+                ),
+                inputs: vec![],
+            };
+            let cell = store.cell_put(&formula).unwrap();
+            let expression = Expr::Node(Box::new(crate::formula::Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Literal { value: json!(7) },
+            }));
+            store
+                .cell_complete(
+                    &cell,
+                    &Completed::new(
+                        OwnedValue::Metric(MetricPlan {
+                            shape: crate::model::MetricShape::Scalar,
+                            source: Source::Nominal { domain: number() },
+                            expression: expression.clone(),
+                            properties: crate::metric_properties::Properties {
+                                nullable: false,
+                                unused: false,
+                                unused_origins: None,
+                            },
+                            unique: false,
+                        }),
+                        StaticType::Metric(MetricType {
+                            domain: number(),
+                            result: number(),
+                        }),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            for (name, line, doc) in [("first", 3, "First export"), ("second", 9, "Second export")]
+            {
+                store
+                    .cell_bind(
+                        "sample",
+                        name,
+                        &CellName {
+                            source: None,
+                            cell: cell.clone(),
+                            metadata: NameMetadata::fixture(
+                                "fixture",
+                                Some(DeclarationLocation {
+                                    path: "/sample.lua".into(),
+                                    line: line,
+                                }),
+                                Some(doc.into()),
+                            ),
+                        },
+                    )
+                    .unwrap();
             }
-            engine.0.command(crate::Transaction::Commit).unwrap();cell
+            engine.0.command(crate::Transaction::Commit).unwrap();
+            cell
         });
         let address = |name: &str| typeql_protocol::protocol::SavedAddress {
             cell: cell.to_string(),

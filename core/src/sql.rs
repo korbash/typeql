@@ -1,7 +1,7 @@
 //! SQL lowering over a closed graph, with plan IDs for sources and semantic targets.
 use crate::formula::ExpressionKind;
-use crate::operations::{ScalarCall, SqlSyntax};
 use crate::model::{CubeCast, CubeProjection};
+use crate::operations::{ScalarCall, SqlSyntax};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -16,8 +16,8 @@ const TOP_KEY: &str = "__typeql_top_key";
 type Id = usize;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
-pub use crate::model::{Column, Physical, Plan, PlanKind, Source, SourceKind};
 pub use crate::formula::Expression;
+pub use crate::model::{Column, Physical, Plan, PlanKind, Source, SourceKind};
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Entry {
     pub name: String,
@@ -55,9 +55,13 @@ fn cube_projection(row: &str, index: usize, projection: CubeProjection) -> Strin
         CubeProjection::RawValue => format!("GET({role}, 1)"),
         CubeProjection::Value { cast, rolled, .. } => {
             let carrier = format!("GET({role}, 1)");
-            let carrier = cast.sql().map_or(carrier.clone(), |cast| format!("CAST({carrier} AS {cast})"));
+            let carrier = cast
+                .sql()
+                .map_or(carrier.clone(), |cast| format!("CAST({carrier} AS {cast})"));
             if rolled {
-                format!("CASE WHEN (CAST(GET({role}, 0) AS DOUBLE) = 0) THEN {carrier} ELSE NULL END")
+                format!(
+                    "CASE WHEN (CAST(GET({role}, 0) AS DOUBLE) = 0) THEN {carrier} ELSE NULL END"
+                )
             } else {
                 carrier
             }
@@ -184,16 +188,33 @@ impl Compiler {
             return Some(plan);
         }
         if source.tag != SourceKind::Unit {
-            return source.input.as_deref().and_then(|input| self.source_plan(input));
+            return source
+                .input
+                .as_deref()
+                .and_then(|input| self.source_plan(input));
         }
         let plan = *self.unit_plan.get_or_insert_with(|| {
             let id = self.plans.keys().max().copied().unwrap_or(0) + 1;
-            self.plans.insert(id, Plan {
-                id, tag: PlanKind::Values, name: "Unit".into(), schema: vec![], identity: None,
-                fact_domain: None, table: None, input: None, left: None, right: None, branches: vec![],
-                conditions: vec![], rows: vec![BTreeMap::new()], result_source: None,
-                projections: BTreeMap::new(),
-            });
+            self.plans.insert(
+                id,
+                Plan {
+                    id,
+                    tag: PlanKind::Values,
+                    name: "Unit".into(),
+                    schema: vec![],
+                    identity: None,
+                    fact_domain: None,
+                    table: None,
+                    input: None,
+                    left: None,
+                    right: None,
+                    branches: vec![],
+                    conditions: vec![],
+                    rows: vec![BTreeMap::new()],
+                    result_source: None,
+                    projections: BTreeMap::new(),
+                },
+            );
             id
         });
         Some(plan)
@@ -224,7 +245,10 @@ impl Compiler {
         meta.origin = None;
         meta.fact_domain = None;
         let next = self.expressions_by_key.len();
-        let key = *self.expressions_by_key.entry(Expression { meta, kind }).or_insert(next);
+        let key = *self
+            .expressions_by_key
+            .entry(Expression { meta, kind })
+            .or_insert(next);
         self.key_visiting.remove(&id);
         self.keys.insert(id, key);
         Ok(key)
@@ -233,12 +257,16 @@ impl Compiler {
         let e = self.expr(id)?;
         let mut children = match &e.kind {
             ExpressionKind::Group { .. } => Vec::new(),
-            ExpressionKind::InQuery { value, .. } | ExpressionKind::RangeContains { value, .. } => vec![*value],
-            ExpressionKind::Property { parent, .. } | ExpressionKind::MetricRelation { parent, .. } => vec![*parent],
+            ExpressionKind::InQuery { value, .. } | ExpressionKind::RangeContains { value, .. } => {
+                vec![*value]
+            }
+            ExpressionKind::Property { parent, .. }
+            | ExpressionKind::MetricRelation { parent, .. } => vec![*parent],
             ExpressionKind::In { value, candidates } => {
                 let mut local = vec![*value];
                 for id in candidates {
-                    if *id > 0 && !matches!(self.expr(*id)?.kind, ExpressionKind::Parameter { .. }) {
+                    if *id > 0 && !matches!(self.expr(*id)?.kind, ExpressionKind::Parameter { .. })
+                    {
                         local.push(*id);
                     }
                 }
@@ -246,7 +274,14 @@ impl Compiler {
             }
             kind => {
                 let mut local = Vec::new();
-                kind.visit_refs(&mut |child| { local.push(*child); Ok(()) }, &mut |_| Ok(()), &mut |_| Ok(()))?;
+                kind.visit_refs(
+                    &mut |child| {
+                        local.push(*child);
+                        Ok(())
+                    },
+                    &mut |_| Ok(()),
+                    &mut |_| Ok(()),
+                )?;
                 local
             }
         };
@@ -281,7 +316,10 @@ impl Compiler {
         let mut nodes = Vec::new();
         self.walk(id, &mut nodes)?;
         Ok(nodes.into_iter().any(|id| {
-            self.graph.expressions.get(id).is_some_and(|e| matches(&e.kind))
+            self.graph
+                .expressions
+                .get(id)
+                .is_some_and(|e| matches(&e.kind))
         }))
     }
     fn unique(&mut self, ids: Vec<Id>) -> Result<Vec<Id>> {
@@ -334,7 +372,9 @@ impl Compiler {
         )
     }
     fn origin(&mut self, id: Id, seen: &mut HashSet<usize>) -> Result<Id> {
-        let ExpressionKind::Field { plan, name } = self.expr(id)?.kind else { return Ok(id) };
+        let ExpressionKind::Field { plan, name } = self.expr(id)?.kind else {
+            return Ok(id);
+        };
         if !seen.insert(self.key(id)?) {
             return Ok(id);
         }
@@ -346,23 +386,35 @@ impl Compiler {
         Ok(id)
     }
     fn local_property(&mut self, id: Id, plan: Id) -> Result<Option<String>> {
-        let Expression { meta, kind: ExpressionKind::Property { parent, name } } = self.expr(id)? else {
+        let Expression {
+            meta,
+            kind: ExpressionKind::Property { parent, name },
+        } = self.expr(id)?
+        else {
             return Err("expected a property projection".into());
         };
-        if !matches!(self.expr(parent)?.kind, ExpressionKind::Field { plan: parent_plan, .. } if parent_plan == plan) {
+        if !matches!(self.expr(parent)?.kind, ExpressionKind::Field { plan: parent_plan, .. } if parent_plan == plan)
+        {
             return Ok(None);
         }
         let parent = self.origin(parent, &mut HashSet::new())?;
-        let ExpressionKind::Field { plan: original, name: identity } = self.expr(parent)?.kind else {
+        let ExpressionKind::Field {
+            plan: original,
+            name: identity,
+        } = self.expr(parent)?.kind
+        else {
             return Ok(None);
         };
-        if self.plan(original)?.identity.as_deref() != Some(&identity) || meta.target_plan != Some(original) {
+        if self.plan(original)?.identity.as_deref() != Some(&identity)
+            || meta.target_plan != Some(original)
+        {
             return Ok(None);
         }
         for column in self.plan(plan)?.schema {
             if let Some(expr) = column.expression.or(column.formula) {
                 let origin = self.origin(expr, &mut HashSet::new())?;
-                if matches!(self.expr(origin)?.kind, ExpressionKind::Field { plan, name: field } if plan == original && field == name) {
+                if matches!(self.expr(origin)?.kind, ExpressionKind::Field { plan, name: field } if plan == original && field == name)
+                {
                     return Ok(Some(column.name));
                 }
             } else if plan == original && column.name == name {
@@ -378,7 +430,10 @@ impl Compiler {
             self.walk(*expression, &mut nodes)?;
             for id in nodes {
                 match self.expr(id)?.kind {
-                    ExpressionKind::Field { plan: field_plan, name } if field_plan == plan => {
+                    ExpressionKind::Field {
+                        plan: field_plan,
+                        name,
+                    } if field_plan == plan => {
                         let column = match name.as_str() {
                             KEY => FACT.into(),
                             FACT => {
@@ -386,7 +441,9 @@ impl Compiler {
                                 if population.tag == PlanKind::Union {
                                     names.insert(FACT.into());
                                 }
-                                population.identity.ok_or("logical fact has no bound identity")?
+                                population
+                                    .identity
+                                    .ok_or("logical fact has no bound identity")?
                             }
                             _ => name,
                         };
@@ -454,7 +511,10 @@ impl Compiler {
         }
         let e = self.expr(id)?;
         Ok(match &e {
-            Expression { kind: ExpressionKind::Field { plan, name, .. }, .. } => {
+            Expression {
+                kind: ExpressionKind::Field { plan, name, .. },
+                ..
+            } => {
                 let alias = r.context.get(plan).ok_or_else(|| {
                     format!(
                         "SQL renderer has no scope for field {} from plan {}",
@@ -462,55 +522,94 @@ impl Compiler {
                         *plan
                     )
                 })?;
-                let name=if name==KEY {
+                let name = if name == KEY {
                     FACT.into()
-                } else if name==FACT {
-                    self.plan(*plan)?.identity.ok_or("logical fact has no bound identity")?
-                }else{name.clone()};
+                } else if name == FACT {
+                    self.plan(*plan)?
+                        .identity
+                        .ok_or("logical fact has no bound identity")?
+                } else {
+                    name.clone()
+                };
                 format!("{}.{}", quote(alias), quote(&name))
             }
-            Expression { kind: ExpressionKind::Null {..}, .. } => "NULL".into(),
-            Expression { meta, kind: ExpressionKind::Literal { value, .. } } => {
+            Expression {
+                kind: ExpressionKind::Null { .. },
+                ..
+            } => "NULL".into(),
+            Expression {
+                meta,
+                kind: ExpressionKind::Literal { value, .. },
+            } => {
                 if meta.nonfinite.unwrap_or(false) {
                     return Err("SQL literals must be finite numbers".into());
                 }
                 literal(value)?
             }
-            Expression { kind: ExpressionKind::Parameter { name, .. }, .. } => format!(":{}", name.as_str()),
-            Expression { kind: ExpressionKind::Binary {
-                left,
-                right,
-                operator,
+            Expression {
+                kind: ExpressionKind::Parameter { name, .. },
                 ..
-            }, .. }
-            | Expression { kind: ExpressionKind::Compare {
-                left,
-                right,
-                operator,
+            } => format!(":{}", name.as_str()),
+            Expression {
+                kind:
+                    ExpressionKind::Binary {
+                        left,
+                        right,
+                        operator,
+                        ..
+                    },
                 ..
-            }, .. }
-            | Expression { kind: ExpressionKind::Boolean {
-                left,
-                right,
-                operator,
+            }
+            | Expression {
+                kind:
+                    ExpressionKind::Compare {
+                        left,
+                        right,
+                        operator,
+                        ..
+                    },
                 ..
-            }, .. } => format!(
+            }
+            | Expression {
+                kind:
+                    ExpressionKind::Boolean {
+                        left,
+                        right,
+                        operator,
+                        ..
+                    },
+                ..
+            } => format!(
                 "({} {} {})",
                 self.render(*left, r)?,
                 operator.as_str(),
                 self.render(*right, r)?
             ),
-            Expression { kind: ExpressionKind::Unary {
-                operator, operand, ..
-            }, .. } => format!("({} {})", operator.as_str(), self.render(*operand, r)?),
-            Expression { kind: ExpressionKind::Call {..}, .. } => self.call(&e, r)?,
-            Expression { kind: ExpressionKind::Coalesce { arguments, .. }, .. } => {
+            Expression {
+                kind:
+                    ExpressionKind::Unary {
+                        operator, operand, ..
+                    },
+                ..
+            } => format!("({} {})", operator.as_str(), self.render(*operand, r)?),
+            Expression {
+                kind: ExpressionKind::Call { .. },
+                ..
+            } => self.call(&e, r)?,
+            Expression {
+                kind: ExpressionKind::Coalesce { arguments, .. },
+                ..
+            } => {
                 let values = self.render_list(arguments.clone(), r)?;
                 format!("COALESCE({})", values.join(", "))
             }
-            Expression { kind: ExpressionKind::Case {
-                branches, default, ..
-            }, .. } => {
+            Expression {
+                kind:
+                    ExpressionKind::Case {
+                        branches, default, ..
+                    },
+                ..
+            } => {
                 let mut parts = vec!["CASE".into()];
                 for b in branches {
                     parts.push(format!(
@@ -523,18 +622,22 @@ impl Compiler {
                 parts.push("END".into());
                 parts.join(" ")
             }
-            Expression { meta, kind: ExpressionKind::In {
-                value,
-                candidates,
-                ..
-            } } => {
+            Expression {
+                meta,
+                kind:
+                    ExpressionKind::In {
+                        value, candidates, ..
+                    },
+            } => {
                 let ids = candidates.clone();
                 if ids.is_empty() {
                     return Ok("FALSE".into());
                 }
                 let values = self.render_list(ids.clone(), r)?;
                 let value = self.render(*value, r)?;
-                if ids.len() == 1 && matches!(self.expr(ids[0])?.kind, ExpressionKind::Parameter { .. }) {
+                if ids.len() == 1
+                    && matches!(self.expr(ids[0])?.kind, ExpressionKind::Parameter { .. })
+                {
                     let kind = if meta.value_kind.as_deref().unwrap_or("").is_empty() {
                         "string"
                     } else {
@@ -550,15 +653,22 @@ impl Compiler {
                     format!("({value} IN ({}))", values.join(", "))
                 }
             }
-            Expression { kind: ExpressionKind::InQuery {
-                value,
-                candidate,
-                candidate_source,
+            Expression {
+                kind:
+                    ExpressionKind::InQuery {
+                        value,
+                        candidate,
+                        candidate_source,
+                        ..
+                    },
                 ..
-            }, .. } => {
+            } => {
                 let source = candidate_source.source();
                 let (value, candidate) = self.fact_keys(*value, *candidate, source)?;
-                let entries = vec![Entry { name: "__value".into(), expression: candidate }];
+                let entries = vec![Entry {
+                    name: "__value".into(),
+                    expression: candidate,
+                }];
                 let sql = self.compile_entries(entries, source.clone())?;
                 let candidates = self.cte(&sql, Some("candidates"));
                 format!(
@@ -566,7 +676,10 @@ impl Compiler {
                     self.render(value, r)?
                 )
             }
-            Expression { meta, kind: ExpressionKind::NullCheck { value, .. } } => {
+            Expression {
+                meta,
+                kind: ExpressionKind::NullCheck { value, .. },
+            } => {
                 let value_id = *value;
                 let value = self.render(*value, r)?;
                 let check = format!(
@@ -587,21 +700,36 @@ impl Compiler {
                     check
                 }
             }
-            Expression { kind: ExpressionKind::RangeContains {
-                value, parameter, ..
-            }, .. } => {
+            Expression {
+                kind:
+                    ExpressionKind::RangeContains {
+                        value, parameter, ..
+                    },
+                ..
+            } => {
                 let parameter = self.expr(*parameter)?;
-                let Expression { kind: ExpressionKind::Parameter { name, .. }, .. } = parameter else {
+                let Expression {
+                    kind: ExpressionKind::Parameter { name, .. },
+                    ..
+                } = parameter
+                else {
                     return Err("range parameter must be a parameter expression".into());
                 };
                 let value = self.render(*value, r)?;
                 format!("COALESCE((({value} >= :{name}_from) AND ({value} < :{name}_to)), FALSE)")
             }
-            Expression { kind: ExpressionKind::Property {..}, .. } => self.property(id, &e, r)?,
-            Expression { kind: ExpressionKind::MetricRelation {..}, .. } => self.metric_relation(id, &e, r)?,
-            Expression { meta, kind: ExpressionKind::Aggregate {
-                metric, name, ..
-            } } => {
+            Expression {
+                kind: ExpressionKind::Property { .. },
+                ..
+            } => self.property(id, &e, r)?,
+            Expression {
+                kind: ExpressionKind::MetricRelation { .. },
+                ..
+            } => self.metric_relation(id, &e, r)?,
+            Expression {
+                meta,
+                kind: ExpressionKind::Aggregate { metric, name, .. },
+            } => {
                 let value = self.render(*metric, r)?;
                 match name.as_str() {
                     "uniq" => format!("NULLIF(COUNT(DISTINCT {value}), 0)"),
@@ -616,14 +744,18 @@ impl Compiler {
                     name => format!("{}({value})", name.to_ascii_uppercase()),
                 }
             }
-            Expression { kind: ExpressionKind::Window {
-                metric,
-                name,
-                arguments,
-                partition_by,
-                order_by,
+            Expression {
+                kind:
+                    ExpressionKind::Window {
+                        metric,
+                        name,
+                        arguments,
+                        partition_by,
+                        order_by,
+                        ..
+                    },
                 ..
-            }, .. } => {
+            } => {
                 let mut args = if name.as_str() == "row_number" {
                     Vec::new()
                 } else {
@@ -655,19 +787,36 @@ impl Compiler {
                     clauses.join(" ")
                 )
             }
-            Expression { kind: ExpressionKind::GroupingFlag { value, .. }, .. } => {
+            Expression {
+                kind: ExpressionKind::GroupingFlag { value, .. },
+                ..
+            } => {
                 if let Some(flag) = r.input_grouping.get(&self.key(*value)?) {
                     flag.clone()
                 } else {
                     format!("GROUPING({})", self.render(*value, r)?)
                 }
             }
-            Expression { kind: ExpressionKind::Cube { value }, .. } => self.render(*value, r)?,
-            Expression { kind: ExpressionKind::CubeAxis { row, index, projection }, .. } => {
+            Expression {
+                kind: ExpressionKind::Cube { value },
+                ..
+            } => self.render(*value, r)?,
+            Expression {
+                kind:
+                    ExpressionKind::CubeAxis {
+                        row,
+                        index,
+                        projection,
+                    },
+                ..
+            } => {
                 let row = self.render(*row, r)?;
                 cube_projection(&row, *index, *projection)
             }
-            Expression { kind: ExpressionKind::CubeLevel { row, roles }, .. } => {
+            Expression {
+                kind: ExpressionKind::CubeLevel { row, roles },
+                ..
+            } => {
                 let row = self.render(*row, r)?;
                 let mut arguments = Vec::with_capacity(roles.len());
                 for (index, role) in roles.iter().enumerate() {
@@ -681,18 +830,29 @@ impl Compiler {
                 }
                 format!("ARRAY_CONSTRUCT_COMPACT({})", arguments.join(", "))
             }
-            Expression { kind: ExpressionKind::Top {..}, .. } => self.top(&e, r, false)?,
-            Expression { kind: ExpressionKind::Pair {..}, .. }
-            | Expression { kind: ExpressionKind::Group {..}, .. } => {
-                return Err(format!("unsupported SQL expression tag {}", e.tag()).into())
+            Expression {
+                kind: ExpressionKind::Top { .. },
+                ..
+            } => self.top(&e, r, false)?,
+            Expression {
+                kind: ExpressionKind::Pair { .. },
+                ..
             }
+            | Expression {
+                kind: ExpressionKind::Group { .. },
+                ..
+            } => return Err(format!("unsupported SQL expression tag {}", e.tag()).into()),
         })
     }
     fn render_list(&mut self, ids: Vec<Id>, r: &mut Renderer) -> Result<Vec<String>> {
         ids.into_iter().map(|id| self.render(id, r)).collect()
     }
     fn call(&mut self, e: &Expression, r: &mut Renderer) -> Result<String> {
-        let ExpressionKind::Call { name, arguments: operands } = &e.kind else {
+        let ExpressionKind::Call {
+            name,
+            arguments: operands,
+        } = &e.kind
+        else {
             return Err("expected a scalar SQL call".into());
         };
         let name = name.as_str();
@@ -701,7 +861,9 @@ impl Compiler {
             return self.top(&top, r, true);
         }
         if matches!(name, EXACT_KEY | KEYED_VALUE) {
-            let value = *operands.first().ok_or("missing value for logical fact key")?;
+            let value = *operands
+                .first()
+                .ok_or("missing value for logical fact key")?;
             let value = if name == EXACT_KEY {
                 self.fact_key(value)?.unwrap_or(value)
             } else {
@@ -718,25 +880,40 @@ impl Compiler {
             SqlSyntax::Timestamp => format!("TO_TIMESTAMP_TZ({})", args.join(", ")),
             SqlSyntax::ConvertTimezone => format!("CONVERT_TIMEZONE({}, {})", arg(1), arg(0)),
             SqlSyntax::Tuple => format!("ARRAY_CONSTRUCT({})", args.join(", ")),
-            SqlSyntax::FactKey => format!("CASE WHEN {} IS NOT NULL THEN ARRAY_CONSTRUCT({}, {}) END", arg(1), arg(0), arg(1)),
+            SqlSyntax::FactKey => format!(
+                "CASE WHEN {} IS NOT NULL THEN ARRAY_CONSTRUCT({}, {}) END",
+                arg(1),
+                arg(0),
+                arg(1)
+            ),
             SqlSyntax::CompactTuple => format!("ARRAY_CONSTRUCT_COMPACT({})", args.join(", ")),
             SqlSyntax::UtcDate => format!(
-                "TO_TIMESTAMP_TZ(TO_CHAR({}, 'YYYY-MM-DD') || ' 00:00:00 +00:00')", arg(0)
+                "TO_TIMESTAMP_TZ(TO_CHAR({}, 'YYYY-MM-DD') || ' 00:00:00 +00:00')",
+                arg(0)
             ),
             SqlSyntax::UtcWeek => {
                 let utc = format!("CONVERT_TIMEZONE('UTC', {})", arg(0));
                 format!("CAST(DATEADD('day', 1 - DAYOFWEEKISO({utc}), DATE_TRUNC('day', {utc})) AS DATE)")
             }
             SqlSyntax::AddSeconds => format!(
-                "DATEADD('nanosecond', {} * 1000000000, CONVERT_TIMEZONE('UTC', {}))", arg(1), arg(0)
+                "DATEADD('nanosecond', {} * 1000000000, CONVERT_TIMEZONE('UTC', {}))",
+                arg(1),
+                arg(0)
             ),
             SqlSyntax::AddMonths => format!(
-                "DATEADD('month', {}, CONVERT_TIMEZONE('UTC', {}))", arg(1), arg(0)
+                "DATEADD('month', {}, CONVERT_TIMEZONE('UTC', {}))",
+                arg(1),
+                arg(0)
             ),
             SqlSyntax::ElapsedSeconds => format!(
-                "(DATEDIFF('nanosecond', {}, {}) / 1000000000.0)", arg(1), arg(0)
+                "(DATEDIFF('nanosecond', {}, {}) / 1000000000.0)",
+                arg(1),
+                arg(0)
             ),
-            _ if name.starts_with("tuple_left_") || name.starts_with("tuple_right_") || name.starts_with("tuple_element_") => {
+            _ if name.starts_with("tuple_left_")
+                || name.starts_with("tuple_right_")
+                || name.starts_with("tuple_element_") =>
+            {
                 let (index, kind) = if let Some(kind) = name.strip_prefix("tuple_left_") {
                     ("0".into(), kind)
                 } else if let Some(kind) = name.strip_prefix("tuple_element_") {
@@ -773,16 +950,29 @@ impl Compiler {
         })
     }
     fn property(&mut self, id: Id, e: &Expression, r: &mut Renderer) -> Result<String> {
-        let Expression { meta, kind: ExpressionKind::Property { parent, name: field_name } } = e else {
+        let Expression {
+            meta,
+            kind:
+                ExpressionKind::Property {
+                    parent,
+                    name: field_name,
+                },
+        } = e
+        else {
             return Err("expected a property projection".into());
         };
         if let ExpressionKind::Field { plan, .. } = self.expr(*parent)?.kind {
             if let Some(name) = self.local_property(id, plan)? {
-                let alias = r.context.get(&plan).ok_or("semantic property is outside the SQL scope")?;
+                let alias = r
+                    .context
+                    .get(&plan)
+                    .ok_or("semantic property is outside the SQL scope")?;
                 return Ok(format!("{}.{}", quote(alias), quote(&name)));
             }
         }
-        let target = meta.target_plan.ok_or_else(|| format!("semantic property {field_name} has no declared base model"))?;
+        let target = meta
+            .target_plan
+            .ok_or_else(|| format!("semantic property {field_name} has no declared base model"))?;
         let plan = self.plan(target)?;
         let identity = plan.identity.clone().ok_or_else(|| {
             format!(
@@ -797,16 +987,14 @@ impl Compiler {
         {
             return Err(format!(
                 "semantic property {}.{} requires a unique non-null identity",
-                plan.name,
-                field_name
+                plan.name, field_name
             )
             .into());
         }
         if !plan.schema.iter().any(|c| c.name == *field_name) {
             return Err(format!(
                 "semantic property {}.{} has no row realization",
-                plan.name,
-                field_name
+                plan.name, field_name
             )
             .into());
         }
@@ -839,11 +1027,7 @@ impl Compiler {
         };
         if let Join::Semantic { alias, fields, .. } = &mut r.joins[index] {
             fields.insert(field_name.clone());
-            Ok(format!(
-                "{}.{}",
-                quote(alias),
-                quote(field_name)
-            ))
+            Ok(format!("{}.{}", quote(alias), quote(field_name)))
         } else {
             Err("invalid semantic join".into())
         }
@@ -851,8 +1035,15 @@ impl Compiler {
     fn metric_relation(&mut self, id: Id, e: &Expression, r: &mut Renderer) -> Result<String> {
         let Expression {
             meta,
-            kind: ExpressionKind::MetricRelation { parent, key, value, value_source },
-        } = e else {
+            kind:
+                ExpressionKind::MetricRelation {
+                    parent,
+                    key,
+                    value,
+                    value_source,
+                },
+        } = e
+        else {
             return Err("expected a computed metric relation".into());
         };
         let asof = meta.asof.as_deref().unwrap_or("");
@@ -867,7 +1058,11 @@ impl Compiler {
         let alias = if let Some(alias) = r.join_by_key.get(&key) {
             alias.clone()
         } else {
-            let name = meta.name.as_deref().filter(|name| !name.is_empty()).unwrap_or("metric");
+            let name = meta
+                .name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or("metric");
             let alias = format!("{}_{}", label(name), r.joins.len() + 1);
             r.join_by_key.insert(key, alias.clone());
             let entries = vec![
@@ -886,7 +1081,10 @@ impl Compiler {
             let (outer, inner) = self.levels(&entries)?;
             let window = matches!(
                 self.expr(*value)?,
-                Expression { kind: ExpressionKind::Window {..}, .. }
+                Expression {
+                    kind: ExpressionKind::Window { .. },
+                    ..
+                }
             );
             let mut sql = if window || outer.is_empty() && inner.is_empty() {
                 self.compile_entries(entries, source.clone())?
@@ -914,17 +1112,23 @@ impl Compiler {
         Ok(format!("{}.\"__value\"", quote(&alias)))
     }
     fn top(&mut self, e: &Expression, r: &mut Renderer, project_key: bool) -> Result<String> {
-        let ExpressionKind::Top { value, by, limit, other, input_source } = &e.kind else {
+        let ExpressionKind::Top {
+            value,
+            by,
+            limit,
+            other,
+            input_source,
+        } = &e.kind
+        else {
             return Err("expected a ranked expression".into());
         };
-        let plan = input_source.as_ref().and_then(|source| source.source().plan())
+        let plan = input_source
+            .as_ref()
+            .and_then(|source| source.source().plan())
             .ok_or("top dimension has no row plan")?;
         let value = *value;
         let key = self.fact_key(value)?.unwrap_or(value);
-        let wanted = self.required(
-            &[value, key, *by],
-            plan,
-        )?;
+        let wanted = self.required(&[value, key, *by], plan)?;
         let input = self.compile_plan(plan, Some(wanted))?;
         let alias = self.alias(plan, "top");
         let mut inner = Renderer::at(plan, alias.clone());
@@ -987,7 +1191,10 @@ fn sql_rejects_cyclic_expression_graphs() {
         "expressions":{"nodes":{"1":{"tag":"unary","operator":"NOT","operand":1}},"next":2},
         "entries":[{"name":"value","expression":1}]
     })).unwrap();
-    assert!(compile_graph(graph).unwrap_err().to_string().contains("cyclic"));
+    assert!(compile_graph(graph)
+        .unwrap_err()
+        .to_string()
+        .contains("cyclic"));
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -1027,7 +1234,13 @@ impl Compiler {
         let p = self.plan(id)?;
         // A terminal implementation read has one execution-local row numbering
         // for this request. Different projections must share its complete CTE.
-        let required=if matches!(p.tag,PlanKind::Table|PlanKind::Values) && p.identity.as_deref()==Some(crate::model::READ_IDENTITY) {None}else{required};
+        let required = if matches!(p.tag, PlanKind::Table | PlanKind::Values)
+            && p.identity.as_deref() == Some(crate::model::READ_IDENTITY)
+        {
+            None
+        } else {
+            required
+        };
         let selected: Vec<_> = p
             .schema
             .iter()
@@ -1042,7 +1255,11 @@ impl Compiler {
         if !self.compiling.insert(cache.clone()) {
             return Err(format!(
                 "cyclic SQL realization of {}",
-                if p.name.is_empty() { p.tag.name() } else { &p.name }
+                if p.name.is_empty() {
+                    p.tag.name()
+                } else {
+                    &p.name
+                }
             )
             .into());
         }
@@ -1110,8 +1327,13 @@ impl Compiler {
                     for (index, row) in p.rows.iter().enumerate() {
                         let mut columns = Vec::new();
                         for c in &selected {
-                            if c.name==crate::model::READ_IDENTITY && c.physical.is_none() {
-                                columns.push(format!("ARRAY_CONSTRUCT({}, {}) AS {}",literal(&json!(p.fact_domain))?,index+1,quote(&c.name)));
+                            if c.name == crate::model::READ_IDENTITY && c.physical.is_none() {
+                                columns.push(format!(
+                                    "ARRAY_CONSTRUCT({}, {}) AS {}",
+                                    literal(&json!(p.fact_domain))?,
+                                    index + 1,
+                                    quote(&c.name)
+                                ));
                                 continue;
                             }
                             let value = row.get(&c.name).unwrap_or(&Value::Null);
@@ -1149,8 +1371,12 @@ impl Compiler {
                     let alias = label(&p.name);
                     let mut columns = Vec::new();
                     for c in &selected {
-                        if c.name==crate::model::READ_IDENTITY && c.physical.is_none() {
-                            columns.push(format!("ARRAY_CONSTRUCT({}, ROW_NUMBER() OVER (ORDER BY NULL)) AS {}",literal(&json!(p.fact_domain))?,quote(&c.name)));
+                        if c.name == crate::model::READ_IDENTITY && c.physical.is_none() {
+                            columns.push(format!(
+                                "ARRAY_CONSTRUCT({}, ROW_NUMBER() OVER (ORDER BY NULL)) AS {}",
+                                literal(&json!(p.fact_domain))?,
+                                quote(&c.name)
+                            ));
                             continue;
                         }
                         let physical = c
@@ -1192,7 +1418,9 @@ impl Compiler {
                     }
                     let (mut conditions, mut windows) = (Vec::new(), Vec::new());
                     for condition in &p.conditions {
-                        let is_window = self.contains(*condition, |node| matches!(node, ExpressionKind::Window { .. }))?;
+                        let is_window = self.contains(*condition, |node| {
+                            matches!(node, ExpressionKind::Window { .. })
+                        })?;
                         let rendered = self.render(*condition, &mut renderer)?;
                         if is_window {
                             windows.push(rendered);
@@ -1216,7 +1444,7 @@ impl Compiler {
                         .filter_map(|c| c.expression)
                         .collect::<Vec<_>>();
                     let mut wanted = self.required(&expressions, input)?;
-                    wanted.extend(self.required(&p.conditions,input)?);
+                    wanted.extend(self.required(&p.conditions, input)?);
                     let sql = self.compile_plan(input, Some(wanted))?;
                     let alias = self.alias(input, "p");
                     let mut renderer = Renderer::at(input, alias.clone());
@@ -1234,9 +1462,25 @@ impl Compiler {
                     if columns.is_empty() {
                         columns.push("1 AS \"__row\"".into());
                     }
-                    let mut conditions=Vec::new();let mut windows=Vec::new();
-                    for condition in &p.conditions {let rendered=self.render(*condition,&mut renderer)?;if self.contains(*condition, |node| matches!(node, ExpressionKind::Window { .. }))? {windows.push(rendered)}else{conditions.push(rendered)}}
-                    let mut tail=Vec::new();if !conditions.is_empty(){tail.push(format!("WHERE {}",conditions.join(" AND ")));}if !windows.is_empty(){tail.push(format!("QUALIFY {}",windows.join(" AND ")));}
+                    let mut conditions = Vec::new();
+                    let mut windows = Vec::new();
+                    for condition in &p.conditions {
+                        let rendered = self.render(*condition, &mut renderer)?;
+                        if self.contains(*condition, |node| {
+                            matches!(node, ExpressionKind::Window { .. })
+                        })? {
+                            windows.push(rendered)
+                        } else {
+                            conditions.push(rendered)
+                        }
+                    }
+                    let mut tail = Vec::new();
+                    if !conditions.is_empty() {
+                        tail.push(format!("WHERE {}", conditions.join(" AND ")));
+                    }
+                    if !windows.is_empty() {
+                        tail.push(format!("QUALIFY {}", windows.join(" AND ")));
+                    }
                     self.select(columns, sql, &alias, &renderer, tail)?
                 }
                 PlanKind::Union => self.compile_fact_union(&p, &selected, false)?,
@@ -1244,8 +1488,14 @@ impl Compiler {
         };
         self.compiling.remove(&cache);
         self.plan_sql.insert(cache, sql.clone());
-        self.sql_names
-            .insert(sql.clone(), if p.name.is_empty() { p.tag.name().into() } else { p.name });
+        self.sql_names.insert(
+            sql.clone(),
+            if p.name.is_empty() {
+                p.tag.name().into()
+            } else {
+                p.name
+            },
+        );
         Ok(sql)
     }
     fn aggregate_metric(&self, id: Id) -> Result<Id> {
@@ -1256,7 +1506,9 @@ impl Compiler {
     }
     fn group_dimensions(&self, id: Id) -> Result<Vec<Id>> {
         match self.expr(id)?.kind {
-            ExpressionKind::Aggregate { dimensions, .. } | ExpressionKind::Group { dimensions } => Ok(dimensions),
+            ExpressionKind::Aggregate { dimensions, .. } | ExpressionKind::Group { dimensions } => {
+                Ok(dimensions)
+            }
             _ => Err("expected a grouped expression".into()),
         }
     }
@@ -1275,10 +1527,7 @@ impl Compiler {
         let mut nested = HashSet::new();
         for id in &aggregates {
             let mut nodes = Vec::new();
-            self.walk(
-                self.aggregate_metric(*id)?,
-                &mut nodes,
-            )?;
+            self.walk(self.aggregate_metric(*id)?, &mut nodes)?;
             for id in nodes {
                 if matches!(self.expr(id)?.kind, ExpressionKind::Aggregate { .. }) {
                     nested.insert(self.key(id)?);
@@ -1287,10 +1536,9 @@ impl Compiler {
         }
         let (mut outer, mut inner) = (Vec::new(), Vec::new());
         for id in aggregates {
-            let contains = self.contains(
-                self.aggregate_metric(id)?,
-                |node| matches!(node, ExpressionKind::Aggregate { .. }),
-            )?;
+            let contains = self.contains(self.aggregate_metric(id)?, |node| {
+                matches!(node, ExpressionKind::Aggregate { .. })
+            })?;
             if nested.contains(&self.key(id)?) {
                 if contains {
                     return Err("more than two aggregation levels are not supported".into());
@@ -1302,10 +1550,9 @@ impl Compiler {
         }
         if !inner.is_empty() {
             for id in &outer {
-                if !self.contains(
-                    self.aggregate_metric(*id)?,
-                    |node| matches!(node, ExpressionKind::Aggregate { .. }),
-                )? {
+                if !self.contains(self.aggregate_metric(*id)?, |node| {
+                    matches!(node, ExpressionKind::Aggregate { .. })
+                })? {
                     return Err(
                         "mixing raw and nested aggregation levels in one result is ambiguous"
                             .into(),
@@ -1352,16 +1599,32 @@ impl Compiler {
             };
             let mut conjuncts = vec![predicate];
             while let Some(predicate) = conjuncts.pop() {
-                if let Expression { kind: ExpressionKind::Boolean { operator: crate::formula::Operator::And, left, right, .. }, .. } = self.expr(predicate)? {
+                if let Expression {
+                    kind:
+                        ExpressionKind::Boolean {
+                            operator: crate::formula::Operator::And,
+                            left,
+                            right,
+                            ..
+                        },
+                    ..
+                } = self.expr(predicate)?
+                {
                     conjuncts.extend([right, left]);
                     continue;
                 }
                 if seen.insert(self.key(predicate)?) {
-                    let aggregate = self.contains(predicate, |node| matches!(node, ExpressionKind::Aggregate { .. }))?;
+                    let aggregate = self.contains(predicate, |node| {
+                        matches!(node, ExpressionKind::Aggregate { .. })
+                    })?;
                     r.dimension_filter = !aggregate;
                     let sql = self.render(predicate, r)?;
                     r.dimension_filter = false;
-                    if aggregate { having.push(sql); } else { predicates.push(sql); }
+                    if aggregate {
+                        having.push(sql);
+                    } else {
+                        predicates.push(sql);
+                    }
                 }
             }
         }
@@ -1388,7 +1651,11 @@ impl Compiler {
         }
         Ok(tail)
     }
-    fn grouped_projections(&mut self, entries: &[Entry], mut dimensions: Vec<Id>) -> Result<Vec<Id>> {
+    fn grouped_projections(
+        &mut self,
+        entries: &[Entry],
+        mut dimensions: Vec<Id>,
+    ) -> Result<Vec<Id>> {
         if dimensions.is_empty() {
             return Ok(dimensions);
         }
@@ -1401,15 +1668,28 @@ impl Compiler {
         }
         let mut visited = HashSet::new();
         let mut added = HashSet::new();
-        let mut pending = entries.iter().rev().map(|entry| entry.expression).collect::<Vec<_>>();
+        let mut pending = entries
+            .iter()
+            .rev()
+            .map(|entry| entry.expression)
+            .collect::<Vec<_>>();
         while let Some(id) = pending.pop() {
             if !visited.insert(id) {
                 continue;
             }
             match self.expr(id)? {
-                Expression { kind: ExpressionKind::Aggregate {..}, .. } => (),
-                Expression { kind: ExpressionKind::MetricRelation { parent, .. }, .. } | Expression { kind: ExpressionKind::Property { parent, .. }, .. }
-                    if keys.contains(&self.key(parent)?) => {
+                Expression {
+                    kind: ExpressionKind::Aggregate { .. },
+                    ..
+                } => (),
+                Expression {
+                    kind: ExpressionKind::MetricRelation { parent, .. },
+                    ..
+                }
+                | Expression {
+                    kind: ExpressionKind::Property { parent, .. },
+                    ..
+                } if keys.contains(&self.key(parent)?) => {
                     // A single-valued lookup from an existing group key is
                     // constant within the group. Snowflake still requires
                     // its projected column in the grouping clause.
@@ -1446,16 +1726,11 @@ impl Compiler {
         for id in &dimensions {
             let e = self.expr(*id)?;
             if let ExpressionKind::Cube { value } = e.kind {
-                let flag = format!(
-                    "GROUPING({})",
-                    self.render(value, &mut renderer)?
-                );
+                let flag = format!("GROUPING({})", self.render(value, &mut renderer)?);
                 renderer
                     .partition_grouping
                     .insert(self.key(*id)?, flag.clone());
-                renderer
-                    .partition_grouping
-                    .insert(self.key(value)?, flag);
+                renderer.partition_grouping.insert(self.key(value)?, flag);
             }
         }
         let mut columns = Vec::new();
@@ -1543,13 +1818,12 @@ impl Compiler {
             let key = self.key(id)?;
             r.overrides
                 .insert(key, format!("{}.{}", quote(level), quote(&name)));
-            if let (Some(flag), ExpressionKind::Cube { value }) = (flags.get(&key), self.expr(id)?.kind) {
+            if let (Some(flag), ExpressionKind::Cube { value }) =
+                (flags.get(&key), self.expr(id)?.kind)
+            {
                 let reference = format!("{}.{}", quote(level), quote(flag));
                 r.partition_grouping.insert(key, reference.clone());
-                r.partition_grouping.insert(
-                    self.key(value)?,
-                    reference,
-                );
+                r.partition_grouping.insert(self.key(value)?, reference);
             }
         }
         r.input_grouping = r.partition_grouping.clone();
@@ -1590,7 +1864,10 @@ impl Compiler {
         }
         let mut tail = self.tail(&[], &mut r, &outer)?;
         if !groups.is_empty() {
-            let index = tail.iter().position(|clause| clause.starts_with("HAVING ")).unwrap_or(tail.len());
+            let index = tail
+                .iter()
+                .position(|clause| clause.starts_with("HAVING "))
+                .unwrap_or(tail.len());
             tail.insert(index, format!("GROUP BY {}", groups.join(", ")));
         }
         self.select(columns, sql, level, &r, tail)
@@ -1604,8 +1881,13 @@ impl Compiler {
         if source.dimension_filter.is_some() || (outer.is_empty() && group.is_some()) {
             let dimensions = group.map_or(&source.dimensions, |group| &group.dimensions);
             let id = self.graph.expressions.add(Expression {
-                meta: crate::formula::Metadata { dimension_filter: source.dimension_filter, ..Default::default() },
-                kind: ExpressionKind::Group { dimensions: dimensions.clone() },
+                meta: crate::formula::Metadata {
+                    dimension_filter: source.dimension_filter,
+                    ..Default::default()
+                },
+                kind: ExpressionKind::Group {
+                    dimensions: dimensions.clone(),
+                },
             })?;
             outer.push(id);
         }
@@ -1618,12 +1900,26 @@ impl Compiler {
     fn compile_cube_rows(&mut self, mut entries: Vec<Entry>, source: Source) -> Result<String> {
         // Keep the no-axis group even when the filtered input is empty and
         // the population has no selected observation metrics.
-        let metric = self.graph.expressions.add(Expression { meta: Default::default(), kind: ExpressionKind::Literal { value: 1.into(),
-        } })?;
-        let expression = self.graph.expressions.add(Expression { meta: crate::formula::Metadata { dimension_filter: source.dimension_filter, ..Default::default() }, kind: ExpressionKind::Aggregate {
-            name: "count".into(), metric, dimensions: source.dimensions.clone(), metric_source: None,
-        } })?;
-        entries.push(Entry { name: "__typeql_group_exists".into(), expression });
+        let metric = self.graph.expressions.add(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Literal { value: 1.into() },
+        })?;
+        let expression = self.graph.expressions.add(Expression {
+            meta: crate::formula::Metadata {
+                dimension_filter: source.dimension_filter,
+                ..Default::default()
+            },
+            kind: ExpressionKind::Aggregate {
+                name: "count".into(),
+                metric,
+                dimensions: source.dimensions.clone(),
+                metric_source: None,
+            },
+        })?;
+        entries.push(Entry {
+            name: "__typeql_group_exists".into(),
+            expression,
+        });
         self.compile_entries(entries, source)
     }
     fn parameters(&mut self) -> Result<Vec<Value>> {
@@ -1657,7 +1953,11 @@ impl Compiler {
                     }
                 }
                 ExpressionKind::RangeContains { parameter, .. } => {
-                    let Expression { meta, kind: ExpressionKind::Parameter { name } } = self.expr(*parameter)? else {
+                    let Expression {
+                        meta,
+                        kind: ExpressionKind::Parameter { name },
+                    } = self.expr(*parameter)?
+                    else {
                         return Err("range parameter must be a parameter expression".into());
                     };
                     c.add(&format!("{name}_from"), &name, &meta, "range_start")?;
@@ -1665,19 +1965,32 @@ impl Compiler {
                 }
                 ExpressionKind::In { candidates, .. } => {
                     if let [candidate] = candidates.as_slice() {
-                        if let Expression { meta, kind: ExpressionKind::Parameter { name } } = self.expr(*candidate)? {
+                        if let Expression {
+                            meta,
+                            kind: ExpressionKind::Parameter { name },
+                        } = self.expr(*candidate)?
+                        {
                             c.add(&name, &name, &meta, "set")?;
                         }
                     }
                 }
-                ExpressionKind::InQuery { candidate, candidate_source, .. } => {
+                ExpressionKind::InQuery {
+                    candidate,
+                    candidate_source,
+                    ..
+                } => {
                     self.parameter_expression(*candidate, c)?;
                     if let Some(plan) = candidate_source.source().plan() {
                         let wanted = self.required(&[*candidate], plan)?;
                         self.parameter_plan(plan, Some(wanted), c)?;
                     }
                 }
-                ExpressionKind::MetricRelation { key, value, value_source, .. } => {
+                ExpressionKind::MetricRelation {
+                    key,
+                    value,
+                    value_source,
+                    ..
+                } => {
                     self.parameter_expression(*key, c)?;
                     self.parameter_expression(*value, c)?;
                     if let Some(plan) = value_source.source().plan() {
@@ -1685,15 +1998,25 @@ impl Compiler {
                         self.parameter_plan(plan, Some(wanted), c)?;
                     }
                 }
-                ExpressionKind::Top { value, by, input_source, .. } => {
-                    if let Some(plan) = input_source.as_ref().and_then(|source| source.source().plan()) {
+                ExpressionKind::Top {
+                    value,
+                    by,
+                    input_source,
+                    ..
+                } => {
+                    if let Some(plan) = input_source
+                        .as_ref()
+                        .and_then(|source| source.source().plan())
+                    {
                         let wanted = self.required(&[*value, *by], plan)?;
                         self.parameter_plan(plan, Some(wanted), c)?;
                     }
                 }
                 ExpressionKind::Property { parent, name } => {
                     let local = match self.expr(*parent)?.kind {
-                        ExpressionKind::Field { plan, .. } => self.local_property(id, plan)?.is_some(),
+                        ExpressionKind::Field { plan, .. } => {
+                            self.local_property(id, plan)?.is_some()
+                        }
                         _ => false,
                     };
                     if let Some(target) = e.meta.target_plan.filter(|_| !local) {
@@ -1773,7 +2096,13 @@ struct Parameters {
     visited: HashSet<(Id, String)>,
 }
 impl Parameters {
-    fn add(&mut self, name: &str, parameter: &str, meta: &crate::formula::Metadata, role: &str) -> Result<()> {
+    fn add(
+        &mut self,
+        name: &str,
+        parameter: &str,
+        meta: &crate::formula::Metadata,
+        role: &str,
+    ) -> Result<()> {
         let mut item = json!({"name":name,"binding":format!(":{name}"),"value_type":meta.value_type,"role":role,"parameter":parameter});
         if let Some(description) = &meta.description {
             item["description"] = json!(description);

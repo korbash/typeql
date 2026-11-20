@@ -293,10 +293,17 @@ fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
     // A broken project does not block saved SDK facts in a file outside the model.
     lsp.target = Some((lsp.root.join("view.lua"), 2, 16));
     let hover = lsp.hover_ready(3);
-    assert_eq!(hover["result"]["range"], json!({"start":{"line":2,"character":13},"end":{"line":2,"character":18}}));
-    let value=hover["result"]["contents"]["value"].as_str().unwrap();
-    assert!(value.starts_with("**dimension:** `String`"),"{hover}");
-    assert!(value.contains("**Binding:** [`typeql.String`](file://") && value.contains("/lua/typeql/dimensions/builtins.lua#L4)"),"{hover}");
+    assert_eq!(
+        hover["result"]["range"],
+        json!({"start":{"line":2,"character":13},"end":{"line":2,"character":18}})
+    );
+    let value = hover["result"]["contents"]["value"].as_str().unwrap();
+    assert!(value.starts_with("**dimension:** `String`"), "{hover}");
+    assert!(
+        value.contains("**Binding:** [`typeql.String`](file://")
+            && value.contains("/lua/typeql/dimensions/builtins.lua#L4)"),
+        "{hover}"
+    );
     lsp.target = None;
     fs::write(lsp.root.join("cycle_a.lua"), "return require('cycle_b')").unwrap();
     fs::write(lsp.root.join("cycle_b.lua"), "return require('cycle_a')").unwrap();
@@ -328,7 +335,9 @@ fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
 fn failed_notifications_leave_lsp_requests_available() {
     let mut lsp = Lsp::new(0.0);
     lsp.open(SOURCE);
-    lsp.send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":"not-a-file-uri"}}}));
+    lsp.send(
+        json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":"not-a-file-uri"}}}),
+    );
     lsp.send(json!({"method":"workspace/didRenameFiles","params":{"files":[{"oldUri":"not-a-file-uri"}]}}));
     lsp.send(json!({"id":31,"method":"textDocument/hover","params":{"textDocument":{"uri":lsp.uri()},"position":{"line":999,"character":0}}}));
     let invalid = lsp.response(31);

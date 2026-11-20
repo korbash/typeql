@@ -1,12 +1,12 @@
 //! Current immutable inputs adapt to the shared total-check kernel.
-use crate::formula::ExpressionKind;
 use super::*;
-use cell_operation::{Argument as Syntax, Datum, TableKey};
+use crate::formula::ExpressionKind;
 use crate::{
     formula::Metadata,
     semantic_plan::{membership as kernel, values::SetPlan},
     temporal::Builtins,
 };
+use cell_operation::{Argument as Syntax, Datum, TableKey};
 impl Evaluator {
     pub(super) fn range_contains(
         &mut self,
@@ -15,7 +15,9 @@ impl Evaluator {
         inputs: &[Input],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
-        let [candidate] = arguments else { return Err("window:contains expects one value".into()) };
+        let [candidate] = arguments else {
+            return Err("window:contains expects one value".into());
+        };
         let window_type = metric(window)?.1.result.clone();
         let candidate = if let Some(index) = candidate.input() {
             self.check_operand(inputs.get(index).ok_or("missing window candidate")?, fetch)?
@@ -23,19 +25,23 @@ impl Evaluator {
             self.basic_literal(candidate, Some(&window_type))?.value
         };
         crate::metrics::require_scalar(candidate.shape, "window:contains")?;
-        let candidate_type = candidate.dtype.without_null(self.builtins.require("Null")?)?;
+        let candidate_type = candidate
+            .dtype
+            .without_null(self.builtins.require("Null")?)?;
         let window_type = window_type.without_null(self.builtins.require("Null")?)?;
         if !candidate_type.subtype(&window_type)? {
             return Err("window:contains expects a value of the parameter's temporal type".into());
         }
         let parameter = Expr::Input(window.cell.clone());
-        let expression = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::RangeContains {
-            parameter,
-            value: candidate.expression,
-        } }));
+        let expression = Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::RangeContains {
+                parameter,
+                value: candidate.expression,
+            },
+        }));
         self.complete_check(
             super::super::BinaryValue {
-
                 expression,
                 source: candidate.source,
                 returns: self.builtins.require("Bool")?.clone(),
@@ -72,7 +78,10 @@ impl Evaluator {
         input: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Operand> {
-        if matches!(input.value.r#type, StaticType::Metric(_) | StaticType::Literal(_)) {
+        if matches!(
+            input.value.r#type,
+            StaticType::Metric(_) | StaticType::Literal(_)
+        ) {
             let mut value = self.basic_input(input, fetch)?.value;
             if matches!(input.value.r#type, StaticType::Metric(_)) {
                 value.parameter = super::super::values::is_parameter(&input.cell, fetch)?;
@@ -121,11 +130,7 @@ impl Evaluator {
         };
         let parents = inputs
             .iter()
-            .filter_map(|input| {
-                metric(input)
-                    .ok()
-                    .map(|(plan, _)| plan.parent_properties())
-            })
+            .filter_map(|input| metric(input).ok().map(|(plan, _)| plan.parent_properties()))
             .collect::<Vec<_>>();
         let mut properties = crate::metric_properties::infer_properties(
             crate::metric_properties::PropertyDeclaration {
@@ -155,7 +160,8 @@ impl Evaluator {
         )
     }
     pub(super) fn membership_target(
-        &mut self, target: &Input,
+        &mut self,
+        target: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<(Type, Option<kernel::Population>)> {
         let result = match (&target.value.value, &target.value.r#type) {
@@ -184,14 +190,17 @@ impl Evaluator {
                 let result = dtype.result.clone();
                 if super::super::values::is_parameter(&target.cell, fetch)? {
                     let kind = result.storage_kind()?;
-                    return Ok((result.clone(), Some(kernel::Population {
-                        target: result,
-                        kind,
-                        candidate: Expr::Input(target.cell.clone()),
-                        source: Source::Unit,
-                        dynamic: true,
-                        parameter: true,
-                    })));
+                    return Ok((
+                        result.clone(),
+                        Some(kernel::Population {
+                            target: result,
+                            kind,
+                            candidate: Expr::Input(target.cell.clone()),
+                            source: Source::Unit,
+                            dynamic: true,
+                            parameter: true,
+                        }),
+                    ));
                 }
                 if result.subtype(self.builtins.require("Null")?)? {
                     return Ok((Type::empty(), None));
@@ -199,16 +208,22 @@ impl Evaluator {
                 let key = dtype.domain.clone();
                 let kind = key.storage_kind()?;
                 let source = Source::Input(target.cell.clone());
-                let predicate = Expr::Node(Box::new(Expression { meta: Metadata {
+                let predicate = Expr::Node(Box::new(Expression {
+                    meta: Metadata {
                         negated: Some(true),
                         ..Default::default()
-                    }, kind: ExpressionKind::NullCheck {
-                    value: Expr::Input(target.cell.clone()),
-                } }));
-                let candidate = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Field {
-                    plan: source.clone(),
-                    name: crate::model::FACT_IDENTITY.into(),
-                } }));
+                    },
+                    kind: ExpressionKind::NullCheck {
+                        value: Expr::Input(target.cell.clone()),
+                    },
+                }));
+                let candidate = Expr::Node(Box::new(Expression {
+                    meta: Metadata::default(),
+                    kind: ExpressionKind::Field {
+                        plan: source.clone(),
+                        name: crate::model::FACT_IDENTITY.into(),
+                    },
+                }));
                 (
                     key.clone(),
                     Some(kernel::Population {
@@ -229,7 +244,8 @@ impl Evaluator {
         Ok(result)
     }
     pub(super) fn membership_call(
-        &mut self, formula: &CellFormula,
+        &mut self,
+        formula: &CellFormula,
         negated: bool,
         arguments: &[Syntax],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
@@ -240,8 +256,12 @@ impl Evaluator {
         for argument in arguments {
             if let Some(entries) = argument.table() {
                 for index in 1..=entries.len() {
-                    let value = entries.get(&TableKey::Index(index)).ok_or("is expects a dense target list")?;
-                    if value.table().is_some() { return Err("is target lists cannot be nested".into()); }
+                    let value = entries
+                        .get(&TableKey::Index(index))
+                        .ok_or("is expects a dense target list")?;
+                    if value.table().is_some() {
+                        return Err("is target lists cannot be nested".into());
+                    }
                     flat.push(value);
                 }
             } else {
@@ -250,12 +270,16 @@ impl Evaluator {
         }
         // No arguments denotes Null. An explicitly empty table denotes Empty.
         let null = Syntax::NULL;
-        if arguments.is_empty() { flat.push(&null); }
+        if arguments.is_empty() {
+            flat.push(&null);
+        }
         let mut targets = Vec::new();
         for argument in flat {
             targets.push(match argument {
-                Syntax::Input(index) | Syntax::Dimension(index) =>
-                    self.membership_target(inputs.get(*index).ok_or("is lost a target input")?, fetch)?,
+                Syntax::Input(index) | Syntax::Dimension(index) => self.membership_target(
+                    inputs.get(*index).ok_or("is lost a target input")?,
+                    fetch,
+                )?,
                 _ => (self.basic_literal(argument, None)?.value.value_type, None),
             });
         }
@@ -272,22 +296,22 @@ impl Evaluator {
         let first = inputs.first().ok_or("parameter needs a receiver")?;
         let (dtype, source) = match &first.value.r#type {
             StaticType::Set(dtype) => (dtype.clone(), Source::Unit),
-            StaticType::Metric(dtype) => (
-                dtype.result.clone(),
-                Source::Input(first.cell.clone()),
-            ),
+            StaticType::Metric(dtype) => (dtype.result.clone(), Source::Input(first.cell.clone())),
             _ => return Err("parameter requires a dimension or metric".into()),
         };
 
         if arguments.len() != 2 {
             return Err("parameter expects a name and description".into());
         }
-        let name = arguments[0].value().and_then(Datum::as_str)
+        let name = arguments[0]
+            .value()
+            .and_then(Datum::as_str)
             .ok_or("parameter name must be a SQL identifier")?;
-        let description = arguments[1].value().and_then(Datum::as_str)
+        let description = arguments[1]
+            .value()
+            .and_then(Datum::as_str)
             .ok_or("parameter description must be a non-empty string")?;
-        let scalar =
-            crate::semantics::scalar(&dtype, self.builtins.require("Null")?, false)?;
+        let scalar = crate::semantics::scalar(&dtype, self.builtins.require("Null")?, false)?;
         let named = self
             .builtins
             .iter()
@@ -298,19 +322,17 @@ impl Evaluator {
             None => match &scalar.dtype {
                 Type::Base(super::super::identity::BaseIdentity::Declared(declaration))
                 | Type::OpaqueSubset { declaration, .. } => declaration.name.clone(),
-                _ => {
-                    match scalar.dtype.storage_kind()?.as_str() {
-                        "number" => "Number",
-                        "boolean" => "Bool",
-                        "string" => "String",
-                        "datetime" => "Time",
-                        "date" => "Date",
-                        "time" => "TimeOfDay",
-                        "null" => "Null",
-                        _ => return Err("parameter requires a scalar type".into()),
-                    }
-                    .into()
+                _ => match scalar.dtype.storage_kind()?.as_str() {
+                    "number" => "Number",
+                    "boolean" => "Bool",
+                    "string" => "String",
+                    "datetime" => "Time",
+                    "date" => "Date",
+                    "time" => "TimeOfDay",
+                    "null" => "Null",
+                    _ => return Err("parameter requires a scalar type".into()),
                 }
+                .into(),
             },
         };
         let value_type = if scalar.nullable && value_type != "Null" {
@@ -322,7 +344,6 @@ impl Evaluator {
         let nullable = scalar.nullable;
         self.complete_check(
             super::super::BinaryValue {
-
                 expression,
                 source,
                 returns: dtype,

@@ -9,24 +9,50 @@ pub(super) fn hash(value: &impl serde::Serialize) -> Result<String> {
 }
 /// The retained composition has one constructor for ordinary declaration
 /// publication and memo restoration. Only current Names supply metric members.
-pub(super) fn compose_current_names(scope: &CellId, constraints: impl IntoIterator<Item=CellId>) -> Result<CellId> {
-    let mut inputs=Vec::new();let mut names=Vec::new();
-    for (name,binding) in crate::context::with(|c|c.store.cell_namespace_members(&scope.to_string().into()))? {
-        let Some((_, name)) = name.member() else { continue };
-        if matches!(crate::context::with(|c|c.store.cell_result_required(&binding.cell))?.r#type,crate::semantic_plan::values::StaticType::Metric(_)|crate::semantic_plan::values::StaticType::Error) {
-            names.push(name.to_owned());inputs.push(crate::storage::CellInput::Cell(binding.cell));
+pub(super) fn compose_current_names(
+    scope: &CellId,
+    constraints: impl IntoIterator<Item = CellId>,
+) -> Result<CellId> {
+    let mut inputs = Vec::new();
+    let mut names = Vec::new();
+    for (name, binding) in
+        crate::context::with(|c| c.store.cell_namespace_members(&scope.to_string().into()))?
+    {
+        let Some((_, name)) = name.member() else {
+            continue;
+        };
+        if matches!(
+            crate::context::with(|c| c.store.cell_result_required(&binding.cell))?.r#type,
+            crate::semantic_plan::values::StaticType::Metric(_)
+                | crate::semantic_plan::values::StaticType::Error
+        ) {
+            names.push(name.to_owned());
+            inputs.push(crate::storage::CellInput::Cell(binding.cell));
         }
     }
     inputs.extend(constraints.into_iter().map(crate::storage::CellInput::Cell));
-    complete(CellFormula{operation:Operation::Composition(names),inputs})
+    complete(CellFormula {
+        operation: Operation::Composition(names),
+        inputs,
+    })
 }
 pub(super) fn complete(formula: CellFormula) -> Result<CellId> {
     let id = crate::context::with(|c| c.store.cell_put(&formula))?;
-    if crate::context::with(|c| c.store.cell_result(&id))?.is_some() { return Ok(id); }
-    let mut evaluator=cell_evaluator()?;
-    let result=evaluator.evaluate(&formula,|input| crate::context::with(|c|Ok((
-        c.store.cell_formula(input)?.ok_or("missing immutable input formula")?,c.store.cell_result_required(input)?))))?;
-    crate::context::with(|c|c.store.cell_complete(&id,&result))?;
+    if crate::context::with(|c| c.store.cell_result(&id))?.is_some() {
+        return Ok(id);
+    }
+    let mut evaluator = cell_evaluator()?;
+    let result = evaluator.evaluate(&formula, |input| {
+        crate::context::with(|c| {
+            Ok((
+                c.store
+                    .cell_formula(input)?
+                    .ok_or("missing immutable input formula")?,
+                c.store.cell_result_required(input)?,
+            ))
+        })
+    })?;
+    crate::context::with(|c| c.store.cell_complete(&id, &result))?;
     Ok(id)
 }
 /// A constructor publishes its own result directly. Restoring a transport
@@ -34,41 +60,102 @@ pub(super) fn complete(formula: CellFormula) -> Result<CellId> {
 /// obsolete facade. Structural helper cells inherit the enclosing constructor's
 /// source metadata when their Error reaches that result.
 pub(super) fn complete_at(
-    formula: CellFormula, location: &DeclarationLocation, related: Vec<RelatedLocation>, name: &str,
+    formula: CellFormula,
+    location: &DeclarationLocation,
+    related: Vec<RelatedLocation>,
+    name: &str,
 ) -> Result<CellId> {
-    let scope=if matches!(formula.operation, Operation::Formula { .. } | Operation::LiftLiteral) {formula.inputs.first().and_then(|input|if let crate::storage::CellInput::Cell(cell)=input {Some(cell.to_string())}else{None}).unwrap_or_default()}else{String::new()};
-    let selection=formula.operation.is_lookup().then(||formula.clone());
-    let cell=complete(formula)?;
+    let scope = if matches!(
+        formula.operation,
+        Operation::Formula { .. } | Operation::LiftLiteral
+    ) {
+        formula
+            .inputs
+            .first()
+            .and_then(|input| {
+                if let crate::storage::CellInput::Cell(cell) = input {
+                    Some(cell.to_string())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let selection = formula.operation.is_lookup().then(|| formula.clone());
+    let cell = complete(formula)?;
     let mut diagnostic = DiagnosticSite::from(location.clone());
     diagnostic.related = related;
-    if let Some(formula)=selection {
-        if matches!(formula.operation.condition(), Some(crate::semantic_plan::evaluation::SelectionCondition::RejectedNameConflict { .. })) {
-            let mut evaluator=cell_evaluator()?;
-            let (_,chosen)=evaluator.select_with_names(&formula,
-                |key|crate::context::with(|c|c.store.cell_selector_bindings(key)),
-                |id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing ambiguity input")?,c.store.cell_result_required(id)?))))?;
-            let mut related=Vec::new();
-            for (key,cell) in chosen {
-                for binding in crate::context::with(|c|c.store.cell_get_name(&key))?.into_iter().filter(|binding|binding.cell==cell) {
+    if let Some(formula) = selection {
+        if matches!(
+            formula.operation.condition(),
+            Some(crate::semantic_plan::evaluation::SelectionCondition::RejectedNameConflict { .. })
+        ) {
+            let mut evaluator = cell_evaluator()?;
+            let (_, chosen) = evaluator.select_with_names(
+                &formula,
+                |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
+                |id| {
+                    crate::context::with(|c| {
+                        Ok((
+                            c.store.cell_formula(id)?.ok_or("missing ambiguity input")?,
+                            c.store.cell_result_required(id)?,
+                        ))
+                    })
+                },
+            )?;
+            let mut related = Vec::new();
+            for (key, cell) in chosen {
+                for binding in crate::context::with(|c| c.store.cell_get_name(&key))?
+                    .into_iter()
+                    .filter(|binding| binding.cell == cell)
+                {
                     related.extend(binding.metadata.related(Some(key.to_string())));
                 }
             }
             diagnostic.related = related;
         }
     }
-    crate::context::with(|c| c.store.cell_publish_error_at(&cell, diagnostic, None, &scope, name))?;
+    crate::context::with(|c| {
+        c.store
+            .cell_publish_error_at(&cell, diagnostic, None, &scope, name)
+    })?;
     Ok(cell)
 }
-pub(crate) fn cell_evaluator()->Result<crate::semantic_plan::evaluation::Evaluator> {
-    use crate::semantic_plan::{identity::{BaseIdentity, BuiltinKind}, values::StaticType, Type};
-    let mut types = [BuiltinKind::String,BuiltinKind::Number,BuiltinKind::Bool,BuiltinKind::Null,
-        BuiltinKind::Unit,BuiltinKind::Time,BuiltinKind::TimeOfDay,BuiltinKind::Duration,
-        BuiltinKind::CalendarDuration,BuiltinKind::Record,BuiltinKind::Pair].into_iter()
-        .map(|kind|(kind.name().to_owned(),Type::Base(BaseIdentity::Builtin(kind))))
-        .collect::<BTreeMap<_,_>>();
-    for (name,binding) in crate::context::with(|c|c.store.cell_namespace_members(&"@sdk".into()))? {
-        if let StaticType::Set(dtype)=crate::context::with(|c|c.store.cell_result_required(&binding.cell))?.r#type {
-            types.insert(name.member().expect("builtin member").1.into(),dtype);
+pub(crate) fn cell_evaluator() -> Result<crate::semantic_plan::evaluation::Evaluator> {
+    use crate::semantic_plan::{
+        identity::{BaseIdentity, BuiltinKind},
+        values::StaticType,
+        Type,
+    };
+    let mut types = [
+        BuiltinKind::String,
+        BuiltinKind::Number,
+        BuiltinKind::Bool,
+        BuiltinKind::Null,
+        BuiltinKind::Unit,
+        BuiltinKind::Time,
+        BuiltinKind::TimeOfDay,
+        BuiltinKind::Duration,
+        BuiltinKind::CalendarDuration,
+        BuiltinKind::Record,
+        BuiltinKind::Pair,
+    ]
+    .into_iter()
+    .map(|kind| {
+        (
+            kind.name().to_owned(),
+            Type::Base(BaseIdentity::Builtin(kind)),
+        )
+    })
+    .collect::<BTreeMap<_, _>>();
+    for (name, binding) in crate::context::with(|c| c.store.cell_namespace_members(&"@sdk".into()))?
+    {
+        if let StaticType::Set(dtype) =
+            crate::context::with(|c| c.store.cell_result_required(&binding.cell))?.r#type
+        {
+            types.insert(name.member().expect("builtin member").1.into(), dtype);
         }
     }
     crate::semantic_plan::evaluation::Evaluator::new(&types)
@@ -100,7 +187,10 @@ pub(super) fn type_cell_for(
     use cell_operation::SetRecipe;
     let recipe = match dtype {
         Type::Base(identity) => SetRecipe::Base(identity.clone()),
-        Type::OpaqueSubset { declaration, parent } => {
+        Type::OpaqueSubset {
+            declaration,
+            parent,
+        } => {
             inputs.push(CellInput::Cell(type_cell_for(parent, finish)?));
             SetRecipe::Subset(declaration.clone())
         }
@@ -114,6 +204,8 @@ pub(super) fn type_cell_for(
         Type::Cube(_) | Type::CubeLevel(_) => SetRecipe::Structural(dtype.clone()),
         _ => return Err("missing structural set type".into()),
     };
-    finish(CellFormula { operation: Operation::Set(recipe), inputs })
+    finish(CellFormula {
+        operation: Operation::Set(recipe),
+        inputs,
+    })
 }
-

@@ -104,9 +104,7 @@ impl FormulaSource {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(
-    bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>")
-)]
+#[serde(bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
 pub struct Metadata<E = Id, P = Id, S = FormulaSource> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<P>,
@@ -174,7 +172,9 @@ where
 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
+        #[serde(bound(
+            deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"
+        ))]
         struct Flat<E, P, S> {
             #[serde(flatten)]
             kind: ExpressionKind<E, P, S>,
@@ -188,10 +188,15 @@ where
         if matches!(kind, ExpressionKind::Field { .. }) {
             meta.plan = None;
         }
-        if matches!(kind, ExpressionKind::Field { .. } | ExpressionKind::Parameter { .. }
-            | ExpressionKind::Call { .. } | ExpressionKind::Aggregate { .. }
-            | ExpressionKind::Window { .. } | ExpressionKind::Property { .. })
-        {
+        if matches!(
+            kind,
+            ExpressionKind::Field { .. }
+                | ExpressionKind::Parameter { .. }
+                | ExpressionKind::Call { .. }
+                | ExpressionKind::Aggregate { .. }
+                | ExpressionKind::Window { .. }
+                | ExpressionKind::Property { .. }
+        ) {
             meta.name = None;
         }
         Ok(Self { kind, meta })
@@ -205,22 +210,16 @@ where
 )]
 pub enum ExpressionKind<E = Id, P = Id, S = FormulaSource> {
     #[serde(rename = "field")]
-    Field {
-        plan: P,
-        name: String,
-    },
+    Field { plan: P, name: String },
     #[serde(rename = "literal")]
     Literal {
         #[serde(default)]
         value: Value,
     },
     #[serde(rename = "null")]
-    Null {
-    },
+    Null {},
     #[serde(rename = "parameter")]
-    Parameter {
-        name: String,
-    },
+    Parameter { name: String },
     #[serde(rename = "binary")]
     Binary {
         operator: Operator,
@@ -240,10 +239,7 @@ pub enum ExpressionKind<E = Id, P = Id, S = FormulaSource> {
         right: E,
     },
     #[serde(rename = "unary")]
-    Unary {
-        operator: Operator,
-        operand: E,
-    },
+    Unary { operator: Operator, operand: E },
     #[serde(rename = "call")]
     Call {
         name: String,
@@ -274,14 +270,9 @@ pub enum ExpressionKind<E = Id, P = Id, S = FormulaSource> {
         candidate_source: S,
     },
     #[serde(rename = "null_check")]
-    NullCheck {
-        value: E,
-    },
+    NullCheck { value: E },
     #[serde(rename = "range_contains")]
-    RangeContains {
-        parameter: E,
-        value: E,
-    },
+    RangeContains { parameter: E, value: E },
     #[serde(rename = "aggregate")]
     Aggregate {
         name: String,
@@ -303,9 +294,7 @@ pub enum ExpressionKind<E = Id, P = Id, S = FormulaSource> {
         order_by: Vec<E>,
     },
     #[serde(rename = "cube")]
-    Cube {
-        value: E,
-    },
+    Cube { value: E },
     #[serde(rename = "cube_axis")]
     CubeAxis {
         row: E,
@@ -318,9 +307,7 @@ pub enum ExpressionKind<E = Id, P = Id, S = FormulaSource> {
         roles: Vec<crate::model::CubeRole>,
     },
     #[serde(rename = "grouping_flag")]
-    GroupingFlag {
-        value: E,
-    },
+    GroupingFlag { value: E },
     #[serde(rename = "top")]
     Top {
         value: E,
@@ -343,10 +330,7 @@ pub enum ExpressionKind<E = Id, P = Id, S = FormulaSource> {
         value_source: S,
     },
     #[serde(rename = "property")]
-    Property {
-        parent: E,
-        name: String,
-    },
+    Property { parent: E, name: String },
     #[serde(rename = "group")]
     Group {
         #[serde(default)]
@@ -502,40 +486,100 @@ macro_rules! map_variants {
     };
 }
 macro_rules! map_field {
-    (data, $v:ident, $e:ident, $p:ident, $s:ident) => { $v };
-    (expr, $v:ident, $e:ident, $p:ident, $s:ident) => { $e($v)? };
-    (exprs, $v:ident, $e:ident, $p:ident, $s:ident) => { $v.into_iter().map(&mut *$e).collect::<Result<Vec<_>, _>>()? };
-    (plan, $v:ident, $e:ident, $p:ident, $s:ident) => { $p($v)? };
-    (source, $v:ident, $e:ident, $p:ident, $s:ident) => { $s($v)? };
-    (optional_source, $v:ident, $e:ident, $p:ident, $s:ident) => { $v.map(&mut *$s).transpose()? };
+    (data, $v:ident, $e:ident, $p:ident, $s:ident) => {
+        $v
+    };
+    (expr, $v:ident, $e:ident, $p:ident, $s:ident) => {
+        $e($v)?
+    };
+    (exprs, $v:ident, $e:ident, $p:ident, $s:ident) => {
+        $v.into_iter()
+            .map(&mut *$e)
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    (plan, $v:ident, $e:ident, $p:ident, $s:ident) => {
+        $p($v)?
+    };
+    (source, $v:ident, $e:ident, $p:ident, $s:ident) => {
+        $s($v)?
+    };
+    (optional_source, $v:ident, $e:ident, $p:ident, $s:ident) => {
+        $v.map(&mut *$s).transpose()?
+    };
     (branches, $v:ident, $e:ident, $p:ident, $s:ident) => {
-        $v.into_iter().map(|b| Ok(Branch { when: $e(b.when)?, then_value: $e(b.then_value)? }))
+        $v.into_iter()
+            .map(|b| {
+                Ok(Branch {
+                    when: $e(b.when)?,
+                    then_value: $e(b.then_value)?,
+                })
+            })
             .collect::<Result<Vec<_>, crate::CoreError>>()?
     };
 }
 macro_rules! visit_field {
-    (data, $v:ident, ($e:ident, $p:ident, $s:ident)) => { let _ = $v; };
-    (expr, $v:ident, ($e:ident, $p:ident, $s:ident)) => { $e($v)? };
-    (exprs, $v:ident, ($e:ident, $p:ident, $s:ident)) => { for v in $v { $e(v)?; } };
-    (plan, $v:ident, ($e:ident, $p:ident, $s:ident)) => { $p($v)? };
-    (source, $v:ident, ($e:ident, $p:ident, $s:ident)) => { $s($v)? };
-    (optional_source, $v:ident, ($e:ident, $p:ident, $s:ident)) => { for v in $v.iter() { $s(v)?; } };
+    (data, $v:ident, ($e:ident, $p:ident, $s:ident)) => {
+        let _ = $v;
+    };
+    (expr, $v:ident, ($e:ident, $p:ident, $s:ident)) => {
+        $e($v)?
+    };
+    (exprs, $v:ident, ($e:ident, $p:ident, $s:ident)) => {
+        for v in $v {
+            $e(v)?;
+        }
+    };
+    (plan, $v:ident, ($e:ident, $p:ident, $s:ident)) => {
+        $p($v)?
+    };
+    (source, $v:ident, ($e:ident, $p:ident, $s:ident)) => {
+        $s($v)?
+    };
+    (optional_source, $v:ident, ($e:ident, $p:ident, $s:ident)) => {
+        for v in $v.iter() {
+            $s(v)?;
+        }
+    };
     (branches, $v:ident, ($e:ident, $p:ident, $s:ident)) => {
-        for b in $v { $e(&b.when)?; $e(&b.then_value)?; }
+        for b in $v {
+            $e(&b.when)?;
+            $e(&b.then_value)?;
+        }
     };
 }
 #[cfg(test)]
 macro_rules! link_field {
-    (data, $v:ident, ($f:ident, $sources:ident)) => { let _ = $v; };
-    (plan, $v:ident, ($f:ident, $sources:ident)) => { let _ = $v; };
-    (expr, $v:ident, ($f:ident, $sources:ident)) => { *$v = $f(*$v, stringify!($v))?; };
-    (exprs, $v:ident, ($f:ident, $sources:ident)) => { for v in $v { *v = $f(*v, stringify!($v))?; } };
-    (source, $v:ident, ($f:ident, $sources:ident)) => { if $sources { $v.map_links($f)?; } };
+    (data, $v:ident, ($f:ident, $sources:ident)) => {
+        let _ = $v;
+    };
+    (plan, $v:ident, ($f:ident, $sources:ident)) => {
+        let _ = $v;
+    };
+    (expr, $v:ident, ($f:ident, $sources:ident)) => {
+        *$v = $f(*$v, stringify!($v))?;
+    };
+    (exprs, $v:ident, ($f:ident, $sources:ident)) => {
+        for v in $v {
+            *v = $f(*v, stringify!($v))?;
+        }
+    };
+    (source, $v:ident, ($f:ident, $sources:ident)) => {
+        if $sources {
+            $v.map_links($f)?;
+        }
+    };
     (optional_source, $v:ident, ($f:ident, $sources:ident)) => {
-        if $sources { for v in $v.iter_mut() { v.map_links($f)?; } }
+        if $sources {
+            for v in $v.iter_mut() {
+                v.map_links($f)?;
+            }
+        }
     };
     (branches, $v:ident, ($f:ident, $sources:ident)) => {
-        for b in $v { b.when = $f(b.when, "when")?; b.then_value = $f(b.then_value, "then_value")?; }
+        for b in $v {
+            b.when = $f(b.when, "when")?;
+            b.then_value = $f(b.then_value, "then_value")?;
+        }
     };
 }
 impl<E, P, S> Expression<E, P, S> {
@@ -571,7 +615,9 @@ impl<E, P, S> ExpressionKind<E, P, S> {
         plan: &mut impl FnMut(P) -> Result<P2, crate::CoreError>,
         source: &mut impl FnMut(S) -> Result<S2, crate::CoreError>,
     ) -> Result<ExpressionKind<E2, P2, S2>, crate::CoreError> {
-        Ok(expression_fields!(map_variants(self, expression, plan, source)))
+        Ok(expression_fields!(map_variants(
+            self, expression, plan, source
+        )))
     }
 
     pub(crate) fn visit_refs<'a>(
@@ -749,7 +795,10 @@ pub struct Expressions {
 }
 impl Expressions {
     pub(crate) fn standalone() -> Self {
-        Self {nodes:BTreeMap::new(),next:1}
+        Self {
+            nodes: BTreeMap::new(),
+            next: 1,
+        }
     }
     pub fn get(&self, id: usize) -> Option<&Expression> {
         self.nodes.get(&id)
@@ -820,11 +869,17 @@ mod tests {
     }
     #[test]
     fn fields_and_call_names_are_not_duplicated_in_metadata_on_reload() {
-        let node = Expression::from_value(json!({"tag":"field","plan":1,"name":"id","origin":9})).unwrap();
+        let node =
+            Expression::from_value(json!({"tag":"field","plan":1,"name":"id","origin":9})).unwrap();
         assert!(node.meta.plan.is_none() && node.meta.name.is_none());
-        assert_eq!(node.to_value(), json!({"tag":"field","plan":1,"name":"id","origin":9}));
-        let call = Expression::from_value(json!({"tag":"call","name":"round","arguments":[1]})).unwrap();
-        let decoded: Expression = serde_json::from_str(&serde_json::to_string(&call).unwrap()).unwrap();
+        assert_eq!(
+            node.to_value(),
+            json!({"tag":"field","plan":1,"name":"id","origin":9})
+        );
+        let call =
+            Expression::from_value(json!({"tag":"call","name":"round","arguments":[1]})).unwrap();
+        let decoded: Expression =
+            serde_json::from_str(&serde_json::to_string(&call).unwrap()).unwrap();
         assert!(decoded.meta.name.is_none());
         assert_eq!(decoded.to_value(), call.to_value());
     }

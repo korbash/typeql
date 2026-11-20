@@ -60,12 +60,10 @@ fn main() {
         }
     }
     // Delegate to the SDK explicitly selected by this project.
-    if !arguments.get(1).is_some_and(|a| {
-        matches!(
-            a.as_str(),
-            "--help" | "--version"
-        )
-    }) {
+    if !arguments
+        .get(1)
+        .is_some_and(|a| matches!(a.as_str(), "--help" | "--version"))
+    {
         if let Ok(w) = typeql_lsp::workspace::Workspace::discover() {
             let selected = w
                 .library
@@ -101,27 +99,17 @@ fn main() {
         println!("typeql rebuild|check|sql|inspect|preview|schema|fixtures|test|doctor [ARGS]\ntypeql lock [--check] | owner stop\ntypeql --run SCRIPT [ARGS] | --stdio | --web | --web-start");
         return;
     }
-    if !arguments.get(1).is_some_and(|a| {
-        matches!(
-            a.as_str(),
-            "lock"
-        )
-    }) {
+    if !arguments
+        .get(1)
+        .is_some_and(|a| matches!(a.as_str(), "lock"))
+    {
         if let Err(e) = typeql_lsp::workspace::Workspace::discover().and_then(|w| w.verify()) {
             eprintln!("{e}");
             std::process::exit(1);
         }
     }
     let commands = [
-        "rebuild",
-        "check",
-        "sql",
-        "inspect",
-        "preview",
-        "schema",
-        "fixtures",
-        "test",
-        "doctor",
+        "rebuild", "check", "sql", "inspect", "preview", "schema", "fixtures", "test", "doctor",
         "lock",
     ];
     let result = if arguments.get(1).map(String::as_str) == Some("owner")
@@ -150,10 +138,7 @@ fn main() {
     {
         run_stdio()
     } else {
-        Err(
-            "usage: typeql [--stdio] | --run SCRIPT [ARGS] | --web | --web-start"
-                .to_string(),
-        )
+        Err("usage: typeql [--stdio] | --run SCRIPT [ARGS] | --web | --web-start".to_string())
     };
     match result {
         Ok(status) => std::process::exit(status),

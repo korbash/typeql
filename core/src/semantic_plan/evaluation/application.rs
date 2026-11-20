@@ -1,12 +1,12 @@
 //! Project direct immutable member/call inputs into the composition kernel.
-use crate::formula::ExpressionKind;
 use super::*;
-use cell_operation::{Argument as Syntax, Datum, TableKey};
+use crate::formula::ExpressionKind;
 use crate::{
     formula::Metadata,
     semantic_plan::{application as kernel, domains::Domain, membership::Population, Lookup},
     temporal::Builtins,
 };
+use cell_operation::{Argument as Syntax, Datum, TableKey};
 impl Evaluator {
     pub(super) fn lookup_call(
         &mut self,
@@ -30,17 +30,30 @@ impl Evaluator {
         let (receiver_formula, input) = fetch(receiver)?;
         input.validate_inputs(&receiver_formula)?;
         let (plan, dtype) = match (&target.value, &target.r#type) {
-            (Value::Metric(plan), StaticType::Metric(dtype)) if plan.shape == crate::model::MetricShape::Scalar => (plan, dtype),
+            (Value::Metric(plan), StaticType::Metric(dtype))
+                if plan.shape == crate::model::MetricShape::Scalar =>
+            {
+                (plan, dtype)
+            }
             (Value::Error(cause), _) => return Err(cause.clone().into()),
             _ => return Err(format!("{name} requires a scalar metric").into()),
         };
         let (receiver_type, domain, source) = match (&input.value, &input.r#type) {
-            (Value::Metric(plan), StaticType::Metric(dtype)) if plan.shape == crate::model::MetricShape::Scalar =>
-                (&dtype.result, dtype.domain.clone(), Source::Input(receiver.clone())),
-            (Value::Set { .. }, StaticType::Set(dtype)) =>
-                (dtype, dtype.clone(), Source::Input(receiver.clone())),
-            (Value::Literal { .. }, StaticType::Literal(dtype)) =>
-                (dtype, self.builtins.require("Unit")?.clone(), Source::Unit),
+            (Value::Metric(plan), StaticType::Metric(dtype))
+                if plan.shape == crate::model::MetricShape::Scalar =>
+            {
+                (
+                    &dtype.result,
+                    dtype.domain.clone(),
+                    Source::Input(receiver.clone()),
+                )
+            }
+            (Value::Set { .. }, StaticType::Set(dtype)) => {
+                (dtype, dtype.clone(), Source::Input(receiver.clone()))
+            }
+            (Value::Literal { .. }, StaticType::Literal(dtype)) => {
+                (dtype, self.builtins.require("Unit")?.clone(), Source::Unit)
+            }
             (Value::Error(cause), _) => return Err(cause.clone().into()),
             _ => return Err(format!("{name} needs a scalar receiver").into()),
         };
@@ -50,7 +63,11 @@ impl Evaluator {
                 [_, options] if options.is_null() => false,
                 [_, options] if options.table().is_some() => {
                     let options = options.table().unwrap();
-                    match options.get(&TableKey::Name("fallback".into())).and_then(Syntax::value).and_then(Datum::as_str) {
+                    match options
+                        .get(&TableKey::Name("fallback".into()))
+                        .and_then(Syntax::value)
+                        .and_then(Datum::as_str)
+                    {
                         None if options.is_empty() => false,
                         Some("next") if options.len() == 1 => true,
                         Some("none") if options.len() == 1 => false,
@@ -59,14 +76,16 @@ impl Evaluator {
                 }
                 _ => return Err("asof expects one receiver and optional fallback".into()),
             };
-            let source = super::super::values::resolve_source(&plan.source, &function_formula, &mut *fetch)?;
+            let source =
+                super::super::values::resolve_source(&plan.source, &function_formula, &mut *fetch)?;
             if !matches!(source, Source::Group { dimensions, .. } if dimensions.len() == 1) {
                 return Err("asof requires exactly one grouping key".into());
             }
             let key = &dtype.domain;
-            if !matches!(key.storage_kind()?.as_str(),
-                "number" | "string" | "date" | "datetime" | "time")
-            {
+            if !matches!(
+                key.storage_kind()?.as_str(),
+                "number" | "string" | "date" | "datetime" | "time"
+            ) {
                 return Err("asof requires an ordered grouping key".into());
             }
             (Lookup::Asof { next }, key, &dtype.result)
@@ -86,10 +105,23 @@ impl Evaluator {
         }
         let empty = nonnull.is_empty()?;
         let (expression, result) = if empty {
-            (Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Null {} })), null.clone())
+            (
+                Expr::Node(Box::new(Expression {
+                    meta: Metadata::default(),
+                    kind: ExpressionKind::Null {},
+                })),
+                null.clone(),
+            )
         } else {
             let result = result.union(null)?;
-            (Expr::Lookup { function: function.clone(), receiver: receiver.clone(), lookup }, result)
+            (
+                Expr::Lookup {
+                    function: function.clone(),
+                    receiver: receiver.clone(),
+                    lookup,
+                },
+                result,
+            )
         };
         let mut properties = plan.properties.clone();
         properties.nullable = true;
@@ -182,7 +214,12 @@ impl Evaluator {
         // Defined(f) proves an observation for f. A known populated group
         // with identical input and keys also proves a non-null observation
         // for any aggregate whose input is non-null on every fact in that group.
-        if let Value::Set { plan: domain, source, .. } = &receiver.value {
+        if let Value::Set {
+            plan: domain,
+            source,
+            ..
+        } = &receiver.value
+        {
             let mut defined = false;
             if let super::super::values::SetPlan::Defined(metric) = domain {
                 defined = metric == selected_id;
@@ -199,11 +236,20 @@ impl Evaluator {
                     }
                 }
             }
-            if !defined && plan.properties.nullable && matches!(&resolved, Source::Group { dimensions, .. } if !dimensions.is_empty()) {
+            if !defined
+                && plan.properties.nullable
+                && matches!(&resolved, Source::Group { dimensions, .. } if !dimensions.is_empty())
+            {
                 if let (Some(source), Expr::Node(node)) = (source, &plan.expression) {
-                    if let Expression { kind: ExpressionKind::Aggregate { metric, .. }, .. } = node.as_ref() {
+                    if let Expression {
+                        kind: ExpressionKind::Aggregate { metric, .. },
+                        ..
+                    } = node.as_ref()
+                    {
                         let observed = match metric {
-                            Expr::Node(node) => matches!(node.as_ref(), Expression { kind: ExpressionKind::Literal { value, .. }, .. } if !value.is_null()),
+                            Expr::Node(node) => {
+                                matches!(node.as_ref(), Expression { kind: ExpressionKind::Literal { value, .. }, .. } if !value.is_null())
+                            }
                             Expr::Input(input) => {
                                 let (formula, value) = fetch(input)?;
                                 value.validate_inputs(&formula)?;
@@ -213,7 +259,11 @@ impl Evaluator {
                         };
                         if observed {
                             let (formula, _) = fetch(receiver_id)?;
-                            let population = super::super::values::resolve_source(source, &formula, &mut *fetch)?;
+                            let population = super::super::values::resolve_source(
+                                source,
+                                &formula,
+                                &mut *fetch,
+                            )?;
                             defined = resolved.covers(&population)?;
                         }
                     }
@@ -226,8 +276,10 @@ impl Evaluator {
         // Aggregates already account for empty observations in their result.
         // A non-null value at the grain of populated groups (such as a row
         // number) can still be absent when applied to a key outside those rows.
-        let keyed_group = matches!(&resolved, Source::Group { dimensions, .. } if !dimensions.is_empty());
-        let mut dynamic = resolved.dynamic_population(false) || keyed_group && !plan.properties.nullable;
+        let keyed_group =
+            matches!(&resolved, Source::Group { dimensions, .. } if !dimensions.is_empty());
+        let mut dynamic =
+            resolved.dynamic_population(false) || keyed_group && !plan.properties.nullable;
         if dynamic && matches!(&receiver.value, Value::Set { .. }) {
             let (receiver_formula, _) = fetch(receiver_id)?;
             if let (Some(domain), Some(receiver)) = (
@@ -240,10 +292,13 @@ impl Evaluator {
         let population = Population {
             target: metric_domain.clone(),
             kind: metric_domain.storage_kind()?,
-            candidate: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Field {
-                plan: source.clone(),
-                name: crate::model::FACT_IDENTITY.into(),
-            } })),
+            candidate: Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Field {
+                    plan: source.clone(),
+                    name: crate::model::FACT_IDENTITY.into(),
+                },
+            })),
             source,
             dynamic,
             parameter: false,
@@ -265,11 +320,13 @@ impl Evaluator {
             properties.unused = false;
             properties.unused_origins = None;
         }
-        let unique = plan.unique && !properties.nullable && match &receiver.value {
-            Value::Set { .. } => true,
-            Value::Metric(receiver) => receiver.unique,
-            _ => false,
-        };
+        let unique = plan.unique
+            && !properties.nullable
+            && match &receiver.value {
+                Value::Set { .. } => true,
+                Value::Metric(receiver) => receiver.unique,
+                _ => false,
+            };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: plan.shape,

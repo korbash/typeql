@@ -1,7 +1,10 @@
 use super::*;
 use crate::semantic_plan::{identity::BuiltinKind, presentation};
 use crate::storage::{
-    bindings::{BindingCell, Contract, DeclaredConstraints, PhysicalBinding, Recovery, Representation, Storage},
+    bindings::{
+        BindingCell, Contract, DeclaredConstraints, PhysicalBinding, Recovery, Representation,
+        Storage,
+    },
     CellName, NameMetadata, NameOwner, NameProvenance, Store,
 };
 
@@ -24,53 +27,122 @@ fn stage(store: &Store, id: &CellId, cells: &Cells) -> Result<()> {
     Ok(())
 }
 
-fn synthetic(store: &Store, key: &str, value: Value, dtype: StaticType, inputs: Vec<CellInput>) -> Result<CellId> {
-    let formula = CellFormula { operation: Operation::Fixture("sql fixture".into(), Datum::String(key.into())), inputs };
+fn synthetic(
+    store: &Store,
+    key: &str,
+    value: Value,
+    dtype: StaticType,
+    inputs: Vec<CellInput>,
+) -> Result<CellId> {
+    let formula = CellFormula {
+        operation: Operation::Fixture("sql fixture".into(), Datum::String(key.into())),
+        inputs,
+    };
     save(store, &formula, &Completed::new(value, dtype)?)
 }
 
 fn selection(store: &Store, key: &str, fields: &BTreeMap<String, CellId>) -> Result<CellId> {
-    synthetic(store, key, Value::Composition {
-        members: fields.iter().map(|(name, id)| (name.clone(), *id)).collect(),
-        constraints: vec![],
-    }, StaticType::Composition(vec![]), fields.values().copied().map(CellInput::Cell).collect())
+    synthetic(
+        store,
+        key,
+        Value::Composition {
+            members: fields
+                .iter()
+                .map(|(name, id)| (name.clone(), *id))
+                .collect(),
+            constraints: vec![],
+        },
+        StaticType::Composition(vec![]),
+        fields.values().copied().map(CellInput::Cell).collect(),
+    )
 }
 
 fn named(store: &Store, key: &str, slot: &str, cell: CellId) -> Result<BindingCell> {
     let binding = BindingCell::named(key, slot);
-    store.cell_put_name(&binding.0, &CellName {
-        cell, source: None, metadata: NameMetadata::new(NameOwner::from_module("sql_fixture"), NameProvenance::Composition),
-    })?;
+    store.cell_put_name(
+        &binding.0,
+        &CellName {
+            cell,
+            source: None,
+            metadata: NameMetadata::new(
+                NameOwner::from_module("sql_fixture"),
+                NameProvenance::Composition,
+            ),
+        },
+    )?;
     Ok(binding)
 }
 
-fn decoded_field(store: &Store, key: &str, column: &str, read: CellId, value: &Completed) -> Result<CellId> {
-    let Value::Metric(metric) = &value.value else { unreachable!() };
+fn decoded_field(
+    store: &Store,
+    key: &str,
+    column: &str,
+    read: CellId,
+    value: &Completed,
+) -> Result<CellId> {
+    let Value::Metric(metric) = &value.value else {
+        unreachable!()
+    };
     let source = Source::Input(read);
     let mut metric = metric.clone();
     metric.source = source.clone();
     metric.expression = Expr::Node(Box::new(Expression {
         meta: Metadata::default(),
-        kind: ExpressionKind::Field { plan: source, name: column.into() },
+        kind: ExpressionKind::Field {
+            plan: source,
+            name: column.into(),
+        },
     }));
-    synthetic(store, key, Value::Metric(metric), value.r#type.clone(), vec![CellInput::Cell(read)])
+    synthetic(
+        store,
+        key,
+        Value::Metric(metric),
+        value.r#type.clone(),
+        vec![CellInput::Cell(read)],
+    )
 }
 
-fn bind(store: &Store, cells: &Cells, domain: &Type, target: CellId, binding: crate::model::Plan) -> Result<()> {
+fn bind(
+    store: &Store,
+    cells: &Cells,
+    domain: &Type,
+    target: CellId,
+    binding: crate::model::Plan,
+) -> Result<()> {
     let key = format!("fixture:{}", domain.hash()?);
     let read_key = format!("{key}:read");
     let scope = crate::scope::FileScope { imports: vec![] };
     let owner = "sql_fixture".to_owned();
-    let read = synthetic(store, &read_key, Value::Set {
-        plan: SetPlan::Static(domain.clone()), source: Some(Source::Read { binding: read_key.clone() }),
-    }, StaticType::Set(domain.clone()), vec![])?;
+    let read = synthetic(
+        store,
+        &read_key,
+        Value::Set {
+            plan: SetPlan::Static(domain.clone()),
+            source: Some(Source::Read {
+                binding: read_key.clone(),
+            }),
+        },
+        StaticType::Set(domain.clone()),
+        vec![],
+    )?;
     let mut target_fields = BTreeMap::new();
     for (id, (formula, value)) in cells {
-        let (Value::Metric(metric), StaticType::Metric(dtype)) = (&value.value, &value.r#type) else { continue };
-        let Expr::Node(expression) = &metric.expression else { continue };
-        let ExpressionKind::Field { name, .. } = &expression.kind else { continue };
-        let source = crate::semantic_plan::values::resolve_source(&metric.source, formula, |id| Ok(cells[id].clone()))?;
-        if matches!(source, Source::Nominal { domain: source } if source == *domain) && dtype.domain == *domain {
+        let (Value::Metric(metric), StaticType::Metric(dtype)) = (&value.value, &value.r#type)
+        else {
+            continue;
+        };
+        let Expr::Node(expression) = &metric.expression else {
+            continue;
+        };
+        let ExpressionKind::Field { name, .. } = &expression.kind else {
+            continue;
+        };
+        let source = crate::semantic_plan::values::resolve_source(&metric.source, formula, |id| {
+            Ok(cells[id].clone())
+        })?;
+        if matches!(source, Source::Nominal { domain: source } if source == *domain)
+            && dtype.domain == *domain
+        {
             stage(store, id, cells)?;
             target_fields.insert(name.clone(), *id);
         }
@@ -78,47 +150,94 @@ fn bind(store: &Store, cells: &Cells, domain: &Type, target: CellId, binding: cr
     // A physical read has an internal row separator. Recovery uses a selected
     // invertible metric so null fixture fields remain data, including NULL rows.
     let declared_identity = target_fields.iter().find_map(|(name, id)| {
-        matches!(cells[id].0.operation, Operation::SourceField { kind: FieldKind::Identity, .. })
-            .then(|| name.clone())
+        matches!(
+            cells[id].0.operation,
+            Operation::SourceField {
+                kind: FieldKind::Identity,
+                ..
+            }
+        )
+        .then(|| name.clone())
     });
-    let identity = declared_identity.as_deref().or(binding.identity.as_deref())
-        .filter(|name| !binding.schema.iter().any(|field| field.name == *name && field.nullable))
+    let identity = declared_identity
+        .as_deref()
+        .or(binding.identity.as_deref())
+        .filter(|name| {
+            !binding
+                .schema
+                .iter()
+                .any(|field| field.name == *name && field.nullable)
+        })
         .unwrap_or("fixture_id");
     let identity_cell = target_fields.get(identity).copied().filter(|id| {
         matches!(&cells[id].1.value, Value::Metric(metric) if metric.unique && !metric.properties.nullable)
     });
     if identity_cell.is_none() {
         let source = Source::Input(target);
-        let dtype = MetricType { domain: domain.clone(), result: Type::builtin(BuiltinKind::Number) };
+        let dtype = MetricType {
+            domain: domain.clone(),
+            result: Type::builtin(BuiltinKind::Number),
+        };
         let metric = MetricPlan {
             shape: crate::model::MetricShape::Scalar,
             source: source.clone(),
             expression: Expr::Node(Box::new(Expression {
-                meta: Metadata::default(), kind: ExpressionKind::Field { plan: source, name: identity.into() },
+                meta: Metadata::default(),
+                kind: ExpressionKind::Field {
+                    plan: source,
+                    name: identity.into(),
+                },
             })),
-            properties: Properties { nullable: false, unused: false, unused_origins: None },
+            properties: Properties {
+                nullable: false,
+                unused: false,
+                unused_origins: None,
+            },
             unique: true,
         };
-        let cell = synthetic(store, &format!("{key}:identity"), Value::Metric(metric), StaticType::Metric(dtype),
-            vec![CellInput::Cell(target)])?;
+        let cell = synthetic(
+            store,
+            &format!("{key}:identity"),
+            Value::Metric(metric),
+            StaticType::Metric(dtype),
+            vec![CellInput::Cell(target)],
+        )?;
         target_fields.insert(identity.into(), cell);
     }
     if binding.table.is_none() {
         for field in &binding.schema {
-            if target_fields.contains_key(&field.name) { continue; }
+            if target_fields.contains_key(&field.name) {
+                continue;
+            }
             let source = Source::Input(target);
-            let dtype = MetricType { domain: domain.clone(), result: domain.clone() };
+            let dtype = MetricType {
+                domain: domain.clone(),
+                result: domain.clone(),
+            };
             let metric = MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
                 source: source.clone(),
                 expression: Expr::Node(Box::new(Expression {
-                    meta: Metadata::default(), kind: ExpressionKind::Field { plan: source, name: field.name.clone() },
+                    meta: Metadata::default(),
+                    kind: ExpressionKind::Field {
+                        plan: source,
+                        name: field.name.clone(),
+                    },
                 })),
-                properties: Properties { nullable: field.nullable, unused: false, unused_origins: None },
+                properties: Properties {
+                    nullable: field.nullable,
+                    unused: false,
+                    unused_origins: None,
+                },
                 unique: false,
             };
-            let cell = synthetic(store, &format!("{key}:field:{}", field.name), Value::Metric(metric), StaticType::Metric(dtype),
-                vec![CellInput::Cell(target)])?;
+            let cell = synthetic(
+                store,
+                &format!("{key}:field:{}", field.name),
+                Value::Metric(metric),
+                StaticType::Metric(dtype),
+                vec![CellInput::Cell(target)],
+            )?;
             target_fields.insert(field.name.clone(), cell);
         }
     }
@@ -126,7 +245,9 @@ fn bind(store: &Store, cells: &Cells, domain: &Type, target: CellId, binding: cr
     let mut represented = BTreeMap::new();
     for (name, cell) in &target_fields {
         let actual = binding.schema.iter().find(|field| field.name == *name);
-        let column = actual.and_then(|field| field.physical.as_ref()).map_or(name.as_str(), |physical| physical.column.as_str());
+        let column = actual
+            .and_then(|field| field.physical.as_ref())
+            .map_or(name.as_str(), |physical| physical.column.as_str());
         let value = store.cell_result_required(cell)?;
         let id = decoded_field(store, &format!("{read_key}:{name}"), column, read, &value)?;
         represented.insert(column.to_owned(), id);
@@ -134,48 +255,75 @@ fn bind(store: &Store, cells: &Cells, domain: &Type, target: CellId, binding: cr
     }
     let storage = if let Some(table) = &binding.table {
         let (database, table) = table.split_once('.').unwrap();
-        Storage::Table { database: database.into(), table: table.into() }
+        Storage::Table {
+            database: database.into(),
+            table: table.into(),
+        }
     } else {
-        let rows = binding.rows.into_iter().enumerate().map(|(index, row)| {
-            let mut output = BTreeMap::new();
-            for (name, value) in row {
-                use crate::storage::bindings::PhysicalLiteral as L;
-                let value = match value {
-                    Json::Null => L::Null,
-                    Json::String(value) => L::String(value),
-                    Json::Bool(value) => L::Bool(value),
-                    Json::Number(value) => L::Number(value.as_f64().unwrap()),
-                    other => panic!("unsupported test fixture cell {other}"),
-                };
-                output.insert(name, value);
-            }
-            output.entry(identity.to_owned()).or_insert(crate::storage::bindings::PhysicalLiteral::Unsigned(index as u64 + 1));
-            output
-        }).collect();
+        let rows = binding
+            .rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let mut output = BTreeMap::new();
+                for (name, value) in row {
+                    use crate::storage::bindings::PhysicalLiteral as L;
+                    let value = match value {
+                        Json::Null => L::Null,
+                        Json::String(value) => L::String(value),
+                        Json::Bool(value) => L::Bool(value),
+                        Json::Number(value) => L::Number(value.as_f64().unwrap()),
+                        other => panic!("unsupported test fixture cell {other}"),
+                    };
+                    output.insert(name, value);
+                }
+                output.entry(identity.to_owned()).or_insert(
+                    crate::storage::bindings::PhysicalLiteral::Unsigned(index as u64 + 1),
+                );
+                output
+            })
+            .collect();
         Storage::Finite { rows }
     };
     let target_selection = selection(store, &format!("{key}:target"), &target_fields)?;
     let decoded_selection = selection(store, &format!("{key}:decoded"), &decoded)?;
     let represented_selection = selection(store, &format!("{read_key}:represented"), &represented)?;
-    store.physical_put(&read_key, &PhysicalBinding {
-        owner: owner.clone(), factory: false, contract: Contract::Representation(Representation {
-            domain: named(store, &read_key, "domain", target)?,
-            selection: named(store, &read_key, "selection", represented_selection)?,
-            scope: scope.clone(), storage,
-        }),
-    })?;
-    store.physical_put(&key, &PhysicalBinding {
-        owner, factory: false, contract: Contract::Recovery(Recovery {
-            target: named(store, &key, "target", target)?,
-            target_selection: named(store, &key, "target_selection", target_selection)?,
-            target_view: scope.clone(), identity: identity.into(),
-            decoded: named(store, &key, "decoded", read)?,
-            decoded_selection: named(store, &key, "decoded_selection", decoded_selection)?,
-            decoded_view: scope,
-            sources: [("rows".into(), read_key)].into(),
-            constraints: DeclaredConstraints { complete: true, unique: true, nonnull: true, identity_image: true },
-        }),
-    })
+    store.physical_put(
+        &read_key,
+        &PhysicalBinding {
+            owner: owner.clone(),
+            factory: false,
+            contract: Contract::Representation(Representation {
+                domain: named(store, &read_key, "domain", target)?,
+                selection: named(store, &read_key, "selection", represented_selection)?,
+                scope: scope.clone(),
+                storage,
+            }),
+        },
+    )?;
+    store.physical_put(
+        &key,
+        &PhysicalBinding {
+            owner,
+            factory: false,
+            contract: Contract::Recovery(Recovery {
+                target: named(store, &key, "target", target)?,
+                target_selection: named(store, &key, "target_selection", target_selection)?,
+                target_view: scope.clone(),
+                identity: identity.into(),
+                decoded: named(store, &key, "decoded", read)?,
+                decoded_selection: named(store, &key, "decoded_selection", decoded_selection)?,
+                decoded_view: scope,
+                sources: [("rows".into(), read_key)].into(),
+                constraints: DeclaredConstraints {
+                    complete: true,
+                    unique: true,
+                    nonnull: true,
+                    identity_image: true,
+                },
+            }),
+        },
+    )
 }
 
 pub(super) fn dimension(
@@ -188,26 +336,48 @@ pub(super) fn dimension(
     stage(&store, entry, cells)?;
     let mut domains = BTreeMap::new();
     for (id, (formula, value)) in cells {
-        if store.cell_formula(id)?.is_none() { continue; }
+        if store.cell_formula(id)?.is_none() {
+            continue;
+        }
         match &value.value {
-            Value::Set { source: Some(Source::Nominal { domain }), .. } |
-            Value::Metric(MetricPlan { source: Source::Nominal { domain }, .. }) => {
+            Value::Set {
+                source: Some(Source::Nominal { domain }),
+                ..
+            }
+            | Value::Metric(MetricPlan {
+                source: Source::Nominal { domain },
+                ..
+            }) => {
                 if *domain != Type::builtin(BuiltinKind::Unit) {
                     domains.entry(domain.hash()?).or_insert((id, domain));
                 }
             }
-            Value::Set { plan: SetPlan::Static(domain), source: None }
-                if matches!(&formula.operation, Operation::Fixture(kind, _) if kind == "finite binding") => {
+            Value::Set {
+                plan: SetPlan::Static(domain),
+                source: None,
+            } if matches!(&formula.operation, Operation::Fixture(kind, _) if kind == "finite binding") =>
+            {
                 domains.entry(domain.hash()?).or_insert((id, domain));
             }
             _ => (),
         }
     }
     for (id, domain) in domains.into_values() {
-        let target = if matches!(&cells[id].1.value, Value::Set { .. }) { *id } else {
-            synthetic(&store, &format!("target:{id}"), Value::Set {
-                plan: SetPlan::Static(domain.clone()), source: Some(Source::Nominal { domain: domain.clone() }),
-            }, StaticType::Set(domain.clone()), vec![])?
+        let target = if matches!(&cells[id].1.value, Value::Set { .. }) {
+            *id
+        } else {
+            synthetic(
+                &store,
+                &format!("target:{id}"),
+                Value::Set {
+                    plan: SetPlan::Static(domain.clone()),
+                    source: Some(Source::Nominal {
+                        domain: domain.clone(),
+                    }),
+                },
+                StaticType::Set(domain.clone()),
+                vec![],
+            )?
         };
         bind(&store, cells, domain, target, binding(id, domain))?;
     }
@@ -215,10 +385,21 @@ pub(super) fn dimension(
     match (&value.value, &value.r#type) {
         (Value::Set { .. }, _) => presentation::dimension(&store, entry, vec![]),
         (Value::Metric(plan), StaticType::Metric(dtype)) => {
-            let domain = if matches!(plan.source, Source::Unit) { Type::builtin(BuiltinKind::Unit) } else { dtype.domain.clone() };
-            let population = synthetic(&store, &format!("population:{entry}"), Value::Set {
-                plan: SetPlan::Static(domain.clone()), source: Some(plan.source.clone()),
-            }, StaticType::Set(domain), formula.inputs.clone())?;
+            let domain = if matches!(plan.source, Source::Unit) {
+                Type::builtin(BuiltinKind::Unit)
+            } else {
+                dtype.domain.clone()
+            };
+            let population = synthetic(
+                &store,
+                &format!("population:{entry}"),
+                Value::Set {
+                    plan: SetPlan::Static(domain.clone()),
+                    source: Some(plan.source.clone()),
+                },
+                StaticType::Set(domain),
+                formula.inputs.clone(),
+            )?;
             presentation::dimension(&store, &population, vec![(name.into(), *entry)])
         }
         _ => panic!("expected a dimension or metric for SQL"),

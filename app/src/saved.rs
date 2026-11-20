@@ -25,7 +25,10 @@ pub struct RequestFailure {
 }
 impl RequestFailure {
     pub(crate) fn new(reason: FailureReason, message: impl Into<String>) -> Self {
-        Self { reason, message: message.into() }
+        Self {
+            reason,
+            message: message.into(),
+        }
     }
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::new(FailureReason::InvalidParameters, message)
@@ -83,7 +86,12 @@ pub(crate) enum SavedRequest {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub(crate) enum SavedReply {
     Editor(Value),
     Diagnostic(DiagnosticReport),

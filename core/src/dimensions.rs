@@ -19,50 +19,65 @@ pub(crate) struct Candidate {
     pub(crate) path: Vec<String>,
 }
 fn selected_candidates(
-    declarations: &[Declaration], receiver: &Domain, wanted: Option<&str>,
+    declarations: &[Declaration],
+    receiver: &Domain,
+    wanted: Option<&str>,
     domains: &HashMap<usize, &Domain>,
 ) -> Result<(Vec<Candidate>, bool), crate::CoreError> {
     // Alias identity is structural; independent equal-domain declarations compete.
     let mut unique: Vec<&Declaration> = Vec::new();
-    let mut ordered=declarations.iter().filter(|d|wanted.is_none_or(|name|d.name==name)).collect::<Vec<_>>();
+    let mut ordered = declarations
+        .iter()
+        .filter(|d| wanted.is_none_or(|name| d.name == name))
+        .collect::<Vec<_>>();
     // Only identical aliases prefer the original object; independent declarations
     // receive no namespace or origin priority.
-    ordered.sort_by_key(|declaration|!declaration.canonical);
+    ordered.sort_by_key(|declaration| !declaration.canonical);
     for declaration in ordered {
         if declaration.semantic_id.is_empty()
-            || !unique.iter().any(|first| first.semantic_id == declaration.semantic_id)
+            || !unique
+                .iter()
+                .any(|first| first.semantic_id == declaration.semantic_id)
         {
             unique.push(declaration);
         }
     }
-    let mut applicable=Vec::new();
+    let mut applicable = Vec::new();
     for declaration in unique {
         let domain = &domains[&declaration.id];
         if !domain.disjoint(receiver)? {
             applicable.push((declaration, domain.covers(receiver)?));
         }
     }
-    let full=applicable.iter().any(|(_,full)|*full);
-    if full {applicable.retain(|(_,full)|*full);}
-    let candidate = |d: &Declaration| Candidate { id: d.id, path: Vec::new() };
-    let mut best=Vec::new();
-    for (declaration,_) in &applicable {
-        let mut most_specific=true;
-        for (other,_) in &applicable {
+    let full = applicable.iter().any(|(_, full)| *full);
+    if full {
+        applicable.retain(|(_, full)| *full);
+    }
+    let candidate = |d: &Declaration| Candidate {
+        id: d.id,
+        path: Vec::new(),
+    };
+    let mut best = Vec::new();
+    for (declaration, _) in &applicable {
+        let mut most_specific = true;
+        for (other, _) in &applicable {
             most_specific &= domains[&other.id].covers(domains[&declaration.id])?;
         }
-        if most_specific {best.push(candidate(declaration));}
+        if most_specific {
+            best.push(candidate(declaration));
+        }
     }
     // No common minimum is an ambiguity, never an empty/missing name.
-    if best.is_empty() {best=applicable.iter().map(|(d,_)|candidate(d)).collect();}
-    Ok((best,full))
+    if best.is_empty() {
+        best = applicable.iter().map(|(d, _)| candidate(d)).collect();
+    }
+    Ok((best, full))
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RankMode {
     Resolve,
     Interface,
 }
-
 
 pub(crate) struct RankRequest<'a> {
     pub(crate) mode: RankMode,
@@ -84,7 +99,10 @@ pub(crate) enum Ranking {
 
 impl Ranking {
     pub(crate) fn entries(&self) -> Option<&BTreeMap<String, RankedEntry>> {
-        match self { Self::Entries(entries) => Some(entries), _ => None }
+        match self {
+            Self::Entries(entries) => Some(entries),
+            _ => None,
+        }
     }
 }
 
@@ -94,17 +112,31 @@ pub(crate) fn resolve_exact(
     receiver: &Domain,
     domains: &[Domain],
 ) -> Result<Ranking, crate::CoreError> {
-    let domains = declarations.iter().map(|declaration| declaration.id).zip(domains).collect::<HashMap<_, _>>();
+    let domains = declarations
+        .iter()
+        .map(|declaration| declaration.id)
+        .zip(domains)
+        .collect::<HashMap<_, _>>();
     if matches!(request.mode, RankMode::Resolve) {
         let (candidates, _) = selected_candidates(declarations, receiver, request.name, &domains)?;
         return Ok(Ranking::Lookup(candidates));
     }
-    let by_id: HashMap<_, _> = declarations.iter().map(|declaration| (declaration.id, declaration)).collect();
-    let names = declarations.iter().map(|declaration| declaration.name.clone()).collect::<std::collections::BTreeSet<_>>();
+    let by_id: HashMap<_, _> = declarations
+        .iter()
+        .map(|declaration| (declaration.id, declaration))
+        .collect();
+    let names = declarations
+        .iter()
+        .map(|declaration| declaration.name.clone())
+        .collect::<std::collections::BTreeSet<_>>();
     let mut entries = BTreeMap::new();
     for name in &names {
         let (best, full) = selected_candidates(declarations, receiver, Some(name), &domains)?;
-        let mut entry = RankedEntry { best, full, result: None };
+        let mut entry = RankedEntry {
+            best,
+            full,
+            result: None,
+        };
         if entry.best.len() == 1 {
             let declaration = by_id[&entry.best[0].id];
             if declaration.result != Type::Absent {
@@ -119,4 +151,3 @@ pub(crate) fn resolve_exact(
     }
     Ok(Ranking::Entries(entries))
 }
-

@@ -1,4 +1,5 @@
 //! Canonical graph tables and transactional execution inputs.
+pub use crate::lua_boundary::DeclarationLocation;
 use redb::{Database, MultimapTableDefinition, ReadableDatabase, TableDefinition};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -8,24 +9,26 @@ use std::{
     path::Path,
     rc::Rc,
 };
-use typeql_protocol::protocol::SavedSource;
 use typeql_protocol::lua::SyntaxRange;
-pub use crate::lua_boundary::DeclarationLocation;
+use typeql_protocol::protocol::SavedSource;
 #[macro_use]
 mod tables;
-mod calls;
 pub(crate) mod bindings;
+mod calls;
 mod cells;
-pub use cells::{CellId, Input as CellInput, NameKey as CellNameKey, NameNamespace, ProjectName};
 pub(crate) use cells::operation as cell_operation;
 pub(crate) use cells::NameAddress;
+pub use cells::{CellId, Input as CellInput, NameKey as CellNameKey, NameNamespace, ProjectName};
 pub(crate) use cells::{Formula as CellFormula, Wave as CellWave};
 pub use cells::{Name as CellName, User as CellUser};
 mod modules;
 pub use modules::{ModulePath, ModulePlan, ModuleStep};
 mod name_metadata;
 pub use name_metadata::{CellDiagnostic, NameMetadata};
-pub(crate) use name_metadata::{DiagnosticCode, DiagnosticSite, DiagnosticSubject, ImportLocation, NameKind, NameOwner, NameProvenance, Publication, RelatedLocation};
+pub(crate) use name_metadata::{
+    DiagnosticCode, DiagnosticSite, DiagnosticSubject, ImportLocation, NameKind, NameOwner,
+    NameProvenance, Publication, RelatedLocation,
+};
 mod ordered;
 mod source;
 mod staging;
@@ -298,10 +301,7 @@ impl Store {
         store.ensure_project()?;
         Ok(store)
     }
-    fn state(
-        database: std::sync::Arc<Database>,
-        read_only: bool,
-    ) -> Rc<Self> {
+    fn state(database: std::sync::Arc<Database>, read_only: bool) -> Rc<Self> {
         let store = Rc::new(Self {
             name_draft: Default::default(),
             cell_garbage: Default::default(),
@@ -370,15 +370,29 @@ impl Store {
             // Source files on disk are never touched; startup records them anew.
             self.read_transaction.borrow_mut().take();
             let database = self.database.borrow();
-            let raw = database.as_ref().ok_or("semantic database is closed")?
-                .begin_write().map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let normal = raw.list_tables().map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            let raw = database
+                .as_ref()
+                .ok_or("semantic database is closed")?
+                .begin_write()
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let normal = raw
+                .list_tables()
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .collect::<Vec<_>>();
-            let multi = raw.list_multimap_tables().map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            let multi = raw
+                .list_multimap_tables()
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .collect::<Vec<_>>();
-            for table in multi { raw.delete_multimap_table(table).map_err(|e| crate::CoreError::Storage(e.to_string()))?; }
-            for table in normal { raw.delete_table(table).map_err(|e| crate::CoreError::Storage(e.to_string()))?; }
-            raw.commit().map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            for table in multi {
+                raw.delete_multimap_table(table)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            }
+            for table in normal {
+                raw.delete_table(table)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            }
+            raw.commit()
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             drop(database);
             self.begin()?;
         }
@@ -489,9 +503,18 @@ impl Store {
     }
     /// File scope names use a canonical path relative to this store's project.
     /// The path selects mutable scope facts; it is not a nominal declaration key.
-    pub(crate) fn canonical_file_path(&self,path:&str)->String {
-        let root=self.configuration.borrow().as_ref().map(|(root,_)|root.clone())
-            .or_else(||self.project.borrow().as_ref().map(|project|project.root.clone()));
+    pub(crate) fn canonical_file_path(&self, path: &str) -> String {
+        let root = self
+            .configuration
+            .borrow()
+            .as_ref()
+            .map(|(root, _)| root.clone())
+            .or_else(|| {
+                self.project
+                    .borrow()
+                    .as_ref()
+                    .map(|project| project.root.clone())
+            });
         canonical_project_path(path, root.as_deref())
     }
     /// Module namespaces are relative to the model, independent of checkout and
@@ -552,7 +575,7 @@ impl Store {
         self.begin()
     }
 
-pub(crate) fn commit(&self) -> Result<()> {
+    pub(crate) fn commit(&self) -> Result<()> {
         let result = self.commit_unit();
         if result.is_err() {
             self.abort()?;
@@ -649,13 +672,19 @@ pub(crate) fn commit(&self) -> Result<()> {
         Ok(())
     }
     fn write<T>(&self, f: impl FnOnce(&WriteTransaction) -> Result<T>) -> Result<T> {
-        if self.read_only { return Err("published model is read-only".into()); }
+        if self.read_only {
+            return Err("published model is read-only".into());
+        }
         self.promote_write()?;
         let transaction = self.transaction.borrow();
-        let transaction = transaction.as_ref().ok_or("graph access outside a storage command")?;
+        let transaction = transaction
+            .as_ref()
+            .ok_or("graph access outside a storage command")?;
         let before = transaction.write_epoch();
         let result = f(transaction);
-        if before != transaction.write_epoch() { self.cache_epoch.set(self.cache_epoch.get().wrapping_add(1)); }
+        if before != transaction.write_epoch() {
+            self.cache_epoch.set(self.cache_epoch.get().wrapping_add(1));
+        }
         result
     }
     fn ensure_project(&self) -> Result<()> {
@@ -707,8 +736,7 @@ pub(crate) fn commit(&self) -> Result<()> {
                 .iter()
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|entry| {
-                    let (_, value) =
-                        entry.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    let (_, value) = entry.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     let input: FileRecord = decode(value.value())?;
                     // Inventory readers need hashes and paths only. Load the
                     // source row separately when its active bytes changed.
@@ -937,7 +965,7 @@ pub(crate) fn commit(&self) -> Result<()> {
                 !engine_hash.is_empty() && !project.engine_hash.is_empty() && project.engine_hash != engine_hash);
         }
         let policy_changed = !engine_hash.is_empty()
-                && self.project.borrow().as_ref().unwrap().engine_hash != engine_hash;
+            && self.project.borrow().as_ref().unwrap().engine_hash != engine_hash;
         let mut changed = incompatible;
         let mut source_changed = false;
         let mut file_updates = Vec::new();
@@ -967,13 +995,24 @@ pub(crate) fn commit(&self) -> Result<()> {
             } else {
                 None
             };
-            let semantic_tokens = (active_hash != file.active_hash).then(|| source.as_deref().and_then(typeql_protocol::lua::Tokens::parse)).flatten();
+            let semantic_tokens = (active_hash != file.active_hash)
+                .then(|| {
+                    source
+                        .as_deref()
+                        .and_then(typeql_protocol::lua::Tokens::parse)
+                })
+                .flatten();
             let semantic_hash = if active_hash == file.active_hash {
                 file.semantic_hash.clone()
             } else {
                 source
                     .as_deref()
-                    .map(|text| semantic_tokens.as_ref().map(|tokens| tokens.hash.clone()).unwrap_or_else(|| typeql_protocol::lua::invalid_fingerprint(text)))
+                    .map(|text| {
+                        semantic_tokens
+                            .as_ref()
+                            .map(|tokens| tokens.hash.clone())
+                            .unwrap_or_else(|| typeql_protocol::lua::invalid_fingerprint(text))
+                    })
                     .or_else(|| active_hash.clone())
             };
             if file.semantic_hash != semantic_hash {
@@ -999,14 +1038,24 @@ pub(crate) fn commit(&self) -> Result<()> {
                 file.locations_source = source.clone();
             }
             if file.semantic_hash == semantic_hash && source != file.source {
-                self.refresh_name_documentation(&file, source.as_deref(), semantic_tokens.as_ref())?;
+                self.refresh_name_documentation(
+                    &file,
+                    source.as_deref(),
+                    semantic_tokens.as_ref(),
+                )?;
             }
             file.disk_hash = hash;
             file.active_hash = active_hash;
             file.semantic_hash = semantic_hash;
             if source != file.source || policy_changed && !file.syntax.is_empty() {
-                file.syntax = if semantic_tokens.is_some() { Vec::new() }
-                    else { source.as_deref().map(typeql_protocol::lua::syntax_errors).unwrap_or_default() };
+                file.syntax = if semantic_tokens.is_some() {
+                    Vec::new()
+                } else {
+                    source
+                        .as_deref()
+                        .map(typeql_protocol::lua::syntax_errors)
+                        .unwrap_or_default()
+                };
             }
             if source != file.source || policy_changed {
                 file.constructor = None;
@@ -1046,11 +1095,20 @@ pub(crate) fn commit(&self) -> Result<()> {
             self.changed.set(true);
         }
         if source_changed || changed {
-            self.project.borrow_mut().as_mut().unwrap().semantic_revision += 1;
+            self.project
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .semantic_revision += 1;
             self.changed.set(true);
         }
         if changed {
-            self.project.borrow_mut().as_mut().unwrap().environment.clear();
+            self.project
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .environment
+                .clear();
         }
         {
             let mut project = self.project.borrow_mut();
@@ -1081,9 +1139,11 @@ pub(crate) fn commit(&self) -> Result<()> {
                 .insert(name, hash);
         }
         if self.name_draft.borrow().is_some() {
-            let missing: HashSet<_> = current.iter()
+            let missing: HashSet<_> = current
+                .iter()
                 .filter(|file| file.active_hash.is_none() && file.path.ends_with(".lua"))
-                .map(|file| file.path.as_str()).collect();
+                .map(|file| file.path.as_str())
+                .collect();
             if !missing.is_empty() {
                 for module in self.module_inventory()? {
                     if missing.contains(module.path.as_str()) {
@@ -1103,7 +1163,9 @@ pub(crate) fn commit(&self) -> Result<()> {
         // execution and immutable Cell/Name substitution on its next request.
         Ok(())
     }
-    fn observe_file(&self, path: &str) { self.command_inputs.borrow_mut().insert(path.into()); }
+    fn observe_file(&self, path: &str) {
+        self.command_inputs.borrow_mut().insert(path.into());
+    }
     fn file(&self, path: &str) -> Result<()> {
         let path = std::path::absolute(path)
             .unwrap_or_else(|_| Path::new(path).to_owned())
@@ -1220,8 +1282,14 @@ pub(crate) fn commit(&self) -> Result<()> {
         self.position_cache.borrow_mut().clear();
     }
 
-    pub(crate) fn input_versions(&self) -> Result<std::collections::BTreeMap<String, Option<String>>> {
-        Ok(self.input_files()?.into_iter().map(|file| (file.path, file.active_hash)).collect())
+    pub(crate) fn input_versions(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, Option<String>>> {
+        Ok(self
+            .input_files()?
+            .into_iter()
+            .map(|file| (file.path, file.active_hash))
+            .collect())
     }
 
     pub(crate) fn observe_environment(
@@ -1233,9 +1301,10 @@ pub(crate) fn commit(&self) -> Result<()> {
         self.ensure_project()?;
         let hash = match observation {
             EnvironmentObservation::Digest(hash) => {
-                if hash.as_ref().is_some_and(|s| {
-                    s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit())
-                }) {
+                if hash
+                    .as_ref()
+                    .is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+                {
                     return Err("Invalid environment digest".into());
                 }
                 if let Some(inputs) = self.explicit_inputs.borrow_mut().as_mut() {
@@ -1248,7 +1317,11 @@ pub(crate) fn commit(&self) -> Result<()> {
         {
             let mut project = self.project.borrow_mut();
             let project = project.as_mut().unwrap();
-            if project.environment.get(name).is_some_and(|old| *old != hash) {
+            if project
+                .environment
+                .get(name)
+                .is_some_and(|old| *old != hash)
+            {
                 self.input_conflict.set(true);
                 return Err(crate::CoreError::InputConflict(
                     "environment changed during semantic command".into(),
@@ -1264,13 +1337,22 @@ pub(crate) fn commit(&self) -> Result<()> {
         Ok(())
     }
 
-    pub(crate) fn observe_code_file(&self, path: &str, mode: crate::lua_boundary::CodeFileMode) -> Result<()> {
+    pub(crate) fn observe_code_file(
+        &self,
+        path: &str,
+        mode: crate::lua_boundary::CodeFileMode,
+    ) -> Result<()> {
         use crate::lua_boundary::CodeFileMode;
         self.file(path)?;
-        let file = self.source_record(path)?.ok_or("missing observed code input")?;
+        let file = self
+            .source_record(path)?
+            .ok_or("missing observed code input")?;
         match mode {
             CodeFileMode::Bytes => {
-                self.command_bytes.borrow_mut().entry(file.path.clone()).or_insert_with(|| file.disk_hash.clone());
+                self.command_bytes
+                    .borrow_mut()
+                    .entry(file.path.clone())
+                    .or_insert_with(|| file.disk_hash.clone());
                 self.record_code_input(modules::CodeInput::Bytes(file.path), file.disk_hash);
             }
             CodeFileMode::Source => {
@@ -1284,12 +1366,19 @@ pub(crate) fn commit(&self) -> Result<()> {
         self.file(path)?;
         let Some(source) = source else { return Ok(()) };
         let file = self.source_record(path)?.ok_or("missing module source")?;
-        if self.loaded_sources.borrow().get(&file.path).is_some_and(|previous| previous == source) {
+        if self
+            .loaded_sources
+            .borrow()
+            .get(&file.path)
+            .is_some_and(|previous| previous == source)
+        {
             return Ok(());
         }
         let hash = if file.path.ends_with(".lua") {
             if file.source.as_deref() == Some(source) {
-                file.semantic_hash.clone().ok_or("missing Lua semantic fingerprint")?
+                file.semantic_hash
+                    .clone()
+                    .ok_or("missing Lua semantic fingerprint")?
             } else {
                 typeql_protocol::lua::fingerprint(source)
             }
@@ -1311,10 +1400,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-#[test]
+    #[test]
     fn incompatible_schema_discards_unregistered_cache_tables() -> Result<()> {
         use redb::ReadableTable;
-        const RETIRED: TableDefinition<u64,u64> = TableDefinition::new("retired.cache");
+        const RETIRED: TableDefinition<u64, u64> = TableDefinition::new("retired.cache");
         let store = Store::memory().unwrap();
         store.abort().unwrap();
         {
@@ -1322,19 +1411,25 @@ mod tests {
             let raw = database.as_ref().unwrap().begin_write().unwrap();
             {
                 let mut meta = raw.open_table(META).unwrap();
-                let mut project: Project = decode(meta.get("project").unwrap().unwrap().value()).unwrap();
+                let mut project: Project =
+                    decode(meta.get("project").unwrap().unwrap().value()).unwrap();
                 project.schema_version = SCHEMA_VERSION - 1;
-                meta.insert("project", encode(&project).unwrap().as_slice()).unwrap();
+                meta.insert("project", encode(&project).unwrap().as_slice())
+                    .unwrap();
             }
-            raw.open_table(RETIRED).unwrap().insert(1,2).unwrap();
+            raw.open_table(RETIRED).unwrap().insert(1, 2).unwrap();
             raw.commit().unwrap();
         }
         store.begin().unwrap();
         store.initialize_schema().unwrap();
-        read!(store,tx,{
-            assert!(matches!(tx.open_table(RETIRED), Err(redb::TableError::TableDoesNotExist(_))));
+        read!(store, tx, {
+            assert!(matches!(
+                tx.open_table(RETIRED),
+                Err(redb::TableError::TableDoesNotExist(_))
+            ));
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
         assert!(store.cell_names().unwrap().is_empty());
         Ok(())
     }
@@ -1404,14 +1499,26 @@ mod tests {
     #[test]
     fn ready_cells_use_read_transactions_and_writes_upgrade_only_when_needed() {
         let store = Store::memory().unwrap();
-        let ready = CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Boolean(false)), inputs: vec![] };
+        let ready = CellFormula {
+            operation: crate::storage::cell_operation::Operation::Literal(
+                crate::storage::cell_operation::Datum::Boolean(false),
+            ),
+            inputs: vec![],
+        };
         let id = store.cell_put(&ready).unwrap();
         store.commit().unwrap();
         store.begin().unwrap();
         assert_eq!(store.cell_formula(&id).unwrap().unwrap(), ready);
         assert!(store.transaction.borrow().is_none());
         assert!(store.read_transaction.borrow().is_some());
-        store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Boolean(true)), ..ready }).unwrap();
+        store
+            .cell_put(&CellFormula {
+                operation: crate::storage::cell_operation::Operation::Literal(
+                    crate::storage::cell_operation::Datum::Boolean(true),
+                ),
+                ..ready
+            })
+            .unwrap();
         assert!(store.transaction.borrow().is_some());
         assert!(store.read_transaction.borrow().is_none());
         store.commit().unwrap();
@@ -1432,7 +1539,14 @@ mod tests {
             store
                 .prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
                 .unwrap();
-            id = store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(1)), inputs: vec![] }).unwrap();
+            id = store
+                .cell_put(&CellFormula {
+                    operation: crate::storage::cell_operation::Operation::Literal(
+                        crate::storage::cell_operation::Datum::Integer(1),
+                    ),
+                    inputs: vec![],
+                })
+                .unwrap();
             store.commit().unwrap();
         }
         std::fs::write(root.join("lua/new_module.lua"), "return 2").unwrap();
@@ -1498,7 +1612,10 @@ mod tests {
         let module_policy = |store: &Store| {
             store
                 .module_get("policy-test", input.to_str().unwrap())
-                .unwrap().policy.unwrap().conservative
+                .unwrap()
+                .policy
+                .unwrap()
+                .conservative
         };
         let id;
         {
@@ -1512,7 +1629,14 @@ mod tests {
                 .constructor
                 .is_none());
             assert!(policy(&store).conservative.is_empty());
-            id = store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::String("previous model".into())), inputs: vec![] }).unwrap();
+            id = store
+                .cell_put(&CellFormula {
+                    operation: crate::storage::cell_operation::Operation::Literal(
+                        crate::storage::cell_operation::Datum::String("previous model".into()),
+                    ),
+                    inputs: vec![],
+                })
+                .unwrap();
             store.commit().unwrap();
         }
         std::fs::write(
@@ -1530,7 +1654,14 @@ mod tests {
                 .constructor
                 .is_none());
             assert!(!policy(&store).conservative.is_empty());
-            let next = store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::String("new model".into())), inputs: vec![] }).unwrap();
+            let next = store
+                .cell_put(&CellFormula {
+                    operation: crate::storage::cell_operation::Operation::Literal(
+                        crate::storage::cell_operation::Datum::String("new model".into()),
+                    ),
+                    inputs: vec![],
+                })
+                .unwrap();
             store.commit().unwrap();
             store.begin().unwrap();
             let mut file = store
@@ -1568,7 +1699,9 @@ mod tests {
             assert!(!policy(&store).module_conservative.unwrap().is_empty());
             assert_eq!(
                 store.cell_formula(&next).unwrap().unwrap().operation,
-                cell_operation::Operation::Literal(cell_operation::Datum::String("new model".into()))
+                cell_operation::Operation::Literal(cell_operation::Datum::String(
+                    "new model".into()
+                ))
             );
             assert!(store.prepare("another-root", "engine-2").is_err());
             store.commit().unwrap();
@@ -1584,24 +1717,51 @@ mod tests {
         }
         std::fs::remove_dir_all(directory).unwrap();
     }
-    fn put_test_type(engine: &crate::Engine, kind: crate::semantic_plan::identity::BuiltinKind) -> CellName {
+    fn put_test_type(
+        engine: &crate::Engine,
+        kind: crate::semantic_plan::identity::BuiltinKind,
+    ) -> CellName {
         use crate::lua_boundary::DimensionInput;
-        let cell = engine.with(|| {
-            engine.0.module_graph.borrow().syntax_cell(DimensionInput::Builtin { builtin: kind })
-        }).unwrap();
-        CellName { source: None, cell, metadata: crate::storage::NameMetadata::fixture("fixture", None, None) }
+        let cell = engine
+            .with(|| {
+                engine
+                    .0
+                    .module_graph
+                    .borrow()
+                    .syntax_cell(DimensionInput::Builtin { builtin: kind })
+            })
+            .unwrap();
+        CellName {
+            source: None,
+            cell,
+            metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
+        }
     }
 
     fn set_test_imports(engine: &crate::Engine, path: &str, namespaces: &[&str]) {
         use crate::lua_boundary::{DeclarationBatch, ExecutedScope, ImportFact, NameFact};
-        let imports = namespaces.iter().map(|namespace| ImportFact {
-            definition: None,
-            view: crate::scope::Import { namespace: (*namespace).into(), views: vec![] },
-        }).collect();
-        engine.name_facts(DeclarationBatch {
-            records: vec![NameFact::FileScope { path: path.into(), scope: ExecutedScope { imports } }],
-            builtins: vec![],
-        }, false).unwrap();
+        let imports = namespaces
+            .iter()
+            .map(|namespace| ImportFact {
+                definition: None,
+                view: crate::scope::Import {
+                    namespace: (*namespace).into(),
+                    views: vec![],
+                },
+            })
+            .collect();
+        engine
+            .name_facts(
+                DeclarationBatch {
+                    records: vec![NameFact::FileScope {
+                        path: path.into(),
+                        scope: ExecutedScope { imports },
+                    }],
+                    builtins: vec![],
+                },
+                false,
+            )
+            .unwrap();
     }
 
     #[test]
@@ -1615,22 +1775,40 @@ mod tests {
         store.cell_bind("first", "total", &first).unwrap();
         store.cell_bind("first", "amount", &first).unwrap();
         let duplicate = store.cell_bind("first", "total", &second).unwrap_err();
-        assert!(duplicate.to_string().contains("duplicate export first.total"), "{duplicate}");
+        assert!(
+            duplicate
+                .to_string()
+                .contains("duplicate export first.total"),
+            "{duplicate}"
+        );
         store.cell_bind("second", "total", &second).unwrap();
         let file = "/virtual/imports.lua";
         set_test_imports(&engine, file, &["first", "second"]);
         engine.command(crate::Transaction::Commit).unwrap();
 
         let visible = |engine: &crate::Engine, name: &str| {
-            engine.with(|| engine.0.module_graph.borrow().visible_types(file)).unwrap()
-                .into_iter().filter(|(visible, _, _)| visible == name).count()
+            engine
+                .with(|| engine.0.module_graph.borrow().visible_types(file))
+                .unwrap()
+                .into_iter()
+                .filter(|(visible, _, _)| visible == name)
+                .count()
         };
         engine.command(crate::Transaction::Begin).unwrap();
-        assert_eq!(store.cell_name("second", "total").unwrap().unwrap().cell, second.cell);
+        assert_eq!(
+            store.cell_name("second", "total").unwrap().unwrap().cell,
+            second.cell
+        );
         assert_eq!(visible(&engine, "total"), 0);
         assert_eq!(visible(&engine, "amount"), 1);
-        assert_eq!(store.cell_name("first", "total").unwrap().unwrap().cell, first.cell);
-        assert_eq!(store.cell_name("first", "amount").unwrap().unwrap().cell, first.cell);
+        assert_eq!(
+            store.cell_name("first", "total").unwrap().unwrap().cell,
+            first.cell
+        );
+        assert_eq!(
+            store.cell_name("first", "amount").unwrap().unwrap().cell,
+            first.cell
+        );
         store.cell_bind("first", "discarded", &second).unwrap();
         store.cell_unbind("second", "total").unwrap();
         assert_eq!(visible(&engine, "total"), 1);
@@ -1638,9 +1816,15 @@ mod tests {
 
         engine.command(crate::Transaction::Begin).unwrap();
         assert!(store.cell_name("first", "discarded").unwrap().is_none());
-        assert_eq!(store.cell_name("second", "total").unwrap().unwrap().cell, second.cell);
+        assert_eq!(
+            store.cell_name("second", "total").unwrap().unwrap().cell,
+            second.cell
+        );
         assert_eq!(visible(&engine, "total"), 0);
-        assert_eq!(store.cell_name("first", "amount").unwrap().unwrap().cell, first.cell);
+        assert_eq!(
+            store.cell_name("first", "amount").unwrap().unwrap().cell,
+            first.cell
+        );
         engine.command(crate::Transaction::Commit).unwrap();
     }
 
@@ -1657,33 +1841,82 @@ mod tests {
         let file = "/virtual/local.lua";
         let scope_name = store.canonical_file_path(file);
         set_test_imports(&engine, file, &[]);
-        let before = store.cell_name(crate::scope::FILE_SCOPES, &scope_name).unwrap().unwrap().cell;
+        let before = store
+            .cell_name(crate::scope::FILE_SCOPES, &scope_name)
+            .unwrap()
+            .unwrap()
+            .cell;
         assert_eq!(engine.namespace_names("local", vec![]).unwrap(), ["Row"]);
 
         set_test_imports(&engine, file, &["imported"]);
-        let after = store.cell_name(crate::scope::FILE_SCOPES, &scope_name).unwrap().unwrap().cell;
+        let after = store
+            .cell_name(crate::scope::FILE_SCOPES, &scope_name)
+            .unwrap()
+            .unwrap()
+            .cell;
         assert_ne!(after, before);
         let CellValue::Scope(scope) = store.cell_result_required(&after).unwrap().value else {
             panic!("expected saved file scope");
         };
-        assert_eq!(scope.imports, [crate::scope::Import { namespace: "imported".into(), views: vec![] }]);
+        assert_eq!(
+            scope.imports,
+            [crate::scope::Import {
+                namespace: "imported".into(),
+                views: vec![]
+            }]
+        );
         assert_eq!(engine.namespace_names("local", vec![]).unwrap(), ["Row"]);
-        assert_eq!(store.cell_name("local", "Row").unwrap().unwrap().cell, local.cell);
+        assert_eq!(
+            store.cell_name("local", "Row").unwrap().unwrap().cell,
+            local.cell
+        );
         engine.command(crate::Transaction::Commit).unwrap();
     }
 
-#[test]
+    #[test]
     fn rollback_removes_formulas_names_users_and_refcounts() {
         let store = Store::memory().unwrap();
         store.commit().unwrap();
         store.begin().unwrap();
-        let input = store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("input".into(), crate::storage::cell_operation::Datum::Integer(1)), inputs: vec![] }).unwrap();
+        let input = store
+            .cell_put(&CellFormula {
+                operation: crate::storage::cell_operation::Operation::Fixture(
+                    "input".into(),
+                    crate::storage::cell_operation::Datum::Integer(1),
+                ),
+                inputs: vec![],
+            })
+            .unwrap();
         let name = CellNameKey::object("test", "value");
-        let output = store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("output".into(), crate::storage::cell_operation::Datum::Null), inputs: vec![CellInput::Cell(input.clone()), CellInput::Name(name.clone())] }).unwrap();
-        store.cell_bind("test", "value", &CellName {source:None, cell: output.clone(), metadata: NameMetadata::fixture("test", None, None) }).unwrap();
+        let output = store
+            .cell_put(&CellFormula {
+                operation: crate::storage::cell_operation::Operation::Fixture(
+                    "output".into(),
+                    crate::storage::cell_operation::Datum::Null,
+                ),
+                inputs: vec![
+                    CellInput::Cell(input.clone()),
+                    CellInput::Name(name.clone()),
+                ],
+            })
+            .unwrap();
+        store
+            .cell_bind(
+                "test",
+                "value",
+                &CellName {
+                    source: None,
+                    cell: output.clone(),
+                    metadata: NameMetadata::fixture("test", None, None),
+                },
+            )
+            .unwrap();
         assert_eq!(store.cell_refcount(&input).unwrap(), 1);
         assert_eq!(store.cell_refcount(&output).unwrap(), 1);
-        assert_eq!(store.name_users(&name).unwrap(), vec![CellUser::Cell(output.clone())]);
+        assert_eq!(
+            store.name_users(&name).unwrap(),
+            vec![CellUser::Cell(output.clone())]
+        );
         store.abort().unwrap();
         store.begin().unwrap();
         assert!(store.cell_formula(&input).unwrap().is_none());
@@ -1782,10 +2015,15 @@ impl SavedFiles {
             Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
         };
         let old = (|| -> Result<Option<String>> {
-            let files = tx.open_table(FILES).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let result = files.get(path.as_ref()).map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            let files = tx
+                .open_table(FILES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let result = files
+                .get(path.as_ref())
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|value| decode::<FileRecord>(value.value()).map(|file| file.disk_hash))
-                .transpose().map(Option::flatten);
+                .transpose()
+                .map(Option::flatten);
             result
         })()?;
         {
@@ -1829,10 +2067,12 @@ impl SavedFiles {
                 })
                 .collect::<Result<Vec<_>>>()?;
             for (path, hash) in rows {
-                let committed = files.get(path.as_str())
+                let committed = files
+                    .get(path.as_str())
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .map(|file| decode::<FileRecord>(file.value()).map(|file| file.disk_hash))
-                    .transpose()?.flatten();
+                    .transpose()?
+                    .flatten();
                 if hash == committed {
                     pending
                         .remove(path.as_str())
@@ -1932,7 +2172,12 @@ impl Store {
 pub(crate) fn canonical_project_path(path: &str, root: Option<&str>) -> String {
     let path = path.trim_start_matches('@').replace('\\', "/");
     let root = root.map(|root| root.replace('\\', "/"));
-    let relative = root.as_ref().and_then(|root| Path::new(&path).strip_prefix(root).ok())
+    let relative = root
+        .as_ref()
+        .and_then(|root| Path::new(&path).strip_prefix(root).ok())
         .unwrap_or_else(|| Path::new(&path));
-    relative.to_string_lossy().trim_start_matches("./").to_owned()
+    relative
+        .to_string_lossy()
+        .trim_start_matches("./")
+        .to_owned()
 }

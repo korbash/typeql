@@ -1,6 +1,6 @@
 //! Convert a cube's SQL transport columns into exact, role-sensitive row IDs.
 use super::{ApiError, ApiResult};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn decode(mut result: Value, cube: &Value) -> ApiResult<Value> {
@@ -18,7 +18,9 @@ pub(super) fn decode(mut result: Value, cube: &Value) -> ApiResult<Value> {
             .ok_or_else(invalid)
     };
     let metadata = cube["axes"].as_array().ok_or_else(invalid)?;
-    let axes = metadata.iter().map(|axis| {
+    let axes = metadata
+        .iter()
+        .map(|axis| {
             let role = axis["role"].as_str().ok_or_else(invalid)?;
             let key = find(&axis["key"])?;
             let flag = axis
@@ -115,18 +117,22 @@ mod tests {
                 json!(["User × User cube", [["buyer", "9007199254740993"]]]),
                 json!(["User × User cube", [["seller", "9007199254740993"]]]),
                 json!(["User × User cube", []]),
-                json!(["User × User cube", [["buyer", "9007199254740993"], ["seller", "9007199254740993"]]]),
+                json!([
+                    "User × User cube",
+                    [
+                        ["buyer", "9007199254740993"],
+                        ["seller", "9007199254740993"]
+                    ]
+                ]),
             ]
         );
         let mut reordered = cube.clone();
         reordered["axes"].as_array_mut().unwrap().reverse();
         assert_eq!(decode(transport, &reordered).unwrap(), result);
-        assert!(
-            decode(
-                json!({"columns":columns,"rows":[[null, 7, 0, null, 1]]}),
-                &cube
-            )
-            .is_err()
-        );
+        assert!(decode(
+            json!({"columns":columns,"rows":[[null, 7, 0, null, 1]]}),
+            &cube
+        )
+        .is_err());
     }
 }

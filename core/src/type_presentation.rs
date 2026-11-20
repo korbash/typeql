@@ -124,7 +124,11 @@ fn render_uncached(
             let mut labels = Vec::new();
             for (role, axis) in &schema.roles {
                 let part = render(&axis.dtype, aliases, boolean, names, memo, declared_names)?;
-                labels.push(format!("{role}: {}{}", part.name, if axis.rolled { "?" } else { "" }));
+                labels.push(format!(
+                    "{role}: {}{}",
+                    part.name,
+                    if axis.rolled { "?" } else { "" }
+                ));
             }
             return Ok(Form::leaf(format!("CubeRow({})", labels.join(", "))));
         }
@@ -149,7 +153,9 @@ fn render_uncached(
                         covered_type = covered_type.union(part)?;
                     }
                 }
-                if indices.len() > 1 && !covered.contains(&indices) && equal(&covered_type, &alias.dtype)?
+                if indices.len() > 1
+                    && !covered.contains(&indices)
+                    && equal(&covered_type, &alias.dtype)?
                 {
                     covered.insert(indices.clone());
                     choices.push((indices, Rc::new(Form::alias(alias))));
@@ -157,20 +163,21 @@ fn render_uncached(
             }
             Ok(Form::joined(
                 "union",
-                cover(
-                    vec![true; parts.len()],
-                    &choices,
-                    &mut HashMap::new(),
-                ),
+                cover(vec![true; parts.len()], &choices, &mut HashMap::new()),
             ))
         }
         Some(Node::Intersection { parts }) => {
-            let parts = parts.iter()
+            let parts = parts
+                .iter()
                 .map(|p| render(p, aliases, boolean, names, memo, declared_names))
                 .collect::<Result<_, _>>()?;
             Ok(Form::joined("intersection", parts))
         }
-        Some(Node::Product { left, right, fields }) => {
+        Some(Node::Product {
+            left,
+            right,
+            fields,
+        }) => {
             let mut form = Form::leaf(String::new());
             form.tag = Some("product".into());
             if !fields.is_empty() {
@@ -205,21 +212,19 @@ fn render_uncached(
             form.parts = Some(vec![part]);
             Ok(form)
         }
-        _ => Ok(Form::leaf(
-            if let Some(name) = names.get(dtype) {
-                name.clone()
-            } else if let Some(name) = dtype.base_name() {
-                name.into()
-            } else if let Some(Node::Literal { value, .. }) = dtype.set_node() {
-                match value {
-                    Value::String(s) => json!(s).to_string(),
-                    Value::Null => "nil".into(),
-                    v => v.to_string(),
-                }
-            } else {
-                default_name(dtype)?
-            },
-        )),
+        _ => Ok(Form::leaf(if let Some(name) = names.get(dtype) {
+            name.clone()
+        } else if let Some(name) = dtype.base_name() {
+            name.into()
+        } else if let Some(Node::Literal { value, .. }) = dtype.set_node() {
+            match value {
+                Value::String(s) => json!(s).to_string(),
+                Value::Null => "nil".into(),
+                v => v.to_string(),
+            }
+        } else {
+            default_name(dtype)?
+        })),
     }
 }
 
@@ -227,15 +232,30 @@ fn default_name(dtype: &Type) -> Result<String, crate::CoreError> {
     if let Type::OpaqueSubset { declaration, .. } = dtype {
         return Ok(declaration.name.clone());
     }
-    use crate::{sets::{Node, Predicate}, temporal::Kind};
+    use crate::{
+        sets::{Node, Predicate},
+        temporal::Kind,
+    };
     Ok(match dtype.set_node() {
         Some(Node::Empty) => "Empty".into(),
         Some(Node::Any) => "Any".into(),
-        Some(Node::Refinement { predicate: Predicate::Integer, .. }) => "Integer".into(),
-        Some(Node::Refinement { predicate: Predicate::Temporal { kind: Kind::Instant, unit: Some(unit), .. }, .. }) => {
-            unit.dimension().into()
-        }
-        Some(Node::Refinement { predicate: Predicate::Temporal { kind, step, .. }, .. }) => match (kind, step) {
+        Some(Node::Refinement {
+            predicate: Predicate::Integer,
+            ..
+        }) => "Integer".into(),
+        Some(Node::Refinement {
+            predicate:
+                Predicate::Temporal {
+                    kind: Kind::Instant,
+                    unit: Some(unit),
+                    ..
+                },
+            ..
+        }) => unit.dimension().into(),
+        Some(Node::Refinement {
+            predicate: Predicate::Temporal { kind, step, .. },
+            ..
+        }) => match (kind, step) {
             (Kind::Duration, Some(1.)) => "Seconds".into(),
             (Kind::Duration, Some(60.)) => "Minutes".into(),
             (Kind::Duration, Some(3600.)) => "Hours".into(),

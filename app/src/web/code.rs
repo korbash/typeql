@@ -45,7 +45,9 @@ impl Contexts {
 }
 fn worker_error(error: RequestFailure) -> ApiError {
     match error.reason {
-        FailureReason::InputsChanged => ApiError::new(409, "Входы изменились во время запроса. Повторите запрос."),
+        FailureReason::InputsChanged => {
+            ApiError::new(409, "Входы изменились во время запроса. Повторите запрос.")
+        }
         FailureReason::TimedOut => ApiError::new(504, "LSP не успел ответить. Повторите запрос."),
         _ => ApiError::new(422, error.message),
     }

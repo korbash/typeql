@@ -30,7 +30,13 @@ mod tests {
         )
         .unwrap();
         let logical = store
-            .cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("logical-fixture".into(), crate::storage::cell_operation::Datum::Null), inputs: vec![] })
+            .cell_put(&CellFormula {
+                operation: crate::storage::cell_operation::Operation::Fixture(
+                    "logical-fixture".into(),
+                    crate::storage::cell_operation::Datum::Null,
+                ),
+                inputs: vec![],
+            })
             .unwrap();
         store.cell_complete(&logical, &completed).unwrap();
         store
@@ -46,14 +52,14 @@ mod tests {
             .unwrap();
         store
             .save_module(&crate::storage::modules::ModuleRecord {
-                    name: "storage".into(),
-                    path: "/storage.lua".into(),
-                    code: "test".into(),
-                    requires: vec![],
-                    conservative: vec![],
-                    exports: vec![],
-                    ..Default::default()
-                })
+                name: "storage".into(),
+                path: "/storage.lua".into(),
+                code: "test".into(),
+                requires: vec![],
+                conservative: vec![],
+                exports: vec![],
+                ..Default::default()
+            })
             .unwrap();
         let mut previous: Option<(String, CellId)> = None;
         for version in 0..3 {
@@ -62,14 +68,29 @@ mod tests {
             let current = if version < 2 {
                 let key = format!("source-{version}");
                 let implementation = store
-                    .cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::ImplementationRead(key.clone()), inputs: vec![CellInput::Cell(logical.clone())] })
+                    .cell_put(&CellFormula {
+                        operation: crate::storage::cell_operation::Operation::ImplementationRead(
+                            key.clone(),
+                        ),
+                        inputs: vec![CellInput::Cell(logical.clone())],
+                    })
                     .unwrap();
                 store.cell_complete(&implementation, &completed).unwrap();
                 let domain = store
-                    .physical_input(&key, "domain", logical.clone(), NameOwner::from_module("storage"))
+                    .physical_input(
+                        &key,
+                        "domain",
+                        logical.clone(),
+                        NameOwner::from_module("storage"),
+                    )
                     .unwrap();
                 let selection = store
-                    .physical_input(&key, "selection", implementation.clone(), NameOwner::from_module("storage"))
+                    .physical_input(
+                        &key,
+                        "selection",
+                        implementation.clone(),
+                        NameOwner::from_module("storage"),
+                    )
                     .unwrap();
                 store
                     .physical_put(
@@ -124,7 +145,13 @@ mod tests {
     #[test]
     fn changing_physical_storage_creates_zero_logical_cells_and_ordinary_names_own_gc() {
         let store = Store::memory().unwrap();
-        let formula = CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("binding-fixture".into(), crate::storage::cell_operation::Datum::String("same logical dimension".into())), inputs: vec![] };
+        let formula = CellFormula {
+            operation: crate::storage::cell_operation::Operation::Fixture(
+                "binding-fixture".into(),
+                crate::storage::cell_operation::Datum::String("same logical dimension".into()),
+            ),
+            inputs: vec![],
+        };
         let cell = store.cell_put(&formula).unwrap();
         let dtype = Type::Base(BaseIdentity::Builtin(BuiltinKind::Number));
         store
@@ -141,10 +168,20 @@ mod tests {
             )
             .unwrap();
         let domain = store
-            .physical_input("source", "domain", cell.clone(), NameOwner::from_module("storage"))
+            .physical_input(
+                "source",
+                "domain",
+                cell.clone(),
+                NameOwner::from_module("storage"),
+            )
             .unwrap();
         let selection = store
-            .physical_input("source", "selection", cell.clone(), NameOwner::from_module("storage"))
+            .physical_input(
+                "source",
+                "selection",
+                cell.clone(),
+                NameOwner::from_module("storage"),
+            )
             .unwrap();
         let mut binding = PhysicalBinding {
             owner: "storage".into(),
@@ -174,21 +211,37 @@ mod tests {
         assert!(
             matches!(loaded.contract,Contract::Representation(Representation{storage:Storage::Table{table,..},..}) if table=="second")
         );
-        let Contract::Representation(ref mut source) = binding.contract else { unreachable!() };
-        source.storage = Storage::Finite { rows: vec![BTreeMap::from([("id".into(), PhysicalLiteral::Integer(0)), ("title".into(), PhysicalLiteral::String("".into())), ("enabled".into(), PhysicalLiteral::Bool(false))])] };
+        let Contract::Representation(ref mut source) = binding.contract else {
+            unreachable!()
+        };
+        source.storage = Storage::Finite {
+            rows: vec![BTreeMap::from([
+                ("id".into(), PhysicalLiteral::Integer(0)),
+                ("title".into(), PhysicalLiteral::String("".into())),
+                ("enabled".into(), PhysicalLiteral::Bool(false)),
+            ])],
+        };
         store.physical_put("source", &binding).unwrap();
-        let Contract::Representation(ref mut source) = binding.contract else { unreachable!() };
-        source.storage = Storage::Finite { rows: vec![BTreeMap::from([("id".into(), PhysicalLiteral::Integer(1)), ("title".into(), PhysicalLiteral::String("changed".into())), ("enabled".into(), PhysicalLiteral::Null)])] };
+        let Contract::Representation(ref mut source) = binding.contract else {
+            unreachable!()
+        };
+        source.storage = Storage::Finite {
+            rows: vec![BTreeMap::from([
+                ("id".into(), PhysicalLiteral::Integer(1)),
+                ("title".into(), PhysicalLiteral::String("changed".into())),
+                ("enabled".into(), PhysicalLiteral::Null),
+            ])],
+        };
         store.physical_put("source", &binding).unwrap();
         assert_eq!(store.stats().cells_created, before);
-        assert!(matches!(store.physical_binding("source").unwrap().unwrap().contract, Contract::Representation(Representation{storage:Storage::Finite{rows},..}) if rows[0]["title"].json()=="changed"));
+        assert!(
+            matches!(store.physical_binding("source").unwrap().unwrap().contract, Contract::Representation(Representation{storage:Storage::Finite{rows},..}) if rows[0]["title"].json()=="changed")
+        );
         store.cell_collect_garbage().unwrap();
         assert!(store.cell_formula(&cell).unwrap().is_some());
         store.physical_remove("source").unwrap();
         for input in [domain, selection] {
-            store
-                .cell_delete_name(&input.0)
-                .unwrap();
+            store.cell_delete_name(&input.0).unwrap();
         }
         store.cell_collect_garbage().unwrap();
         assert!(store.cell_formula(&cell).unwrap().is_none());
@@ -196,7 +249,10 @@ mod tests {
 }
 impl BindingCell {
     pub(crate) fn named(key: &str, slot: &str) -> Self {
-        Self(CellNameKey::Project(ProjectName::BindingInput { binding: key.into(), slot: slot.into() }))
+        Self(CellNameKey::Project(ProjectName::BindingInput {
+            binding: key.into(),
+            slot: slot.into(),
+        }))
     }
     pub(crate) fn cell(&self, store: &Store) -> Result<CellId> {
         Ok(store
@@ -208,7 +264,12 @@ impl BindingCell {
 /// Inline source data has a closed scalar representation, separate from cells.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum PhysicalLiteral {
-    Null, Bool(bool), Integer(i64), Unsigned(u64), Number(f64), String(String),
+    Null,
+    Bool(bool),
+    Integer(i64),
+    Unsigned(u64),
+    Number(f64),
+    String(String),
 }
 impl PhysicalLiteral {
     pub(crate) fn json(&self) -> serde_json::Value {
@@ -333,7 +394,8 @@ impl Store {
         origin: NameOwner,
     ) -> Result<BindingCell> {
         let name = BindingCell::named(key, slot);
-        self.cell_put_name(&name.0,
+        self.cell_put_name(
+            &name.0,
             &CellName {
                 source: None,
                 cell,

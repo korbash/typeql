@@ -1,7 +1,7 @@
 //! Canonical builtin method descriptors. Lua binds implementations to these names.
 use crate::formula::Operator;
-use crate::semantic_plan::basic::Operation;
 use crate::read_model::{MethodDescription, MethodKind, MethodSignature};
+use crate::semantic_plan::basic::Operation;
 use std::collections::BTreeMap;
 const GROUPS: &[(&str, bool, &[&str])] = &[
     (
@@ -25,7 +25,14 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
     (
         "typeql.ordered",
         false,
-        &[Method::Lt.name(), Method::Lte.name(), Method::Gt.name(), Method::Gte.name(), Method::Min.name(), Method::Max.name()],
+        &[
+            Method::Lt.name(),
+            Method::Lte.name(),
+            Method::Gt.name(),
+            Method::Gte.name(),
+            Method::Min.name(),
+            Method::Max.name(),
+        ],
     ),
     ("typeql.nullable", false, &[Method::Coalesce.name()]),
     (
@@ -43,7 +50,14 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
     (
         "typeql.number",
         true,
-        &[Method::ToString.name(), Method::ToDatetime.name(), Method::Round.name(), Method::Floor.name(), Method::Ceil.name(), Method::Abs.name()],
+        &[
+            Method::ToString.name(),
+            Method::ToDatetime.name(),
+            Method::Round.name(),
+            Method::Floor.name(),
+            Method::Ceil.name(),
+            Method::Abs.name(),
+        ],
     ),
     (
         "typeql.string",
@@ -98,7 +112,11 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
             Method::Lag.name(),
         ],
     ),
-    ("typeql.time", true, &[Method::ToString.name(), Method::ToHour.name()]),
+    (
+        "typeql.time",
+        true,
+        &[Method::ToString.name(), Method::ToHour.name()],
+    ),
     ("typeql.month", true, &[]),
     ("typeql.second", true, &[]),
     ("typeql.minute", true, &[]),
@@ -107,20 +125,36 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
     ("typeql.week", true, &[]),
     ("typeql.quarter", true, &[]),
     ("typeql.year", true, &[Method::ToNumber.name()]),
-    ("typeql.aggregate_any", false, &[Method::Count.name(), Method::Uniq.name()]),
-    ("typeql.aggregate_number", false, &[Method::Sum.name(), Method::Avg.name()]),
-    ("typeql.aggregate_boolean", false, &[Method::Sum.name(), Method::Min.name(), Method::Max.name()]),
+    (
+        "typeql.aggregate_any",
+        false,
+        &[Method::Count.name(), Method::Uniq.name()],
+    ),
+    (
+        "typeql.aggregate_number",
+        false,
+        &[Method::Sum.name(), Method::Avg.name()],
+    ),
+    (
+        "typeql.aggregate_boolean",
+        false,
+        &[Method::Sum.name(), Method::Min.name(), Method::Max.name()],
+    ),
     ("typeql.invertible", false, &[Method::Inverse.name()]),
-    ("typeql.dimension", false, &[Method::Cube.name(), Method::Top.name()]),
-    ("typeql.window", false, &[Method::Lag.name(), Method::RowNumber.name()]),
+    (
+        "typeql.dimension",
+        false,
+        &[Method::Cube.name(), Method::Top.name()],
+    ),
+    (
+        "typeql.window",
+        false,
+        &[Method::Lag.name(), Method::RowNumber.name()],
+    ),
     (
         "typeql.record",
         false,
-        &[
-            Method::Count.name(),
-            "alias",
-            "nest",
-        ],
+        &[Method::Count.name(), "alias", "nest"],
     ),
     (
         "typeql.row_transform",
@@ -161,51 +195,63 @@ impl Methods<'_> {
                 "typeql.pair" => matches!(self.shape, Pair { .. }),
                 _ => self.shape == Scalar,
             };
-            applicable.then_some(MethodGroup { name, specific, methods })
+            applicable.then_some(MethodGroup {
+                name,
+                specific,
+                methods,
+            })
         })
     }
 
     fn common(&self) -> &'static [&'static str] {
         let common = if self.dimension {
-            const { &[
-                "declare",
-                "with_namespace",
-                "keys",
-                "fact",
-                "from",
-                "materialized_as",
-                Method::Is.name(),
-                Method::IsNot.name(),
-            ] }
+            const {
+                &[
+                    "declare",
+                    "with_namespace",
+                    "keys",
+                    "fact",
+                    "from",
+                    "materialized_as",
+                    Method::Is.name(),
+                    Method::IsNot.name(),
+                ]
+            }
         } else {
-            const { &[
-                "declare",
-                "with_namespace",
-                "keys",
-                "defined",
-                Method::At.name(),
-                Method::Asof.name(),
-                Method::Is.name(),
-                Method::IsNot.name(),
-            ] }
+            const {
+                &[
+                    "declare",
+                    "with_namespace",
+                    "keys",
+                    "defined",
+                    Method::At.name(),
+                    Method::Asof.name(),
+                    Method::Is.name(),
+                    Method::IsNot.name(),
+                ]
+            }
         };
         common
     }
 
     fn temporal(&self) -> &'static [&'static str] {
         let temporal: &[&str] = match self.temporal {
-            Some(crate::temporal::Kind::Instant) => const { &[
-                Method::ToSecond.name(),
-                Method::ToMinute.name(),
-                Method::ToHour.name(),
-                Method::ToDay.name(),
-                Method::ToWeek.name(),
-                Method::ToMonth.name(),
-                Method::ToQuarter.name(),
-                Method::ToYear.name(),
-                Method::ToDatetime.name(),
-                Method::ToDate.name(),
-            ] },
+            Some(crate::temporal::Kind::Instant) => {
+                const {
+                    &[
+                        Method::ToSecond.name(),
+                        Method::ToMinute.name(),
+                        Method::ToHour.name(),
+                        Method::ToDay.name(),
+                        Method::ToWeek.name(),
+                        Method::ToMonth.name(),
+                        Method::ToQuarter.name(),
+                        Method::ToYear.name(),
+                        Method::ToDatetime.name(),
+                        Method::ToDate.name(),
+                    ]
+                }
+            }
             Some(crate::temporal::Kind::Duration) => const { &[Method::InSeconds.name()] },
             _ => &[],
         };
@@ -234,12 +280,21 @@ impl Methods<'_> {
             signature: None,
         };
         let mut descriptors = BTreeMap::new();
-        for MethodGroup { name: group, specific, methods } in self.groups() {
+        for MethodGroup {
+            name: group,
+            specific,
+            methods,
+        } in self.groups()
+        {
             for &name in methods {
                 let (entry, is_specific) = descriptors
                     .entry(name)
                     .or_insert_with(|| (method(name, MethodKind::Function, group, true), specific));
-                if !entry.capabilities.iter().any(|capability| capability == group) {
+                if !entry
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == group)
+                {
                     entry.capabilities.push(group.into());
                 }
                 if specific {
@@ -251,7 +306,13 @@ impl Methods<'_> {
         }
         if self.null_choice() {
             let name = Method::Choose.name();
-            descriptors.insert(name, (method(name, MethodKind::Function, "typeql.boolean", true), true));
+            descriptors.insert(
+                name,
+                (
+                    method(name, MethodKind::Function, "typeql.boolean", true),
+                    true,
+                ),
+            );
         }
         if self.shape == crate::model::MetricShape::Scalar {
             let names: &[&str] = match self.storage {
@@ -260,12 +321,21 @@ impl Methods<'_> {
                 _ => &[],
             };
             for &name in names {
-                descriptors.insert(name, (method(name, MethodKind::Operator, "typeql.operator", false), false));
+                descriptors.insert(
+                    name,
+                    (
+                        method(name, MethodKind::Operator, "typeql.operator", false),
+                        false,
+                    ),
+                );
             }
         }
         for &name in self.common() {
             descriptors.entry(name).or_insert_with(|| {
-                (method(name, MethodKind::Function, "typeql.dimensions", false), false)
+                (
+                    method(name, MethodKind::Function, "typeql.dimensions", false),
+                    false,
+                )
             });
         }
         for &name in self.temporal() {
@@ -281,10 +351,20 @@ impl Methods<'_> {
             let signature = match name {
                 "declare" => Some(("metric", 2, 3)),
                 "with_namespace" => Some(("receiver", 1, 1)),
-                _ => Method::from_name(name).and_then(Method::display_signature).map(|(result, min, max)| {
-                    // Method arity excludes the receiver passed to the scalar call.
-                    (result, min.saturating_sub(1), if max == usize::MAX { max } else { max.saturating_sub(1) })
-                }),
+                _ => Method::from_name(name)
+                    .and_then(Method::display_signature)
+                    .map(|(result, min, max)| {
+                        // Method arity excludes the receiver passed to the scalar call.
+                        (
+                            result,
+                            min.saturating_sub(1),
+                            if max == usize::MAX {
+                                max
+                            } else {
+                                max.saturating_sub(1)
+                            },
+                        )
+                    }),
             };
             entry.signature = signature.map(|(result, min, max)| MethodSignature {
                 result: result.into(),

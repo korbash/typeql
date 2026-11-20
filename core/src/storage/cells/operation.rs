@@ -5,8 +5,8 @@ use crate::{
     lua_boundary::{CallableKey, SetOperator},
     scope::FileScope,
     semantic_plan::{
-        identity::{BaseIdentity, MetricDeclKey, NominalDeclKey},
         evaluation::SelectionCondition,
+        identity::{BaseIdentity, MetricDeclKey, NominalDeclKey},
         LiteralKind, Type,
     },
 };

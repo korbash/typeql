@@ -79,6 +79,10 @@ impl BaseIdentity {
 
 impl MetricDeclKey {
     pub(crate) fn name_key(&self) -> crate::storage::CellNameKey {
-        crate::storage::CellNameKey::metric(self.namespace.clone(), self.name.clone(), self.domain.clone())
+        crate::storage::CellNameKey::metric(
+            self.namespace.clone(),
+            self.name.clone(),
+            self.domain.clone(),
+        )
     }
 }

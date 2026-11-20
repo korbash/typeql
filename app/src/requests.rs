@@ -1,6 +1,9 @@
 use crate::{
     protocol::Explorer,
-    saved::{self, DiagnosticReport, EditorOperation, EditorRead, FailureReason, RequestFailure, SavedReply, SavedRequest},
+    saved::{
+        self, DiagnosticReport, EditorOperation, EditorRead, FailureReason, RequestFailure,
+        SavedReply, SavedRequest,
+    },
     syntax::{self, Position},
     worker::Worker,
 };

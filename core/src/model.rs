@@ -134,12 +134,19 @@ pub(crate) enum MetricShape {
     Scalar,
     Row,
     Struct,
-    Pair { components: usize, contains_rollup: bool },
+    Pair {
+        components: usize,
+        contains_rollup: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub enum CubeProjection {
-    Value { cast: CubeCast, rolled: bool, keyed: bool },
+    Value {
+        cast: CubeCast,
+        rolled: bool,
+        keyed: bool,
+    },
     RawValue,
     Key,
     Grouping,

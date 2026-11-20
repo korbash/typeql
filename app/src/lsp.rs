@@ -2,8 +2,9 @@
 use crate::{
     model_builder::ModelBuilder,
     protocol::{self, Explorer},
-    requests, syntax,
+    requests,
     saved::{FailureReason, RequestFailure},
+    syntax,
     worker::Worker,
     workspace::Workspace,
 };
@@ -39,8 +40,11 @@ fn request_error(id: Value, failure: RequestFailure) -> Value {
     error(id, code, failure.message)
 }
 fn record_notification_failure(root: &Path, method: &str, failure: RequestFailure) {
-    crate::journal::event(root, "lsp.notification.failed",
-        json!({"method":method,"reason":failure.reason,"message":failure.message}));
+    crate::journal::event(
+        root,
+        "lsp.notification.failed",
+        json!({"method":method,"reason":failure.reason,"message":failure.message}),
+    );
     eprintln!("typeql: {method}: {failure}");
 }
 fn configured_explorer(root: &Path) -> Option<Explorer> {
@@ -205,7 +209,11 @@ pub fn serve<W: Write + Send + 'static>(
                     &error(id, -32602, "Expected object parameters"),
                 )?;
             } else {
-                record_notification_failure(&root, method, RequestFailure::invalid("Expected object parameters"));
+                record_notification_failure(
+                    &root,
+                    method,
+                    RequestFailure::invalid("Expected object parameters"),
+                );
             }
             continue;
         }
@@ -258,23 +266,32 @@ pub fn serve<W: Write + Send + 'static>(
                 let record = || -> Result<Option<Value>, RequestFailure> {
                     let runtime = ModelBuilder::shared(Workspace::load(&root)?)?;
                     let acknowledgement = if method == "textDocument/didSave" {
-                        let uri = params["textDocument"]["uri"].as_str()
+                        let uri = params["textDocument"]["uri"]
+                            .as_str()
                             .ok_or_else(|| RequestFailure::invalid("Missing document URI"))?;
-                        let path = crate::platform::uri_path(uri).map_err(RequestFailure::invalid)?;
+                        let path =
+                            crate::platform::uri_path(uri).map_err(RequestFailure::invalid)?;
                         runtime.did_save(&path)?;
                         Some(json!({"jsonrpc":"2.0","method":"typeql/saved","params":{"uri":uri}}))
                     } else {
-                        let entries = params["files"].as_array().or(params["changes"].as_array())
+                        let entries = params["files"]
+                            .as_array()
+                            .or(params["changes"].as_array())
                             .ok_or_else(|| RequestFailure::invalid("Missing changed file list"))?;
                         let mut paths = Vec::new();
-                        for uri in entries.iter()
+                        for uri in entries
+                            .iter()
                             .flat_map(|entry| [&entry["uri"], &entry["oldUri"], &entry["newUri"]])
                             .filter_map(Value::as_str)
                         {
                             match crate::platform::uri_path(uri) {
                                 Ok(path) if path.starts_with(&root) => paths.push(path),
                                 Ok(_) => (),
-                                Err(error) => record_notification_failure(&root, method, RequestFailure::invalid(error)),
+                                Err(error) => record_notification_failure(
+                                    &root,
+                                    method,
+                                    RequestFailure::invalid(error),
+                                ),
                             }
                         }
                         runtime.did_change_files(paths)?;
@@ -284,9 +301,9 @@ pub fn serve<W: Write + Send + 'static>(
                     Ok(acknowledgement)
                 };
                 match record() {
-                    Ok(Some(acknowledgement)) => protocol::write_message(
-                        &mut *output.lock().unwrap(), &acknowledgement,
-                    )?,
+                    Ok(Some(acknowledgement)) => {
+                        protocol::write_message(&mut *output.lock().unwrap(), &acknowledgement)?
+                    }
                     Ok(None) => (),
                     Err(failure) => record_notification_failure(&root, method, failure),
                 }

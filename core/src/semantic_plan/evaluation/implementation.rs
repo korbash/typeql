@@ -1,7 +1,7 @@
 //! Typed parameters of explicit implementations. Physical addresses never enter
 //! these formulas or the logical declaration/type graph.
-use crate::formula::ExpressionKind;
 use super::*;
+use crate::formula::ExpressionKind;
 impl Evaluator {
     pub(super) fn implementation(
         &mut self,
@@ -36,7 +36,9 @@ impl Evaluator {
         let Value::Composition { members, .. } = selection.value else {
             return Err("stored column needs its representation view".into());
         };
-        let Operation::ImplementationColumn(name) = &formula.operation else { unreachable!() };
+        let Operation::ImplementationColumn(name) = &formula.operation else {
+            unreachable!()
+        };
         let represented = members
             .iter()
             .find(|(column, _)| column == name)
@@ -48,10 +50,13 @@ impl Evaluator {
             return Err("stored column must represent a metric".into());
         };
         let source = Source::Input(domain_id);
-        let expression = Expr::Node(Box::new(Expression { meta: Default::default(), kind: ExpressionKind::Field {
-            plan: source.clone(),
-            name: name.clone(),
-        } }));
+        let expression = Expr::Node(Box::new(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Field {
+                plan: source.clone(),
+                name: name.clone(),
+            },
+        }));
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: plan.shape,

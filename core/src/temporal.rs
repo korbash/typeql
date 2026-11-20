@@ -1,5 +1,8 @@
 //! UTC validation and temporal operator typing.
-use crate::{semantic_plan::{dates::Unit, Type}, storage::cell_operation::{Datum, Method}};
+use crate::{
+    semantic_plan::{dates::Unit, Type},
+    storage::cell_operation::{Datum, Method},
+};
 
 const INSTANTS: &[&str] = &[
     "Year", "Quarter", "Month", "Week", "Day", "Hour", "Minute", "Second", "Time",
@@ -8,7 +11,11 @@ const DURATIONS: &[&str] = &["Weeks", "Days", "Hours", "Minutes", "Seconds", "Du
 const CALENDAR: &[&str] = &["Years", "Quarters", "Months", "CalendarDuration"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Kind { Instant, Duration, Calendar }
+pub(crate) enum Kind {
+    Instant,
+    Duration,
+    Calendar,
+}
 
 #[derive(Clone)]
 pub(crate) struct Info {
@@ -174,7 +181,9 @@ pub(crate) fn binary(
             if bi.kind == Kind::Duration {
                 for name in INSTANTS {
                     let dtype = request.require(name)?;
-                    if step_of(dtype).zip(bi.step).is_some_and(|(a, b)| b % a == 0.)
+                    if step_of(dtype)
+                        .zip(bi.step)
+                        .is_some_and(|(a, b)| b % a == 0.)
                         && ai.dtype.subtype(dtype)?
                     {
                         target = dtype.clone();
@@ -257,11 +266,20 @@ pub(crate) fn method(
         let target = types.require(unit.dimension())?;
         let current = clean(input, types)?;
         return Ok(Some(if current.subtype(target)? {
-            MethodPlan { call: None, returns: input.clone() }
+            MethodPlan {
+                call: None,
+                returns: input.clone(),
+            }
         } else {
-            let call = if matches!(unit, Unit::Week) { "utc_week".into() }
-                else { format!("utc_period_{}", unit.name()) };
-            MethodPlan { call: Some(call), returns: nullable(target, input, None, types)? }
+            let call = if matches!(unit, Unit::Week) {
+                "utc_week".into()
+            } else {
+                format!("utc_period_{}", unit.name())
+            };
+            MethodPlan {
+                call: Some(call),
+                returns: nullable(target, input, None, types)?,
+            }
         }));
     }
     if i.kind == Kind::Instant && method == Method::ToDatetime {
@@ -321,8 +339,16 @@ pub(crate) fn accepts_literal(
     let Some(i) = info(t, types)? else {
         return Ok(None);
     };
-    let predicate = crate::sets::Predicate::Temporal { kind: i.kind, unit: i.unit, step: i.step };
-    Ok(Some(crate::sets::accepts(predicate, value.as_f64(), value.as_str())))
+    let predicate = crate::sets::Predicate::Temporal {
+        kind: i.kind,
+        unit: i.unit,
+        step: i.step,
+    };
+    Ok(Some(crate::sets::accepts(
+        predicate,
+        value.as_f64(),
+        value.as_str(),
+    )))
 }
 
 /// Existing temporal operation typing shared by the transport and owned kernels.

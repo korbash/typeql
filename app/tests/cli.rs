@@ -8,8 +8,11 @@ fn ready_explorer_reopens_without_replaying_model_and_preserves_its_description(
     fs::write(
         dir.join("typeql.json"),
         json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
-    ).unwrap();
-    fs::write(dir.join("lua/demo/model.lua"),r#"
+    )
+    .unwrap();
+    fs::write(
+        dir.join("lua/demo/model.lua"),
+        r#"
 local tq=require('typeql')
 local marker=assert(io.open(os.getenv('TYPEQL_ROOT')..'/executions.txt','a'))
 marker:write('run\n');marker:close()
@@ -19,33 +22,50 @@ local Rows=ns.Rows.with_namespace(ns)
 --- Verified amount
 Rows:declare('amount',tq.Number)
 return Rows
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_typeql-lsp")).args(args).current_dir(&dir)
+        Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
+            .args(args)
+            .current_dir(&dir)
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
             .env_remove("TYPEQL_ROOT")
-            .output().unwrap()
+            .output()
+            .unwrap()
     };
     let read = |args: &[&str]| {
         let out = run(args);
-        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
     };
-    let first = read(&["preview","core.Rows","--inspect"]);
+    let first = read(&["preview", "core.Rows", "--inspect"]);
     assert_eq!(first["kind"], "dimension");
-    assert!(first["columns"].as_array().unwrap().iter().any(|column| column["name"]=="amount"));
-    let file = read(&["inspect","lua/demo/model.lua","--json"]);
+    assert!(first["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|column| column["name"] == "amount"));
+    let file = read(&["inspect", "lua/demo/model.lua", "--json"]);
     assert_eq!(file["columns"], first["columns"]);
-    let metric = read(&["inspect","core.amount","--json"]);
+    let metric = read(&["inspect", "core.amount", "--json"]);
     assert_eq!(metric["type"]["name"], "Number");
     assert_eq!(metric["description"], "Verified amount");
-    let invalid = run(&["inspect","core.Rows","--unknown-option"]);
+    let invalid = run(&["inspect", "core.Rows", "--unknown-option"]);
     assert!(!invalid.status.success());
-    assert!(String::from_utf8_lossy(&invalid.stderr).contains("usage: typeql inspect FILE.lua|NAMESPACE.NAME [--json]"));
+    assert!(String::from_utf8_lossy(&invalid.stderr)
+        .contains("usage: typeql inspect FILE.lua|NAMESPACE.NAME [--json]"));
     let workspace = typeql_lsp::workspace::Workspace::load(&dir).unwrap();
     typeql_lsp::workspace_owner::stop(&workspace).unwrap();
-    assert_eq!(first, read(&["preview","core.Rows","--inspect"]));
-    assert_eq!(fs::read_to_string(dir.join("executions.txt")).unwrap(), "run\n");
+    assert_eq!(first, read(&["preview", "core.Rows", "--inspect"]));
+    assert_eq!(
+        fs::read_to_string(dir.join("executions.txt")).unwrap(),
+        "run\n"
+    );
     typeql_lsp::workspace_owner::stop(&workspace).unwrap();
     fs::remove_dir_all(dir).unwrap();
 }

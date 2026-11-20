@@ -85,7 +85,9 @@ pub(crate) fn function_starts_on_line(source: &str, line: usize) -> Result<bool,
         }
         (matches!(node.kind(), "function_definition" | "function_declaration")
             && node.start_position().row + 1 == line)
-            || named_children(node).into_iter().any(|child| visit(child, line))
+            || named_children(node)
+                .into_iter()
+                .any(|child| visit(child, line))
     }
     Ok(visit(parse(source)?.root_node(), line))
 }
@@ -151,12 +153,15 @@ fn range(source: &str, node: Node<'_>) -> Range {
     }
 }
 
-pub fn byte_offset(source: &str, position: Position) -> Result<usize, crate::saved::RequestFailure> {
+pub fn byte_offset(
+    source: &str,
+    position: Position,
+) -> Result<usize, crate::saved::RequestFailure> {
     let mut line_start = 0;
     for _ in 0..position.line {
-        let relative = source[line_start..]
-            .find('\n')
-            .ok_or_else(|| crate::saved::RequestFailure::invalid("position line is outside the document"))?;
+        let relative = source[line_start..].find('\n').ok_or_else(|| {
+            crate::saved::RequestFailure::invalid("position line is outside the document")
+        })?;
         line_start += relative + 1;
     }
     let line_end = source[line_start..]
@@ -170,13 +175,17 @@ pub fn byte_offset(source: &str, position: Position) -> Result<usize, crate::sav
         }
         utf16_units += character.len_utf16();
         if utf16_units > position.character {
-            return Err(crate::saved::RequestFailure::invalid("position splits a UTF-16 surrogate pair"));
+            return Err(crate::saved::RequestFailure::invalid(
+                "position splits a UTF-16 surrogate pair",
+            ));
         }
     }
     if utf16_units == position.character {
         Ok(line_end)
     } else {
-        Err(crate::saved::RequestFailure::invalid("position character is outside the line"))
+        Err(crate::saved::RequestFailure::invalid(
+            "position character is outside the line",
+        ))
     }
 }
 
@@ -890,7 +899,10 @@ fn model_name_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSyn
     })
 }
 
-pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, crate::saved::RequestFailure> {
+pub fn hover(
+    source: &str,
+    position: Position,
+) -> Result<Option<HoverSyntax>, crate::saved::RequestFailure> {
     let offset = byte_offset(source, position)?;
     let tree = parse(source)?;
     let root = tree.root_node();
@@ -976,7 +988,6 @@ pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, cr
             expression = None;
             if let Some(st) = statement(identifier_node) {
                 probe_offset = Some(st.end_byte());
-
             }
         } else if enclosing_assign_call(source, identifier_node).is_some()
             || enclosing_schema_field_call(source, identifier_node).is_some()
@@ -1028,7 +1039,10 @@ fn find_sentinel_identifier<'tree>(source: &str, node: Node<'tree>) -> Option<No
     None
 }
 
-pub fn completion(source: &str, position: Position) -> Result<Option<CompletionSyntax>, crate::saved::RequestFailure> {
+pub fn completion(
+    source: &str,
+    position: Position,
+) -> Result<Option<CompletionSyntax>, crate::saved::RequestFailure> {
     let offset = byte_offset(source, position)?;
     let mut access = offset;
     while access > 0
@@ -1155,7 +1169,6 @@ model:named("DealAttempt", "doc")
         let filter = hover(source, at(source, "filter", 3)).unwrap().unwrap();
         assert_eq!(filter.role, HoverRole::Method);
         assert_eq!(filter.receiver.as_deref(), Some("rows"));
-
     }
 
     #[test]
@@ -1206,7 +1219,6 @@ local selected = union.price
         let source = "local f = function(user)\n  return user.name:upper()\nend\n";
         let syntax = hover(source, at(source, "upper", 1)).unwrap().unwrap();
         assert_eq!(syntax.probe_offset, source.find("return"));
-
     }
 
     #[test]
@@ -1300,7 +1312,6 @@ local outside = value.metric
             assert_eq!(syntax.expression.as_deref(), Some("project"));
         }
     }
-
 
     #[test]
     fn completion_does_not_treat_concatenation_or_varargs_as_member_access() {

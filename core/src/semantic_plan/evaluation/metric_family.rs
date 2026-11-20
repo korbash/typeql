@@ -39,9 +39,9 @@ impl Evaluator {
             let mut cells = Vec::new();
             for (visible, bindings) in by_name {
                 if bindings.len() < 2
-                    || !bindings
-                        .iter()
-                        .any(|(origin, _)| origin.member().is_some_and(|(scope, _)| scope != namespace))
+                    || !bindings.iter().any(|(origin, _)| {
+                        origin.member().is_some_and(|(scope, _)| scope != namespace)
+                    })
                 {
                     continue;
                 }
@@ -49,7 +49,10 @@ impl Evaluator {
                 groups.insert(visible, origins);
                 cells.extend(inputs.into_iter().map(CellInput::Cell));
             }
-            selected.operation = Operation::MetricFamily { key: key.clone(), groups: Some(groups) };
+            selected.operation = Operation::MetricFamily {
+                key: key.clone(),
+                groups: Some(groups),
+            };
             selected.inputs = cells
                 .into_iter()
                 .chain(checked.into_iter().map(CellInput::Name))
@@ -62,7 +65,10 @@ impl Evaluator {
             // Two declaration keys can point to the same structural formula
             // after an edit. Both participate in the family check.
             cells.sort();
-            selected.inputs = cells.into_iter().chain([CellInput::Name(key.clone())]).collect();
+            selected.inputs = cells
+                .into_iter()
+                .chain([CellInput::Name(key.clone())])
+                .collect();
         }
         Ok(Selection::empty(selected))
     }
@@ -93,7 +99,12 @@ impl Evaluator {
                 self.check_metric_domains(&namespace, name, cells.by_ref().take(count), fetch)?;
             }
         } else {
-            self.check_metric_domains(&namespace, name.ok_or("missing metric family name")?, cells, fetch)?;
+            self.check_metric_domains(
+                &namespace,
+                name.ok_or("missing metric family name")?,
+                cells,
+                fetch,
+            )?;
         }
         Completed::new(Value::Scope(FileScope::default()), StaticType::Scope)
     }
@@ -117,14 +128,20 @@ impl Evaluator {
                 let reason = match a.compatibility(b)? {
                     Compatibility::Compatible => continue,
                     Compatibility::Equal => {
-                        return Err(crate::error::SemanticError::new(crate::error::SemanticErrorKind::MetricFamily(name.into()), format!("duplicate metric domain {namespace}.{name}")).into())
+                        return Err(crate::error::SemanticError::new(
+                            crate::error::SemanticErrorKind::MetricFamily(name.into()),
+                            format!("duplicate metric domain {namespace}.{name}"),
+                        )
+                        .into())
                     }
                     Compatibility::Overlap => "overlap without nesting",
                     Compatibility::Unknown => "compatibility is not proved",
                 };
-                return Err(
-                    crate::error::SemanticError::new(crate::error::SemanticErrorKind::MetricFamily(name.into()), format!("incompatible metric domains {namespace}.{name}: {reason}")).into(),
-                );
+                return Err(crate::error::SemanticError::new(
+                    crate::error::SemanticErrorKind::MetricFamily(name.into()),
+                    format!("incompatible metric domains {namespace}.{name}: {reason}"),
+                )
+                .into());
             }
         }
         Ok(())

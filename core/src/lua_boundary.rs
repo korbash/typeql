@@ -22,7 +22,10 @@ pub enum DimensionInput {
         builtin: BuiltinName,
     },
     Refinement(Box<RefinementSyntax>),
-    Bound { #[serde(rename = "$typeql_bound")] bound: SetBound },
+    Bound {
+        #[serde(rename = "$typeql_bound")]
+        bound: SetBound,
+    },
     Literal {
         #[serde(rename = "$typeql_literal")]
         literal: Box<ScalarSyntax>,
@@ -44,7 +47,10 @@ pub struct SetSyntax {
 pub use crate::semantic_plan::identity::BuiltinKind as BuiltinName;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub enum SetBound { Empty, Any }
+pub enum SetBound {
+    Empty,
+    Any,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -123,9 +129,20 @@ pub(crate) enum NameFact {
     Member(MemberConstruction),
     Call(CallConstruction),
     Sdk(SdkConstruction),
-    FileScope { path: String, scope: ExecutedScope },
-    DefaultNamespace { path: String, namespace: String, location: DeclarationLocation },
-    NamespaceInclude { namespace: String, view: NamespaceView, location: DeclarationLocation },
+    FileScope {
+        path: String,
+        scope: ExecutedScope,
+    },
+    DefaultNamespace {
+        path: String,
+        namespace: String,
+        location: DeclarationLocation,
+    },
+    NamespaceInclude {
+        namespace: String,
+        view: NamespaceView,
+        location: DeclarationLocation,
+    },
     Export(ExportDeclaration),
     Namespace(NamespaceDeclaration),
     Field(FieldPublication),
@@ -165,7 +182,9 @@ pub(crate) struct CallConstruction {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum BuiltinCall { Filter }
+pub(crate) enum BuiltinCall {
+    Filter,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
@@ -198,26 +217,33 @@ pub(crate) enum CompoundArgument {
     },
 }
 
-fn argument_entries<'de, D: serde::Deserializer<'de>>(deserializer: D)
-    -> Result<std::collections::BTreeMap<TableKey, LuaArgument>, D::Error>
-{
+fn argument_entries<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<TableKey, LuaArgument>, D::Error> {
     use std::collections::BTreeMap;
     let entries = BTreeMap::<String, LuaArgument>::deserialize(deserializer)?;
-    Ok(entries.into_iter().map(|(key, value)| {
-        let key = if let Some(name) = key.strip_prefix("s:") {
-            TableKey::Name(name.into())
-        } else if let Some(index) = key.strip_prefix("n:").and_then(|index| index.parse().ok()) {
-            TableKey::Index(index)
-        } else {
-            TableKey::Other(key)
-        };
-        (key, value)
-    }).collect())
+    Ok(entries
+        .into_iter()
+        .map(|(key, value)| {
+            let key = if let Some(name) = key.strip_prefix("s:") {
+                TableKey::Name(name.into())
+            } else if let Some(index) = key.strip_prefix("n:").and_then(|index| index.parse().ok())
+            {
+                TableKey::Index(index)
+            } else {
+                TableKey::Other(key)
+            };
+            (key, value)
+        })
+        .collect())
 }
 
 impl LuaArgument {
     pub(crate) fn reference(&self) -> Option<&DimensionInput> {
-        match self { Self::Reference(value) => Some(&value.reference), _ => None }
+        match self {
+            Self::Reference(value) => Some(&value.reference),
+            _ => None,
+        }
     }
     pub(crate) fn dimension(&self) -> Option<&DimensionInput> {
         match self {
@@ -227,10 +253,16 @@ impl LuaArgument {
         }
     }
     pub(crate) fn entries(&self) -> Option<&std::collections::BTreeMap<TableKey, LuaArgument>> {
-        match self { Self::Compound(CompoundArgument::Table { entries }) => Some(entries), _ => None }
+        match self {
+            Self::Compound(CompoundArgument::Table { entries }) => Some(entries),
+            _ => None,
+        }
     }
     pub(crate) fn scalar(&self) -> Option<&ScalarSyntax> {
-        match self { Self::Scalar(value) => Some(value), _ => None }
+        match self {
+            Self::Scalar(value) => Some(value),
+            _ => None,
+        }
     }
 }
 
@@ -247,17 +279,44 @@ pub(crate) struct SdkConstruction {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SdkOperator {
-    Literal { value: ScalarSyntax },
-    Duration { value: ScalarSyntax },
-    OneOf { alternatives: Vec<DimensionInput> },
-    Pair { values: Vec<ProductComponent>, #[serde(default)] named: bool },
-    Tuple { values: Vec<ProductComponent>, #[serde(default)] named: bool },
-    CubePopulation { by: LuaArgument },
-    CubeAxis { value: DimensionInput, role: String },
-    CubeLevel { value: DimensionInput },
-    Defined { value: DimensionInput },
-    Fact { value: DimensionInput },
-    Witness { value: DimensionInput },
+    Literal {
+        value: ScalarSyntax,
+    },
+    Duration {
+        value: ScalarSyntax,
+    },
+    OneOf {
+        alternatives: Vec<DimensionInput>,
+    },
+    Pair {
+        values: Vec<ProductComponent>,
+        #[serde(default)]
+        named: bool,
+    },
+    Tuple {
+        values: Vec<ProductComponent>,
+        #[serde(default)]
+        named: bool,
+    },
+    CubePopulation {
+        by: LuaArgument,
+    },
+    CubeAxis {
+        value: DimensionInput,
+        role: String,
+    },
+    CubeLevel {
+        value: DimensionInput,
+    },
+    Defined {
+        value: DimensionInput,
+    },
+    Fact {
+        value: DimensionInput,
+    },
+    Witness {
+        value: DimensionInput,
+    },
     BindingSource {
         domain: DimensionInput,
         storage: TableBinding,
@@ -324,11 +383,14 @@ pub(crate) struct NamedSource {
     pub(crate) value: PhysicalInput,
 }
 
-fn physical_rows<'de, D: serde::Deserializer<'de>>(deserializer: D)
-    -> Result<Vec<std::collections::BTreeMap<String, crate::storage::bindings::PhysicalLiteral>>, D::Error>
-{
-    use std::collections::BTreeMap;
+fn physical_rows<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<
+    Vec<std::collections::BTreeMap<String, crate::storage::bindings::PhysicalLiteral>>,
+    D::Error,
+> {
     use crate::storage::bindings::PhysicalLiteral;
+    use std::collections::BTreeMap;
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Literal {
@@ -340,17 +402,24 @@ fn physical_rows<'de, D: serde::Deserializer<'de>>(deserializer: D)
         String(String),
     }
     let rows = Vec::<BTreeMap<String, Literal>>::deserialize(deserializer)?;
-    Ok(rows.into_iter().map(|row| row.into_iter().map(|(name, literal)| {
-        let value = match literal {
-            Literal::Null => PhysicalLiteral::Null,
-            Literal::Bool(value) => PhysicalLiteral::Bool(value),
-            Literal::Integer(value) => PhysicalLiteral::Integer(value),
-            Literal::Unsigned(value) => PhysicalLiteral::Unsigned(value),
-            Literal::Number(value) => PhysicalLiteral::Number(value),
-            Literal::String(value) => PhysicalLiteral::String(value),
-        };
-        (name, value)
-    }).collect()).collect())
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|(name, literal)| {
+                    let value = match literal {
+                        Literal::Null => PhysicalLiteral::Null,
+                        Literal::Bool(value) => PhysicalLiteral::Bool(value),
+                        Literal::Integer(value) => PhysicalLiteral::Integer(value),
+                        Literal::Unsigned(value) => PhysicalLiteral::Unsigned(value),
+                        Literal::Number(value) => PhysicalLiteral::Number(value),
+                        Literal::String(value) => PhysicalLiteral::String(value),
+                    };
+                    (name, value)
+                })
+                .collect()
+        })
+        .collect())
 }
 
 #[derive(Debug, Deserialize)]
@@ -375,9 +444,14 @@ pub(crate) struct UnaryConstruction {
 #[derive(Debug, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub(crate) enum ArithmeticOperand {
-    Reference { reference: DimensionInput },
+    Reference {
+        reference: DimensionInput,
+    },
     Scalar(ScalarSyntax),
-    Dimension { #[serde(rename = "dimension")] _dimension: DimensionInput },
+    Dimension {
+        #[serde(rename = "dimension")]
+        _dimension: DimensionInput,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -391,7 +465,12 @@ pub(crate) enum ScalarKind {
 
 impl ScalarKind {
     pub(crate) fn builtin(self) -> &'static str {
-        match self { Self::Nil => "Null", Self::Boolean => "Bool", Self::Number => "Number", Self::String => "String" }
+        match self {
+            Self::Nil => "Null",
+            Self::Boolean => "Bool",
+            Self::Number => "Number",
+            Self::String => "String",
+        }
     }
 }
 
@@ -408,7 +487,12 @@ pub struct ScalarSyntax {
 
 impl ScalarSyntax {
     pub(crate) fn null() -> Self {
-        Self { kind: ScalarKind::Nil, value: None, dtype: None, duration_unit: None }
+        Self {
+            kind: ScalarKind::Nil,
+            value: None,
+            dtype: None,
+            duration_unit: None,
+        }
     }
 }
 
@@ -429,7 +513,9 @@ pub(crate) struct DimensionDeclaration {
     pub(crate) doc: Option<String>,
 }
 
-fn true_flag() -> bool { true }
+fn true_flag() -> bool {
+    true
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -559,12 +645,24 @@ pub enum OutputKey {
 #[serde(tag = "kind", content = "value", deny_unknown_fields)]
 pub enum MemoValue<Input> {
     Literal(Option<LuaScalar>),
-    Symbolic { input: Input, shape: LogicalShape, view: Option<NamespaceView> },
-    Fact { dtype: Input, literal: LuaDatum, unit: bool, annotated: bool },
+    Symbolic {
+        input: Input,
+        shape: LogicalShape,
+        view: Option<NamespaceView>,
+    },
+    Fact {
+        dtype: Input,
+        literal: LuaDatum,
+        unit: bool,
+        annotated: bool,
+    },
     Namespace(NamespaceView),
     List(Vec<MemoValue<Input>>),
     Map(std::collections::BTreeMap<String, MemoValue<Input>>),
-    Container { path: Vec<OutputKey>, entries: Vec<(OutputKey, MemoValue<Input>)> },
+    Container {
+        path: Vec<OutputKey>,
+        entries: Vec<(OutputKey, MemoValue<Input>)>,
+    },
     Alias(Vec<OutputKey>),
     Argument(Vec<ArgumentKey>),
 }
@@ -600,8 +698,14 @@ pub(crate) struct ArgumentHandle {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum CallMemo {
-    Bypass { bypass: bool, reason: String },
-    Miss { key: String, hit: bool },
+    Bypass {
+        bypass: bool,
+        reason: String,
+    },
+    Miss {
+        key: String,
+        hit: bool,
+    },
     Hit {
         key: String,
         hit: bool,
@@ -618,7 +722,10 @@ pub enum LogicalShape {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum PhysicalInput {
-    Key { #[serde(rename = "$typeql_binding")] key: String },
+    Key {
+        #[serde(rename = "$typeql_binding")]
+        key: String,
+    },
     Address(String),
 }
 
@@ -665,15 +772,19 @@ pub struct CallableDescription {
 pub struct CallableParameter {
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
-    #[serde(default, deserialize_with = "present_lua_default", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present_lua_default",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub default: Option<LuaDatum>,
     #[serde(default)]
     pub optional: bool,
 }
 
-fn present_lua_default<'de, D: serde::Deserializer<'de>>(de: D)
-    -> Result<Option<LuaDatum>, D::Error>
-{
+fn present_lua_default<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<LuaDatum>, D::Error> {
     LuaDatum::deserialize(de).map(Some)
 }
 
@@ -696,12 +807,25 @@ pub struct CallableCode {
 #[serde(tag = "kind", content = "value", deny_unknown_fields)]
 pub enum ModuleInput {
     Scalar(LuaScalar),
-    Symbolic { input: DimensionInput, shape: LogicalShape, view: Option<NamespaceView> },
+    Symbolic {
+        input: DimensionInput,
+        shape: LogicalShape,
+        view: Option<NamespaceView>,
+    },
     Namespace(NamespaceView),
     Physical(PhysicalInput),
     Callable(CallableKey),
-    Fact { dtype: DimensionInput, literal: LuaDatum, unit: bool, #[serde(default)] annotated: bool },
-    Container { id: u64, entries: Vec<(OutputKey, ModuleInput)> },
+    Fact {
+        dtype: DimensionInput,
+        literal: LuaDatum,
+        unit: bool,
+        #[serde(default)]
+        annotated: bool,
+    },
+    Container {
+        id: u64,
+        entries: Vec<(OutputKey, ModuleInput)>,
+    },
     Alias(u64),
 }
 
@@ -709,12 +833,25 @@ pub enum ModuleInput {
 #[serde(tag = "kind", content = "value", deny_unknown_fields)]
 pub enum ModuleOutput {
     Scalar(LuaScalar),
-    Symbolic { input: CellInput, shape: LogicalShape, view: Option<NamespaceView> },
+    Symbolic {
+        input: CellInput,
+        shape: LogicalShape,
+        view: Option<NamespaceView>,
+    },
     Namespace(NamespaceView),
     Physical(String),
     Callable(CallableKey),
-    Fact { dtype: CellInput, literal: LuaDatum, unit: bool, #[serde(default)] annotated: bool },
-    Container { id: u64, entries: Vec<(OutputKey, ModuleOutput)> },
+    Fact {
+        dtype: CellInput,
+        literal: LuaDatum,
+        unit: bool,
+        #[serde(default)]
+        annotated: bool,
+    },
+    Container {
+        id: u64,
+        entries: Vec<(OutputKey, ModuleOutput)>,
+    },
     Alias(u64),
 }
 
@@ -786,23 +923,50 @@ pub enum LuaRequest {
 #[derive(Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StorageRequest {
-    Begin { script_path: Option<String> },
+    Begin {
+        script_path: Option<String>,
+    },
     Commit {},
     Abort {},
     Stats {},
-    File { path: String, loaded_source: Option<String> },
-    FileBytes { path: String },
-    LuaCodeFile { path: String },
-    Environment { name: String, #[serde(default)] hash: EnvironmentObservation },
-    RuntimeSource { path: String, source: String },
+    File {
+        path: String,
+        loaded_source: Option<String>,
+    },
+    FileBytes {
+        path: String,
+    },
+    LuaCodeFile {
+        path: String,
+    },
+    Environment {
+        name: String,
+        #[serde(default)]
+        hash: EnvironmentObservation,
+    },
+    RuntimeSource {
+        path: String,
+        source: String,
+    },
     InputVersions {},
-    ModuleRequire { name: String },
-    ModuleGet { name: String, path: String },
+    ModuleRequire {
+        name: String,
+    },
+    ModuleGet {
+        name: String,
+        path: String,
+    },
     ModuleSave(ModuleSave),
-    ModuleCallable { key: CallableKey },
-    NamespaceCallableUsed { key: CallableKey },
+    ModuleCallable {
+        key: CallableKey,
+    },
+    NamespaceCallableUsed {
+        key: CallableKey,
+    },
     ExportedCallStart(CallStart),
-    ExportedCallCancel { key: String },
+    ExportedCallCancel {
+        key: String,
+    },
     ExportedCallFinish(CallFinish),
 }
 

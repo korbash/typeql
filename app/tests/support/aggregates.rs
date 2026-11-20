@@ -5,7 +5,10 @@ fn provider(value: &str, key: &str) -> String {
 }
 const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\nlocal Key=tq.namespace('core').Key\nlocal Pair=Key*tq.Bool\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nKey.with_namespace(out).total=Deal.value:sum{by=Deal.key}\nPair.with_namespace(out).paired=Deal.value:sum{by=tq.pair(Deal.key,Deal.flag)}\ntq.Unit.with_namespace(out).all=Deal:count()\nKey.with_namespace(out).values=Deal.value:count{by=Deal.key}\nKey.with_namespace(out).distinct=Deal.value:uniq{by=Deal.key}\nKey.with_namespace(out).minimum=Deal.value:min{by=Deal.key}\nKey.with_namespace(out).maximum=Deal.value:max{by=Deal.key}\nKey.with_namespace(out).average=Deal.value:avg{by=Deal.key}\nKey.with_namespace(out).flags=Deal.flag:sum{by=Deal.key}\nKey.with_namespace(out).dependent=Key.total+1\ntq.use('out',{only={'total'}})\nlocal observed_total=Key.total\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
-    published_body(model,model.rpc("typeql/inspect", json!({"cell":named(report,"out",name)})))
+    published_body(
+        model,
+        model.rpc("typeql/inspect", json!({"cell":named(report,"out",name)})),
+    )
 }
 fn assert_consumer_unchanged(model: &Model, report: &Value) {
     assert_eq!(
@@ -36,7 +39,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     );
     assert_eq!(first["errors"], json!([]));
     // Owned application keeps source anchors for public Names, without native metric-instance/type/role rows.
-    
+
     let total = inspect(&model, &first, "total");
     assert_eq!(total["formula"]["operation"], "call");
     assert_eq!(total["formula"]["literals"]["method"], "sum");
@@ -62,7 +65,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     );
     assert_eq!(changed["errors"], json!([]));
     assert_consumer_unchanged(&model, &changed);
-    
+
     assert!(hover.contains("**Domain:** [`Key`]"), "{hover}");
     let changed_total = inspect(&model, &changed, "total");
     assert_ne!(
@@ -79,7 +82,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     assert_eq!(changed_key["errors"], json!([]));
     assert_consumer_unchanged(&model, &changed_key);
     // Logical work is unchanged; ordinary fields no longer persist native row/declaration/type views.
-    
+
     eprintln!("aggregate key change: {}", changed_key["attempt"]);
     let keyed = inspect(&model, &changed_key, "total");
     assert_eq!(
@@ -92,10 +95,13 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     );
     let (_, hover) = hover_type(&model, "demo/consumer.lua", CONSUMER, "Key.total");
     assert!(hover.contains("**Domain:** [`Key`]"), "{hover}");
-    let broken = provider("core.Deal.with_namespace(core):declare('bad',tq.String)", "tq.String");
+    let broken = provider(
+        "core.Deal.with_namespace(core):declare('bad',tq.String)",
+        "tq.String",
+    );
     let failed = model.save("demo/provider.lua", &broken);
     assert_consumer_unchanged(&model, &failed);
-    
+
     eprintln!("aggregate invalid value: {}", failed["attempt"]);
     assert!(failed["errors"]
         .to_string()
@@ -132,19 +138,28 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     counters(&changed_key, 1, 39, 501, 35);
     counters(&failed, 1, 30, 416, 30);
     counters(&repaired, 1, 31, 416, 30);
-    assert_eq!(first["attempt"]["write_tables"], json!({
-        "cells.formulas":89,"cells.refcount":89,"cells.results":89,"cells.users":177,
-        "files":35,"meta":2,"modules":3,"names":69,"names.users":51,
-        "regions":17,"regions.by_file":17,"scopes":3
-    }));
-    assert_eq!(changed["attempt"]["write_tables"], json!({
-        "cells.formulas":58,"cells.refcount":58,"cells.results":58,"cells.users":134,
-        "files":1,"meta":2,"modules":1,"names":23,"names.users":46
-    }));
-    assert_eq!(changed_key["attempt"]["write_tables"], json!({
-        "cells.formulas":70,"cells.refcount":72,"cells.results":70,"cells.users":162,
-        "files":1,"meta":2,"modules":2,"names":35,"names.users":51,"regions":18,"regions.by_file":18
-    }));
+    assert_eq!(
+        first["attempt"]["write_tables"],
+        json!({
+            "cells.formulas":89,"cells.refcount":89,"cells.results":89,"cells.users":177,
+            "files":35,"meta":2,"modules":3,"names":69,"names.users":51,
+            "regions":17,"regions.by_file":17,"scopes":3
+        })
+    );
+    assert_eq!(
+        changed["attempt"]["write_tables"],
+        json!({
+            "cells.formulas":58,"cells.refcount":58,"cells.results":58,"cells.users":134,
+            "files":1,"meta":2,"modules":1,"names":23,"names.users":46
+        })
+    );
+    assert_eq!(
+        changed_key["attempt"]["write_tables"],
+        json!({
+            "cells.formulas":70,"cells.refcount":72,"cells.results":70,"cells.users":162,
+            "files":1,"meta":2,"modules":2,"names":35,"names.users":51,"regions":18,"regions.by_file":18
+        })
+    );
     let repair_tables = json!({
         "cells.formulas":60,"cells.refcount":63,"cells.results":60,"cells.users":145,
         "files":1,"meta":2,"modules":1,"names":29,"names.users":52,"regions":2,"regions.by_file":1
@@ -271,38 +286,69 @@ fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64)
 fn expression_export_comments_are_authoritative_in_saved_inspection() {
     let provider="local tq=require('typeql')\nlocal ns=tq.namespace('docs')\ntq.use('docs')\nns.Item=tq.dimension(tq.Number)\nlocal Item=ns.Item\n--- This comment is overridden.\nItem.with_namespace(ns):declare('amount',tq.Number,{doc='Explicit amount'})\n--- Twice the amount.\nItem.with_namespace(ns).double=Item.amount*2\n--- Alias description.\nItem.with_namespace(ns).alias=Item.double\nItem.with_namespace(ns).bare=Item.double\nreturn true\n";
     let reader="local tq=require('typeql')\nlocal ns=tq.namespace('docs');local Item=ns.Item.with_namespace(ns)\nlocal double,alias,bare,amount=Item.double,Item.alias,Item.bare,Item.amount\nreturn true\n";
-    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.reader');return true"),("demo/provider.lua",provider),("demo/reader.lua",reader)]);
-    let before=model.rebuild();assert_eq!(before["errors"],json!([]),"{}",before["errors"]);
+    let model = Model::new(&[
+        (
+            "demo/model.lua",
+            "require('demo.provider');require('demo.reader');return true",
+        ),
+        ("demo/provider.lua", provider),
+        ("demo/reader.lua", reader),
+    ]);
+    let before = model.rebuild();
+    assert_eq!(before["errors"], json!([]), "{}", before["errors"]);
     let hover = |name| hover_type(&model, "demo/reader.lua", reader, name).1;
     assert!(hover("Item.double").contains("Twice the amount."));
     assert!(hover("Item.alias").contains("Alias description."));
     assert!(!hover("Item.bare").contains("Alias description."));
     assert!(!hover("Item.bare").contains("Twice the amount."));
     assert!(hover("Item.amount").contains("Explicit amount"));
-    let changed=provider.replace("Twice the amount.","Changed expression.");
-    let after=model.save("demo/provider.lua",&changed);assert_eq!(after["errors"],json!([]),"{}",after["errors"]);
-    assert_eq!(named(&before,"docs","double"),named(&after,"docs","double"));
-    for field in ["modules_executed","new_cells"] {assert_eq!(after["attempt"][field],0,"{after}");}
+    let changed = provider.replace("Twice the amount.", "Changed expression.");
+    let after = model.save("demo/provider.lua", &changed);
+    assert_eq!(after["errors"], json!([]), "{}", after["errors"]);
+    assert_eq!(
+        named(&before, "docs", "double"),
+        named(&after, "docs", "double")
+    );
+    for field in ["modules_executed", "new_cells"] {
+        assert_eq!(after["attempt"][field], 0, "{after}");
+    }
     assert!(hover("Item.double").contains("Changed expression."));
     assert!(hover("Item.alias").contains("Alias description."));
 }
 
 #[test]
 fn logical_namespace_expression_documentation_spec() {
-    let model=Model::new(&[]);
+    let model = Model::new(&[]);
     let output=model.raw("function describe(_,f) f() end;it=setmetatable({skip=function() end},{__call=function(_,name,f) if name=='publishes logical dimensions and metrics to the catalog and imports' or name=='publishes compound-domain metrics independently of a row owner' or name=='shares registration with export and reports the first binding on every replacement' then f() end end});require('spec.namespaces_spec')");
-    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
 fn symbolic_operation_uses_the_method_receiver_without_a_construction_read() {
     let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);ns.Item.with_namespace(ns):declare('amount',tq.Number);return true";
     let reader="local tq=require('typeql');local ns=tq.use('core');local input=ns.Item;local out=tq.namespace('out');input.with_namespace(out).rounded=input.amount:floor();return true";
-    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.reader');return true"),("demo/provider.lua",provider),("demo/reader.lua",reader)]);
-    let report=model.rebuild();
-    assert_eq!(report["errors"],json!([]),"{}",report["errors"]);
-    assert_eq!(report["attempt"]["barriers"],0);
-    let rounded=inspect(&model,&report,"rounded");
-    assert_eq!(rounded["result"]["value"]["Metric"]["expression"]["Node"]["tag"],"call");
-    assert_eq!(rounded["result"]["value"]["Metric"]["expression"]["Node"]["name"],"floor");
+    let model = Model::new(&[
+        (
+            "demo/model.lua",
+            "require('demo.provider');require('demo.reader');return true",
+        ),
+        ("demo/provider.lua", provider),
+        ("demo/reader.lua", reader),
+    ]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
+    assert_eq!(report["attempt"]["barriers"], 0);
+    let rounded = inspect(&model, &report, "rounded");
+    assert_eq!(
+        rounded["result"]["value"]["Metric"]["expression"]["Node"]["tag"],
+        "call"
+    );
+    assert_eq!(
+        rounded["result"]["value"]["Metric"]["expression"]["Node"]["name"],
+        "floor"
+    );
 }

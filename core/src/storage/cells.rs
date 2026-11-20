@@ -1,20 +1,20 @@
 //! Immutable formula cells. Names and declaration metadata are separate roots;
 //! a namespace edit never changes the meaning of an already stored cell.
-#[cfg(test)]
-use crate::formula::ExpressionKind;
 use super::*;
 #[cfg(test)]
+use crate::formula::ExpressionKind;
+#[cfg(test)]
 use serde_json::Value;
-mod names;
 mod name_key;
-pub use name_key::{NameKey, NameNamespace, ProjectName};
+mod names;
 pub(crate) use name_key::NameAddress;
+pub use name_key::{NameKey, NameNamespace, ProjectName};
 mod codec;
 pub(crate) mod operation;
-pub(super) mod users;
-mod wave;
 #[cfg(test)]
 mod storage_tests;
+pub(super) mod users;
+mod wave;
 pub(super) use names::Draft as NameDraft;
 pub(crate) use wave::Wave;
 
@@ -69,13 +69,18 @@ impl std::str::FromStr for CellId {
 }
 
 impl Serialize for CellId {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
         serializer.collect_str(self)
     }
 }
 
 impl<'de> Deserialize<'de> for CellId {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
         let hex = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
         hex.parse().map_err(serde::de::Error::custom)
     }
@@ -97,7 +102,10 @@ pub(crate) struct Formula {
 }
 impl Formula {
     pub(crate) fn id(&self) -> Result<CellId> {
-        Ok(CellId::digest(&canonical_key(&(&self.operation, &self.inputs))?))
+        Ok(CellId::digest(&canonical_key(&(
+            &self.operation,
+            &self.inputs,
+        ))?))
     }
 }
 pub(crate) type CellResult = crate::semantic_plan::values::Completed;
@@ -124,7 +132,12 @@ impl Name {
     }
 
     fn dependencies(&self) -> impl Iterator<Item = &NameKey> {
-        self.source.iter().chain(self.metadata.blocked_metric_key.iter().filter(|key| self.source.as_ref() != Some(*key)))
+        self.source.iter().chain(
+            self.metadata
+                .blocked_metric_key
+                .iter()
+                .filter(|key| self.source.as_ref() != Some(*key)),
+        )
     }
 }
 
@@ -200,7 +213,8 @@ impl Store {
         result.validate_inputs(&formula)?;
         let data = codec::result(result)?;
         let previous = read!(self, tx, {
-            Ok(tx.open_table(RESULTS)
+            Ok(tx
+                .open_table(RESULTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .get(&id.0)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -209,7 +223,8 @@ impl Store {
         if let Some(unchanged) = previous {
             if !unchanged {
                 return Err(crate::CoreError::Internal(format!(
-                    "attempt to change immutable cell {} ({:?})", id, formula.operation
+                    "attempt to change immutable cell {} ({:?})",
+                    id, formula.operation
                 )));
             }
             return Ok(());
@@ -241,9 +256,10 @@ fn test_result(value: Value) -> CellResult {
     }
     CellResult::new(
         V::Literal {
-            expression: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
-                value,
-            } })),
+            expression: Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Literal { value },
+            })),
         },
         StaticType::Literal(Type::Base(BaseIdentity::Builtin(BuiltinKind::Number))),
     )
@@ -256,7 +272,10 @@ fn test_value(value: &crate::semantic_plan::values::Value) -> Value {
         V::Literal {
             expression: Expr::Node(node),
         } => match node.as_ref() {
-            crate::formula::Expression { kind: ExpressionKind::Literal { value, .. }, .. } => value.clone(),
+            crate::formula::Expression {
+                kind: ExpressionKind::Literal { value, .. },
+                ..
+            } => value.clone(),
             _ => panic!("not a test literal"),
         },
         _ => panic!("not a test literal"),
@@ -270,10 +289,16 @@ mod tests {
     fn a_name_publication_replaces_roots_without_rewriting_retained_names_or_cells() {
         let db = Store::memory().unwrap();
         let cell = db
-            .cell_put(&Formula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(3)), inputs: vec![] })
+            .cell_put(&Formula {
+                operation: crate::storage::cell_operation::Operation::Literal(
+                    crate::storage::cell_operation::Datum::Integer(3),
+                ),
+                inputs: vec![],
+            })
             .unwrap();
         db.cell_complete(&cell, &test_result(json!(3))).unwrap();
-        let binding = Name {source:None,
+        let binding = Name {
+            source: None,
             cell: cell.clone(),
             metadata: NameMetadata::fixture("model", None, None),
         };
@@ -285,17 +310,17 @@ mod tests {
             db.cell_bind(scope, name, &binding).unwrap();
         }
         db.save_module(&crate::storage::modules::ModuleRecord {
-                name: "model".into(),
-                path: "/model.lua".into(),
-                code: "test".into(),
-                requires: vec![],
-                conservative: vec![],
-                exports: vec![
-                    NameKey::object("model", "removed"),
-                    NameKey::object("model", "retained"),
-                ],
-                ..Default::default()
-            })
+            name: "model".into(),
+            path: "/model.lua".into(),
+            code: "test".into(),
+            requires: vec![],
+            conservative: vec![],
+            exports: vec![
+                NameKey::object("model", "removed"),
+                NameKey::object("model", "retained"),
+            ],
+            ..Default::default()
+        })
         .unwrap();
         let creations = db.cell_creations.get();
         db.saved_names_begin("entry").unwrap();
@@ -307,7 +332,7 @@ mod tests {
         assert!(db.cell_name("@sdk", "Integer").unwrap().is_some());
         db.cell_bind("model", "retained", &binding).unwrap();
         assert_eq!(db.cell_members("model").unwrap().len(), 2);
-        db.saved_name_scope_finish("model",false).unwrap();
+        db.saved_name_scope_finish("model", false).unwrap();
         assert_eq!(db.cell_members("model").unwrap().len(), 1);
         db.cell_names_finish().unwrap();
         db.saved_names_end();
@@ -339,25 +364,40 @@ mod tests {
     fn discarded_name_publications_and_their_diagnostics_do_not_replace_saved_roots() {
         let db = Store::memory().unwrap();
         let cell = db
-            .cell_put(&Formula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(3)), inputs: vec![] })
+            .cell_put(&Formula {
+                operation: crate::storage::cell_operation::Operation::Literal(
+                    crate::storage::cell_operation::Datum::Integer(3),
+                ),
+                inputs: vec![],
+            })
             .unwrap();
         db.cell_complete(&cell, &test_result(json!({"error":"failure"})))
             .unwrap();
         db.cell_bind(
             "model",
             "saved",
-            &Name {source:None,
+            &Name {
+                source: None,
                 cell: cell.clone(),
                 metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
             },
         )
         .unwrap();
         db.cell_names_begin();
-        db.cell_bind_error("broken", cell, NameMetadata::diagnostic_name(
-            NameOwner::from_module("model"),
-            DeclarationLocation { path: "test.lua".into(), line: 1 }.into(),
-            DiagnosticSubject::default(),
-        )).unwrap();
+        db.cell_bind_error(
+            "broken",
+            cell,
+            NameMetadata::diagnostic_name(
+                NameOwner::from_module("model"),
+                DeclarationLocation {
+                    path: "test.lua".into(),
+                    line: 1,
+                }
+                .into(),
+                DiagnosticSubject::default(),
+            ),
+        )
+        .unwrap();
         assert_eq!(db.cell_errors(None).unwrap().len(), 1);
         assert!(db.cell_name("@error/model", "broken").unwrap().is_some());
         db.reset_request();
@@ -369,10 +409,16 @@ mod tests {
     fn removing_a_name_keeps_aliases_and_historical_cell_results() {
         let db = Store::memory().unwrap();
         let cell = db
-            .cell_put(&Formula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(3)), inputs: vec![] })
+            .cell_put(&Formula {
+                operation: crate::storage::cell_operation::Operation::Literal(
+                    crate::storage::cell_operation::Datum::Integer(3),
+                ),
+                inputs: vec![],
+            })
             .unwrap();
         db.cell_complete(&cell, &test_result(json!(3))).unwrap();
-        let binding = Name {source:None,
+        let binding = Name {
+            source: None,
             cell: cell.clone(),
             metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
         };
@@ -395,7 +441,13 @@ mod tests {
         engine.command(crate::Transaction::Begin).unwrap();
         let (old, new) = engine.with(|| {
             crate::context::with(|c| {
-                let formula = |factor| Formula { operation: crate::storage::cell_operation::Operation::Fixture("multiply".into(), crate::storage::cell_operation::Datum::from(json!({"factor":factor}))), inputs: vec![] };
+                let formula = |factor| Formula {
+                    operation: crate::storage::cell_operation::Operation::Fixture(
+                        "multiply".into(),
+                        crate::storage::cell_operation::Datum::from(json!({"factor":factor})),
+                    ),
+                    inputs: vec![],
+                };
                 let old = c.store.cell_put(&formula(2)).unwrap();
                 let new = c.store.cell_put(&formula(3)).unwrap();
                 assert_ne!(old, new);
@@ -407,13 +459,15 @@ mod tests {
                     .cell_bind(
                         "sales",
                         "amount",
-                        &Name {source:None,
+                        &Name {
+                            source: None,
                             cell: old.clone(),
                             metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
                         },
                     )
                     .unwrap();
-                assert!(c.store
+                assert!(c
+                    .store
                     .cell_retarget_candidate(
                         &NameKey::object("sales", "amount"),
                         "fixture",

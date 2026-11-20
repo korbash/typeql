@@ -1,6 +1,6 @@
 //! Request-local lowering of canonical physical contracts.
-use crate::formula::ExpressionKind;
 use super::*;
+use crate::formula::ExpressionKind;
 use crate::storage::bindings::{columns, Contract, Storage};
 impl View<'_> {
     pub(super) fn physical_reference(
@@ -27,19 +27,19 @@ impl View<'_> {
                 return Ok(parent);
             }
             if !row || source.plan() != Some(plan) {
-                return self.allocate(crate::formula::Expression { meta: crate::formula::Metadata {
+                return self.allocate(crate::formula::Expression {
+                    meta: crate::formula::Metadata {
                         target_plan: Some(plan),
                         ..Default::default()
-                    }, kind: ExpressionKind::Property {
-                    parent,
-                    name,
-                } });
+                    },
+                    kind: ExpressionKind::Property { parent, name },
+                });
             }
         }
-        self.allocate(crate::formula::Expression { meta: Default::default(), kind: ExpressionKind::Field {
-            plan,
-            name,
-        } })
+        self.allocate(crate::formula::Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Field { plan, name },
+        })
     }
     fn physical_column(
         &mut self,
@@ -94,7 +94,10 @@ impl View<'_> {
             return Err("implementation read is not a representation".into());
         };
         let members = columns(store, &source.selection.cell(store)?)?;
-        let table = source.storage.table().map(|(database, table)| format!("{database}.{table}"));
+        let table = source
+            .storage
+            .table()
+            .map(|(database, table)| format!("{database}.{table}"));
         let mut schema = members
             .iter()
             .map(|(name, cell)| self.physical_column(name.clone(), cell, None, table.as_deref()))
@@ -114,13 +117,24 @@ impl View<'_> {
             description: None,
         });
         let rows = match source.storage {
-            Storage::Finite { rows } => rows.into_iter().map(|row|row.into_iter().map(|(name,value)|(name,value.json())).collect()).collect(),
+            Storage::Finite { rows } => rows
+                .into_iter()
+                .map(|row| {
+                    row.into_iter()
+                        .map(|(name, value)| (name, value.json()))
+                        .collect()
+                })
+                .collect(),
             _ => vec![],
         };
         let id = self.plans.len() + 1;
         self.plans.push(model::Plan {
             id,
-            tag: if table.is_some() { model::PlanKind::Table } else { model::PlanKind::Values },
+            tag: if table.is_some() {
+                model::PlanKind::Table
+            } else {
+                model::PlanKind::Values
+            },
             name: format!("read_{}", &key[..12.min(key.len())]),
             schema,
             identity,
@@ -142,7 +156,11 @@ impl View<'_> {
             ..Default::default()
         })
     }
-    pub(super) fn physical_population(&mut self, population: &Source, formula: &CellFormula) -> Result<Option<model::Source>> {
+    pub(super) fn physical_population(
+        &mut self,
+        population: &Source,
+        formula: &CellFormula,
+    ) -> Result<Option<model::Source>> {
         let cache = self.source_key(population, formula)?;
         if let Some(id) = self.nominal_plans.get(&cache) {
             return Ok(Some(model::Source {
@@ -156,10 +174,12 @@ impl View<'_> {
         for (key, binding) in store.physical_bindings()? {
             if let Contract::Recovery(recovery) = binding.contract {
                 let (target_formula, target) = self.load(&recovery.target.cell(store)?)?;
-                if let Value::Set {plan, source} = target.value {
+                if let Value::Set { plan, source } = target.value {
                     let source = match (source, plan) {
                         (Some(source), _) => source,
-                        (None, super::super::values::SetPlan::Static(domain)) => Source::Nominal { domain },
+                        (None, super::super::values::SetPlan::Static(domain)) => {
+                            Source::Nominal { domain }
+                        }
                         _ => continue,
                     };
                     if self.source_key(&source, &target_formula)? == cache {
@@ -168,9 +188,13 @@ impl View<'_> {
                 }
             }
         }
-        if candidates.is_empty() { return Ok(None); }
+        if candidates.is_empty() {
+            return Ok(None);
+        }
         if candidates.len() != 1 {
-            return Err("ambiguous physical implementations; select a single explicit from contract".into());
+            return Err(
+                "ambiguous physical implementations; select a single explicit from contract".into(),
+            );
         }
         let (key, recovery) = candidates.pop().unwrap();
         let resolved = self.resolve_source(population, formula)?;
@@ -256,18 +280,20 @@ pub(super) fn nominal_domain(dtype: &Type) -> Result<Option<String>> {
         Type::Set(node) => match node.as_ref() {
             Node::Literal { primitive, .. } => nominal_domain(primitive)?,
             Node::Union { parts } => {
-            let mut domain = None;
-            for part in parts {
-                if *part == Type::builtin(BuiltinKind::Null) {
-                    continue;
+                let mut domain = None;
+                for part in parts {
+                    if *part == Type::builtin(BuiltinKind::Null) {
+                        continue;
+                    }
+                    let Some(key) = nominal_domain(part)? else {
+                        return Ok(None);
+                    };
+                    if domain.as_ref().is_some_and(|domain| *domain != key) {
+                        return Ok(None);
+                    }
+                    domain = Some(key);
                 }
-                let Some(key) = nominal_domain(part)? else { return Ok(None); };
-                if domain.as_ref().is_some_and(|domain| *domain != key) {
-                    return Ok(None);
-                }
-                domain = Some(key);
-            }
-            domain
+                domain
             }
             _ => None,
         },

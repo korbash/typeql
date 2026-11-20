@@ -7,7 +7,11 @@ fn shape(dtype: &Value) -> String {
         return base.into();
     }
     if let Some(base) = dtype["Base"]["Declared"].as_object() {
-        return format!("{}.{}", base["namespace"].as_str().unwrap(), base["name"].as_str().unwrap());
+        return format!(
+            "{}.{}",
+            base["namespace"].as_str().unwrap(),
+            base["name"].as_str().unwrap()
+        );
     }
     let node = &dtype["Set"];
     match node["tag"].as_str() {
@@ -39,16 +43,25 @@ fn shape(dtype: &Value) -> String {
         }
         Some("union") => {
             let children = node["parts"].as_array().unwrap();
-            let mut parts = children.iter().filter(|child| {
-                let node = &child["Set"];
-                node["tag"] != "literal" || !children.contains(&node["primitive"])
-            }).map(shape).collect::<Vec<_>>();
+            let mut parts = children
+                .iter()
+                .filter(|child| {
+                    let node = &child["Set"];
+                    node["tag"] != "literal" || !children.contains(&node["primitive"])
+                })
+                .map(shape)
+                .collect::<Vec<_>>();
             parts.sort();
             parts.join("|")
         }
         Some("refinement") => {
             let step = node["step"].as_f64();
-            match (node["predicate"].as_str(), node["temporal"].as_str(), node["unit"].as_str(), step) {
+            match (
+                node["predicate"].as_str(),
+                node["temporal"].as_str(),
+                node["unit"].as_str(),
+                step,
+            ) {
                 (Some("integer"), Some(""), Some(""), None) => "Integer",
                 (_, Some("instant"), Some("minute"), Some(60.0)) => "Minute",
                 (_, Some("instant"), Some("hour"), Some(3600.0)) => "Hour",
@@ -59,15 +72,23 @@ fn shape(dtype: &Value) -> String {
                 (_, Some("duration"), Some(""), Some(3600.0)) => "Hours",
                 (_, Some("duration"), Some(""), Some(86400.0)) => "Days",
                 _ => panic!("unexpected refinement {dtype}"),
-            }.into()
+            }
+            .into()
         }
         Some("product") => {
             let fields = node["fields"].as_array().unwrap();
             if fields.is_empty() {
                 format!("({} * {})", shape(&node["left"]), shape(&node["right"]))
             } else {
-                let fields = fields.iter().map(|field|
-                    format!("{}={}", field["name"].as_str().unwrap(), shape(&field["type"])))
+                let fields = fields
+                    .iter()
+                    .map(|field| {
+                        format!(
+                            "{}={}",
+                            field["name"].as_str().unwrap(),
+                            shape(&field["type"])
+                        )
+                    })
                     .collect::<Vec<_>>();
                 format!("{{{}}}", fields.join(", "))
             }
@@ -82,7 +103,10 @@ fn types(source: &str, expected: &[(&str, &str)]) {
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
     assert_eq!(report["attempt"]["barriers"], 0, "{report}");
     assert!(model.command(&["owner", "stop"]).status.success());
-    let saved = Engine::open(model.0.join(".typeql/model.redb")).unwrap().published().unwrap();
+    let saved = Engine::open(model.0.join(".typeql/model.redb"))
+        .unwrap()
+        .published()
+        .unwrap();
     let mut mismatches = Vec::new();
     for &(name, want) in expected {
         let cell = metric(&report, "observed", name);
@@ -99,7 +123,8 @@ fn types(source: &str, expected: &[(&str, &str)]) {
 
 #[test]
 fn saved_type_inspection_preserves_temporal_precision_and_nullable_windows() {
-    types(r#"
+    types(
+        r#"
 local tq=require('typeql')
 local ns=tq.namespace('input')
 ns.Event=tq.dimension(tq.Number)
@@ -179,31 +204,71 @@ Event:declare('score',tq.Number|nil)
 out.category=Event.category:top{by=Event.score,other='Other'}
 out.category_nullable=Event.category:top{by=Event.score,limit=2}
 return out
-"#, &[
-        ("hour","Hour"), ("finer","Hour"), ("plus","Hour"), ("reverse","Hour"),
-        ("minutes","Minute"), ("days","Day"), ("months","Month"), ("years","Year"),
-        ("elapsed","Hours"), ("year_month","Days"), ("add_durations","Hours"),
-        ("scale","Hours"), ("divide_duration","Duration"), ("negate","Hours"),
-        ("add_integer","Integer"), ("divide_integer","Number"), ("maybe","Hour|Null"),
-        ("epoch","Time"), ("parsed","Time"), ("difference","Number"), ("timezone","Time"),
-        ("clock_hour","Number"), ("year_number","Number"), ("clock","TimeOfDay"), ("date","Day"),
-        ("position","Integer"), ("previous","Null|Time"), ("maybe_previous","Null|Time"),
-        ("cast","Time"), ("maybe_cast","Null|Time"), ("literal","Hour"),
-        ("plain",r#"String<"plain">"#), ("nullish","Null|Time"), ("shift","Minutes"),
-        ("shift_hour","Hour"), ("shift_from_left","Hour"), ("shift_minute","Minute"),
-        ("shift_day","Day"), ("shift_month","Month"), ("shift_year","Year"),
-        ("duration_sum","Hours"), ("maybe_shift","Hour|Null"),
-        ("category","String"), ("category_nullable","Null|String"),
-        ("First_left","Hour"), ("First_right","Hour"), ("Second_left","Hour"), ("Second_right","Hour"),
-        ("total","Hours|Null"), ("avg","Duration|Null"), ("group_hour","Hour"),
-        ("group_count","Integer"), ("group_previous","Integer|Null"), ("group_delta","Integer|Null"),
-        ("group_position","Integer"),
-    ]);
+"#,
+        &[
+            ("hour", "Hour"),
+            ("finer", "Hour"),
+            ("plus", "Hour"),
+            ("reverse", "Hour"),
+            ("minutes", "Minute"),
+            ("days", "Day"),
+            ("months", "Month"),
+            ("years", "Year"),
+            ("elapsed", "Hours"),
+            ("year_month", "Days"),
+            ("add_durations", "Hours"),
+            ("scale", "Hours"),
+            ("divide_duration", "Duration"),
+            ("negate", "Hours"),
+            ("add_integer", "Integer"),
+            ("divide_integer", "Number"),
+            ("maybe", "Hour|Null"),
+            ("epoch", "Time"),
+            ("parsed", "Time"),
+            ("difference", "Number"),
+            ("timezone", "Time"),
+            ("clock_hour", "Number"),
+            ("year_number", "Number"),
+            ("clock", "TimeOfDay"),
+            ("date", "Day"),
+            ("position", "Integer"),
+            ("previous", "Null|Time"),
+            ("maybe_previous", "Null|Time"),
+            ("cast", "Time"),
+            ("maybe_cast", "Null|Time"),
+            ("literal", "Hour"),
+            ("plain", r#"String<"plain">"#),
+            ("nullish", "Null|Time"),
+            ("shift", "Minutes"),
+            ("shift_hour", "Hour"),
+            ("shift_from_left", "Hour"),
+            ("shift_minute", "Minute"),
+            ("shift_day", "Day"),
+            ("shift_month", "Month"),
+            ("shift_year", "Year"),
+            ("duration_sum", "Hours"),
+            ("maybe_shift", "Hour|Null"),
+            ("category", "String"),
+            ("category_nullable", "Null|String"),
+            ("First_left", "Hour"),
+            ("First_right", "Hour"),
+            ("Second_left", "Hour"),
+            ("Second_right", "Hour"),
+            ("total", "Hours|Null"),
+            ("avg", "Duration|Null"),
+            ("group_hour", "Hour"),
+            ("group_count", "Integer"),
+            ("group_previous", "Integer|Null"),
+            ("group_delta", "Integer|Null"),
+            ("group_position", "Integer"),
+        ],
+    );
 }
 
 #[test]
 fn saved_types_follow_guards_and_keep_the_exact_falsy_and_null_branches() {
-    types(r#"
+    types(
+        r#"
 local tq=require('typeql')
 local ns=tq.namespace('input')
 ns.Row=tq.dimension(tq.Number)
@@ -253,29 +318,55 @@ out.nullable=Row.other:case{{0,'cv'}}
 out.completed=out.nullable:coalesce('lite')
 out.open_text=Row.text:coalesce('cv')
 return out
-"#, &[
-        ("narrowed","Number"), ("fallback","Null|Number"), ("guard","Number"),
-        ("negative_guard","Number"), ("unproven","Null|Number"), ("original","Null|Number"),
-        ("optional","Null|Number"), ("maybe_false","Bool|Null"), ("maybe_text","Null|String"),
-        ("coalesced","Number"), ("ordered","Number"), ("coalesced_flag","Bool"),
-        ("coalesced_text","String"), ("no_fallback","Null|Number"),
-        ("choose_zero","Number<0>"), ("choose_false","False"), ("choose_empty",r#"String<"">"#),
-        ("coalesce_zero","Number<0>"), ("coalesce_false","False"), ("coalesce_empty",r#"String<"">"#),
-        ("nullable_zero","Null|Number<0>"), ("nullable_false","False|Null"), ("trailing_nil","False|Null"),
-        ("round_nil","Integer|Null"), ("equal","Bool|Null"), ("different","Bool|Null"), ("null_only","Null"),
-        ("first_nil","(Null * Null|Number)"), ("last_nil","(Null|Number * Null)"),
-        ("record",r#"{flag=False, text=String<"">, zero=Number}"#),
-        ("side",r#"String<"buy">|String<"sell">"#), ("mapped",r#"String<"site">|String<"user">"#),
-        ("incomplete",r#"Null|String<"site">"#), ("missing",r#"Null|String<"user">"#),
-        ("choice",r#"String<"cv">|String<"lite">"#), ("finite",r#"String<"cv">|String<"lite">"#),
-        ("nullable",r#"Null|String<"cv">"#), ("completed",r#"String<"cv">|String<"lite">"#),
-        ("open_text","String"),
-    ]);
+"#,
+        &[
+            ("narrowed", "Number"),
+            ("fallback", "Null|Number"),
+            ("guard", "Number"),
+            ("negative_guard", "Number"),
+            ("unproven", "Null|Number"),
+            ("original", "Null|Number"),
+            ("optional", "Null|Number"),
+            ("maybe_false", "Bool|Null"),
+            ("maybe_text", "Null|String"),
+            ("coalesced", "Number"),
+            ("ordered", "Number"),
+            ("coalesced_flag", "Bool"),
+            ("coalesced_text", "String"),
+            ("no_fallback", "Null|Number"),
+            ("choose_zero", "Number<0>"),
+            ("choose_false", "False"),
+            ("choose_empty", r#"String<"">"#),
+            ("coalesce_zero", "Number<0>"),
+            ("coalesce_false", "False"),
+            ("coalesce_empty", r#"String<"">"#),
+            ("nullable_zero", "Null|Number<0>"),
+            ("nullable_false", "False|Null"),
+            ("trailing_nil", "False|Null"),
+            ("round_nil", "Integer|Null"),
+            ("equal", "Bool|Null"),
+            ("different", "Bool|Null"),
+            ("null_only", "Null"),
+            ("first_nil", "(Null * Null|Number)"),
+            ("last_nil", "(Null|Number * Null)"),
+            ("record", r#"{flag=False, text=String<"">, zero=Number}"#),
+            ("side", r#"String<"buy">|String<"sell">"#),
+            ("mapped", r#"String<"site">|String<"user">"#),
+            ("incomplete", r#"Null|String<"site">"#),
+            ("missing", r#"Null|String<"user">"#),
+            ("choice", r#"String<"cv">|String<"lite">"#),
+            ("finite", r#"String<"cv">|String<"lite">"#),
+            ("nullable", r#"Null|String<"cv">"#),
+            ("completed", r#"String<"cv">|String<"lite">"#),
+            ("open_text", "String"),
+        ],
+    );
 }
 
 #[test]
 fn saved_product_roles_constants_and_nested_projection_types_are_exact() {
-    types(r#"
+    types(
+        r#"
 local tq=require('typeql')
 local ns=tq.use('records')
 ns.A=tq.dimension(tq.Number)
@@ -346,25 +437,57 @@ for i=1,80 do last=tq.tuple(row.value,i) end
 outro.last=last
 outro.calculation=-(row.value*2+1)
 return outro
-"#, &[
-        ("buyer_role","records.A"), ("seller_role","records.A"), ("flag_role","Bool"), ("negated","Bool"),
-        ("left_role","records.A"), ("right_role","records.A"), ("nested_role","records.B"),
-        ("tagged","String"), ("floored","Integer"), ("static_flag","Bool"), ("static_missing","Null"),
-        ("text_left","String"), ("text_right","String"), ("stamp","Hour"),
-        ("buyer","Number"), ("seller","Number"), ("nested_amount","Number"),
-        ("paired_left","Number"), ("paired_right","Null|Number"),
-        ("tuple",r#"{amount=Number<0>, currency=String<"usd">, flag=False, note=String<"">}"#),
-        ("amount","Number<0>"), ("currency",r#"String<"usd">"#), ("flag","False"), ("note",r#"String<"">"#),
-        ("pair","(Number<0> * False)"), ("borrowed","(Number<0> * False)"), ("singleton","Unit"),
-        ("plus","Null|Number"), ("selected","Null|Number"), ("first",r#"String<"usd">"#),
-        ("second",r#"String<"usd">"#), ("zero","Number"), ("false_value","Bool"), ("empty_text","String"),
-        ("event","Number"), ("same_event","Number"), ("last","(Number * Number<80>)"), ("calculation","Number"),
-    ]);
+"#,
+        &[
+            ("buyer_role", "records.A"),
+            ("seller_role", "records.A"),
+            ("flag_role", "Bool"),
+            ("negated", "Bool"),
+            ("left_role", "records.A"),
+            ("right_role", "records.A"),
+            ("nested_role", "records.B"),
+            ("tagged", "String"),
+            ("floored", "Integer"),
+            ("static_flag", "Bool"),
+            ("static_missing", "Null"),
+            ("text_left", "String"),
+            ("text_right", "String"),
+            ("stamp", "Hour"),
+            ("buyer", "Number"),
+            ("seller", "Number"),
+            ("nested_amount", "Number"),
+            ("paired_left", "Number"),
+            ("paired_right", "Null|Number"),
+            (
+                "tuple",
+                r#"{amount=Number<0>, currency=String<"usd">, flag=False, note=String<"">}"#,
+            ),
+            ("amount", "Number<0>"),
+            ("currency", r#"String<"usd">"#),
+            ("flag", "False"),
+            ("note", r#"String<"">"#),
+            ("pair", "(Number<0> * False)"),
+            ("borrowed", "(Number<0> * False)"),
+            ("singleton", "Unit"),
+            ("plus", "Null|Number"),
+            ("selected", "Null|Number"),
+            ("first", r#"String<"usd">"#),
+            ("second", r#"String<"usd">"#),
+            ("zero", "Number"),
+            ("false_value", "Bool"),
+            ("empty_text", "String"),
+            ("event", "Number"),
+            ("same_event", "Number"),
+            ("last", "(Number * Number<80>)"),
+            ("calculation", "Number"),
+        ],
+    );
 }
 
 #[test]
 fn saved_scope_selection_keeps_broad_specific_partial_and_renamed_results() {
-    types(r#"
+    types(
+        r#"
 local tq=require('typeql')
 local base=tq.use('original')
 local alternate=tq.use('specific')
@@ -423,21 +546,39 @@ mixed.with_namespace(out).family_all=family.family
 local all=User|base.Other|base.Outsider
 all.with_namespace(out).family_partial=all.with_namespace(alternate).family
 return user_out
-"#, &[
-        ("base","Number"), ("value","Number"), ("same","Number"), ("double_price","Number"),
-        ("computed","String"), ("email","Null|String"), ("phone","Null|String"),
-        ("reference","Null|original.User"), ("reference_id","Null|Number"),
-        ("identity_fact","original.User"), ("same_fact","original.User"), ("identity","Number"),
-        ("specific","String"), ("missing","Null"),
-        ("partial_price","Null|String"), ("partial_double","Null|Number"), ("filtered_price","String"),
-        ("renamed_flag","Bool"), ("family","Number"), ("family_scaled","Number"),
-        ("family_other","Number"), ("family_all","Number"), ("family_partial","Null|Number"),
-    ]);
+"#,
+        &[
+            ("base", "Number"),
+            ("value", "Number"),
+            ("same", "Number"),
+            ("double_price", "Number"),
+            ("computed", "String"),
+            ("email", "Null|String"),
+            ("phone", "Null|String"),
+            ("reference", "Null|original.User"),
+            ("reference_id", "Null|Number"),
+            ("identity_fact", "original.User"),
+            ("same_fact", "original.User"),
+            ("identity", "Number"),
+            ("specific", "String"),
+            ("missing", "Null"),
+            ("partial_price", "Null|String"),
+            ("partial_double", "Null|Number"),
+            ("filtered_price", "String"),
+            ("renamed_flag", "Bool"),
+            ("family", "Number"),
+            ("family_scaled", "Number"),
+            ("family_other", "Number"),
+            ("family_all", "Number"),
+            ("family_partial", "Null|Number"),
+        ],
+    );
 }
 
 #[test]
 fn saved_membership_types_are_total_and_nominal_branches_keep_their_carriers() {
-    types(r#"
+    types(
+        r#"
 local tq=require('typeql')
 local ns=tq.use('participants')
 ns.Person=tq.dimension(tq.String)
@@ -479,20 +620,37 @@ result.borrowed=choose(condition(Row.value,0),'positive','other')
 local literal=Row.value.literal
 result.built=literal(Row.value,'builder')
 return result
-"#, &[
-        ("person_case","Null|participants.Person"), ("machine_case","Null|participants.Machine"),
-        ("actor","participants.Machine|participants.Person"), ("link","Null|participants.Person"),
-        ("link_bonus","Null|Number"), ("nested","Null|participants.Person"), ("nested_bonus","Null|Number"),
-        ("check_1","Bool"), ("check_2","Bool"), ("check_3","Bool"), ("check_4","Bool"), ("check_5","Bool"),
-        ("check_6","Bool"), ("check_7","Bool"), ("check_8","Bool"), ("check_9","Bool"), ("check_10","Bool"),
-        ("code",r#"String<"closed">|String<"open">"#), ("narrowed",r#"Null|String<"open">"#),
-        ("borrowed",r#"String<"other">|String<"positive">"#), ("built",r#"String<"builder">"#),
-    ]);
+"#,
+        &[
+            ("person_case", "Null|participants.Person"),
+            ("machine_case", "Null|participants.Machine"),
+            ("actor", "participants.Machine|participants.Person"),
+            ("link", "Null|participants.Person"),
+            ("link_bonus", "Null|Number"),
+            ("nested", "Null|participants.Person"),
+            ("nested_bonus", "Null|Number"),
+            ("check_1", "Bool"),
+            ("check_2", "Bool"),
+            ("check_3", "Bool"),
+            ("check_4", "Bool"),
+            ("check_5", "Bool"),
+            ("check_6", "Bool"),
+            ("check_7", "Bool"),
+            ("check_8", "Bool"),
+            ("check_9", "Bool"),
+            ("check_10", "Bool"),
+            ("code", r#"String<"closed">|String<"open">"#),
+            ("narrowed", r#"Null|String<"open">"#),
+            ("borrowed", r#"String<"other">|String<"positive">"#),
+            ("built", r#"String<"builder">"#),
+        ],
+    );
 }
 
 #[test]
 fn saved_identity_lookups_aggregate_results_and_inverse_references_keep_exact_returns() {
-    types(r#"
+    types(
+        r#"
 local tq=require('typeql')
 local ns=tq.use('input')
 ns.Calendar=tq.dimension(tq.Day)
@@ -532,10 +690,21 @@ buyers.relation=purchase.user
 buyers.buyer=user.email:inverse(purchase.buyer_email)
 buyers.none=user.email:inverse(nil)
 return out
-"#, &[
-        ("day","Day"), ("total","Null|Number"), ("source","String"), ("code","String"),
-        ("previous","Day"), ("next_day","Day"), ("next_month","Day"), ("shifted","Hour"),
-        ("lookup","Null|Number"), ("count_result","Integer|Null"), ("relation","Null|input.User"),
-        ("buyer","Null|input.User"), ("none","Null"),
-    ]);
+"#,
+        &[
+            ("day", "Day"),
+            ("total", "Null|Number"),
+            ("source", "String"),
+            ("code", "String"),
+            ("previous", "Day"),
+            ("next_day", "Day"),
+            ("next_month", "Day"),
+            ("shifted", "Hour"),
+            ("lookup", "Null|Number"),
+            ("count_result", "Integer|Null"),
+            ("relation", "Null|input.User"),
+            ("buyer", "Null|input.User"),
+            ("none", "Null"),
+        ],
+    );
 }

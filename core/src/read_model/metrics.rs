@@ -1,8 +1,8 @@
 //! Terminal saved metrics are described from owned results. No native source or
 //! expression reconstruction, physical binding, publication, or reader writes.
+use super::*;
 #[cfg(test)]
 use crate::formula::ExpressionKind;
-use super::*;
 use crate::semantic_plan::{
     evaluation::Selection,
     values::{StaticType, Value as OwnedValue},
@@ -82,13 +82,9 @@ fn metric_view(
                 plan.unique,
                 false,
             ),
-            (OwnedValue::Set { .. }, StaticType::Set(dtype)) => (
-                dtype,
-                None,
-                crate::model::MetricShape::Scalar,
-                false,
-                true,
-            ),
+            (OwnedValue::Set { .. }, StaticType::Set(dtype)) => {
+                (dtype, None, crate::model::MetricShape::Scalar, false, true)
+            }
             _ => return Ok(None),
         };
     let result = if dimension && binding.is_some() {
@@ -134,7 +130,11 @@ fn metric_view(
             definition: metadata.definition().cloned(),
             description: metadata.doc().map(str::to_owned),
             binding,
-            applicability: if entry.full { Applicability::Full } else { Applicability::Partial },
+            applicability: if entry.full {
+                Applicability::Full
+            } else {
+                Applicability::Partial
+            },
         });
     }
     let descriptor = SymbolicView {
@@ -419,7 +419,8 @@ impl Reader<'_> {
                 let Some((name, members)) = members.split_first() else {
                     return Err("missing saved object".into());
                 };
-                let Some(candidate) = self.store.cell_get_name(&Key::object(namespace, name))? else {
+                let Some(candidate) = self.store.cell_get_name(&Key::object(namespace, name))?
+                else {
                     return Err("saved object name is missing or ambiguous".into());
                 };
                 let qualification = qualification
@@ -560,8 +561,7 @@ mod tests {
         storage::{CellFormula, CellName},
     };
     #[test]
-    fn terminal_metric_reads_preserve_current_names_without_writes_or_bindings(
-    ) {
+    fn terminal_metric_reads_preserve_current_names_without_writes_or_bindings() {
         let owner = crate::Engine::memory().unwrap();
         let number = Type::Base(BaseIdentity::Builtin(BuiltinKind::Number));
         let domain_type = Type::Base(BaseIdentity::Declared(
@@ -570,17 +570,149 @@ mod tests {
                 name: "Input".into(),
             },
         ));
-        let cell=owner.with(|| {
+        let cell = owner.with(|| {
             owner.0.command(crate::Transaction::Begin).unwrap();
-            let declared=owner.0.store.cell_put(&CellFormula{ operation: Operation::Fixture("domain-fixture".into(), crate::storage::cell_operation::Datum::String("sample.Input".into())), inputs:vec![] }).unwrap();
-            owner.0.store.cell_complete(&declared,&Completed::new(OwnedValue::Set{plan:crate::semantic_plan::values::SetPlan::Static(domain_type.clone()),source:None},StaticType::Set(domain_type.clone())).unwrap()).unwrap();
-            owner.0.store.cell_bind("sample","Input",&CellName{source:None,cell:declared,metadata: NameMetadata::fixture("fixture", Some(DeclarationLocation { path: "/sample.lua".into(), line: 3 }), None)}).unwrap();
-            let cell=owner.0.store.cell_put(&CellFormula{ operation: Operation::Fixture("saved-metric-read-fixture".into(), crate::storage::cell_operation::Datum::Integer(7)), inputs:vec![] }).unwrap();
-            let expression=Expr::Node(Box::new(crate::formula::Expression { meta:Default::default(), kind: ExpressionKind::Literal {value:json!(7)} }));
-            owner.0.store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:domain_type.clone()},expression,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:domain_type.clone(),result:number.clone()})).unwrap()).unwrap();
-            for name in ["first","second"] {owner.0.store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata: NameMetadata::fixture("fixture", Some(DeclarationLocation { path: "/sample.lua".into(), line: 1 }), Some(name.into()))}).unwrap();}
-            let scope=crate::scope::FileScope::default();let formula=CellFormula{operation: Operation::Scope(scope.clone()), inputs: vec![]};let scope_cell=owner.0.store.cell_put(&formula).unwrap();owner.0.store.cell_complete(&scope_cell,&Completed::new(OwnedValue::Scope(scope),StaticType::Scope).unwrap()).unwrap();owner.0.store.cell_bind(crate::scope::FILE_SCOPES,"/sample.lua",&CellName{source:None,cell:scope_cell,metadata: crate::storage::NameMetadata::fixture("fixture", None, None)}).unwrap();
-            owner.0.command(crate::Transaction::Commit).unwrap();cell
+            let declared = owner
+                .0
+                .store
+                .cell_put(&CellFormula {
+                    operation: Operation::Fixture(
+                        "domain-fixture".into(),
+                        crate::storage::cell_operation::Datum::String("sample.Input".into()),
+                    ),
+                    inputs: vec![],
+                })
+                .unwrap();
+            owner
+                .0
+                .store
+                .cell_complete(
+                    &declared,
+                    &Completed::new(
+                        OwnedValue::Set {
+                            plan: crate::semantic_plan::values::SetPlan::Static(
+                                domain_type.clone(),
+                            ),
+                            source: None,
+                        },
+                        StaticType::Set(domain_type.clone()),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            owner
+                .0
+                .store
+                .cell_bind(
+                    "sample",
+                    "Input",
+                    &CellName {
+                        source: None,
+                        cell: declared,
+                        metadata: NameMetadata::fixture(
+                            "fixture",
+                            Some(DeclarationLocation {
+                                path: "/sample.lua".into(),
+                                line: 3,
+                            }),
+                            None,
+                        ),
+                    },
+                )
+                .unwrap();
+            let cell = owner
+                .0
+                .store
+                .cell_put(&CellFormula {
+                    operation: Operation::Fixture(
+                        "saved-metric-read-fixture".into(),
+                        crate::storage::cell_operation::Datum::Integer(7),
+                    ),
+                    inputs: vec![],
+                })
+                .unwrap();
+            let expression = Expr::Node(Box::new(crate::formula::Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Literal { value: json!(7) },
+            }));
+            owner
+                .0
+                .store
+                .cell_complete(
+                    &cell,
+                    &Completed::new(
+                        OwnedValue::Metric(MetricPlan {
+                            shape: crate::model::MetricShape::Scalar,
+                            source: Source::Nominal {
+                                domain: domain_type.clone(),
+                            },
+                            expression,
+                            properties: crate::metric_properties::Properties {
+                                nullable: false,
+                                unused: false,
+                                unused_origins: None,
+                            },
+                            unique: false,
+                        }),
+                        StaticType::Metric(MetricType {
+                            domain: domain_type.clone(),
+                            result: number.clone(),
+                        }),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            for name in ["first", "second"] {
+                owner
+                    .0
+                    .store
+                    .cell_bind(
+                        "sample",
+                        name,
+                        &CellName {
+                            source: None,
+                            cell: cell.clone(),
+                            metadata: NameMetadata::fixture(
+                                "fixture",
+                                Some(DeclarationLocation {
+                                    path: "/sample.lua".into(),
+                                    line: 1,
+                                }),
+                                Some(name.into()),
+                            ),
+                        },
+                    )
+                    .unwrap();
+            }
+            let scope = crate::scope::FileScope::default();
+            let formula = CellFormula {
+                operation: Operation::Scope(scope.clone()),
+                inputs: vec![],
+            };
+            let scope_cell = owner.0.store.cell_put(&formula).unwrap();
+            owner
+                .0
+                .store
+                .cell_complete(
+                    &scope_cell,
+                    &Completed::new(OwnedValue::Scope(scope), StaticType::Scope).unwrap(),
+                )
+                .unwrap();
+            owner
+                .0
+                .store
+                .cell_bind(
+                    crate::scope::FILE_SCOPES,
+                    "/sample.lua",
+                    &CellName {
+                        source: None,
+                        cell: scope_cell,
+                        metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
+                    },
+                )
+                .unwrap();
+            owner.0.command(crate::Transaction::Commit).unwrap();
+            cell
         });
         let reader = Store::reader(&owner.published().unwrap()).unwrap();
         let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
@@ -591,10 +723,7 @@ mod tests {
             let before = reader.stats();
             for name in ["first", "second"] {
                 let key = crate::storage::CellNameKey::object("sample", name);
-                let selected = reader
-                    .cell_get_name(&key)
-                    .unwrap()
-                    .unwrap();
+                let selected = reader.cell_get_name(&key).unwrap().unwrap();
                 let binding =
                     binding_descriptor(&key, &selected.cell, name, &selected.metadata, None);
                 let packet = metric_packet(
@@ -629,17 +758,20 @@ mod tests {
                     .any(|entry| entry["name"] == "sum"));
                 assert_eq!(
                     doc,
-                    serde_json::to_value(metric_packet(
-                        &reader,
-                        &engine,
-                        &types,
-                        &cell,
-                        name,
-                        "/sample.lua",
-                        Some(&binding)
+                    serde_json::to_value(
+                        metric_packet(
+                            &reader,
+                            &engine,
+                            &types,
+                            &cell,
+                            name,
+                            "/sample.lua",
+                            Some(&binding)
+                        )
+                        .unwrap()
+                        .unwrap()
                     )
                     .unwrap()
-                    .unwrap()).unwrap()
                 );
             }
             let after = reader.stats();
@@ -692,7 +824,14 @@ mod tests {
                     &CellName {
                         source: None,
                         cell,
-                        metadata: NameMetadata::fixture("fixture", Some(DeclarationLocation { path: "/unrelated.lua".into(), line: 99 }), None),
+                        metadata: NameMetadata::fixture(
+                            "fixture",
+                            Some(DeclarationLocation {
+                                path: "/unrelated.lua".into(),
+                                line: 99,
+                            }),
+                            None,
+                        ),
                     },
                 )
                 .unwrap();

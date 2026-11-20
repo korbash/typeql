@@ -1,5 +1,5 @@
-use crate::formula::ExpressionKind;
 use super::*;
+use crate::formula::ExpressionKind;
 use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
 fn nominal(name: &str) -> Type {
     Type::Base(BaseIdentity::Declared(NominalDeclKey {
@@ -19,7 +19,13 @@ fn subset(parent: &Type, name: &str) -> Type {
 fn set(cells: &mut Cells, dtype: &Type) -> CellId {
     insert(
         cells,
-        CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("fixture-set".into(), crate::storage::cell_operation::Datum::from(json!(dtype))), inputs: vec![] },
+        CellFormula {
+            operation: crate::storage::cell_operation::Operation::Fixture(
+                "fixture-set".into(),
+                crate::storage::cell_operation::Datum::from(json!(dtype)),
+            ),
+            inputs: vec![],
+        },
         Completed::new(
             Value::Set {
                 plan: SetPlan::Static(dtype.clone()),
@@ -48,20 +54,32 @@ fn field(
     optional: bool,
 ) -> CellId {
     let source_plan = Source::Input(source.clone());
-    let expression = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Field {
-        plan: source_plan.clone(),
-        name: name.into(),
-    } }));
+    let expression = Expr::Node(Box::new(Expression {
+        meta: Metadata::default(),
+        kind: ExpressionKind::Field {
+            plan: source_plan.clone(),
+            name: name.into(),
+        },
+    }));
     insert(
         cells,
         CellFormula {
             operation: if identity {
                 Operation::SourceField {
-                    key: crate::semantic_plan::identity::MetricDeclKey { namespace: "demo".into(), name: name.into(), domain: String::new() },
-                    kind: cell_operation::FieldKind::Identity, unique: false, unused: false,
+                    key: crate::semantic_plan::identity::MetricDeclKey {
+                        namespace: "demo".into(),
+                        name: name.into(),
+                        domain: String::new(),
+                    },
+                    kind: cell_operation::FieldKind::Identity,
+                    unique: false,
+                    unused: false,
                 }
             } else {
-                Operation::Fixture("fixture-field".into(), cell_operation::Datum::from(json!({"column":name,"result":result})))
+                Operation::Fixture(
+                    "fixture-field".into(),
+                    cell_operation::Datum::from(json!({"column":name,"result":result})),
+                )
             },
             inputs: vec![CellInput::Cell(source.clone())],
         },
@@ -87,10 +105,15 @@ fn field(
     )
 }
 fn member(receiver: &CellId, function: &CellId) -> CellFormula {
-    CellFormula { operation: crate::storage::cell_operation::Operation::Member(crate::storage::cell_operation::Member::default()), inputs: vec![
+    CellFormula {
+        operation: crate::storage::cell_operation::Operation::Member(
+            crate::storage::cell_operation::Member::default(),
+        ),
+        inputs: vec![
             CellInput::Cell(receiver.clone()),
             CellInput::Cell(function.clone()),
-        ] }
+        ],
+    }
 }
 fn metric_plan(value: &Completed) -> &MetricPlan {
     let Value::Metric(plan) = &value.value else {
@@ -99,17 +122,29 @@ fn metric_plan(value: &Completed) -> &MetricPlan {
     plan
 }
 fn bound_plan(graph: &crate::sql::Graph, dtype: &Type) -> usize {
-    let Type::Base(base) = dtype else { panic!("expected a bound base fact type") };
+    let Type::Base(base) = dtype else {
+        panic!("expected a bound base fact type")
+    };
     let key = base.key().unwrap();
-    graph.plans.iter().find(|plan| plan.fact_domain.as_deref() == Some(&key)).unwrap().id
+    graph
+        .plans
+        .iter()
+        .find(|plan| plan.fact_domain.as_deref() == Some(&key))
+        .unwrap()
+        .id
 }
 fn assert_exact_fact_join(sql: &str, dtype: &Type) {
-    let Type::Base(base) = dtype else { panic!("expected one nominal fact carrier") };
+    let Type::Base(base) = dtype else {
+        panic!("expected one nominal fact carrier")
+    };
     let key = base.key().unwrap();
     assert_eq!(sql.matches("LEFT JOIN").count(), 1, "{sql}");
     assert!(sql.contains(&format!("ARRAY_CONSTRUCT('{key}', ")), "{sql}");
-    assert!(sql.lines().any(|line| line.contains("LEFT JOIN") &&
-        line.ends_with(&format!(".\"{}\"", crate::model::FACT_IDENTITY))), "{sql}");
+    assert!(
+        sql.lines().any(|line| line.contains("LEFT JOIN")
+            && line.ends_with(&format!(".\"{}\"", crate::model::FACT_IDENTITY))),
+        "{sql}"
+    );
 }
 fn graph(cells: &Cells, cell: &CellId) -> crate::sql::Graph {
     sql_fixture::dimension(&cells, cell, "value",|_,dtype| {
@@ -249,13 +284,19 @@ fn relation_chain_pullback_uses_selected_fields_identity_and_strict_constant_gua
         .filter(|node| node["tag"] == "property")
         .collect::<Vec<_>>();
     assert_eq!(properties.len(), 2);
-    assert!(properties.iter().any(|node| node["name"] == format!("metric_{user_site}")));
-    assert!(properties.iter().any(|node| node["name"] == format!("metric_{site_label}")));
+    assert!(properties
+        .iter()
+        .any(|node| node["name"] == format!("metric_{user_site}")));
+    assert!(properties
+        .iter()
+        .any(|node| node["name"] == format!("metric_{site_label}")));
     let identity = field(&mut cells, &users, &user, &user, "id", true, false);
     let f = member(&buyer, &identity);
     let result = evaluate(&mut e, &f, &cells);
     let identity = insert(&mut cells, f, result);
-    let sql = crate::sql::compile_graph(graph(&cells, &identity)).unwrap().sql;
+    let sql = crate::sql::compile_graph(graph(&cells, &identity))
+        .unwrap()
+        .sql;
     assert!(
         !sql.contains("JOIN"),
         "identity pullback must retain the receiver: {sql}"
@@ -264,7 +305,9 @@ fn relation_chain_pullback_uses_selected_fields_identity_and_strict_constant_gua
     let f = member(&buyer, &constant);
     let result = evaluate(&mut e, &f, &cells);
     let constant = insert(&mut cells, f, result);
-    let sql = crate::sql::compile_graph(graph(&cells, &constant)).unwrap().sql;
+    let sql = crate::sql::compile_graph(graph(&cells, &constant))
+        .unwrap()
+        .sql;
     assert!(
         sql.contains("CASE WHEN") && sql.contains("IS NOT NULL") && sql.contains("42"),
         "{sql}"
@@ -294,13 +337,17 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
         false,
         false,
     );
-    let predicate = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Compare {
-        operator: Operator::Greater,
-        left: Expr::Input(amount.clone()),
-        right: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
-            value: json!(0),
-        } })),
-    } }));
+    let predicate = Expr::Node(Box::new(Expression {
+        meta: Metadata::default(),
+        kind: ExpressionKind::Compare {
+            operator: Operator::Greater,
+            left: Expr::Input(amount.clone()),
+            right: Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Literal { value: json!(0) },
+            })),
+        },
+    }));
     let (mut f, mut value) = cells[&amount].clone();
     f.operation = Operation::Fixture("filtered-amount".into(), cell_operation::Datum::Null);
     let Value::Metric(plan) = &mut value.value else {
@@ -321,14 +368,35 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
     plan.source = metric_plan(&cells[&filtered].1).source.clone();
     f.inputs.push(CellInput::Cell(amount));
     let key = insert(&mut cells, f, value);
-    let f = CellFormula { operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::Sum, arguments: vec![crate::storage::cell_operation::Argument::Table([(crate::storage::cell_operation::TableKey::Name("by".into()), crate::storage::cell_operation::Argument::Input(1))].into())] }, inputs: vec![CellInput::Cell(filtered), CellInput::Cell(key)] };
+    let f = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Call {
+            method: crate::storage::cell_operation::Method::Sum,
+            arguments: vec![crate::storage::cell_operation::Argument::Table(
+                [(
+                    crate::storage::cell_operation::TableKey::Name("by".into()),
+                    crate::storage::cell_operation::Argument::Input(1),
+                )]
+                .into(),
+            )],
+        },
+        inputs: vec![CellInput::Cell(filtered), CellInput::Cell(key)],
+    };
     let result = evaluate(&mut e, &f, &cells);
     let group = insert(&mut cells, f, result);
     let direct = member(&users, &group);
     let result = evaluate(&mut e, &direct, &cells);
-    assert!(metric_plan(&result).properties.nullable,"an empty aggregate remains null inside its full key domain");
+    assert!(
+        metric_plan(&result).properties.nullable,
+        "an empty aggregate remains null inside its full key domain"
+    );
     let direct = insert(&mut cells, direct, result);
-    let at = CellFormula { operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::At, arguments: vec![crate::storage::cell_operation::Argument::Input(1)] }, inputs: vec![CellInput::Cell(group), CellInput::Cell(users)] };
+    let at = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Call {
+            method: crate::storage::cell_operation::Method::At,
+            arguments: vec![crate::storage::cell_operation::Argument::Input(1)],
+        },
+        inputs: vec![CellInput::Cell(group), CellInput::Cell(users)],
+    };
     let result = evaluate(&mut e, &at, &cells);
     let at = insert(&mut cells, at, result);
     let member_graph = graph(&cells, &direct);
@@ -376,17 +444,22 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
     );
     let source = Source::Filter {
         input: Box::new(Source::Input(users.clone())),
-        predicate: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Compare {
-            operator: Operator::Greater,
-            left: Expr::Input(amount.clone()),
-            right: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
-                value: json!(0),
-            } })),
-        } })),
+        predicate: Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Compare {
+                operator: Operator::Greater,
+                left: Expr::Input(amount.clone()),
+                right: Expr::Node(Box::new(Expression {
+                    meta: Metadata::default(),
+                    kind: ExpressionKind::Literal { value: json!(0) },
+                })),
+            },
+        })),
     };
     let (mut f, mut completed) = cells[&label].clone();
     f.operation = Operation::Fixture("filtered-label".into(), cell_operation::Datum::Null);
-    f.inputs.extend([CellInput::Cell(amount), CellInput::Cell(label)]);
+    f.inputs
+        .extend([CellInput::Cell(amount), CellInput::Cell(label)]);
     let Value::Metric(plan) = &mut completed.value else {
         panic!("label")
     };
@@ -410,11 +483,21 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
     let g = graph(&cells, &applied);
     let user_plan = bound_plan(&g, &user);
     let mut unbound = g.clone();
-    let selected = unbound.plans.iter_mut().find(|plan| plan.id == user_plan).unwrap();
-    let identity = selected.identity.take().expect("the user binding has an inverse");
+    let selected = unbound
+        .plans
+        .iter_mut()
+        .find(|plan| plan.id == user_plan)
+        .unwrap();
+    let identity = selected
+        .identity
+        .take()
+        .expect("the user binding has an inverse");
     let error = crate::sql::compile_graph(unbound).unwrap_err().to_string();
-    assert!(error.contains("logical fact has no bound identity")
-        || error.contains("requires a unique non-null identity"), "{error}");
+    assert!(
+        error.contains("logical fact has no bound identity")
+            || error.contains("requires a unique non-null identity"),
+        "{error}"
+    );
     let sql = crate::sql::compile_graph(g).unwrap().sql;
     assert!(
         sql.contains("CASE WHEN")
@@ -429,7 +512,13 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
     // nullability or population query, and retains the original predicate.
     let filtered_set = insert(
         &mut cells,
-        CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("filtered-set".into(), crate::storage::cell_operation::Datum::Null), inputs: vec![CellInput::Cell(users), CellInput::Cell(amount)] },
+        CellFormula {
+            operation: crate::storage::cell_operation::Operation::Fixture(
+                "filtered-set".into(),
+                crate::storage::cell_operation::Datum::Null,
+            ),
+            inputs: vec![CellInput::Cell(users), CellInput::Cell(amount)],
+        },
         Completed::new(
             Value::Set {
                 plan: SetPlan::Static(user.clone()),
@@ -443,7 +532,9 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
     let result = evaluate(&mut e, &f, &cells);
     assert!(!metric_plan(&result).properties.nullable);
     let applied = insert(&mut cells, f, result);
-    let sql = crate::sql::compile_graph(graph(&cells, &applied)).unwrap().sql;
+    let sql = crate::sql::compile_graph(graph(&cells, &applied))
+        .unwrap()
+        .sql;
     assert!(sql.contains("> 0") && !sql.contains("LEFT JOIN"), "{sql}");
 }
 
@@ -472,13 +563,31 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
         false,
         false,
     );
-    let sum = CellFormula { operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::Sum, arguments: vec![crate::storage::cell_operation::Argument::Table([(crate::storage::cell_operation::TableKey::Name("by".into()), crate::storage::cell_operation::Argument::Input(1))].into())] }, inputs: vec![CellInput::Cell(amount.clone()), CellInput::Cell(manager)] };
+    let sum = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Call {
+            method: crate::storage::cell_operation::Method::Sum,
+            arguments: vec![crate::storage::cell_operation::Argument::Table(
+                [(
+                    crate::storage::cell_operation::TableKey::Name("by".into()),
+                    crate::storage::cell_operation::Argument::Input(1),
+                )]
+                .into(),
+            )],
+        },
+        inputs: vec![CellInput::Cell(amount.clone()), CellInput::Cell(manager)],
+    };
     let result = evaluate(&mut e, &sum, &cells);
     let group = insert(&mut cells, sum, result);
-    let declaration = CellFormula { operation: crate::storage::cell_operation::Operation::Formula { unique: false, cube_measure: false }, inputs: vec![
+    let declaration = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Formula {
+            unique: false,
+            cube_measure: false,
+        },
+        inputs: vec![
             CellInput::Cell(users.clone()),
             CellInput::Cell(group.clone()),
-        ] };
+        ],
+    };
     let result = evaluate(&mut e, &declaration, &cells);
     result.validate_inputs(&declaration).unwrap();
     assert!(
@@ -517,23 +626,35 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     plan.expression = Expr::Input(amount);
     plan.source = Source::Filter {
         input: Box::new(Source::Input(users.clone())),
-        predicate: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Compare {
-            operator: Operator::Greater,
-            left: Expr::Input(amount),
-            right: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
-                value: 0.into(),
-            } })),
-        } })),
+        predicate: Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Compare {
+                operator: Operator::Greater,
+                left: Expr::Input(amount),
+                right: Expr::Node(Box::new(Expression {
+                    meta: Metadata::default(),
+                    kind: ExpressionKind::Literal { value: 0.into() },
+                })),
+            },
+        })),
     };
     let filtered = insert(&mut cells, f, result);
-    let declaration = CellFormula { operation: crate::storage::cell_operation::Operation::Formula { unique: false, cube_measure: false }, inputs: vec![CellInput::Cell(users), CellInput::Cell(filtered)] };
+    let declaration = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Formula {
+            unique: false,
+            cube_measure: false,
+        },
+        inputs: vec![CellInput::Cell(users), CellInput::Cell(filtered)],
+    };
     let result = evaluate(&mut e, &declaration, &cells);
     assert!(metric_plan(&result).properties.nullable);
     let declared = insert(&mut cells, declaration, result);
     let f = member(&buyer, &declared);
     let result = evaluate(&mut e, &f, &cells);
     let applied = insert(&mut cells, f, result);
-    let sql = crate::sql::compile_graph(graph(&cells, &applied)).unwrap().sql;
+    let sql = crate::sql::compile_graph(graph(&cells, &applied))
+        .unwrap()
+        .sql;
     assert!(
         sql.contains("WHERE")
             && sql.contains("> 0")
@@ -546,47 +667,132 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
 
 #[test]
 fn compound_function_domain_guards_its_whole_population_on_a_wider_receiver() {
-    let (types,a)=setup();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
-    let union=|e:&mut Evaluator,left:&Type,right:&Type| {
-        let left=left.clone();let right=right.clone();
-        let key=left.union(&right).unwrap();key.clone()
+    let (types, a) = setup();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let union = |e: &mut Evaluator, left: &Type, right: &Type| {
+        let left = left.clone();
+        let right = right.clone();
+        let key = left.union(&right).unwrap();
+        key.clone()
     };
-    let domain=union(&mut e,&a,&nominal("Archive"));let wider=union(&mut e,&domain,&nominal("Other"));
-    let domain_cell=set(&mut cells,&domain);let receiver=set(&mut cells,&wider);
-    let function=field(&mut cells,&domain_cell,&domain,&types["Integer"],"amount",false,false);
-    let formula=member(&receiver,&function);let result=evaluate(&mut e,&formula,&cells);result.validate_inputs(&formula).unwrap();
-    let plan=metric_plan(&result);assert!(plan.properties.nullable);
-    let StaticType::Metric(dtype)=&result.r#type else {panic!("metric")};
-    assert_eq!(dtype.domain.hash().unwrap(),wider.hash().unwrap());
-    assert_eq!(dtype.result.hash().unwrap(),nullable(&mut e,&types["Integer"]).hash().unwrap());
-    let Expr::Node(guard)=&plan.expression else {panic!("guard")};
-    let Expression { kind: ExpressionKind::Case {branches,..}, .. }=guard.as_ref() else {panic!("case")};
-    let Expr::Node(check)=&branches[0].when else {panic!("check")};
-    let Expression { kind: ExpressionKind::Coalesce {arguments,..}, .. }=check.as_ref() else {panic!("total check")};
-    let Expr::Node(query)=&arguments[0] else {panic!("query")};
-    assert!(matches!(query.as_ref(),Expression { kind: ExpressionKind::InQuery {candidate_source:Source::Input(id),..}, .. } if id==&function));
+    let domain = union(&mut e, &a, &nominal("Archive"));
+    let wider = union(&mut e, &domain, &nominal("Other"));
+    let domain_cell = set(&mut cells, &domain);
+    let receiver = set(&mut cells, &wider);
+    let function = field(
+        &mut cells,
+        &domain_cell,
+        &domain,
+        &types["Integer"],
+        "amount",
+        false,
+        false,
+    );
+    let formula = member(&receiver, &function);
+    let result = evaluate(&mut e, &formula, &cells);
+    result.validate_inputs(&formula).unwrap();
+    let plan = metric_plan(&result);
+    assert!(plan.properties.nullable);
+    let StaticType::Metric(dtype) = &result.r#type else {
+        panic!("metric")
+    };
+    assert_eq!(dtype.domain.hash().unwrap(), wider.hash().unwrap());
+    assert_eq!(
+        dtype.result.hash().unwrap(),
+        nullable(&mut e, &types["Integer"]).hash().unwrap()
+    );
+    let Expr::Node(guard) = &plan.expression else {
+        panic!("guard")
+    };
+    let Expression {
+        kind: ExpressionKind::Case { branches, .. },
+        ..
+    } = guard.as_ref()
+    else {
+        panic!("case")
+    };
+    let Expr::Node(check) = &branches[0].when else {
+        panic!("check")
+    };
+    let Expression {
+        kind: ExpressionKind::Coalesce { arguments, .. },
+        ..
+    } = check.as_ref()
+    else {
+        panic!("total check")
+    };
+    let Expr::Node(query) = &arguments[0] else {
+        panic!("query")
+    };
+    assert!(
+        matches!(query.as_ref(),Expression { kind: ExpressionKind::InQuery {candidate_source:Source::Input(id),..}, .. } if id==&function)
+    );
 }
 
 #[test]
 fn defined_union_function_domain_keeps_predicates_when_its_static_type_matches_user() {
-    let (types,user)=setup();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
-    let rows=set(&mut cells,&user);
-    let flag_type=nullable(&mut e,&types["Bool"]);let number_type=nullable(&mut e,&types["Integer"]);
-    let flag=field(&mut cells,&rows,&user,&flag_type,"flag",false,true);
-    let amount=field(&mut cells,&rows,&user,&number_type,"amount",false,true);
-    let defined=CellFormula{ operation: crate::storage::cell_operation::Operation::OneOf, inputs:vec![CellInput::Cell(flag),CellInput::Cell(amount)] };
-    let population=evaluate(&mut e,&defined,&cells);
-    let StaticType::Set(dtype)=&population.r#type else {panic!("dimension")};
-    assert_eq!(dtype.hash().unwrap(),user.hash().unwrap(),"Defined union conservatively retains User type");
-    assert!(matches!(&population.value,Value::Set{source:Some(Source::Union(parts)),..} if parts.len()==2 && parts.iter().all(|part|matches!(part,Source::Filter{..}))));
-    let domain=insert(&mut cells,defined,population);
-    let function=field(&mut cells,&domain,&user,&types["Integer"],"score",false,false);
-    let formula=member(&rows,&function);let result=evaluate(&mut e,&formula,&cells);result.validate_inputs(&formula).unwrap();
-    let plan=metric_plan(&result);assert!(plan.properties.nullable,"outside Defined union the result must be null");
-    let StaticType::Metric(dtype)=&result.r#type else {panic!("metric")};
-    assert_eq!(dtype.domain.hash().unwrap(),user.hash().unwrap());
-    assert_eq!(dtype.result.hash().unwrap(),number_type.hash().unwrap());
-    assert!(matches!(&plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression { kind: ExpressionKind::Case {..}, .. })));
-    let exact=evaluate(&mut e,&member(&domain,&function),&cells);
-    assert!(!metric_plan(&exact).properties.nullable,"the exact same population needs no outside-domain guard");
+    let (types, user) = setup();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let rows = set(&mut cells, &user);
+    let flag_type = nullable(&mut e, &types["Bool"]);
+    let number_type = nullable(&mut e, &types["Integer"]);
+    let flag = field(&mut cells, &rows, &user, &flag_type, "flag", false, true);
+    let amount = field(
+        &mut cells,
+        &rows,
+        &user,
+        &number_type,
+        "amount",
+        false,
+        true,
+    );
+    let defined = CellFormula {
+        operation: crate::storage::cell_operation::Operation::OneOf,
+        inputs: vec![CellInput::Cell(flag), CellInput::Cell(amount)],
+    };
+    let population = evaluate(&mut e, &defined, &cells);
+    let StaticType::Set(dtype) = &population.r#type else {
+        panic!("dimension")
+    };
+    assert_eq!(
+        dtype.hash().unwrap(),
+        user.hash().unwrap(),
+        "Defined union conservatively retains User type"
+    );
+    assert!(
+        matches!(&population.value,Value::Set{source:Some(Source::Union(parts)),..} if parts.len()==2 && parts.iter().all(|part|matches!(part,Source::Filter{..})))
+    );
+    let domain = insert(&mut cells, defined, population);
+    let function = field(
+        &mut cells,
+        &domain,
+        &user,
+        &types["Integer"],
+        "score",
+        false,
+        false,
+    );
+    let formula = member(&rows, &function);
+    let result = evaluate(&mut e, &formula, &cells);
+    result.validate_inputs(&formula).unwrap();
+    let plan = metric_plan(&result);
+    assert!(
+        plan.properties.nullable,
+        "outside Defined union the result must be null"
+    );
+    let StaticType::Metric(dtype) = &result.r#type else {
+        panic!("metric")
+    };
+    assert_eq!(dtype.domain.hash().unwrap(), user.hash().unwrap());
+    assert_eq!(dtype.result.hash().unwrap(), number_type.hash().unwrap());
+    assert!(
+        matches!(&plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression { kind: ExpressionKind::Case {..}, .. }))
+    );
+    let exact = evaluate(&mut e, &member(&domain, &function), &cells);
+    assert!(
+        !metric_plan(&exact).properties.nullable,
+        "the exact same population needs no outside-domain guard"
+    );
 }

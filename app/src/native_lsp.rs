@@ -3,7 +3,7 @@ use crate::{
     platform,
     saved::{EditorExplorer, EditorPresentation},
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use typeql_core::{
     lua_boundary::DeclarationLocation,
     read_model::{
@@ -394,11 +394,9 @@ mod saved_link_tests {
             "invertible":false,"metrics":[],"functions":[],"commonFunctions":[]
         }))
         .unwrap();
-        assert!(
-            !render(&hover(), &unnamed, Some(&explorer))
-                .unwrap()
-                .to_string()
-                .contains("/c/")
-        );
+        assert!(!render(&hover(), &unnamed, Some(&explorer))
+            .unwrap()
+            .to_string()
+            .contains("/c/"));
     }
 }

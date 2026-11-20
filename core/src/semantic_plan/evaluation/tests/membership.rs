@@ -1,12 +1,18 @@
-use crate::formula::ExpressionKind;
 use super::dates::{scalar, temporal_types};
 use super::*;
-use cell_operation::{Argument as Syntax, TableKey};
+use crate::formula::ExpressionKind;
 use crate::{membership::Check, semantic_plan::membership as kernel};
+use cell_operation::{Argument as Syntax, TableKey};
 fn set(cells: &mut Cells, dtype: &Type) -> CellId {
     insert(
         cells,
-        CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("test-target".into(), crate::storage::cell_operation::Datum::from(json!(dtype))), inputs: vec![] },
+        CellFormula {
+            operation: crate::storage::cell_operation::Operation::Fixture(
+                "test-target".into(),
+                crate::storage::cell_operation::Datum::from(json!(dtype)),
+            ),
+            inputs: vec![],
+        },
         Completed::new(
             Value::Set {
                 plan: SetPlan::Static(dtype.clone()),
@@ -18,10 +24,16 @@ fn set(cells: &mut Cells, dtype: &Type) -> CellId {
     )
 }
 fn check(value: &CellId, target: &CellId) -> CellFormula {
-    CellFormula { operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::Is, arguments: vec![crate::storage::cell_operation::Argument::Input(1)] }, inputs: vec![
+    CellFormula {
+        operation: crate::storage::cell_operation::Operation::Call {
+            method: crate::storage::cell_operation::Method::Is,
+            arguments: vec![crate::storage::cell_operation::Argument::Input(1)],
+        },
+        inputs: vec![
             CellInput::Cell(value.clone()),
             CellInput::Cell(target.clone()),
-        ] }
+        ],
+    }
 }
 fn plan(result: &Completed) -> &MetricPlan {
     let Value::Metric(plan) = &result.value else {
@@ -43,7 +55,10 @@ fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_fac
     let (types, item) = temporal_types();
     let mut e = Evaluator::new(&types).unwrap();
     let (null, boolean, zero, empty) = (
-        Datum::Null, Datum::Boolean(false), Datum::Integer(0), Datum::String(String::new()),
+        Datum::Null,
+        Datum::Boolean(false),
+        Datum::Integer(0),
+        Datum::String(String::new()),
     );
     for (target, value, want) in [
         ("Null", &null, true),
@@ -83,30 +98,46 @@ fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_fac
     assert!(stamp("2026-06-01").subtype(&week_month).unwrap());
     assert!(!stamp("2026-07-01").subtype(&week_month).unwrap());
     assert!(stamp("2024-02-29").subtype(&types["Day"]).unwrap());
-    assert!(!stamp("2026-01-01T01:01:00Z").subtype(&types["Hour"]).unwrap());
+    assert!(!stamp("2026-01-01T01:01:00Z")
+        .subtype(&types["Hour"])
+        .unwrap());
     assert!(!contains(time, &string("2026-01-01")));
     assert!(!stamp("2026-01-01").subtype(&types["String"]).unwrap());
 
-    assert_eq!(stamp("2026-06-01"), exact(&types["Day"], string("2026-06-01T00:00:00.000+00:00")));
-    assert_ne!(stamp("2026-06-01"), exact(&types["String"], string("2026-06-01")));
-    assert_eq!(exact(&types["Number"], Datum::Integer(1)), exact(&types["Number"], Datum::Number(1.)));
+    assert_eq!(
+        stamp("2026-06-01"),
+        exact(&types["Day"], string("2026-06-01T00:00:00.000+00:00"))
+    );
+    assert_ne!(
+        stamp("2026-06-01"),
+        exact(&types["String"], string("2026-06-01"))
+    );
+    assert_eq!(
+        exact(&types["Number"], Datum::Integer(1)),
+        exact(&types["Number"], Datum::Number(1.))
+    );
     assert!(types["Day"].subtype(&types["Hour"]).unwrap());
     assert!(types["Day"].disjoint(&types["String"]).unwrap());
     assert!(!types["Week"].disjoint(&types["Month"]).unwrap());
     assert!(contains(&types["Integer"], &zero));
     assert!(!contains(&types["Integer"], &Datum::Number(0.5)));
     let fraction = Datum::Number(0.1);
-    assert!(contains(&types["Number"].datum_literal(&fraction).unwrap(), &fraction));
+    assert!(contains(
+        &types["Number"].datum_literal(&fraction).unwrap(),
+        &fraction
+    ));
     let unit = &types["Unit"];
     assert!(exact(unit, string("unit")).subtype(unit).unwrap());
     for value in [&null, &boolean, &string("unit"), &zero, &empty] {
         assert!(!contains(unit, value));
     }
     let pair = types["Number"].product(&types["String"]);
-    let record = pair.named_product(&[
-        ("amount".into(), types["Number"].clone()),
-        ("currency".into(), types["String"].clone()),
-    ]).unwrap();
+    let record = pair
+        .named_product(&[
+            ("amount".into(), types["Number"].clone()),
+            ("currency".into(), types["String"].clone()),
+        ])
+        .unwrap();
     let fields = std::collections::BTreeMap::from([
         ("amount".into(), zero.clone()),
         ("currency".into(), string("usd")),
@@ -174,8 +205,7 @@ fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_
             .value;
         let target_key = target.clone();
         let direct =
-            kernel::apply_many(receiver, vec![(target_key, None)], false, &e.builtins)
-                .unwrap();
+            kernel::apply_many(receiver, vec![(target_key, None)], false, &e.builtins).unwrap();
         assert_eq!(
             crate::storage::canonical_key(&direct.expression).unwrap(),
             crate::storage::canonical_key(&p.expression).unwrap()
@@ -246,7 +276,11 @@ fn metric_as_dimension_uses_nonnullness_and_preserves_target_and_filtered_groupe
         let Expr::Node(n) = &p.expression else {
             panic!()
         };
-        let Expression { kind: ExpressionKind::Coalesce { arguments, .. }, .. } = n.as_ref() else {
+        let Expression {
+            kind: ExpressionKind::Coalesce { arguments, .. },
+            ..
+        } = n.as_ref()
+        else {
             panic!("{n:?}")
         };
         assert!(
@@ -260,22 +294,34 @@ fn metric_as_dimension_uses_nonnullness_and_preserves_target_and_filtered_groupe
         prior = Some((f.id().unwrap(), r.type_hash));
     }
     let number_target = set(&mut cells, &types["Number"]);
-    let aggregate = CellFormula { operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::Sum, arguments: vec![] }, inputs: vec![CellInput::Cell(zero_target.clone())] };
+    let aggregate = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Call {
+            method: crate::storage::cell_operation::Method::Sum,
+            arguments: vec![],
+        },
+        inputs: vec![CellInput::Cell(zero_target.clone())],
+    };
     let result = evaluate(&mut e, &aggregate, &cells);
     let aggregate = insert(&mut cells, aggregate, result);
     let f = check(&aggregate, &number_target);
     let result = evaluate(&mut e, &f, &cells);
     assert!(matches!(&plan(&result).source,Source::Input(id) if id==&aggregate));
     let (mut filtered_formula, mut filtered_result) = cells[&zero_target].clone();
-    filtered_formula.operation = Operation::Fixture("membership test".into(), cell_operation::Datum::from(json!("filtered")));
+    filtered_formula.operation = Operation::Fixture(
+        "membership test".into(),
+        cell_operation::Datum::from(json!("filtered")),
+    );
     let Value::Metric(p) = &mut filtered_result.value else {
         panic!()
     };
     p.source = Source::Filter {
         input: Box::new(Source::Input(domain.clone())),
-        predicate: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
-            value: json!(false),
-        } })),
+        predicate: Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Literal {
+                value: json!(false),
+            },
+        })),
     };
     let filtered = insert(&mut cells, filtered_formula, filtered_result);
     let f = check(&filtered, &number_target);
@@ -298,7 +344,16 @@ fn fixed_finite_set_check_and_its_not_complement_lower_to_total_sql_with_an_expl
     let positive = check(&candidate, &target);
     let positive_result = evaluate(&mut e, &positive, &cells);
     let positive = insert(&mut cells, positive, positive_result);
-    let negative = CellFormula { operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::IsNot, arguments: vec![crate::storage::cell_operation::Argument::Input(1)] }, inputs: vec![CellInput::Cell(candidate.clone()),CellInput::Cell(target.clone())] };
+    let negative = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Call {
+            method: crate::storage::cell_operation::Method::IsNot,
+            arguments: vec![crate::storage::cell_operation::Argument::Input(1)],
+        },
+        inputs: vec![
+            CellInput::Cell(candidate.clone()),
+            CellInput::Cell(target.clone()),
+        ],
+    };
     let negative_result = evaluate(&mut e, &negative, &cells);
     assert_eq!(negative_result.type_hash, cells[&positive].1.type_hash);
     let negative = insert(&mut cells, negative, negative_result);
@@ -319,12 +374,21 @@ fn static_namespace_name_reads_reselect_current_cells_with_same_and_different_ty
     let mut cells = Cells::new();
     let first = set(&mut cells, &types["Number"]);
     let mut other_formula = cells[&first].0.clone();
-    other_formula.operation = Operation::Fixture("membership test".into(), cell_operation::Datum::from(json!({"same-type-distinct-body":true})));
+    other_formula.operation = Operation::Fixture(
+        "membership test".into(),
+        cell_operation::Datum::from(json!({"same-type-distinct-body":true})),
+    );
     let same_type = cells[&first].1.clone();
     let other = insert(&mut cells, other_formula, same_type);
     let boolean = set(&mut cells, &types["Bool"]);
     let key = crate::storage::CellNameKey::object("core", "Target");
-    let seed = CellFormula { operation: crate::storage::cell_operation::Operation::NamedValue { key: key.clone(), condition: None }, inputs: vec![CellInput::Name(key.clone())] };
+    let seed = CellFormula {
+        operation: crate::storage::cell_operation::Operation::NamedValue {
+            key: key.clone(),
+            condition: None,
+        },
+        inputs: vec![CellInput::Name(key.clone())],
+    };
     let select = |e: &mut Evaluator, selected: &CellId| {
         e.select(
             &seed,
@@ -358,85 +422,374 @@ fn static_namespace_name_reads_reselect_current_cells_with_same_and_different_ty
 fn value_of(plan: &ExpressionPlan, cells: &Cells) -> Json {
     match plan {
         Expr::Input(id) => match &cells[id].1.value {
-            Value::Metric(plan) => value_of(&plan.expression,cells),
+            Value::Metric(plan) => value_of(&plan.expression, cells),
             other => panic!("unexpected check input {other:?}"),
         },
         Expr::Node(node) => match node.as_ref() {
-            Expression { kind: ExpressionKind::Literal {value,..}, .. } => value.clone(),
-            Expression { kind: ExpressionKind::Null {..}, .. } => Json::Null,
-            Expression { meta, kind: ExpressionKind::NullCheck {value} } => json!(value_of(value,cells).is_null() != meta.negated.unwrap_or(false)),
-            Expression { kind: ExpressionKind::Coalesce {arguments,..}, .. } => arguments.iter().map(|v|value_of(v,cells)).find(|v|!v.is_null()).unwrap_or(Json::Null),
-            Expression { kind: ExpressionKind::Compare {operator:Operator::Equal,left,right,..}, .. } => {
-                let (l,r)=(value_of(left,cells),value_of(right,cells));
-                if l.is_null() || r.is_null() {Json::Null} else {json!(l==r)}
+            Expression {
+                kind: ExpressionKind::Literal { value, .. },
+                ..
+            } => value.clone(),
+            Expression {
+                kind: ExpressionKind::Null { .. },
+                ..
+            } => Json::Null,
+            Expression {
+                meta,
+                kind: ExpressionKind::NullCheck { value },
+            } => json!(value_of(value, cells).is_null() != meta.negated.unwrap_or(false)),
+            Expression {
+                kind: ExpressionKind::Coalesce { arguments, .. },
+                ..
+            } => arguments
+                .iter()
+                .map(|v| value_of(v, cells))
+                .find(|v| !v.is_null())
+                .unwrap_or(Json::Null),
+            Expression {
+                kind:
+                    ExpressionKind::Compare {
+                        operator: Operator::Equal,
+                        left,
+                        right,
+                        ..
+                    },
+                ..
+            } => {
+                let (l, r) = (value_of(left, cells), value_of(right, cells));
+                if l.is_null() || r.is_null() {
+                    Json::Null
+                } else {
+                    json!(l == r)
+                }
             }
-            Expression { kind: ExpressionKind::Unary {operator:Operator::Not,operand,..}, .. } => json!(!value_of(operand,cells).as_bool().unwrap()),
-            Expression { kind: ExpressionKind::Boolean {operator:Operator::Or,left,right,..}, .. } => json!(value_of(left,cells).as_bool().unwrap() || value_of(right,cells).as_bool().unwrap()),
+            Expression {
+                kind:
+                    ExpressionKind::Unary {
+                        operator: Operator::Not,
+                        operand,
+                        ..
+                    },
+                ..
+            } => json!(!value_of(operand, cells).as_bool().unwrap()),
+            Expression {
+                kind:
+                    ExpressionKind::Boolean {
+                        operator: Operator::Or,
+                        left,
+                        right,
+                        ..
+                    },
+                ..
+            } => json!(
+                value_of(left, cells).as_bool().unwrap()
+                    || value_of(right, cells).as_bool().unwrap()
+            ),
             other => panic!("unexpected check operation {other:?}"),
         },
-        _=>panic!("unexpected check leaf"),
+        _ => panic!("unexpected check leaf"),
     }
 }
 #[test]
 fn public_is_truth_table_distinguishes_no_arguments_empty_list_explicit_null_and_long_lists() {
-    let (types,item)=temporal_types();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
-    let domain=domain(&mut cells,&item);
-    let args=[
-        (vec![],vec![true,false,false,false]),
-        (vec![cell_operation::Argument::Table([].into())],vec![false,false,false,false]),
-        (vec![cell_operation::Argument::NULL],vec![true,false,false,false]),
-        (vec![cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Boolean, value: cell_operation::Datum::Boolean(false) }), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Number, value: cell_operation::Datum::Integer(0) }), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::String, value: cell_operation::Datum::String("".into()) })],vec![false,true,true,true]),
-        (vec![cell_operation::Argument::NULL, cell_operation::Argument::Table([(cell_operation::TableKey::Index(1), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Boolean, value: cell_operation::Datum::Boolean(false) })), (cell_operation::TableKey::Index(2), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Number, value: cell_operation::Datum::Integer(0) })), (cell_operation::TableKey::Index(3), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::String, value: cell_operation::Datum::String("".into()) }))].into())],vec![true,true,true,true]),
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let domain = domain(&mut cells, &item);
+    let args = [
+        (vec![], vec![true, false, false, false]),
+        (
+            vec![cell_operation::Argument::Table([].into())],
+            vec![false, false, false, false],
+        ),
+        (
+            vec![cell_operation::Argument::NULL],
+            vec![true, false, false, false],
+        ),
+        (
+            vec![
+                cell_operation::Argument::Scalar(cell_operation::Scalar {
+                    kind: crate::semantic_plan::LiteralKind::Boolean,
+                    value: cell_operation::Datum::Boolean(false),
+                }),
+                cell_operation::Argument::Scalar(cell_operation::Scalar {
+                    kind: crate::semantic_plan::LiteralKind::Number,
+                    value: cell_operation::Datum::Integer(0),
+                }),
+                cell_operation::Argument::Scalar(cell_operation::Scalar {
+                    kind: crate::semantic_plan::LiteralKind::String,
+                    value: cell_operation::Datum::String("".into()),
+                }),
+            ],
+            vec![false, true, true, true],
+        ),
+        (
+            vec![
+                cell_operation::Argument::NULL,
+                cell_operation::Argument::Table(
+                    [
+                        (
+                            cell_operation::TableKey::Index(1),
+                            cell_operation::Argument::Scalar(cell_operation::Scalar {
+                                kind: crate::semantic_plan::LiteralKind::Boolean,
+                                value: cell_operation::Datum::Boolean(false),
+                            }),
+                        ),
+                        (
+                            cell_operation::TableKey::Index(2),
+                            cell_operation::Argument::Scalar(cell_operation::Scalar {
+                                kind: crate::semantic_plan::LiteralKind::Number,
+                                value: cell_operation::Datum::Integer(0),
+                            }),
+                        ),
+                        (
+                            cell_operation::TableKey::Index(3),
+                            cell_operation::Argument::Scalar(cell_operation::Scalar {
+                                kind: crate::semantic_plan::LiteralKind::String,
+                                value: cell_operation::Datum::String("".into()),
+                            }),
+                        ),
+                    ]
+                    .into(),
+                ),
+            ],
+            vec![true, true, true, true],
+        ),
     ];
-    for (index,(v,carrier)) in [(Json::Null,"Null"),(json!(false),"Bool"),(json!(0),"Number"),(json!(""),"String")].into_iter().enumerate() {
-        let dtype=nullable(&mut e,&types[carrier]);
-        let value=scalar(&mut cells,&domain,&item,&dtype,v,true);
-        for (arguments,want) in &args {for (method,negated) in [("is",false),("is_not",true)] {
-            let formula=CellFormula{operation: Operation::Call { method: Method::from_name(method).unwrap(), arguments: arguments.clone() }, inputs: vec![CellInput::Cell(value.clone())]};
-            let result=evaluate(&mut e,&formula,&cells);result.validate_inputs(&formula).unwrap();
-            assert_eq!(value_of(&plan(&result).expression,&cells),json!(want[index] != negated),"{carrier} {method} {arguments:?}");
-            assert_eq!(plan(&result).properties.nullable,false);
-        }}
+    for (index, (v, carrier)) in [
+        (Json::Null, "Null"),
+        (json!(false), "Bool"),
+        (json!(0), "Number"),
+        (json!(""), "String"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dtype = nullable(&mut e, &types[carrier]);
+        let value = scalar(&mut cells, &domain, &item, &dtype, v, true);
+        for (arguments, want) in &args {
+            for (method, negated) in [("is", false), ("is_not", true)] {
+                let formula = CellFormula {
+                    operation: Operation::Call {
+                        method: Method::from_name(method).unwrap(),
+                        arguments: arguments.clone(),
+                    },
+                    inputs: vec![CellInput::Cell(value.clone())],
+                };
+                let result = evaluate(&mut e, &formula, &cells);
+                result.validate_inputs(&formula).unwrap();
+                assert_eq!(
+                    value_of(&plan(&result).expression, &cells),
+                    json!(want[index] != negated),
+                    "{carrier} {method} {arguments:?}"
+                );
+                assert_eq!(plan(&result).properties.nullable, false);
+            }
+        }
     }
-    let value=scalar(&mut cells,&domain,&item,&types["Number"],json!(299),false);
-    let entries=(1..=300).map(|i| (TableKey::Index(i), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Number, value: cell_operation::Datum::from(json!(i)) }))).collect();
-    let formula=CellFormula{operation: Operation::Call { method: Method::Is, arguments: vec![Syntax::Table(entries)] }, inputs: vec![CellInput::Cell(value.clone())]};
-    let result=evaluate(&mut e,&formula,&cells);assert_eq!(value_of(&plan(&result).expression,&cells),json!(true));
-    let number=set(&mut cells,&types["Number"]);let boolean=set(&mut cells,&types["Bool"]);
-    let mixed=CellFormula{ operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::Is, arguments: vec![crate::storage::cell_operation::Argument::Dimension(1), crate::storage::cell_operation::Argument::Dimension(2), crate::storage::cell_operation::Argument::NULL] }, inputs:vec![CellInput::Cell(value),CellInput::Cell(number),CellInput::Cell(boolean)] };
-    assert_eq!(value_of(&plan(&evaluate(&mut e,&mixed,&cells)).expression,&cells),json!(true));
-    let always_null=scalar(&mut cells,&domain,&item,&types["Null"],Json::Null,true);
-    let checked=check(&domain,&always_null);let result=evaluate(&mut e,&checked,&cells);
-    assert_eq!(value_of(&plan(&result).expression,&cells),json!(false),"Defined(always-null) is Empty, not Null");
+    let value = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["Number"],
+        json!(299),
+        false,
+    );
+    let entries = (1..=300)
+        .map(|i| {
+            (
+                TableKey::Index(i),
+                cell_operation::Argument::Scalar(cell_operation::Scalar {
+                    kind: crate::semantic_plan::LiteralKind::Number,
+                    value: cell_operation::Datum::from(json!(i)),
+                }),
+            )
+        })
+        .collect();
+    let formula = CellFormula {
+        operation: Operation::Call {
+            method: Method::Is,
+            arguments: vec![Syntax::Table(entries)],
+        },
+        inputs: vec![CellInput::Cell(value.clone())],
+    };
+    let result = evaluate(&mut e, &formula, &cells);
+    assert_eq!(value_of(&plan(&result).expression, &cells), json!(true));
+    let number = set(&mut cells, &types["Number"]);
+    let boolean = set(&mut cells, &types["Bool"]);
+    let mixed = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Call {
+            method: crate::storage::cell_operation::Method::Is,
+            arguments: vec![
+                crate::storage::cell_operation::Argument::Dimension(1),
+                crate::storage::cell_operation::Argument::Dimension(2),
+                crate::storage::cell_operation::Argument::NULL,
+            ],
+        },
+        inputs: vec![
+            CellInput::Cell(value),
+            CellInput::Cell(number),
+            CellInput::Cell(boolean),
+        ],
+    };
+    assert_eq!(
+        value_of(&plan(&evaluate(&mut e, &mixed, &cells)).expression, &cells),
+        json!(true)
+    );
+    let always_null = scalar(&mut cells, &domain, &item, &types["Null"], Json::Null, true);
+    let checked = check(&domain, &always_null);
+    let result = evaluate(&mut e, &checked, &cells);
+    assert_eq!(
+        value_of(&plan(&result).expression, &cells),
+        json!(false),
+        "Defined(always-null) is Empty, not Null"
+    );
 }
 
 #[test]
-fn public_target_lists_keep_defined_populations_and_always_null_metrics_distinct_from_null_literals() {
-    let (types,item)=temporal_types();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
-    let domain=domain(&mut cells,&item);
-    let f=scalar(&mut cells,&domain,&item,&types["Bool"],json!(false),false);
-    let g=scalar(&mut cells,&domain,&item,&types["String"],json!(""),false);
-    let absent=scalar(&mut cells,&domain,&item,&types["Null"],Json::Null,true);
-    let multiple=CellFormula{ operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::Is, arguments: vec![crate::storage::cell_operation::Argument::Input(1), crate::storage::cell_operation::Argument::Table([(crate::storage::cell_operation::TableKey::Index(1), crate::storage::cell_operation::Argument::Input(2))].into())] }, inputs:vec![CellInput::Cell(domain.clone()),CellInput::Cell(f.clone()),CellInput::Cell(g.clone())] };
-    let result=evaluate(&mut e,&multiple,&cells);result.validate_inputs(&multiple).unwrap();
-    let encoded=serde_json::to_string(&plan(&result).expression).unwrap();
-    assert!(encoded.contains(&f.to_string()) && encoded.contains(&g.to_string()),"both exact Defined populations must survive {encoded}");
-    let value=scalar(&mut cells,&domain,&item,&types["Null"],Json::Null,true);
-    let result=evaluate(&mut e,&check(&value,&absent),&cells);
-    assert_eq!(value_of(&plan(&result).expression,&cells),json!(false));
-    let null=CellFormula{ operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::Is, arguments: vec![crate::storage::cell_operation::Argument::NULL] }, inputs:vec![CellInput::Cell(value.clone())] };
-    assert_eq!(value_of(&plan(&evaluate(&mut e,&null,&cells)).expression,&cells),json!(true));
-    let value=scalar(&mut cells,&domain,&item,&types["Number"],json!(299),false);
-    let entries=(1..=300).map(|i| (TableKey::Index(i), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Number, value: cell_operation::Datum::from(json!(i)) }))).collect();
-    let long=CellFormula{operation: Operation::Call { method: Method::Is, arguments: vec![Syntax::Table(entries)] }, inputs: vec![CellInput::Cell(value.clone())]};
-    let result=evaluate(&mut e,&long,&cells);result.validate_inputs(&long).unwrap();
-    assert_eq!(value_of(&plan(&result).expression,&cells),json!(true));
+fn public_target_lists_keep_defined_populations_and_always_null_metrics_distinct_from_null_literals(
+) {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let domain = domain(&mut cells, &item);
+    let f = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["Bool"],
+        json!(false),
+        false,
+    );
+    let g = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["String"],
+        json!(""),
+        false,
+    );
+    let absent = scalar(&mut cells, &domain, &item, &types["Null"], Json::Null, true);
+    let multiple = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Call {
+            method: crate::storage::cell_operation::Method::Is,
+            arguments: vec![
+                crate::storage::cell_operation::Argument::Input(1),
+                crate::storage::cell_operation::Argument::Table(
+                    [(
+                        crate::storage::cell_operation::TableKey::Index(1),
+                        crate::storage::cell_operation::Argument::Input(2),
+                    )]
+                    .into(),
+                ),
+            ],
+        },
+        inputs: vec![
+            CellInput::Cell(domain.clone()),
+            CellInput::Cell(f.clone()),
+            CellInput::Cell(g.clone()),
+        ],
+    };
+    let result = evaluate(&mut e, &multiple, &cells);
+    result.validate_inputs(&multiple).unwrap();
+    let encoded = serde_json::to_string(&plan(&result).expression).unwrap();
+    assert!(
+        encoded.contains(&f.to_string()) && encoded.contains(&g.to_string()),
+        "both exact Defined populations must survive {encoded}"
+    );
+    let value = scalar(&mut cells, &domain, &item, &types["Null"], Json::Null, true);
+    let result = evaluate(&mut e, &check(&value, &absent), &cells);
+    assert_eq!(value_of(&plan(&result).expression, &cells), json!(false));
+    let null = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Call {
+            method: crate::storage::cell_operation::Method::Is,
+            arguments: vec![crate::storage::cell_operation::Argument::NULL],
+        },
+        inputs: vec![CellInput::Cell(value.clone())],
+    };
+    assert_eq!(
+        value_of(&plan(&evaluate(&mut e, &null, &cells)).expression, &cells),
+        json!(true)
+    );
+    let value = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["Number"],
+        json!(299),
+        false,
+    );
+    let entries = (1..=300)
+        .map(|i| {
+            (
+                TableKey::Index(i),
+                cell_operation::Argument::Scalar(cell_operation::Scalar {
+                    kind: crate::semantic_plan::LiteralKind::Number,
+                    value: cell_operation::Datum::from(json!(i)),
+                }),
+            )
+        })
+        .collect();
+    let long = CellFormula {
+        operation: Operation::Call {
+            method: Method::Is,
+            arguments: vec![Syntax::Table(entries)],
+        },
+        inputs: vec![CellInput::Cell(value.clone())],
+    };
+    let result = evaluate(&mut e, &long, &cells);
+    result.validate_inputs(&long).unwrap();
+    assert_eq!(value_of(&plan(&result).expression, &cells), json!(true));
     serde_json::to_value(&result).unwrap(); // balanced plan stays within codec depth
-    let number=set(&mut cells,&types["Number"]);
-    let mixed=CellFormula{ operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::Is, arguments: vec![crate::storage::cell_operation::Argument::Scalar(crate::storage::cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Boolean, value: crate::storage::cell_operation::Datum::Boolean(false) }), crate::storage::cell_operation::Argument::Dimension(1), crate::storage::cell_operation::Argument::NULL] }, inputs:vec![CellInput::Cell(value.clone()),CellInput::Cell(number)] };
-    assert_eq!(value_of(&plan(&evaluate(&mut e,&mixed,&cells)).expression,&cells),json!(true));
-    for entries in [[(TableKey::Name("name".into()), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Number, value: cell_operation::Datum::Integer(1) }))].into(), [(TableKey::Index(2), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Number, value: cell_operation::Datum::Integer(1) }))].into(), [(TableKey::Index(1), Syntax::Table(Default::default()))].into()] {
-        let bad=CellFormula{operation: Operation::Call { method: Method::Is, arguments: vec![Syntax::Table(entries)] }, inputs: vec![CellInput::Cell(value.clone())]};
-        assert!(matches!(evaluate(&mut e,&bad,&cells).value,Value::Error(cause) if cause.contains("list")));
+    let number = set(&mut cells, &types["Number"]);
+    let mixed = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Call {
+            method: crate::storage::cell_operation::Method::Is,
+            arguments: vec![
+                crate::storage::cell_operation::Argument::Scalar(
+                    crate::storage::cell_operation::Scalar {
+                        kind: crate::semantic_plan::LiteralKind::Boolean,
+                        value: crate::storage::cell_operation::Datum::Boolean(false),
+                    },
+                ),
+                crate::storage::cell_operation::Argument::Dimension(1),
+                crate::storage::cell_operation::Argument::NULL,
+            ],
+        },
+        inputs: vec![CellInput::Cell(value.clone()), CellInput::Cell(number)],
+    };
+    assert_eq!(
+        value_of(&plan(&evaluate(&mut e, &mixed, &cells)).expression, &cells),
+        json!(true)
+    );
+    for entries in [
+        [(
+            TableKey::Name("name".into()),
+            cell_operation::Argument::Scalar(cell_operation::Scalar {
+                kind: crate::semantic_plan::LiteralKind::Number,
+                value: cell_operation::Datum::Integer(1),
+            }),
+        )]
+        .into(),
+        [(
+            TableKey::Index(2),
+            cell_operation::Argument::Scalar(cell_operation::Scalar {
+                kind: crate::semantic_plan::LiteralKind::Number,
+                value: cell_operation::Datum::Integer(1),
+            }),
+        )]
+        .into(),
+        [(TableKey::Index(1), Syntax::Table(Default::default()))].into(),
+    ] {
+        let bad = CellFormula {
+            operation: Operation::Call {
+                method: Method::Is,
+                arguments: vec![Syntax::Table(entries)],
+            },
+            inputs: vec![CellInput::Cell(value.clone())],
+        };
+        assert!(
+            matches!(evaluate(&mut e,&bad,&cells).value,Value::Error(cause) if cause.contains("list"))
+        );
     }
 }

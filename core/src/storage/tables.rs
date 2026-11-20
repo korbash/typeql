@@ -19,4 +19,3 @@ macro_rules! tables {
         $normal!(crate::storage::modules::MODULES);
     };
 }
-

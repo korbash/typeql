@@ -13,10 +13,7 @@ pub mod snowflake;
 mod start;
 #[cfg(test)]
 mod tests;
-use crate::{
-    protocol::Explorer,
-    requests::EXPLORER_LOCATOR,
-};
+use crate::{protocol::Explorer, requests::EXPLORER_LOCATOR};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{body::Incoming, service::service_fn, Method, Request, Response};

@@ -61,7 +61,9 @@ fn separate_project_runtime() {
         json!({"library":sdk,"entrypoint":"acme.model"}).to_string(),
     )
     .unwrap();
-    fs::write(project.join("lua/acme/model.lua"),r#"local tq = require('typeql')
+    fs::write(
+        project.join("lua/acme/model.lua"),
+        r#"local tq = require('typeql')
 local inventory=tq.namespace('inventory')
 inventory.Item=tq.dimension(tq.String)
 local Item=inventory.Item.with_namespace(inventory)
@@ -78,7 +80,9 @@ Item:from(items,function(read)
 end,{identity='id'})
 require('consumer')
 return Item
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let source =
         "local tq = require('typeql')\nlocal inventory = tq.use('inventory')\nlocal value = inventory.Item.label\nreturn tq.Unit\n";
     fs::write(project.join("consumer.lua"), source).unwrap();
@@ -94,7 +98,12 @@ return Item
         if let Some(status) = cli.0.try_wait().unwrap() {
             assert!(status.success());
             let mut sql = String::new();
-            cli.0.stdout.take().unwrap().read_to_string(&mut sql).unwrap();
+            cli.0
+                .stdout
+                .take()
+                .unwrap()
+                .read_to_string(&mut sql)
+                .unwrap();
             assert!(sql.contains("\"inventory\".\"items\""), "{sql}");
             break;
         }
@@ -217,7 +226,10 @@ return Item
     let deadline = Instant::now() + Duration::from_secs(5);
     let token = loop {
         let log = fs::read_to_string(&log_path).unwrap();
-        if let Some(token) = log.lines().find_map(|line| line.split_once("#typeql-token=").map(|(_, token)| token)) {
+        if let Some(token) = log
+            .lines()
+            .find_map(|line| line.split_once("#typeql-token=").map(|(_, token)| token))
+        {
             break token.to_owned();
         }
         assert!(Instant::now() < deadline, "HTTP capability missing: {log}");
@@ -228,7 +240,12 @@ return Item
         .header("X-TypeQL-Token", &token)
         .json(&json!({"operation":"hover","path":"lua/acme/model.lua","position":{"line":2,"character":11}}))
         .send().unwrap().error_for_status().unwrap().json().unwrap();
-    assert!(hover["contents"]["value"].as_str().is_some_and(|value| value.contains("inventory.Item")), "{hover}");
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .is_some_and(|value| value.contains("inventory.Item")),
+        "{hover}"
+    );
     let files: Vec<String> = client
         .get(format!("{base}/api/code/files"))
         .header("X-TypeQL-Token", token)

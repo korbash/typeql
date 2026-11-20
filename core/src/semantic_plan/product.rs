@@ -1,6 +1,6 @@
 //! Product construction over typed leaves and logical source keys.
-use crate::formula::ExpressionKind;
 use super::{BinaryValue, Expr, Operand, Type};
+use crate::formula::ExpressionKind;
 use crate::formula::{Expression, Metadata, NamedField};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
@@ -14,9 +14,7 @@ pub(crate) fn projection_path(
     if let Some(path) = dtype.named_path(name, null)? {
         return Ok(Some(path));
     }
-    if matches!(name, "left" | "right")
-        && dtype.component(name, false, null)?.is_some()
-    {
+    if matches!(name, "left" | "right") && dtype.component(name, false, null)?.is_some() {
         return Ok(Some(vec![name.into()]));
     }
     Ok(None)
@@ -35,13 +33,17 @@ pub(crate) fn project(
         if !matches!(side.as_str(), "left" | "right") {
             return Err("invalid product projection".into());
         }
-        dtype = dtype.component(side, true, null)?
+        dtype = dtype
+            .component(side, true, null)?
             .ok_or("not a product component")?;
         let kind = dtype.storage_kind()?;
-        expression = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Call {
-            name: format!("tuple_{side}_{kind}"),
-            arguments: vec![expression],
-        } }));
+        expression = Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Call {
+                name: format!("tuple_{side}_{kind}"),
+                arguments: vec![expression],
+            },
+        }));
     }
     Ok((expression, dtype))
 }
@@ -81,9 +83,15 @@ pub(crate) fn apply(
             .collect::<Vec<_>>();
         returns = returns.named_product(&fields)?;
     }
-    let leaves = values.iter().map(|value| value.expression.clone()).collect::<Vec<_>>();
+    let leaves = values
+        .iter()
+        .map(|value| value.expression.clone())
+        .collect::<Vec<_>>();
     let expression = if pair {
-        Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Pair { values: leaves } }))
+        Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Pair { values: leaves },
+        }))
     } else {
         let mut parts = leaves.iter();
         let mut result = parts.next().unwrap().clone();
@@ -91,9 +99,16 @@ pub(crate) fn apply(
             result = Expr::call("tuple", vec![result, right.clone()]);
         }
         if let (Some(names), Expr::Node(node)) = (names, &mut result) {
-            node.meta_mut().named_fields = Some(names.iter().zip(leaves).map(|(name, value)| NamedField {
-                name: name.clone(), value,
-            }).collect());
+            node.meta_mut().named_fields = Some(
+                names
+                    .iter()
+                    .zip(leaves)
+                    .map(|(name, value)| NamedField {
+                        name: name.clone(),
+                        value,
+                    })
+                    .collect(),
+            );
         }
         result
     };
@@ -106,10 +121,7 @@ pub(crate) fn apply(
 }
 
 /// Ordered component types of the existing left-associated pair product.
-pub(crate) fn component_types(
-    dtype: &Type,
-    count: usize,
-) -> Result<Vec<Type>> {
+pub(crate) fn component_types(dtype: &Type, count: usize) -> Result<Vec<Type>> {
     if count == 1 {
         return Ok(vec![dtype.clone()]);
     }

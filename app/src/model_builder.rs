@@ -1,11 +1,11 @@
 //! The workspace owns one saved model. Notifications record hashes; requests build.
+use crate::saved::RequestFailure;
 use crate::{
     engine_host::Host,
     saved::{self, CliRequest, SavedReply, SavedRequest},
     worker::Worker,
     workspace::Workspace,
 };
-use crate::saved::RequestFailure;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
@@ -253,9 +253,10 @@ impl ModelBuilder {
         let files = self.host.saved_files().unwrap();
         let published = self.host.published()?;
         let names = published.names().map_err(|error| error.to_string())?;
-        let names = names.iter().map(|(namespace, name, binding)| {
-            (namespace, name, binding.report())
-        }).collect::<Vec<_>>();
+        let names = names
+            .iter()
+            .map(|(namespace, name, binding)| (namespace, name, binding.report()))
+            .collect::<Vec<_>>();
         Ok(
             json!({"revision":files.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":status.running.is_some(),"builds":status.builds,"attempt":status.report,"parse_work":typeql_protocol::lua::parse_work(),"cells":published.cells().map_err(|error|error.to_string())?,"names":names}),
         )
@@ -271,7 +272,10 @@ impl ModelBuilder {
             return Ok(());
         }
         let mut paths: BTreeSet<_> = paths.into_iter().collect();
-        let files = self.host.saved_files().ok_or("missing saved file controller")?;
+        let files = self
+            .host
+            .saved_files()
+            .ok_or("missing saved file controller")?;
         paths.extend(files.paths()?.into_iter().map(PathBuf::from));
         discover(&self.workspace.root, &self.workspace.root, &mut paths);
         self.record_saved(paths.into_iter().collect())
@@ -282,7 +286,10 @@ impl ModelBuilder {
             return Ok(());
         }
         let mut status = self.shared.status.lock().unwrap();
-        let files = self.host.saved_files().ok_or("missing saved file controller")?;
+        let files = self
+            .host
+            .saved_files()
+            .ok_or("missing saved file controller")?;
         let active = &status.active_pending;
         files.record_all(
             paths
@@ -447,7 +454,10 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
             attempted_storage = storage.clone();
             let response = built?;
             if !storage.committed {
-                return Err(storage.error.map_or_else(|| "Saved rebuild aborted before publication".into(), RequestFailure::from));
+                return Err(storage.error.map_or_else(
+                    || "Saved rebuild aborted before publication".into(),
+                    RequestFailure::from,
+                ));
             }
             Ok(
                 json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"barriers":storage.barriers,"parsed":typeql_protocol::lua::parse_work()-parsed,"factory_calls":response.factory_calls,"constructor_calls":response.constructor_calls}),

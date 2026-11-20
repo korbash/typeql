@@ -1,12 +1,12 @@
 //! Temporal scalar decoding and typing. Saved and initial construction both
 //! consume this owned plan; transport tables are decoded before typed operands.
-use crate::formula::ExpressionKind;
 use super::{basic::Input, Expr};
+use crate::formula::ExpressionKind;
+use crate::storage::cell_operation::{Argument, Datum, Method};
 use crate::{
     formula::{Expression, Metadata, Operator},
     temporal::Builtins,
 };
-use crate::storage::cell_operation::{Argument, Datum, Method};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
@@ -63,22 +63,29 @@ impl Unit {
 
     pub(crate) fn method(self) -> Method {
         match self {
-            Self::Second => Method::ToSecond, Self::Minute => Method::ToMinute,
-            Self::Hour => Method::ToHour, Self::Day => Method::ToDay,
-            Self::Week => Method::ToWeek, Self::Month => Method::ToMonth,
-            Self::Quarter => Method::ToQuarter, Self::Year => Method::ToYear,
+            Self::Second => Method::ToSecond,
+            Self::Minute => Method::ToMinute,
+            Self::Hour => Method::ToHour,
+            Self::Day => Method::ToDay,
+            Self::Week => Method::ToWeek,
+            Self::Month => Method::ToMonth,
+            Self::Quarter => Method::ToQuarter,
+            Self::Year => Method::ToYear,
         }
     }
 
     pub(crate) fn dimension(self) -> &'static str {
         match self {
-            Self::Second => "Second", Self::Minute => "Minute",
-            Self::Hour => "Hour", Self::Day => "Day",
-            Self::Week => "Week", Self::Month => "Month",
-            Self::Quarter => "Quarter", Self::Year => "Year",
+            Self::Second => "Second",
+            Self::Minute => "Minute",
+            Self::Hour => "Hour",
+            Self::Day => "Day",
+            Self::Week => "Week",
+            Self::Month => "Month",
+            Self::Quarter => "Quarter",
+            Self::Year => "Year",
         }
     }
-
 }
 #[derive(Clone, Debug)]
 pub(crate) enum Operation {
@@ -90,10 +97,20 @@ pub(crate) enum Operation {
     Count { calendar: bool },
 }
 /// Lower validated temporal options while retaining only expression operands.
-pub(crate) fn decode(method: Method, kind: &str, args: &mut Vec<Argument>) -> Result<Option<Operation>> {
+pub(crate) fn decode(
+    method: Method,
+    kind: &str,
+    args: &mut Vec<Argument>,
+) -> Result<Option<Operation>> {
     let arity = |count: usize, min: usize, max: usize| -> Result<()> {
-        if (min..=max).contains(&count) { Ok(()) } else {
-            Err(format!("{} expects {min}..={max} arguments, got {count}", method.name()).into())
+        if (min..=max).contains(&count) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{} expects {min}..={max} arguments, got {count}",
+                method.name()
+            )
+            .into())
         }
     };
     let operation = match method {
@@ -101,15 +118,30 @@ pub(crate) fn decode(method: Method, kind: &str, args: &mut Vec<Argument>) -> Re
             arity(args.len(), 0, 1)?;
             if kind == "null" {
                 args.clear();
-                Operation::Convert { method, formatted: false }
+                Operation::Convert {
+                    method,
+                    formatted: false,
+                }
             } else if kind == "string" {
-                let format = args.first().and_then(|arg| arg.option("format"))
-                    .filter(|value| !value.is_null()).cloned();
+                let format = args
+                    .first()
+                    .and_then(|arg| arg.option("format"))
+                    .filter(|value| !value.is_null())
+                    .cloned();
                 *args = format.into_iter().collect();
-                Operation::Convert { method, formatted: !args.is_empty() }
+                Operation::Convert {
+                    method,
+                    formatted: !args.is_empty(),
+                }
             } else if method == Method::ToDatetime && kind == "number" {
-                let option = args.first().ok_or("to_datetime requires unit = 'second' or 'millisecond'")?;
-                let unit = if option.table().is_some() { option.option("unit").and_then(Argument::value) } else { option.value() };
+                let option = args
+                    .first()
+                    .ok_or("to_datetime requires unit = 'second' or 'millisecond'")?;
+                let unit = if option.table().is_some() {
+                    option.option("unit").and_then(Argument::value)
+                } else {
+                    option.value()
+                };
                 let milliseconds = match unit.and_then(Datum::as_str) {
                     Some("second") => false,
                     Some("millisecond") => true,
@@ -119,17 +151,31 @@ pub(crate) fn decode(method: Method, kind: &str, args: &mut Vec<Argument>) -> Re
                 Operation::Epoch { milliseconds }
             } else {
                 arity(args.len(), 0, 0)?;
-                Operation::Convert { method, formatted: false }
+                Operation::Convert {
+                    method,
+                    formatted: false,
+                }
             }
         }
         Method::Diff => {
             arity(args.len(), 1, 2)?;
             let unit = match args.get(1) {
                 None => "day",
-                Some(value) if value.scalar().is_some_and(|scalar| scalar.kind == super::LiteralKind::String) =>
-                    value.value().and_then(Datum::as_str).ok_or("diff unit must be a string")?,
-                Some(value) if value.table().is_some() =>
-                    value.option("unit").and_then(Argument::value).and_then(Datum::as_str).unwrap_or("day"),
+                Some(value)
+                    if value
+                        .scalar()
+                        .is_some_and(|scalar| scalar.kind == super::LiteralKind::String) =>
+                {
+                    value
+                        .value()
+                        .and_then(Datum::as_str)
+                        .ok_or("diff unit must be a string")?
+                }
+                Some(value) if value.table().is_some() => value
+                    .option("unit")
+                    .and_then(Argument::value)
+                    .and_then(Datum::as_str)
+                    .unwrap_or("day"),
                 _ => return Err("diff options must be a unit string or table".into()),
             };
             let unit = Unit::parse(unit)?;
@@ -142,10 +188,14 @@ pub(crate) fn decode(method: Method, kind: &str, args: &mut Vec<Argument>) -> Re
         }
         Method::InSeconds | Method::InMonths => {
             arity(args.len(), 0, 0)?;
-            Operation::Count { calendar: method == Method::InMonths }
+            Operation::Count {
+                calendar: method == Method::InMonths,
+            }
         }
         method => {
-            let Some(unit) = Unit::rounding(method) else { return Ok(None) };
+            let Some(unit) = Unit::rounding(method) else {
+                return Ok(None);
+            };
             arity(args.len(), 0, 0)?;
             Operation::Round(unit)
         }
@@ -158,28 +208,33 @@ pub(crate) struct Plan {
     pub milliseconds: bool,
 }
 impl Plan {
-    pub fn expression(
-        &self,
-        receiver: &Input,
-        args: &[Input],
-    ) -> Expr {
+    pub fn expression(&self, receiver: &Input, args: &[Input]) -> Expr {
         let leaf = |input: &Input| input.value.expression.clone();
         let mut a = leaf(receiver);
         if self.milliseconds {
-            a = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Binary {
-                operator: Operator::Divide,
-                left: a,
-                right: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
-                    value: serde_json::json!(1000),
-                } })),
-            } }));
+            a = Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Binary {
+                    operator: Operator::Divide,
+                    left: a,
+                    right: Expr::Node(Box::new(Expression {
+                        meta: Metadata::default(),
+                        kind: ExpressionKind::Literal {
+                            value: serde_json::json!(1000),
+                        },
+                    })),
+                },
+            }));
         }
         match &self.call {
             None => a,
-            Some(name) => Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Call {
-                name: name.clone(),
-                arguments: std::iter::once(a).chain(args.iter().map(leaf)).collect(),
-            } })),
+            Some(name) => Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Call {
+                    name: name.clone(),
+                    arguments: std::iter::once(a).chain(args.iter().map(leaf)).collect(),
+                },
+            })),
         }
     }
 }
@@ -211,16 +266,22 @@ pub(crate) fn plan(
                 (Some("hour".into()), types.require("Number")?.clone())
             } else {
                 let method = unit.method();
-                let p =
-                    crate::temporal::method(&receiver.value.value_type, method, types)?
-                        .ok_or_else(|| {
-                        crate::CoreError::Invalid(format!("{} requires a temporal metric", method.name()))
+                let p = crate::temporal::method(&receiver.value.value_type, method, types)?
+                    .ok_or_else(|| {
+                        crate::CoreError::Invalid(format!(
+                            "{} requires a temporal metric",
+                            method.name()
+                        ))
                     })?;
                 (p.call, p.returns)
             }
         }
         Operation::Count { calendar } => {
-            let method = if *calendar { Method::InMonths } else { Method::InSeconds };
+            let method = if *calendar {
+                Method::InMonths
+            } else {
+                Method::InSeconds
+            };
             let name = method.name();
             let p = crate::temporal::method(&receiver.value.value_type, method, types)?
                 .ok_or_else(|| {
@@ -238,7 +299,10 @@ pub(crate) fn plan(
                 return Err("to_datetime epoch requires a numeric metric".into());
             }
             milliseconds = *scale;
-            (Some("to_timestamp_tz".into()), types.require("Time")?.clone())
+            (
+                Some("to_timestamp_tz".into()),
+                types.require("Time")?.clone(),
+            )
         }
         Operation::Timezone => {
             if !instant(&kind) && kind != "null" {
@@ -251,7 +315,10 @@ pub(crate) fn plan(
             {
                 return Err("to_timezone expects a non-empty timezone name".into());
             }
-            (Some("convert_timezone".into()), types.require("Time")?.clone())
+            (
+                Some("convert_timezone".into()),
+                types.require("Time")?.clone(),
+            )
         }
         Operation::Diff(unit) => {
             if !instant(&kind) && kind != "time" && kind != "null" {
@@ -268,9 +335,7 @@ pub(crate) fn plan(
             )
         }
         Operation::Convert { method, formatted } => {
-            if let Some(p) =
-                crate::temporal::method(&receiver.value.value_type, *method, types)?
-            {
+            if let Some(p) = crate::temporal::method(&receiver.value.value_type, *method, types)? {
                 (p.call, p.returns)
             } else {
                 let (call, result) = match (method, kind.as_str()) {
@@ -286,10 +351,7 @@ pub(crate) fn plan(
                 };
                 if *formatted {
                     let arg = args.first().ok_or("format is missing")?;
-                    if !matches!(
-                        arg.value.dtype.storage_kind()?.as_str(),
-                        "string" | "null"
-                    ) {
+                    if !matches!(arg.value.dtype.storage_kind()?.as_str(), "string" | "null") {
                         return Err("temporal format must be a string".into());
                     }
                 }
@@ -298,9 +360,10 @@ pub(crate) fn plan(
         }
     };
     let returns = if kind == "null"
-        || args.iter().any(|a| {
-            a.value.dtype.storage_kind().is_ok_and(|v| v == "null")
-        }) {
+        || args
+            .iter()
+            .any(|a| a.value.dtype.storage_kind().is_ok_and(|v| v == "null"))
+    {
         types.require("Null")?.clone()
     } else {
         returns

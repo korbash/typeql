@@ -28,8 +28,10 @@ fn module_failure_message(message: &str) -> String {
 }
 pub(crate) fn advance_saved_wave(finalize: bool) -> Result<()> {
     crate::context::with(|c| {
-        let mut graph=c.module_graph.borrow_mut();
-        if finalize {c.store.cell_names_prepare()?;}
+        let mut graph = c.module_graph.borrow_mut();
+        if finalize {
+            c.store.cell_names_prepare()?;
+        }
         graph.saved_cell_wave().map(|_| ())
     })
 }
@@ -56,7 +58,12 @@ pub(crate) fn module_failure(
 ) -> Result<()> {
     let mut graph = c.module_graph.borrow_mut();
     if let Some(name) = name {
-        if c.store.record_syntax_failure(name, path, dependency, Some(&module_failure_message(message)))? {
+        if c.store.record_syntax_failure(
+            name,
+            path,
+            dependency,
+            Some(&module_failure_message(message)),
+        )? {
             graph.saved_cell_wave()?;
             return Ok(());
         }
@@ -64,45 +71,83 @@ pub(crate) fn module_failure(
     }
     let cell = graph.reject_module(
         None,
-        crate::lua_boundary::DeclarationLocation { path: path.into(), line: 1 },
+        crate::lua_boundary::DeclarationLocation {
+            path: path.into(),
+            line: 1,
+        },
         Some(crate::storage::DiagnosticCode::ModuleFailure),
         name,
         message,
     )?;
     if let Some(name) = name {
-        c.store.record_failed_execution(name, path, &cell, dependency.is_some())?;
+        c.store
+            .record_failed_execution(name, path, &cell, dependency.is_some())?;
     }
     Ok(())
 }
 impl Graph {
-    pub(crate) fn saved_cell_wave(&mut self)->Result<crate::storage::CellWave> {
-        let evaluator=std::cell::RefCell::new(cell_evaluator()?);
+    pub(crate) fn saved_cell_wave(&mut self) -> Result<crate::storage::CellWave> {
+        let evaluator = std::cell::RefCell::new(cell_evaluator()?);
         crate::context::with(|c| {
             c.store.cell_sync_draft_roots()?;
             let changed = c.store.take_cell_name_changes()?;
-            let wave=c.store.cell_substitute(BTreeMap::new(),&changed,|formula,changed| {
-                evaluator.borrow_mut().select_changed(formula,changed,|key|c.store.cell_selector_bindings(key),|id|Ok((c.store.cell_formula(id)?.ok_or("missing selection formula")?,c.store.cell_result_required(id)?)))
-            },|formula| {
-                let value=evaluator.borrow_mut().evaluate(formula,|id|Ok((c.store.cell_formula(id)?.ok_or("missing saved formula")?,c.store.cell_result_required(id)?)))?;
-                Ok((formula.clone(),value))
-            })?;
+            let wave = c.store.cell_substitute(
+                BTreeMap::new(),
+                &changed,
+                |formula, changed| {
+                    evaluator.borrow_mut().select_changed(
+                        formula,
+                        changed,
+                        |key| c.store.cell_selector_bindings(key),
+                        |id| {
+                            Ok((
+                                c.store
+                                    .cell_formula(id)?
+                                    .ok_or("missing selection formula")?,
+                                c.store.cell_result_required(id)?,
+                            ))
+                        },
+                    )
+                },
+                |formula| {
+                    let value = evaluator.borrow_mut().evaluate(formula, |id| {
+                        Ok((
+                            c.store.cell_formula(id)?.ok_or("missing saved formula")?,
+                            c.store.cell_result_required(id)?,
+                        ))
+                    })?;
+                    Ok((formula.clone(), value))
+                },
+            )?;
             // The topological wave already processed its retargeted Names.
             c.store.cell_sync_draft_roots()?;
             c.store.take_cell_name_changes()?;
             Ok(wave)
         })
     }
-    pub(super) fn reject_module(&mut self, reference: Option<&str>, location: crate::lua_boundary::DeclarationLocation,
-        code: Option<crate::storage::DiagnosticCode>, owner: Option<&str>, message: &str,
+    pub(super) fn reject_module(
+        &mut self,
+        reference: Option<&str>,
+        location: crate::lua_boundary::DeclarationLocation,
+        code: Option<crate::storage::DiagnosticCode>,
+        owner: Option<&str>,
+        message: &str,
     ) -> Result<CellId> {
-        let formula = CellFormula { operation: Operation::Error(module_failure_message(message)), inputs: vec![] };
+        let formula = CellFormula {
+            operation: Operation::Error(module_failure_message(message)),
+            inputs: vec![],
+        };
         let cell = complete(formula)?;
         let mut site = DiagnosticSite::from(location);
         site.code = code;
         let owner = owner.map(NameOwner::from_module);
-        crate::context::with(|c| c.store.cell_publish_error_at(&cell, site, owner, "", "failure"))?;
+        crate::context::with(|c| {
+            c.store
+                .cell_publish_error_at(&cell, site, owner, "", "failure")
+        })?;
         if let Some(reference) = reference {
-            self.values.insert(reference.into(), AddressValue::Cell(cell.clone()));
+            self.values
+                .insert(reference.into(), AddressValue::Cell(cell.clone()));
         }
         Ok(cell)
     }

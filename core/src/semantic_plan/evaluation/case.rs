@@ -1,7 +1,7 @@
 //! Ordered choice over direct immutable cells. Initial construction and saved
 //! substitution enter this same typed body; narrowing never filters its source.
-use crate::formula::ExpressionKind;
 use super::*;
+use crate::formula::ExpressionKind;
 use crate::{
     formula::{Branch, Metadata},
     temporal::Builtins,
@@ -16,10 +16,9 @@ impl Evaluator {
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<(ExpressionPlan, Type)> {
         match (&value.value.value, &value.value.r#type) {
-            (Value::Literal { .. }, StaticType::Literal(dtype)) => Ok((
-                Expr::Input(value.cell.clone()),
-                dtype.clone(),
-            )),
+            (Value::Literal { .. }, StaticType::Literal(dtype)) => {
+                Ok((Expr::Input(value.cell.clone()), dtype.clone()))
+            }
             (Value::Metric(plan), StaticType::Metric(dtype)) => {
                 crate::metrics::require_scalar(plan.shape, "case branch")?;
                 // Values already computed on the receiver's exact domain are
@@ -31,8 +30,11 @@ impl Evaluator {
                     }
                     _ => false,
                 };
-                let resolved =
-                    super::super::values::resolve_source(&plan.source, &value.formula, &mut *fetch)?;
+                let resolved = super::super::values::resolve_source(
+                    &plan.source,
+                    &value.formula,
+                    &mut *fetch,
+                )?;
                 if same_domain {
                     let receiver = self.check_operand(receiver, fetch)?;
                     let source = resolved.comparison_key()?;
@@ -51,10 +53,7 @@ impl Evaluator {
                         }
                         _ => dtype.result.clone(),
                     };
-                    return Ok((
-                        Expr::Input(value.cell.clone()),
-                        result,
-                    ));
+                    return Ok((Expr::Input(value.cell.clone()), result));
                 }
                 let applied = self.application_narrowed(
                     &receiver.cell,
@@ -72,10 +71,17 @@ impl Evaluator {
                 // A dimension branch checks the exact runtime population. A
                 // value defined on that same population is inside its domain
                 // here, even when both populations share a wider static type.
-                let result=if population.is_some_and(|population|resolved.comparison_key().ok().as_ref()==Some(population)) {
-                    match &value.value.r#type {StaticType::Metric(dtype)=>dtype.result.clone(),_=>unreachable!()}
-                }else{dtype.result.clone()};
-                Ok((plan.expression,result))
+                let result = if population.is_some_and(|population| {
+                    resolved.comparison_key().ok().as_ref() == Some(population)
+                }) {
+                    match &value.value.r#type {
+                        StaticType::Metric(dtype) => dtype.result.clone(),
+                        _ => unreachable!(),
+                    }
+                } else {
+                    dtype.result.clone()
+                };
+                Ok((plan.expression, result))
             }
             _ => Err("case branch expects a scalar value or metric".into()),
         }
@@ -101,15 +107,22 @@ impl Evaluator {
         };
         let default = inputs.last().unwrap();
         let (default, default_type) = self.case_value(receiver, default, None, None, fetch)?;
-        let resolved_receiver=super::super::values::resolve_source(&operand.source,formula,&mut *fetch)?;
-        let populations=match resolved_receiver {Source::Union(parts)=>parts,source=>vec![source]};
-        let mut uncovered=populations.iter().map(Source::comparison_key).collect::<Result<std::collections::BTreeSet<_>>>()?;
+        let resolved_receiver =
+            super::super::values::resolve_source(&operand.source, formula, &mut *fetch)?;
+        let populations = match resolved_receiver {
+            Source::Union(parts) => parts,
+            source => vec![source],
+        };
+        let mut uncovered = populations
+            .iter()
+            .map(Source::comparison_key)
+            .collect::<Result<std::collections::BTreeSet<_>>>()?;
         let mut returns = Type::empty();
         let mut remaining = operand.value_type.clone();
         let mut branches = Vec::new();
         for pair in inputs[1..inputs.len() - 1].chunks_exact(2) {
             let condition = &pair[0];
-            let mut branch_population=None;
+            let mut branch_population = None;
             let mut possible = !remaining.is_empty()?;
             let (when, narrowed) = match (&condition.value.value, &condition.value.r#type) {
                 (Value::Metric(_), StaticType::Metric(dtype)) => {
@@ -158,9 +171,15 @@ impl Evaluator {
                 }
                 (Value::Set { .. }, StaticType::Set(_)) => {
                     let (target, population) = self.membership_target(condition, fetch)?;
-                    if let Some(population)=&population {
-                        let source=super::super::values::resolve_source(&population.source,formula,&mut *fetch)?;
-                        let key=source.comparison_key()?;uncovered.remove(&key);branch_population=Some(key);
+                    if let Some(population) = &population {
+                        let source = super::super::values::resolve_source(
+                            &population.source,
+                            formula,
+                            &mut *fetch,
+                        )?;
+                        let key = source.comparison_key()?;
+                        uncovered.remove(&key);
+                        branch_population = Some(key);
                     }
                     let narrowed = remaining.intersection(&target)?;
                     possible &= !narrowed.is_empty()?;
@@ -196,8 +215,13 @@ impl Evaluator {
                 }
                 _ => return Err("case condition must be a set or Bool metric".into()),
             };
-            let (then_value, result) =
-                self.case_value(receiver, &pair[1], narrowed.as_ref(), branch_population.as_ref(), fetch)?;
+            let (then_value, result) = self.case_value(
+                receiver,
+                &pair[1],
+                narrowed.as_ref(),
+                branch_population.as_ref(),
+                fetch,
+            )?;
             if possible {
                 returns = returns.union(&result)?;
             }
@@ -207,17 +231,13 @@ impl Evaluator {
             returns = returns.union(&default_type)?;
         }
         let nullable = !returns.disjoint(self.builtins.require("Null")?)?;
-        let expression = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Case {
-            branches,
-            default,
-        } }));
+        let expression = Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Case { branches, default },
+        }));
         let parents = inputs
             .iter()
-            .filter_map(|input| {
-                metric(input)
-                    .ok()
-                    .map(|(plan, _)| plan.parent_properties())
-            })
+            .filter_map(|input| metric(input).ok().map(|(plan, _)| plan.parent_properties()))
             .collect::<Vec<_>>();
         let properties = crate::metric_properties::infer_properties(
             crate::metric_properties::PropertyDeclaration {

@@ -10,27 +10,50 @@ impl Graph {
         let method = self.method_name(&syntax.callee)?;
         let mut arguments = syntax.arguments.iter().collect::<Vec<_>>();
         if !syntax.receiver_argument_normalized && method.is_some() {
-            if let Some(input) = arguments.first().and_then(|argument| argument.reference().or_else(|| argument.dimension())) {
-                if self.syntax_cell(input.clone())? == receiver { arguments.remove(0); }
+            if let Some(input) = arguments
+                .first()
+                .and_then(|argument| argument.reference().or_else(|| argument.dimension()))
+            {
+                if self.syntax_cell(input.clone())? == receiver {
+                    arguments.remove(0);
+                }
             }
         }
         let outcome = self.call_recipe(&syntax, receiver, method, &arguments);
         match outcome {
             Ok(recipe) => self.complete_expression(&syntax.site, "", recipe),
-            Err(error) if !error.invalidates_command() => self.constructor_error(&syntax.site, "", error.to_string()),
+            Err(error) if !error.invalidates_command() => {
+                self.constructor_error(&syntax.site, "", error.to_string())
+            }
             Err(error) => Err(error),
         }
     }
 
-    fn call_recipe(&self, syntax: &CallConstruction, receiver: CellId, method: Option<Method>, arguments: &[&LuaArgument]) -> Result<CellFormula> {
-        if method == Some(Method::Case) { return self.case_formula(receiver, arguments); }
+    fn call_recipe(
+        &self,
+        syntax: &CallConstruction,
+        receiver: CellId,
+        method: Option<Method>,
+        arguments: &[&LuaArgument],
+    ) -> Result<CellFormula> {
+        if method == Some(Method::Case) {
+            return self.case_formula(receiver, arguments);
+        }
         if method == Some(Method::Literal) {
             use crate::lua_boundary::{ScalarKind, ScalarSyntax};
-            let mut value = arguments.first().and_then(|argument| argument.scalar()).cloned().unwrap_or_else(ScalarSyntax::null);
+            let mut value = arguments
+                .first()
+                .and_then(|argument| argument.scalar())
+                .cloned()
+                .unwrap_or_else(ScalarSyntax::null);
             if let Some(dtype) = arguments.get(1).and_then(|argument| argument.dimension()) {
                 value.dtype = Some(dtype.clone());
             }
-            let literal = if let Some(dtype) = value.dtype.as_ref().filter(|_| value.kind == ScalarKind::Nil) {
+            let literal = if let Some(dtype) = value
+                .dtype
+                .as_ref()
+                .filter(|_| value.kind == ScalarKind::Nil)
+            {
                 let dtype = self.nullable_type_input(self.syntax_cell(dtype.clone())?)?;
                 complete(CellFormula {
                     operation: Operation::Literal(Datum::Null),
@@ -40,7 +63,10 @@ impl Graph {
                 self.literal_cell(&value, value.dtype.is_none())?
             };
             return Ok(CellFormula {
-                operation: Operation::Call { method: Method::Literal, arguments: vec![] },
+                operation: Operation::Call {
+                    method: Method::Literal,
+                    arguments: vec![],
+                },
                 inputs: vec![CellInput::Cell(receiver), CellInput::Cell(literal)],
             });
         }
@@ -59,13 +85,20 @@ impl Graph {
             None => method.unwrap_or(Method::RemovedApply),
         };
         Ok(CellFormula {
-            operation: Operation::Call { method, arguments: values },
+            operation: Operation::Call {
+                method,
+                arguments: values,
+            },
             inputs: inputs.into_iter().map(CellInput::Cell).collect(),
         })
     }
 
     /// Resolve child addresses in the stable order of the argument packet.
-    pub(super) fn argument_recipe(&self, argument: &LuaArgument, inputs: &mut Vec<CellId>) -> Result<Argument> {
+    pub(super) fn argument_recipe(
+        &self,
+        argument: &LuaArgument,
+        inputs: &mut Vec<CellId>,
+    ) -> Result<Argument> {
         Ok(match argument {
             LuaArgument::Reference(value) => {
                 inputs.push(self.syntax_cell(value.reference.clone())?);
@@ -75,15 +108,18 @@ impl Graph {
                 inputs.push(self.syntax_cell(value.dimension.clone())?);
                 Argument::Dimension(inputs.len() - 1)
             }
-            LuaArgument::Scalar(value) if value.dtype.is_some() || value.duration_unit.is_some() => {
+            LuaArgument::Scalar(value)
+                if value.dtype.is_some() || value.duration_unit.is_some() =>
+            {
                 inputs.push(self.literal_cell(value, false)?);
                 Argument::Input(inputs.len() - 1)
             }
             LuaArgument::Scalar(value) => Argument::Scalar(Scalar::from(value)),
             LuaArgument::Compound(CompoundArgument::Table { entries }) => {
-                let entries = entries.iter().map(|(key, value)| {
-                    Ok((key.clone(), self.argument_recipe(value, inputs)?))
-                }).collect::<Result<BTreeMap<_, _>>>()?;
+                let entries = entries
+                    .iter()
+                    .map(|(key, value)| Ok((key.clone(), self.argument_recipe(value, inputs)?)))
+                    .collect::<Result<BTreeMap<_, _>>>()?;
                 Argument::Table(entries)
             }
         })

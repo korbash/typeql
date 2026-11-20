@@ -1,7 +1,7 @@
-use crate::formula::ExpressionKind;
 use super::*;
-use cell_operation::{Argument as Syntax, Datum};
+use crate::formula::ExpressionKind;
 use crate::semantic_plan::{basic as kernel, dates};
+use cell_operation::{Argument as Syntax, Datum};
 pub(super) fn temporal_types() -> (BTreeMap<String, Type>, Type) {
     use crate::semantic_plan::identity::{BaseIdentity as B, BuiltinKind as K};
     let (mut types, item) = setup();
@@ -15,7 +15,8 @@ pub(super) fn temporal_types() -> (BTreeMap<String, Type>, Type) {
         types.insert(name.into(), Type::Base(B::Builtin(kind)));
     }
     let mut refine = |name: &str, parent: &str, temporal: &str, unit: &str, step: Option<f64>| {
-        let predicate = crate::sets::Predicate::from_syntax(None, Some(temporal), Some(unit), step).unwrap();
+        let predicate =
+            crate::sets::Predicate::from_syntax(None, Some(temporal), Some(unit), step).unwrap();
         types.insert(name.into(), Type::refined(types[parent].clone(), predicate));
     };
     for (name, parent, unit, step) in [
@@ -59,7 +60,10 @@ fn calendar_inclusion_preserves_coarser_precision_and_overlap() {
     assert!(!subtype("Month", "Week"));
     assert!(!types["Week"].disjoint(&types["Month"]).unwrap());
     let truth = types["Bool"].literal(&json!(true)).unwrap();
-    assert!(types["Day"].product(&truth).subtype(&types["Hour"].product(&types["Bool"])).unwrap());
+    assert!(types["Day"]
+        .product(&truth)
+        .subtype(&types["Hour"].product(&types["Bool"]))
+        .unwrap());
 }
 pub(super) fn scalar(
     cells: &mut Cells,
@@ -69,12 +73,19 @@ pub(super) fn scalar(
     v: Json,
     nullable: bool,
 ) -> CellId {
-    let expr = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
-        value: v.clone(),
-    } }));
+    let expr = Expr::Node(Box::new(Expression {
+        meta: Metadata::default(),
+        kind: ExpressionKind::Literal { value: v.clone() },
+    }));
     insert(
         cells,
-        CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("test-date".into(), crate::storage::cell_operation::Datum::from(json!({"value":v,"type":dtype}))), inputs: vec![CellInput::Cell(domain.clone())] },
+        CellFormula {
+            operation: crate::storage::cell_operation::Operation::Fixture(
+                "test-date".into(),
+                crate::storage::cell_operation::Datum::from(json!({"value":v,"type":dtype})),
+            ),
+            inputs: vec![CellInput::Cell(domain.clone())],
+        },
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
@@ -97,7 +108,10 @@ pub(super) fn scalar(
 }
 fn call(receiver: &CellId, method: &str, arguments: Vec<Syntax>, peers: &[CellId]) -> CellFormula {
     CellFormula {
-        operation: Operation::Call { method: Method::from_name(method).unwrap(), arguments },
+        operation: Operation::Call {
+            method: Method::from_name(method).unwrap(),
+            arguments,
+        },
         inputs: std::iter::once(receiver.clone())
             .chain(peers.iter().cloned())
             .map(CellInput::Cell)
@@ -111,8 +125,7 @@ fn result_is(e: &mut Evaluator, c: &Completed, t: &Type, nullable: bool) {
     let actual = dtype.result.clone();
     let mut expected = t.clone();
     if nullable {
-        expected = expected.union(e.builtins.get("Null").unwrap())
-            .unwrap();
+        expected = expected.union(e.builtins.get("Null").unwrap()).unwrap();
     }
     assert!(
         actual.subtype(&expected).unwrap() && expected.subtype(&actual).unwrap(),
@@ -133,8 +146,7 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
         let mut dtype = types["Time"].clone();
         if nullable {
             let t = dtype.clone();
-            let t = t.union(e.builtins.get("Null").unwrap())
-                .unwrap();
+            let t = t.union(e.builtins.get("Null").unwrap()).unwrap();
             dtype = t.clone();
         }
         let time = scalar(
@@ -170,8 +182,11 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
             let receiver = e
                 .basic_input(&input, &mut |id| Ok(cells[id].clone()))
                 .unwrap();
-            let operation =
-                kernel::Operation::Date(dates::decode(Method::from_name(method).unwrap(), "datetime", &mut vec![]).unwrap().unwrap());
+            let operation = kernel::Operation::Date(
+                dates::decode(Method::from_name(method).unwrap(), "datetime", &mut vec![])
+                    .unwrap()
+                    .unwrap(),
+            );
             let direct: crate::semantic_plan::BinaryValue =
                 kernel::apply(&operation, receiver, vec![], &e.builtins, None).unwrap();
             let Value::Metric(plan) = &result.value else {
@@ -184,8 +199,20 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
             assert!(matches!(&plan.source,Source::Input(id) if id==&time));
         }
         for args in [
-            vec![cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::String, value: cell_operation::Datum::String("month".into()) })],
-            vec![cell_operation::Argument::Table([(cell_operation::TableKey::Name("unit".into()), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::String, value: cell_operation::Datum::String("month".into()) }))].into())],
+            vec![cell_operation::Argument::Scalar(cell_operation::Scalar {
+                kind: crate::semantic_plan::LiteralKind::String,
+                value: cell_operation::Datum::String("month".into()),
+            })],
+            vec![cell_operation::Argument::Table(
+                [(
+                    cell_operation::TableKey::Name("unit".into()),
+                    cell_operation::Argument::Scalar(cell_operation::Scalar {
+                        kind: crate::semantic_plan::LiteralKind::String,
+                        value: cell_operation::Datum::String("month".into()),
+                    }),
+                )]
+                .into(),
+            )],
             vec![],
         ] {
             let mut full = vec![Syntax::Input(1)];
@@ -197,7 +224,10 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
         let f = call(
             &time,
             "to_timezone",
-            vec![cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::String, value: cell_operation::Datum::String("Europe/Moscow".into()) })],
+            vec![cell_operation::Argument::Scalar(cell_operation::Scalar {
+                kind: crate::semantic_plan::LiteralKind::String,
+                value: cell_operation::Datum::String("Europe/Moscow".into()),
+            })],
             &[],
         );
         let r = evaluate(&mut e, &f, &cells);
@@ -210,19 +240,40 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
         (
             "String",
             "to_datetime",
-            vec![cell_operation::Argument::Table([(cell_operation::TableKey::Name("format".into()), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::String, value: cell_operation::Datum::String("YYYY-MM-DD".into()) }))].into())],
+            vec![cell_operation::Argument::Table(
+                [(
+                    cell_operation::TableKey::Name("format".into()),
+                    cell_operation::Argument::Scalar(cell_operation::Scalar {
+                        kind: crate::semantic_plan::LiteralKind::String,
+                        value: cell_operation::Datum::String("YYYY-MM-DD".into()),
+                    }),
+                )]
+                .into(),
+            )],
             "Time",
         ),
         (
             "Number",
             "to_datetime",
-            vec![cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::String, value: cell_operation::Datum::String("second".into()) })],
+            vec![cell_operation::Argument::Scalar(cell_operation::Scalar {
+                kind: crate::semantic_plan::LiteralKind::String,
+                value: cell_operation::Datum::String("second".into()),
+            })],
             "Time",
         ),
         (
             "Number",
             "to_datetime",
-            vec![cell_operation::Argument::Table([(cell_operation::TableKey::Name("unit".into()), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::String, value: cell_operation::Datum::String("millisecond".into()) }))].into())],
+            vec![cell_operation::Argument::Table(
+                [(
+                    cell_operation::TableKey::Name("unit".into()),
+                    cell_operation::Argument::Scalar(cell_operation::Scalar {
+                        kind: crate::semantic_plan::LiteralKind::String,
+                        value: cell_operation::Datum::String("millisecond".into()),
+                    }),
+                )]
+                .into(),
+            )],
             "Time",
         ),
         ("TimeOfDay", "to_hour", vec![], "Number"),
@@ -246,7 +297,12 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
             },
             input == "Null",
         );
-        let milliseconds = args.first().and_then(|arg| arg.option("unit")).and_then(Syntax::value).and_then(Datum::as_str) == Some("millisecond");
+        let milliseconds = args
+            .first()
+            .and_then(|arg| arg.option("unit"))
+            .and_then(Syntax::value)
+            .and_then(Datum::as_str)
+            == Some("millisecond");
         let f = call(&receiver, method, args, &[]);
         let r = evaluate(&mut e, &f, &cells);
         result_is(&mut e, &r, &types[expected], input == "Null");
@@ -288,7 +344,13 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
         call(
             &text,
             "to_date",
-            vec![cell_operation::Argument::Table([(cell_operation::TableKey::Name("format".into()), cell_operation::Argument::Input(1))].into())],
+            vec![cell_operation::Argument::Table(
+                [(
+                    cell_operation::TableKey::Name("format".into()),
+                    cell_operation::Argument::Input(1),
+                )]
+                .into(),
+            )],
             std::slice::from_ref(&null),
         ),
         call(
@@ -321,7 +383,13 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
     let f = call(
         &string,
         "to_date",
-        vec![cell_operation::Argument::Table([(cell_operation::TableKey::Name("format".into()), cell_operation::Argument::Input(1))].into())],
+        vec![cell_operation::Argument::Table(
+            [(
+                cell_operation::TableKey::Name("format".into()),
+                cell_operation::Argument::Input(1),
+            )]
+            .into(),
+        )],
         &[format],
     );
     let r = evaluate(&mut e, &f, &cells);
@@ -337,7 +405,10 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
     let f = call(
         &time,
         "diff",
-        vec![cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::String, value: cell_operation::Datum::String("2026-05-01".into()) })],
+        vec![cell_operation::Argument::Scalar(cell_operation::Scalar {
+            kind: crate::semantic_plan::LiteralKind::String,
+            value: cell_operation::Datum::String("2026-05-01".into()),
+        })],
         &[],
     );
     let r = evaluate(&mut e, &f, &cells);
@@ -356,32 +427,56 @@ fn saved_temporal_errors_retain_causes_and_repair_and_equal_types_keep_distinct_
         (
             "Number",
             "to_datetime",
-            vec![cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::String, value: cell_operation::Datum::String("week".into()) })],
+            vec![cell_operation::Argument::Scalar(cell_operation::Scalar {
+                kind: crate::semantic_plan::LiteralKind::String,
+                value: cell_operation::Datum::String("week".into()),
+            })],
             "unit must be",
         ),
         (
             "Time",
             "diff",
-            vec![cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Number, value: cell_operation::Datum::Integer(1) })],
+            vec![cell_operation::Argument::Scalar(cell_operation::Scalar {
+                kind: crate::semantic_plan::LiteralKind::Number,
+                value: cell_operation::Datum::Integer(1),
+            })],
             "diff start expects",
         ),
         (
             "Time",
             "diff",
-            vec![cell_operation::Argument::Input(0), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::String, value: cell_operation::Datum::String("fortnight".into()) })],
+            vec![
+                cell_operation::Argument::Input(0),
+                cell_operation::Argument::Scalar(cell_operation::Scalar {
+                    kind: crate::semantic_plan::LiteralKind::String,
+                    value: cell_operation::Datum::String("fortnight".into()),
+                }),
+            ],
             "unsupported date difference",
         ),
         (
             "Time",
             "to_timezone",
-            vec![cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::String, value: cell_operation::Datum::String("".into()) })],
+            vec![cell_operation::Argument::Scalar(cell_operation::Scalar {
+                kind: crate::semantic_plan::LiteralKind::String,
+                value: cell_operation::Datum::String("".into()),
+            })],
             "non-empty timezone",
         ),
         ("Duration", "in_months", vec![], "calendar duration"),
         (
             "String",
             "to_date",
-            vec![cell_operation::Argument::Table([(cell_operation::TableKey::Name("format".into()), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Number, value: cell_operation::Datum::Integer(1) }))].into())],
+            vec![cell_operation::Argument::Table(
+                [(
+                    cell_operation::TableKey::Name("format".into()),
+                    cell_operation::Argument::Scalar(cell_operation::Scalar {
+                        kind: crate::semantic_plan::LiteralKind::Number,
+                        value: cell_operation::Datum::Integer(1),
+                    }),
+                )]
+                .into(),
+            )],
             "format must be a string",
         ),
     ] {
@@ -425,7 +520,15 @@ fn saved_temporal_errors_retain_causes_and_repair_and_equal_types_keep_distinct_
         serde_json::to_value(&ra.value).unwrap(),
         serde_json::to_value(&rb.value).unwrap()
     );
-    let invalid = call(&a, "diff", vec![cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Number, value: cell_operation::Datum::Integer(0) })], &[]);
+    let invalid = call(
+        &a,
+        "diff",
+        vec![cell_operation::Argument::Scalar(cell_operation::Scalar {
+            kind: crate::semantic_plan::LiteralKind::Number,
+            value: cell_operation::Datum::Integer(0),
+        })],
+        &[],
+    );
     assert!(matches!(
         evaluate(&mut e, &invalid, &cells).value,
         Value::Error(_)
@@ -460,9 +563,10 @@ fn saved_date_after_filtered_temporal_max_preserves_owned_group_source_and_arith
         };
         p.source = Source::Filter {
             input: Box::new(Source::Input(d.clone())),
-            predicate: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
-                value: json!(true),
-            } })),
+            predicate: Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Literal { value: json!(true) },
+            })),
         };
         insert(&mut cells, f, c)
     };
@@ -473,10 +577,9 @@ fn saved_date_after_filtered_temporal_max_preserves_owned_group_source_and_arith
     let r = evaluate(&mut e, &round, &cells);
     result_is(&mut e, &r, &types["Day"], true);
     let Value::Metric(p) = &r.value else { panic!() };
-    let source = crate::semantic_plan::values::resolve_source(&p.source, &round, |id| {
-        Ok(cells[id].clone())
-    })
-    .unwrap();
+    let source =
+        crate::semantic_plan::values::resolve_source(&p.source, &round, |id| Ok(cells[id].clone()))
+            .unwrap();
     assert!(
         matches!(source,Source::Group{input,..} if matches!(input.as_ref(),Source::Filter{..}))
     );
@@ -493,7 +596,13 @@ fn saved_date_after_filtered_temporal_max_preserves_owned_group_source_and_arith
     let plus = add(&a, &duration);
     let r = evaluate(&mut e, &plus, &cells);
     result_is(&mut e, &r, &types["Hour"], false);
-    let elapsed = CellFormula { operation: crate::storage::cell_operation::Operation::Binary { operator: crate::formula::Operator::Subtract, operands: [None, None] }, inputs: vec![CellInput::Cell(a.clone()), CellInput::Cell(a)] };
+    let elapsed = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Binary {
+            operator: crate::formula::Operator::Subtract,
+            operands: [None, None],
+        },
+        inputs: vec![CellInput::Cell(a.clone()), CellInput::Cell(a)],
+    };
     let r = evaluate(&mut e, &elapsed, &cells);
     result_is(&mut e, &r, &types["Hours"], false);
     let bad = add(&filtered, &filtered);
@@ -518,7 +627,19 @@ fn saved_temporal_binary_literals_and_cells_reach_the_same_validator() {
     );
     let number = scalar(&mut cells, &d, &item, &types["Integer"], json!(1), false);
     let numeric = add(&hour, &number);
-    let literal = CellFormula { operation: crate::storage::cell_operation::Operation::Binary { operator: crate::formula::Operator::Add, operands: [None, Some(crate::storage::cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Number, value: crate::storage::cell_operation::Datum::Integer(1) })] }, inputs: vec![CellInput::Cell(hour.clone())] };
+    let literal = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Binary {
+            operator: crate::formula::Operator::Add,
+            operands: [
+                None,
+                Some(crate::storage::cell_operation::Scalar {
+                    kind: crate::semantic_plan::LiteralKind::Number,
+                    value: crate::storage::cell_operation::Datum::Integer(1),
+                }),
+            ],
+        },
+        inputs: vec![CellInput::Cell(hour.clone())],
+    };
     let typed = evaluate(&mut e, &numeric, &cells);
     let raw = evaluate(&mut e, &literal, &cells);
     assert!(
@@ -533,11 +654,31 @@ fn saved_temporal_binary_literals_and_cells_reach_the_same_validator() {
     let hours = scalar(&mut cells, &d, &item, &types["Hours"], json!(3600), false);
     let repaired = evaluate(&mut e, &add(&hour, &hours), &cells);
     result_is(&mut e, &repaired, &types["Hour"], false);
-    let scale = CellFormula { operation: crate::storage::cell_operation::Operation::Binary { operator: crate::formula::Operator::Multiply, operands: [None, Some(crate::storage::cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Number, value: crate::storage::cell_operation::Datum::Integer(2) })] }, inputs: vec![CellInput::Cell(hours)] };
+    let scale = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Binary {
+            operator: crate::formula::Operator::Multiply,
+            operands: [
+                None,
+                Some(crate::storage::cell_operation::Scalar {
+                    kind: crate::semantic_plan::LiteralKind::Number,
+                    value: crate::storage::cell_operation::Datum::Integer(2),
+                }),
+            ],
+        },
+        inputs: vec![CellInput::Cell(hours)],
+    };
     let scaled = evaluate(&mut e, &scale, &cells);
     result_is(&mut e, &scaled, &types["Hours"], false);
     // Comparisons retain their nominal/receiver anchoring and diagnostics.
-    let compare = call(&hour, "eq", vec![cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Number, value: cell_operation::Datum::Integer(1) })], &[]);
+    let compare = call(
+        &hour,
+        "eq",
+        vec![cell_operation::Argument::Scalar(cell_operation::Scalar {
+            kind: crate::semantic_plan::LiteralKind::Number,
+            value: cell_operation::Datum::Integer(1),
+        })],
+        &[],
+    );
     assert!(
         matches!(evaluate(&mut e,&compare,&cells).value,Value::Error(cause) if cause.contains("literal type")&&cause.contains("incompatible"))
     );

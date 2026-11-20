@@ -1,8 +1,8 @@
 //! TypeQL semantics. All inputs and outputs are data; this crate never executes
 //! user formulas or asks Lua to resolve a type or render SQL.
 pub use allocations::Allocator;
-pub use error::CoreError;
 pub use diagnostics::EngineDiagnostics;
+pub use error::CoreError;
 pub use storage::{CellDiagnostic, ModulePath, ModulePlan, ModuleStep, SavedFiles, StorageStats};
 /// Pure address normalization shared by the Lua file-context bridge and readers.
 /// This addresses a Name; it does not create a namespace or import its exports.
@@ -14,8 +14,8 @@ pub fn file_namespace_name(path: &str, root: &str, suffix: Option<&str>) -> Stri
         None => base,
     }
 }
-pub mod read_model;
 mod dimension_display;
+pub mod read_model;
 pub use read_model::PublishedModel;
 pub const SEMANTICS_VERSION: u32 = storage::SEMANTICS_VERSION;
 pub const ENGINE_HASH: &str = concat!(env!("TYPEQL_SEMANTIC_HASH"), ":", env!("CARGO_PKG_VERSION"));
@@ -61,19 +61,37 @@ impl Engine {
     pub fn saved_files(&self) -> Result<SavedFiles, CoreError> {
         self.0.store.saved_files()
     }
-    pub fn module_get(&self, name: &str, path: &str) -> Result<lua_boundary::ModuleInfo, CoreError> {
+    pub fn module_get(
+        &self,
+        name: &str,
+        path: &str,
+    ) -> Result<lua_boundary::ModuleInfo, CoreError> {
         self.0.store.module_get(name, path)
     }
-    pub fn save_module_return(&self, result: lua_boundary::ModuleSave) -> Result<lua_boundary::ModuleOutput, CoreError> {
+    pub fn save_module_return(
+        &self,
+        result: lua_boundary::ModuleSave,
+    ) -> Result<lua_boundary::ModuleOutput, CoreError> {
         self.with(|| {
             let graph = self.0.module_graph.borrow();
-            self.0.store.save_module_return(result, |input| graph.returned_reference(input), |input| graph.physical_binding_key(input))
+            self.0.store.save_module_return(
+                result,
+                |input| graph.returned_reference(input),
+                |input| graph.physical_binding_key(input),
+            )
         })
     }
-    pub fn module_callable(&self, key: &lua_boundary::CallableKey) -> Result<Option<lua_boundary::CallableCode>, CoreError> {
+    pub fn module_callable(
+        &self,
+        key: &lua_boundary::CallableKey,
+    ) -> Result<Option<lua_boundary::CallableCode>, CoreError> {
         self.0.store.module_callable(key)
     }
-    pub fn name_facts(&self, batch: lua_boundary::DeclarationBatch, notification: bool) -> Result<(), CoreError> {
+    pub fn name_facts(
+        &self,
+        batch: lua_boundary::DeclarationBatch,
+        notification: bool,
+    ) -> Result<(), CoreError> {
         let result: Result<(), CoreError> = self.with(|| {
             let mut graph = self.0.module_graph.borrow_mut();
             if !batch.builtins.is_empty() {
@@ -86,14 +104,20 @@ impl Engine {
         });
         if let Err(error) = &result {
             self.0.fail(error.clone());
-            if notification { self.notification_failed(error.clone()); }
+            if notification {
+                self.notification_failed(error.clone());
+            }
         }
         result
     }
     pub fn notification_failed(&self, error: CoreError) {
         self.0.notification_failed(error);
     }
-    pub fn namespace_names(&self, namespace: &str, views: Vec<lua_boundary::ViewOptions>) -> Result<Vec<String>, CoreError> {
+    pub fn namespace_names(
+        &self,
+        namespace: &str,
+        views: Vec<lua_boundary::ViewOptions>,
+    ) -> Result<Vec<String>, CoreError> {
         self.with(|| {
             let graph = self.0.module_graph.borrow();
             graph.namespace_names(namespace, views)
@@ -103,28 +127,50 @@ impl Engine {
         self.0.store.namespace_callables()
     }
 
-    pub fn observe_namespace_callable(&self, key: &lua_boundary::CallableKey) -> Result<(), CoreError> {
+    pub fn observe_namespace_callable(
+        &self,
+        key: &lua_boundary::CallableKey,
+    ) -> Result<(), CoreError> {
         self.0.store.observe_namespace_callable(key)
     }
     pub fn plan_modules(&self, root: Option<ModulePath>) -> Result<ModulePlan, CoreError> {
         self.with(|| ModulePlan::new(&self.0.store, root))
     }
-    pub fn advance_modules(&self, plan: &mut ModulePlan, project_completed: bool) -> Result<ModuleStep, CoreError> {
+    pub fn advance_modules(
+        &self,
+        plan: &mut ModulePlan,
+        project_completed: bool,
+    ) -> Result<ModuleStep, CoreError> {
         self.with(|| {
             module_graph::advance_saved_wave(project_completed)?;
             plan.next(&self.0.store)
         })
     }
-    pub fn record_module_failure(&self, module: ModulePath, message: String, dependency: Option<String>) -> Result<(), CoreError> {
+    pub fn record_module_failure(
+        &self,
+        module: ModulePath,
+        message: String,
+        dependency: Option<String>,
+    ) -> Result<(), CoreError> {
         if dependency.is_none() && self.0.store.module_attempt_error(&module.name)?.is_some() {
             return Ok(());
         }
-        self.module_failure(Some(&module.name), &module.path, &message, dependency.as_deref())
+        self.module_failure(
+            Some(&module.name),
+            &module.path,
+            &message,
+            dependency.as_deref(),
+        )
     }
-    pub fn start_exported_call(&self, request: lua_boundary::CallStart) -> Result<lua_boundary::CallMemo, CoreError> {
+    pub fn start_exported_call(
+        &self,
+        request: lua_boundary::CallStart,
+    ) -> Result<lua_boundary::CallMemo, CoreError> {
         self.with(|| {
             let graph = self.0.module_graph.borrow();
-            self.0.store.start_exported_call(request, |input| graph.returned_reference(input))
+            self.0
+                .store
+                .start_exported_call(request, |input| graph.returned_reference(input))
         })
     }
     pub fn cancel_exported_call(&self, key: &str) -> Result<(), CoreError> {
@@ -133,7 +179,9 @@ impl Engine {
     pub fn finish_exported_call(&self, request: lua_boundary::CallFinish) -> Result<(), CoreError> {
         self.with(|| {
             let graph = self.0.module_graph.borrow();
-            self.0.store.finish_exported_call(request, |input| graph.returned_reference(input))
+            self.0
+                .store
+                .finish_exported_call(request, |input| graph.returned_reference(input))
         })
     }
     pub fn complete_saved(
@@ -233,7 +281,12 @@ impl Engine {
     pub fn saved_names_begin(&self, module: &str) -> Result<(), CoreError> {
         self.0.store.saved_names_begin(module)
     }
-    pub fn saved_name_scope(&self, module: &str, factory: bool, replace: bool) -> Result<(), CoreError> {
+    pub fn saved_name_scope(
+        &self,
+        module: &str,
+        factory: bool,
+        replace: bool,
+    ) -> Result<(), CoreError> {
         self.0.store.saved_name_scope(module, factory, replace)
     }
     /// Register an explicit script through the ordinary module API, then enter
@@ -269,7 +322,10 @@ impl Engine {
         self.attempt("storage:stats", || Ok(self.0.store.stats()))
     }
 
-    pub fn engine_diagnostics(&self, enabled: Option<bool>) -> Result<EngineDiagnostics, CoreError> {
+    pub fn engine_diagnostics(
+        &self,
+        enabled: Option<bool>,
+    ) -> Result<EngineDiagnostics, CoreError> {
         self.attempt("diagnostics:", || {
             if let Some(enabled) = enabled {
                 self.0.stats.enabled.set(enabled);
@@ -278,29 +334,46 @@ impl Engine {
         })
     }
 
-
     pub fn semantic_revision(&self) -> u64 {
         self.0.store.semantic_revision()
     }
 
     pub fn observe_file(&self, path: &str, loaded_source: Option<&str>) -> Result<(), CoreError> {
-        self.attempt("storage:file", || self.0.store.observe_loaded_file(path, loaded_source))
+        self.attempt("storage:file", || {
+            self.0.store.observe_loaded_file(path, loaded_source)
+        })
     }
 
-    pub fn observe_code_file(&self, path: &str, mode: lua_boundary::CodeFileMode) -> Result<(), CoreError> {
+    pub fn observe_code_file(
+        &self,
+        path: &str,
+        mode: lua_boundary::CodeFileMode,
+    ) -> Result<(), CoreError> {
         use lua_boundary::CodeFileMode;
         match mode {
-            CodeFileMode::Bytes => self.attempt("storage:file_bytes", || self.0.store.observe_code_file(path, mode)),
-            CodeFileMode::Source => self.attempt("storage:lua_code_file", || self.0.store.observe_code_file(path, mode)),
+            CodeFileMode::Bytes => self.attempt("storage:file_bytes", || {
+                self.0.store.observe_code_file(path, mode)
+            }),
+            CodeFileMode::Source => self.attempt("storage:lua_code_file", || {
+                self.0.store.observe_code_file(path, mode)
+            }),
         }
     }
 
-    pub fn observe_environment(&self, name: &str, observation: lua_boundary::EnvironmentObservation) -> Result<(), CoreError> {
-        self.attempt("storage:environment", || self.0.store.observe_environment(name, observation))
+    pub fn observe_environment(
+        &self,
+        name: &str,
+        observation: lua_boundary::EnvironmentObservation,
+    ) -> Result<(), CoreError> {
+        self.attempt("storage:environment", || {
+            self.0.store.observe_environment(name, observation)
+        })
     }
 
     pub fn observe_require(&self, name: &str) -> Result<(), CoreError> {
-        self.attempt("storage:module_require", || self.0.store.observe_required_module(name, false))
+        self.attempt("storage:module_require", || {
+            self.0.store.observe_required_module(name, false)
+        })
     }
 
     pub fn runtime_source(&self, path: String, source: String) -> Result<(), CoreError> {
@@ -310,27 +383,41 @@ impl Engine {
         })
     }
 
-
     pub fn input_versions(&self) -> Result<BTreeMap<String, Option<String>>, CoreError> {
         self.attempt("storage:input_versions", || self.0.store.input_versions())
     }
 
     pub fn finish_names(&self) -> Result<(), CoreError> {
-        self.attempt("module_graph:names_finish", || module_graph::finish_names(&self.0))
+        self.attempt("module_graph:names_finish", || {
+            module_graph::finish_names(&self.0)
+        })
     }
 
-    pub(crate) fn module_failure(&self, module: Option<&str>, path: &str, message: &str, dependency: Option<&str>) -> Result<(), CoreError> {
+    pub(crate) fn module_failure(
+        &self,
+        module: Option<&str>,
+        path: &str,
+        message: &str,
+        dependency: Option<&str>,
+    ) -> Result<(), CoreError> {
         self.attempt("module_graph:module_failure", || {
             module_graph::module_failure(&self.0, module, path, message, dependency)
         })
     }
 
     pub fn check_references(&self, references: &[String]) -> Result<(), CoreError> {
-        self.attempt("module_graph:check", || module_graph::check_references(references))
+        self.attempt("module_graph:check", || {
+            module_graph::check_references(references)
+        })
     }
 
-    pub fn declaration_diagnostics(&self, path: Option<&str>) -> Result<Vec<CellDiagnostic>, CoreError> {
-        self.attempt("module_graph:diagnostics", || self.0.store.cell_errors(path))
+    pub fn declaration_diagnostics(
+        &self,
+        path: Option<&str>,
+    ) -> Result<Vec<CellDiagnostic>, CoreError> {
+        self.attempt("module_graph:diagnostics", || {
+            self.0.store.cell_errors(path)
+        })
     }
 
     pub fn validate_declarations(&self) -> Result<(), CoreError> {
@@ -339,20 +426,38 @@ impl Engine {
             if diagnostics.is_empty() {
                 return Ok(());
             }
-            Err(diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n").into())
+            Err(diagnostics
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into())
         })
     }
 
-    fn attempt<T>(&self, label: &'static str, run: impl FnOnce() -> Result<T, CoreError>) -> Result<T, CoreError> {
+    fn attempt<T>(
+        &self,
+        label: &'static str,
+        run: impl FnOnce() -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
         let _allocations = allocations::Meter::new(&self.0.stats);
         let started = std::time::Instant::now();
         if self.0.stats.enabled.get() {
-            *self.0.stats.requests.borrow_mut().entry(label.into()).or_default() += 1;
+            *self
+                .0
+                .stats
+                .requests
+                .borrow_mut()
+                .entry(label.into())
+                .or_default() += 1;
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.with(run)))
             .unwrap_or_else(|failure| Err(CoreError::from_panic(failure)));
         if self.0.stats.enabled.get() {
-            diagnostics::add(&self.0.stats.dispatch_ns, started.elapsed().as_nanos() as u64);
+            diagnostics::add(
+                &self.0.stats.dispatch_ns,
+                started.elapsed().as_nanos() as u64,
+            );
         }
         if let Err(error) = &result {
             self.0.fail(error.clone());
@@ -377,4 +482,3 @@ pub mod sets;
 pub mod sql;
 mod storage;
 pub mod temporal;
-

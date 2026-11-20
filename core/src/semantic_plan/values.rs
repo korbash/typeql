@@ -1,7 +1,7 @@
 //! Immutable semantic values. These data carry no external handles, SQL text,
 //! positions or declaration records. All CellId leaves must be formula inputs.
-use crate::formula::ExpressionKind;
 use super::{Expr, Type};
+use crate::formula::ExpressionKind;
 use crate::storage::{CellFormula, CellId, CellInput};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -12,7 +12,9 @@ pub(crate) enum Source {
     Unit,
     /// Terminal parameter of an explicit physical implementation, rather than
     /// a company dimension or a request to compute represented expressions.
-    Read { binding: String },
+    Read {
+        binding: String,
+    },
     Input(CellId),
     Union(Vec<Source>),
     Product {
@@ -35,7 +37,10 @@ pub(crate) enum Source {
         axes: Vec<ExpressionPlan>,
         schema: super::CubeSchema,
     },
-    CubeLevel { metric: CellId, present: BTreeSet<String> },
+    CubeLevel {
+        metric: CellId,
+        present: BTreeSet<String>,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct MetricType {
@@ -72,11 +77,16 @@ pub(crate) enum Value {
         plan: SetPlan,
         source: Option<Source>,
     },
-    Literal { expression: ExpressionPlan },
+    Literal {
+        expression: ExpressionPlan,
+    },
     Namespace(String),
     Callable(crate::lua_boundary::CallableKey),
     Scope(crate::scope::FileScope),
-    Composition { members: Vec<(String, CellId)>, constraints: Vec<CellId> },
+    Composition {
+        members: Vec<(String, CellId)>,
+        constraints: Vec<CellId>,
+    },
     Error(crate::error::SemanticError),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -130,8 +140,14 @@ impl Completed {
 impl Expr {
     pub(crate) fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
         match self {
-            Expr::Input(id) | Expr::PairElement{input:id,..} => visit(id),
-            Expr::Apply{function,receiver} | Expr::Lookup{function,receiver,..} => {visit(function)?;visit(receiver)},
+            Expr::Input(id) | Expr::PairElement { input: id, .. } => visit(id),
+            Expr::Apply { function, receiver }
+            | Expr::Lookup {
+                function, receiver, ..
+            } => {
+                visit(function)?;
+                visit(receiver)
+            }
             Expr::Node(node) => {
                 // Collect borrowed links first so the closures do not borrow the
                 // caller's visitor simultaneously. No subtree is cloned.
@@ -167,23 +183,42 @@ impl Source {
     /// Exact population inclusion justified by the expression itself. A filter
     /// only removes facts; a union requires coverage of every input population.
     /// This never guesses inclusion between two independent physical reads.
-    pub(crate) fn covers(&self,receiver:&Source)->Result<bool> {
-        if self.comparison_key()?==receiver.comparison_key()? {return Ok(true);}
-        if let Source::Filter{input,..}=receiver {return self.covers(input);}
-        if let Source::Union(parts)=receiver {for part in parts {if !self.covers(part)? {return Ok(false);}}return Ok(true);}
-        if let Source::Union(parts)=self {for part in parts {if part.covers(receiver)? {return Ok(true);}}}
+    pub(crate) fn covers(&self, receiver: &Source) -> Result<bool> {
+        if self.comparison_key()? == receiver.comparison_key()? {
+            return Ok(true);
+        }
+        if let Source::Filter { input, .. } = receiver {
+            return self.covers(input);
+        }
+        if let Source::Union(parts) = receiver {
+            for part in parts {
+                if !self.covers(part)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        if let Source::Union(parts) = self {
+            for part in parts {
+                if part.covers(receiver)? {
+                    return Ok(true);
+                }
+            }
+        }
         Ok(false)
     }
     /// Terminal read rows have an execution-local separator, not public facts.
     /// Group keys are explicit typed values; internal case/membership checks
     /// may still use raw row identity without converting it to a scalar value.
-    pub(crate) fn execution_local_identity(&self)->bool {
+    pub(crate) fn execution_local_identity(&self) -> bool {
         match self {
-            Source::Read{..}=>true,
-            Source::Filter{input,..}=>input.execution_local_identity(),
-            Source::Union(parts)=>parts.iter().any(Source::execution_local_identity),
-            Source::Product{left,right}=>left.execution_local_identity()||right.execution_local_identity(),
-            _=>false,
+            Source::Read { .. } => true,
+            Source::Filter { input, .. } => input.execution_local_identity(),
+            Source::Union(parts) => parts.iter().any(Source::execution_local_identity),
+            Source::Product { left, right } => {
+                left.execution_local_identity() || right.execution_local_identity()
+            }
+            _ => false,
         }
     }
     /// After resolving inputs, these populations retain constraints not present in their static type.
@@ -192,8 +227,12 @@ impl Source {
             Source::Read { .. } => true,
             Source::Filter { .. } => true,
             Source::Group { .. } | Source::Cube { .. } | Source::CubeLevel { .. } => include_groups,
-            Source::Union(parts) => parts.iter().any(|part|part.dynamic_population(include_groups)),
-            Source::Product { left, right } => left.dynamic_population(include_groups) || right.dynamic_population(include_groups),
+            Source::Union(parts) => parts
+                .iter()
+                .any(|part| part.dynamic_population(include_groups)),
+            Source::Product { left, right } => {
+                left.dynamic_population(include_groups) || right.dynamic_population(include_groups)
+            }
             _ => false,
         }
     }
@@ -202,13 +241,26 @@ impl Source {
             Source::Unit | Source::Read { .. } | Source::Nominal { .. } => Ok(()),
             Source::Input(id) => visit(id),
             Source::CubeLevel { metric, .. } => visit(metric),
-            Source::Union(parts) => {for part in parts {part.visit_inputs(visit)?;} Ok(())},
-            Source::Product { left, right } => {left.visit_inputs(visit)?;right.visit_inputs(visit)},
+            Source::Union(parts) => {
+                for part in parts {
+                    part.visit_inputs(visit)?;
+                }
+                Ok(())
+            }
+            Source::Product { left, right } => {
+                left.visit_inputs(visit)?;
+                right.visit_inputs(visit)
+            }
             Source::Filter { input, predicate } => {
                 input.visit_inputs(visit)?;
                 predicate.visit_inputs(visit)
             }
-            Source::Group { input, dimensions } | Source::Cube { input, axes: dimensions, .. } => {
+            Source::Group { input, dimensions }
+            | Source::Cube {
+                input,
+                axes: dimensions,
+                ..
+            } => {
                 input.visit_inputs(visit)?;
                 for expr in dimensions {
                     expr.visit_inputs(visit)?;
@@ -235,8 +287,13 @@ impl Value {
                 Ok(())
             }
             Value::Literal { expression } => expression.visit_inputs(visit),
-            Value::Composition{members,constraints} => {
-                for id in members.iter().map(|(_,id)|id).chain(constraints) {visit(id)?;}
+            Value::Composition {
+                members,
+                constraints,
+            } => {
+                for id in members.iter().map(|(_, id)| id).chain(constraints) {
+                    visit(id)?;
+                }
                 Ok(())
             }
             Value::Namespace(_) | Value::Callable(_) | Value::Scope(_) | Value::Error(_) => Ok(()),
@@ -276,26 +333,42 @@ pub(crate) fn resolve_source(
                         source: Some(source),
                         ..
                     } => source,
-                    Value::Set { plan: SetPlan::Static(domain), source: None } => Source::Nominal { domain },
+                    Value::Set {
+                        plan: SetPlan::Static(domain),
+                        source: None,
+                    } => Source::Nominal { domain },
                     _ => return Err("input has no logical source".into()),
                 };
                 let resolved = walk(&source, &input_formula, fetch, active)?;
                 active.remove(id);
                 Ok(resolved)
             }
-            Source::Unit | Source::Read { .. } | Source::Nominal { .. } | Source::CubeLevel { .. } => Ok(source.clone()),
+            Source::Unit
+            | Source::Read { .. }
+            | Source::Nominal { .. }
+            | Source::CubeLevel { .. } => Ok(source.clone()),
             Source::Union(parts) => {
-                let mut normalized=Vec::new();
+                let mut normalized = Vec::new();
                 for part in parts {
-                    match walk(part,formula,fetch,active)? {
-                        Source::Union(parts)=>normalized.extend(parts),part=>normalized.push(part),
+                    match walk(part, formula, fetch, active)? {
+                        Source::Union(parts) => normalized.extend(parts),
+                        part => normalized.push(part),
                     }
                 }
-                let mut keyed=normalized.into_iter().map(|part|Ok((crate::storage::canonical_key(&part)?,part))).collect::<Result<Vec<_>>>()?;
-                keyed.sort_by(|a,b|a.0.cmp(&b.0));keyed.dedup_by(|a,b|a.0==b.0);
-                if keyed.len()==1 {Ok(keyed.pop().unwrap().1)}
-                else {Ok(Source::Union(keyed.into_iter().map(|(_,part)|part).collect()))}
-            },
+                let mut keyed = normalized
+                    .into_iter()
+                    .map(|part| Ok((crate::storage::canonical_key(&part)?, part)))
+                    .collect::<Result<Vec<_>>>()?;
+                keyed.sort_by(|a, b| a.0.cmp(&b.0));
+                keyed.dedup_by(|a, b| a.0 == b.0);
+                if keyed.len() == 1 {
+                    Ok(keyed.pop().unwrap().1)
+                } else {
+                    Ok(Source::Union(
+                        keyed.into_iter().map(|(_, part)| part).collect(),
+                    ))
+                }
+            }
             Source::Product { left, right } => Ok(Source::Product {
                 left: Box::new(walk(left, formula, fetch, active)?),
                 right: Box::new(walk(right, formula, fetch, active)?),
@@ -308,7 +381,11 @@ pub(crate) fn resolve_source(
                 input: Box::new(walk(input, formula, fetch, active)?),
                 dimensions: dimensions.clone(),
             }),
-            Source::Cube { input, axes, schema } => Ok(Source::Cube {
+            Source::Cube {
+                input,
+                axes,
+                schema,
+            } => Ok(Source::Cube {
                 input: Box::new(walk(input, formula, fetch, active)?),
                 axes: axes.clone(),
                 schema: schema.clone(),
@@ -339,7 +416,10 @@ mod tests {
     }
     fn formula(operation: &str, inputs: &[&str]) -> CellFormula {
         CellFormula {
-            operation: crate::storage::cell_operation::Operation::Fixture(operation.into(), Default::default()),
+            operation: crate::storage::cell_operation::Operation::Fixture(
+                operation.into(),
+                Default::default(),
+            ),
             inputs: inputs
                 .iter()
                 .map(|id| CellInput::Cell(CellId::fixture(*id)))
@@ -360,11 +440,14 @@ mod tests {
         })
     }
     fn add(left: &str, right: &str) -> ExpressionPlan {
-        Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Binary {
-            operator: Operator::Add,
-            left: Expr::Input(CellId::fixture(left)),
-            right: Expr::Input(CellId::fixture(right)),
-        } }))
+        Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Binary {
+                operator: Operator::Add,
+                left: Expr::Input(CellId::fixture(left)),
+                right: Expr::Input(CellId::fixture(right)),
+            },
+        }))
     }
     #[test]
     fn a_transitive_source_walk_keeps_only_direct_inputs_in_the_saved_descendant() {
@@ -383,10 +466,13 @@ mod tests {
             ),
         );
         for name in ["a", "b", "e"] {
-            let expression = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Field {
-                plan: Source::Input(CellId::fixture("domain")),
-                name: name.into(),
-            } }));
+            let expression = Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Field {
+                    plan: Source::Input(CellId::fixture("domain")),
+                    name: name.into(),
+                },
+            }));
             cells.insert(
                 CellId::fixture(name),
                 (
@@ -417,10 +503,16 @@ mod tests {
         let mut visited = Vec::new();
         let mut fetch = |id: &CellId| {
             visited.push(id.clone());
-            let (formula, value) = cells.get(id).cloned().ok_or("missing immutable test input")?;
+            let (formula, value) = cells
+                .get(id)
+                .cloned()
+                .ok_or("missing immutable test input")?;
             let dtype = match value {
                 Value::Set { .. } => StaticType::Set(domain.clone()),
-                _ => StaticType::Metric(MetricType { domain: domain.clone(), result: scalar_type("Number") }),
+                _ => StaticType::Metric(MetricType {
+                    domain: domain.clone(),
+                    result: scalar_type("Number"),
+                }),
             };
             Ok((formula, Completed::new(value, dtype)?))
         };
@@ -477,7 +569,10 @@ impl ResolvedSourceKey {
     }
     #[cfg(test)]
     pub(super) fn fixture(name: &str) -> Self {
-        Self { bytes: name.as_bytes().into(), unit: name == "unit" }
+        Self {
+            bytes: name.as_bytes().into(),
+            unit: name == "unit",
+        }
     }
 }
 impl Source {
@@ -491,17 +586,36 @@ impl Source {
 
 /// Parameters retain their declaration through selected members and aliases.
 /// This walk reads immutable formal inputs and never introduces stored edges.
-pub(crate) fn is_parameter(cell:&CellId,mut fetch:impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<bool> {
-    let mut active=BTreeSet::new();let mut cell=cell.clone();
+pub(crate) fn is_parameter(
+    cell: &CellId,
+    mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+) -> Result<bool> {
+    let mut active = BTreeSet::new();
+    let mut cell = cell.clone();
     loop {
-        if !active.insert(cell.clone()) {return Err("cycle in immutable parameter inputs".into());}
-        let (formula,value)=fetch(&cell)?;value.validate_inputs(&formula)?;
-        let expression=match value.value {Value::Metric(plan)=>plan.expression,Value::Error(cause)=>return Err(cause.into()),_=>return Ok(false)};
+        if !active.insert(cell.clone()) {
+            return Err("cycle in immutable parameter inputs".into());
+        }
+        let (formula, value) = fetch(&cell)?;
+        value.validate_inputs(&formula)?;
+        let expression = match value.value {
+            Value::Metric(plan) => plan.expression,
+            Value::Error(cause) => return Err(cause.into()),
+            _ => return Ok(false),
+        };
         match expression {
-            Expr::Input(input)=>cell=input,
-            Expr::Apply{function,..}=>cell=function,
-            Expr::Node(node)=>return Ok(matches!(*node,crate::formula::Expression { kind: ExpressionKind::Parameter {..}, .. })),
-            _=>return Ok(false),
+            Expr::Input(input) => cell = input,
+            Expr::Apply { function, .. } => cell = function,
+            Expr::Node(node) => {
+                return Ok(matches!(
+                    *node,
+                    crate::formula::Expression {
+                        kind: ExpressionKind::Parameter { .. },
+                        ..
+                    }
+                ))
+            }
+            _ => return Ok(false),
         }
     }
 }

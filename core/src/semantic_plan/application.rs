@@ -1,10 +1,10 @@
 //! Strict metric composition. Both original members and saved substitutions
 //! pass typed operands here, after the unique Name binding has been selected.
-use crate::formula::ExpressionKind;
 use super::{
     membership::{self, Population},
     Expr, Type,
 };
+use crate::formula::ExpressionKind;
 use crate::{
     formula::{Branch, Expression, Metadata},
     temporal::Builtins,
@@ -61,23 +61,18 @@ pub(crate) struct Output {
     pub expression: Expr,
     pub analysis: Analysis,
 }
-pub(crate) fn apply(
-    input: Input,
-    types: &crate::temporal::Types,
-) -> Result<Output> {
-    let mut analysis = analyze(
-        &input.receiver_type,
-        &input.domain,
-        &input.result,
-        types,
-    )?;
+pub(crate) fn apply(input: Input, types: &crate::temporal::Types) -> Result<Output> {
+    let mut analysis = analyze(&input.receiver_type, &input.domain, &input.result, types)?;
     if !analysis.empty && input.population.dynamic {
         analysis.guard_domain = true;
         analysis.nullable = true;
         analysis.returns = analysis.returns.union(types.require("Null")?)?;
     }
     let null = || {
-        Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Null {} }))
+        Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Null {},
+        }))
     };
     let mut expression = if analysis.empty {
         null()
@@ -88,10 +83,13 @@ pub(crate) fn apply(
         }
     };
     let guard = |when, then_value| {
-        Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Case {
-            branches: vec![Branch { when, then_value }],
-            default: null(),
-        } }))
+        Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Case {
+                branches: vec![Branch { when, then_value }],
+                default: null(),
+            },
+        }))
     };
     if analysis.guard_domain {
         // The selected function supplies one exact domain population, including
@@ -106,12 +104,15 @@ pub(crate) fn apply(
     }
     if analysis.guard_null {
         expression = guard(
-            Expr::Node(Box::new(Expression { meta: Metadata {
+            Expr::Node(Box::new(Expression {
+                meta: Metadata {
                     negated: Some(true),
                     ..Default::default()
-                }, kind: ExpressionKind::NullCheck {
-                value: Expr::Input(input.receiver),
-            } })),
+                },
+                kind: ExpressionKind::NullCheck {
+                    value: Expr::Input(input.receiver),
+                },
+            })),
             expression,
         );
     }

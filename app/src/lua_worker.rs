@@ -15,36 +15,73 @@ pub const ABI: u64 = 8;
 type Channel = Rc<RefCell<Transport>>;
 // A C boundary retains a tail-calling Lua frame while reading its source.
 // No source positions, block identity or local values enter this fact.
-fn file_fact(lua:&Lua,callback:Function,top_level:bool,namespace_address:bool)->mlua::Result<Function> {
-            lua.create_function(move |lua, mut arguments:MultiValue| {
-                let mut caller=None;
-                for level in 0..64 {
-                    let Some((what,source))=lua.inspect_stack(level,|frame| {
-                        let source=frame.source();(source.what,source.source.map(|source|source.into_owned()))
-                    }) else {break};
-                    let Some(source)=source else {continue};
-                    let path=source.trim_start_matches('@').replace('\\',"/");
-                    if what=="C" || path.contains("/lua/typeql/") || path.starts_with("lua/typeql/") || path.contains("/share/lua/") && path.contains("/typeql/") {continue;}
-                    caller=Some((what,path));break;
+fn file_fact(
+    lua: &Lua,
+    callback: Function,
+    top_level: bool,
+    namespace_address: bool,
+) -> mlua::Result<Function> {
+    lua.create_function(move |lua, mut arguments: MultiValue| {
+        let mut caller = None;
+        for level in 0..64 {
+            let Some((what, source)) = lua.inspect_stack(level, |frame| {
+                let source = frame.source();
+                (source.what, source.source.map(|source| source.into_owned()))
+            }) else {
+                break;
+            };
+            let Some(source) = source else { continue };
+            let path = source.trim_start_matches('@').replace('\\', "/");
+            if what == "C"
+                || path.contains("/lua/typeql/")
+                || path.starts_with("lua/typeql/")
+                || path.contains("/share/lua/") && path.contains("/typeql/")
+            {
+                continue;
+            }
+            caller = Some((what, path));
+            break;
+        }
+        let Some((what, path)) = caller else {
+            return Err(mlua::Error::runtime("missing access file"));
+        };
+        if top_level && what != "main" {
+            return Err(mlua::Error::runtime(
+                "tq.use must be called at file top level",
+            ));
+        }
+        let address = if !namespace_address {
+            path
+        } else {
+            let suffix = match arguments.pop_front() {
+                Some(LuaValue::String(suffix)) => Some(suffix),
+                None | Some(LuaValue::Nil) => None,
+                Some(_) => {
+                    return Err(mlua::Error::runtime("file namespace name must be a string"))
                 }
-                let Some((what,path))=caller else {return Err(mlua::Error::runtime("missing access file"));};
-                if top_level && what!="main" {return Err(mlua::Error::runtime("tq.use must be called at file top level"));}
-                let address = if !namespace_address { path } else {
-                    let suffix = match arguments.pop_front() {
-                        Some(LuaValue::String(suffix)) => Some(suffix),
-                        None | Some(LuaValue::Nil) => None,
-                        Some(_) => return Err(mlua::Error::runtime("file namespace name must be a string")),
-                    };
-                    let suffix = suffix.as_ref().map(mlua::String::to_str).transpose()?;
-                    let cwd = std::env::current_dir().map_err(mlua::Error::external)?;
-                    let absolute = |path: &Path| crate::platform::normalized(&if path.is_absolute() {path.to_path_buf()} else {cwd.join(path)});
-                    let path = absolute(Path::new(&path));
-                    let root = absolute(Path::new(&std::env::var("TYPEQL_ROOT").unwrap_or_else(|_| ".".into())));
-                    typeql_core::file_namespace_name(&path, &root, suffix.as_ref().map(|suffix| suffix.as_ref()))
-                };
-                arguments.push_front(LuaValue::String(lua.create_string(address)?));
-                callback.call::<MultiValue>(arguments)
-            })
+            };
+            let suffix = suffix.as_ref().map(mlua::String::to_str).transpose()?;
+            let cwd = std::env::current_dir().map_err(mlua::Error::external)?;
+            let absolute = |path: &Path| {
+                crate::platform::normalized(&if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    cwd.join(path)
+                })
+            };
+            let path = absolute(Path::new(&path));
+            let root = absolute(Path::new(
+                &std::env::var("TYPEQL_ROOT").unwrap_or_else(|_| ".".into()),
+            ));
+            typeql_core::file_namespace_name(
+                &path,
+                &root,
+                suffix.as_ref().map(|suffix| suffix.as_ref()),
+            )
+        };
+        arguments.push_front(LuaValue::String(lua.create_string(address)?));
+        callback.call::<MultiValue>(arguments)
+    })
 }
 struct CommandGuard(Rc<Cell<bool>>);
 impl Drop for CommandGuard {
@@ -74,28 +111,30 @@ fn external(error: impl std::fmt::Display) -> mlua::Error {
 }
 fn observe_file(channel: &Channel, method: &str, path: &mlua::String) -> mlua::Result<()> {
     let path = std::path::absolute(Path::new(path.to_str()?.as_ref())).map_err(external)?;
-    channel.borrow_mut().exchange(json!({
-        "operation": "storage",
-        "method": method,
-        "path": crate::platform::normalized(&path),
-    })).map_err(external)?;
+    channel
+        .borrow_mut()
+        .exchange(json!({
+            "operation": "storage",
+            "method": method,
+            "path": crate::platform::normalized(&path),
+        }))
+        .map_err(external)?;
     Ok(())
 }
 
-fn observe_code_inputs(
-    lua: &Lua,
-    module: &Table,
-    channel: &Channel,
-) -> mlua::Result<()> {
+fn observe_code_inputs(lua: &Lua, module: &Table, channel: &Channel) -> mlua::Result<()> {
     let executing = Rc::new(Cell::new(false));
     let code_scope = executing.clone();
-    module.set("execute_code", lua.create_function(move |_, mut args: MultiValue| {
-        let Some(LuaValue::Function(body)) = args.pop_front() else {
-            return Err(external("expected a Lua function"));
-        };
-        let _scope = ConstructionScope::enter(&code_scope);
-        body.call::<MultiValue>(args)
-    })?)?;
+    module.set(
+        "execute_code",
+        lua.create_function(move |_, mut args: MultiValue| {
+            let Some(LuaValue::Function(body)) = args.pop_front() else {
+                return Err(external("expected a Lua function"));
+            };
+            let _scope = ConstructionScope::enter(&code_scope);
+            body.call::<MultiValue>(args)
+        })?,
+    )?;
 
     let globals = lua.globals();
     let os: Table = globals.get("os")?;
@@ -126,19 +165,25 @@ fn observe_code_inputs(
         let reader: Function = table.get(name)?;
         let scope = executing.clone();
         let transport = channel.clone();
-        module.set(format!("code_{name}"), lua.create_function(move |_, args: MultiValue| {
-            if scope.get() {
-                if let Some(LuaValue::String(path)) = args.front() {
-                    let reads = name != "open" || match args.get(1) {
-                        None | Some(LuaValue::Nil) => true,
-                        Some(LuaValue::String(mode)) => mode.as_bytes().starts_with(b"r"),
-                        _ => false,
-                    };
-                    if reads { observe_file(&transport, method, path)?; }
+        module.set(
+            format!("code_{name}"),
+            lua.create_function(move |_, args: MultiValue| {
+                if scope.get() {
+                    if let Some(LuaValue::String(path)) = args.front() {
+                        let reads = name != "open"
+                            || match args.get(1) {
+                                None | Some(LuaValue::Nil) => true,
+                                Some(LuaValue::String(mode)) => mode.as_bytes().starts_with(b"r"),
+                                _ => false,
+                            };
+                        if reads {
+                            observe_file(&transport, method, path)?;
+                        }
+                    }
                 }
-            }
-            reader.call::<MultiValue>(args)
-        })?)?;
+                reader.call::<MultiValue>(args)
+            })?,
+        )?;
     }
     Ok(())
 }
@@ -359,9 +404,18 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
         observe_code_inputs(&lua, &module, &transport)?;
-        module.set("file_use",lua.create_function(|lua,callback:Function|file_fact(lua,callback,true,false))?)?;
-        module.set("file_context",lua.create_function(|lua,callback:Function|file_fact(lua,callback,false,true))?)?;
-        module.set("file_access",lua.create_function(|lua,callback:Function|file_fact(lua,callback,false,false))?)?;
+        module.set(
+            "file_use",
+            lua.create_function(|lua, callback: Function| file_fact(lua, callback, true, false))?,
+        )?;
+        module.set(
+            "file_context",
+            lua.create_function(|lua, callback: Function| file_fact(lua, callback, false, true))?,
+        )?;
+        module.set(
+            "file_access",
+            lua.create_function(|lua, callback: Function| file_fact(lua, callback, false, false))?,
+        )?;
         let construction = Rc::new(Cell::new(false));
         let building = construction.clone();
         module.set(
@@ -398,20 +452,15 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
                 if !(request["operation"] == "transport"
                     && matches!(
                         request["method"].as_str(),
-                        Some(
-                            "module_executing"
-                                | "module_finished"
-                        )
+                        Some("module_executing" | "module_finished")
                     ))
                     && request["operation"] != "module_graph"
-                    && !(request["operation"] == "storage" && request["method"] == "namespace_callable_used")
+                    && !(request["operation"] == "storage"
+                        && request["method"] == "namespace_callable_used")
                 {
                     return failure(
                         lua,
-                        CoreError::Invalid(
-                            "only graph publications support notifications"
-                                .into(),
-                        ),
+                        CoreError::Invalid("only graph publications support notifications".into()),
                     );
                 }
                 let mut channel = channel.borrow_mut();
@@ -631,11 +680,15 @@ pub fn check_files(files: &[String]) -> Result<i32, String> {
 pub fn run(arguments: &[String]) -> Result<i32, String> {
     let channel = Rc::new(RefCell::new(Transport::open().map_err(|e| e.to_string())?));
     if arguments.first().is_some_and(|s| s == "--run") {
-        let script = arguments.get(1).ok_or("usage: typeql --run SCRIPT [ARGS]")?;
-        let script = std::path::absolute(script).map_err(|e|e.to_string())?;
+        let script = arguments
+            .get(1)
+            .ok_or("usage: typeql --run SCRIPT [ARGS]")?;
+        let script = std::path::absolute(script).map_err(|e| e.to_string())?;
         // Invocation context comes from Rust's explicit entrypoint, never from
         // a failing expression's source location or Lua debug inspection.
-        channel.borrow_mut().script_context(crate::platform::normalized(&script));
+        channel
+            .borrow_mut()
+            .script_context(crate::platform::normalized(&script));
         let vm = Vm::new(channel, false).map_err(|e| e.to_string())?;
         let args = vm.lua.create_table().map_err(|e| e.to_string())?;
         for (i, arg) in arguments[1..].iter().enumerate() {
@@ -672,7 +725,10 @@ mod fixture_manifest_tests {
         let root = std::env::temp_dir().join(format!("typeql-seeds-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let workspace = crate::workspace::Workspace {
-            library: Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().into(),
+            library: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
+                .into(),
             root: root.clone(),
             entrypoint: "project".into(),
         };
@@ -681,8 +737,11 @@ mod fixture_manifest_tests {
         for label in ["first", "revised"] {
             std::fs::write(
                 &rows,
-                format!("local json=require('typeql.json'); return {{'{label}',false,0,json.null}}"),
-            ).unwrap();
+                format!(
+                    "local json=require('typeql.json'); return {{'{label}',false,0,json.null}}"
+                ),
+            )
+            .unwrap();
             assert_eq!(
                 read_fixture_manifest(&workspace, "manifest").unwrap(),
                 json!([label, false, 0, null]),

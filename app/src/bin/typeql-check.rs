@@ -75,15 +75,9 @@ mod allocator_tests {
     #[test]
     fn binary_allocator_records_semantic_requests() {
         let engine = typeql_core::Engine::memory().unwrap();
-        engine
-            .engine_diagnostics(Some(true))
-            .unwrap();
-        engine
-            .storage_stats()
-            .unwrap();
-        let stats = engine
-            .engine_diagnostics(None)
-            .unwrap();
+        engine.engine_diagnostics(Some(true)).unwrap();
+        engine.storage_stats().unwrap();
+        let stats = engine.engine_diagnostics(None).unwrap();
         assert!(stats.rust_allocations > 0, "{stats:?}");
     }
 }

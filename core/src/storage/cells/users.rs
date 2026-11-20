@@ -76,23 +76,34 @@ impl Store {
     pub(super) fn cell_remove_user(&self, input: &Input, user: &User) -> Result<()> {
         self.cell_transition_user(input, user, false)
     }
-    pub(super) fn cell_transition_user(&self, input: &Input, user: &User, adding: bool) -> Result<()> {
+    pub(super) fn cell_transition_user(
+        &self,
+        input: &Input,
+        user: &User,
+        adding: bool,
+    ) -> Result<()> {
         let data = codec::user(user)?;
         self.write(|tx| {
             match input {
-                Input::Cell(id) => tx.open_multimap_table(CELL_USERS)
+                Input::Cell(id) => tx
+                    .open_multimap_table(CELL_USERS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .transition(&id.0, data.as_slice(), adding),
-                Input::Name(key) => tx.open_multimap_table(NAME_USERS)
+                Input::Name(key) => tx
+                    .open_multimap_table(NAME_USERS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .transition(key.storage_key().as_slice(), data.as_slice(), adding),
-            }.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            }
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             self.row_writes.set(self.row_writes.get() + 1);
-            self.row_write_bytes.set(self.row_write_bytes.get() + data.len() as u64);
+            self.row_write_bytes
+                .set(self.row_write_bytes.get() + data.len() as u64);
             self.changed.set(true);
             Ok(())
         })?;
-        if let Input::Cell(id) = input { self.cell_change_refcount(id, adding)?; }
+        if let Input::Cell(id) = input {
+            self.cell_change_refcount(id, adding)?;
+        }
         Ok(())
     }
     pub(super) fn cell_register_inputs(&self, id: &CellId, formula: &Formula) -> Result<()> {
@@ -148,7 +159,13 @@ mod tests {
     use serde_json::json;
     fn cell(db: &Store, value: i64, inputs: Vec<Input>) -> CellId {
         let id = db
-            .cell_put(&Formula { operation: crate::storage::cell_operation::Operation::Fixture("test".into(), crate::storage::cell_operation::Datum::from(json!(value))), inputs })
+            .cell_put(&Formula {
+                operation: crate::storage::cell_operation::Operation::Fixture(
+                    "test".into(),
+                    crate::storage::cell_operation::Datum::from(json!(value)),
+                ),
+                inputs,
+            })
             .unwrap();
         db.cell_complete(&id, &super::test_result(json!(value)))
             .unwrap();
@@ -156,19 +173,15 @@ mod tests {
     }
     fn bind(db: &Store, name: &str, id: &CellId) {
         if let Some(previous) = db.cell_name("test", name).unwrap() {
-            db.cell_retarget_candidate(
-                &NameKey::object("test", name),
-                "",
-                &previous.cell,
-                id,
-            )
-            .unwrap();
+            db.cell_retarget_candidate(&NameKey::object("test", name), "", &previous.cell, id)
+                .unwrap();
             return;
         }
         db.cell_bind(
             "test",
             name,
-            &Name {source:None,
+            &Name {
+                source: None,
                 cell: id.clone(),
                 metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
             },
@@ -177,41 +190,87 @@ mod tests {
     }
     fn module(db: &Store, name: &str, exports: Vec<NameKey>) {
         db.save_module(&crate::storage::modules::ModuleRecord {
-                name: name.into(),
-                path: format!("/{name}.lua"),
-                code: "test".into(),
-                exports,
-                requires: vec![],
-                conservative: vec![],
-                ..Default::default()
-            })
+            name: name.into(),
+            path: format!("/{name}.lua"),
+            code: "test".into(),
+            exports,
+            requires: vec![],
+            conservative: vec![],
+            ..Default::default()
+        })
         .unwrap();
     }
     #[test]
     fn one_name_keeps_one_owner_and_reference_on_idempotent_assignment() {
-        let db=Store::memory().unwrap();let value=cell(&db,1,vec![]);
-        for module in ["one","one","two"] {db.cell_bind("shared","value",&Name{source:None,cell:value.clone(),metadata: NameMetadata::fixture(module, None, None)}).unwrap();}
-        assert_eq!(db.cell_refcount(&value).unwrap(),1);
-        assert_eq!(db.cell_members("shared").unwrap().len(),1);
-        assert_eq!(db.cell_name("shared","value").unwrap().unwrap().metadata.owner(),"one");
-        module(&db,"one",vec![NameKey::object("shared", "value")]);
-        db.saved_names_begin("entry").unwrap();db.saved_name_scope("one",false,true).unwrap();db.cell_names_finish().unwrap();db.saved_names_end();
-        assert!(db.cell_name("shared","value").unwrap().is_none());
-        db.cell_collect_garbage().unwrap();assert!(db.cell_formula(&value).unwrap().is_none());
+        let db = Store::memory().unwrap();
+        let value = cell(&db, 1, vec![]);
+        for module in ["one", "one", "two"] {
+            db.cell_bind(
+                "shared",
+                "value",
+                &Name {
+                    source: None,
+                    cell: value.clone(),
+                    metadata: NameMetadata::fixture(module, None, None),
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(db.cell_refcount(&value).unwrap(), 1);
+        assert_eq!(db.cell_members("shared").unwrap().len(), 1);
+        assert_eq!(
+            db.cell_name("shared", "value")
+                .unwrap()
+                .unwrap()
+                .metadata
+                .owner(),
+            "one"
+        );
+        module(&db, "one", vec![NameKey::object("shared", "value")]);
+        db.saved_names_begin("entry").unwrap();
+        db.saved_name_scope("one", false, true).unwrap();
+        db.cell_names_finish().unwrap();
+        db.saved_names_end();
+        assert!(db.cell_name("shared", "value").unwrap().is_none());
+        db.cell_collect_garbage().unwrap();
+        assert!(db.cell_formula(&value).unwrap().is_none());
     }
     #[test]
     fn rejected_replacement_preserves_users_and_retarget_releases_old_cell() {
-        let db=Store::memory().unwrap();let a=cell(&db,1,vec![]);let b=cell(&db,2,vec![]);
-        let key=NameKey::object("shared", "value");
-        db.cell_put_name(&key,&Name{source:None,cell:a.clone(),metadata: NameMetadata::fixture("one", None, None)}).unwrap();
-        let error=db.cell_put_name(&key,&Name{source:None,cell:b.clone(),metadata: NameMetadata::fixture("two", None, None)}).unwrap_err();
+        let db = Store::memory().unwrap();
+        let a = cell(&db, 1, vec![]);
+        let b = cell(&db, 2, vec![]);
+        let key = NameKey::object("shared", "value");
+        db.cell_put_name(
+            &key,
+            &Name {
+                source: None,
+                cell: a.clone(),
+                metadata: NameMetadata::fixture("one", None, None),
+            },
+        )
+        .unwrap();
+        let error = db
+            .cell_put_name(
+                &key,
+                &Name {
+                    source: None,
+                    cell: b.clone(),
+                    metadata: NameMetadata::fixture("two", None, None),
+                },
+            )
+            .unwrap_err();
         assert!(error.to_string().contains("duplicate export shared.value"));
-        assert_eq!(db.cell_name("shared","value").unwrap().unwrap().cell,a);
-        assert_eq!(db.cell_refcount(&a).unwrap(),1);assert_eq!(db.cell_refcount(&b).unwrap(),0);
-        assert!(db.cell_retarget_candidate(&key,"one",&a,&b).unwrap());
-        assert_eq!(db.cell_name("shared","value").unwrap().unwrap().cell,b);
-        assert_eq!(db.cell_refcount(&b).unwrap(),1);assert_eq!(db.cell_refcount(&a).unwrap(),0);
-        db.cell_collect_garbage().unwrap();assert!(db.cell_formula(&a).unwrap().is_none());assert!(db.cell_formula(&b).unwrap().is_some());
+        assert_eq!(db.cell_name("shared", "value").unwrap().unwrap().cell, a);
+        assert_eq!(db.cell_refcount(&a).unwrap(), 1);
+        assert_eq!(db.cell_refcount(&b).unwrap(), 0);
+        assert!(db.cell_retarget_candidate(&key, "one", &a, &b).unwrap());
+        assert_eq!(db.cell_name("shared", "value").unwrap().unwrap().cell, b);
+        assert_eq!(db.cell_refcount(&b).unwrap(), 1);
+        assert_eq!(db.cell_refcount(&a).unwrap(), 0);
+        db.cell_collect_garbage().unwrap();
+        assert!(db.cell_formula(&a).unwrap().is_none());
+        assert!(db.cell_formula(&b).unwrap().is_some());
     }
     #[test]
     fn candidate_retarget_and_cascade_rollback_restore_names_and_user_edges() {
@@ -223,7 +282,8 @@ mod tests {
             db.cell_bind(
                 "shared",
                 name,
-                &Name {source:None,
+                &Name {
+                    source: None,
                     cell: a.clone(),
                     metadata: NameMetadata::fixture("one", None, None),
                 },
@@ -288,7 +348,14 @@ mod tests {
         bind(&db, "A", &child);
         bind(&db, "B", &child);
         let replacement = cell(&db, 3, vec![]);
-        assert!(db.cell_retarget_candidate(&NameKey::object("test", "A"), "fixture", &child, &replacement).unwrap());
+        assert!(db
+            .cell_retarget_candidate(
+                &NameKey::object("test", "A"),
+                "fixture",
+                &child,
+                &replacement
+            )
+            .unwrap());
         db.cell_collect_garbage().unwrap();
         assert_eq!(db.cell_name("test", "B").unwrap().unwrap().cell, child);
         assert!(db.cell_result(&base).unwrap().is_some());
@@ -332,14 +399,47 @@ mod alias_candidate_tests {
     use serde_json::json;
     #[test]
     fn direct_alias_source_edges_replace_atomically_without_an_extra_cell_reference() {
-        let db=Store::memory().unwrap();
-        let cell=db.cell_put(&Formula{ operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(1)), inputs:vec![] }).unwrap();db.cell_complete(&cell,&super::super::test_result(json!(1))).unwrap();
-        let a=NameKey::object("source", "a");let b=NameKey::object("source", "b");let alias=NameKey::object("out", "alias");
-        let candidate=Name{cell:cell.clone(),source:Some(a.clone()),metadata: NameMetadata::fixture("consumer", None, None)};
-        db.cell_put_name(&alias, &candidate).unwrap();db.commit().unwrap();db.begin().unwrap();
-        let user=User::Name{key:alias.clone(),declared_by:"consumer".into()};assert_eq!(db.cell_refcount(&cell).unwrap(),1);assert_eq!(db.name_users(&a).unwrap(),vec![user.clone()]);
-        let mut next=candidate.clone();next.source=Some(b.clone());db.cell_update_name_metadata(&alias,next).unwrap();assert!(db.name_users(&a).unwrap().is_empty());assert_eq!(db.name_users(&b).unwrap(),vec![user.clone()]);assert_eq!(db.cell_refcount(&cell).unwrap(),1);
-        db.abort().unwrap();db.begin().unwrap();assert_eq!(db.name_users(&a).unwrap(),vec![user]);assert!(db.name_users(&b).unwrap().is_empty());
-        db.cell_delete_name(&alias).unwrap();db.cell_collect_garbage().unwrap();assert!(db.name_users(&a).unwrap().is_empty());assert!(db.cell_formula(&cell).unwrap().is_none());
+        let db = Store::memory().unwrap();
+        let cell = db
+            .cell_put(&Formula {
+                operation: crate::storage::cell_operation::Operation::Literal(
+                    crate::storage::cell_operation::Datum::Integer(1),
+                ),
+                inputs: vec![],
+            })
+            .unwrap();
+        db.cell_complete(&cell, &super::super::test_result(json!(1)))
+            .unwrap();
+        let a = NameKey::object("source", "a");
+        let b = NameKey::object("source", "b");
+        let alias = NameKey::object("out", "alias");
+        let candidate = Name {
+            cell: cell.clone(),
+            source: Some(a.clone()),
+            metadata: NameMetadata::fixture("consumer", None, None),
+        };
+        db.cell_put_name(&alias, &candidate).unwrap();
+        db.commit().unwrap();
+        db.begin().unwrap();
+        let user = User::Name {
+            key: alias.clone(),
+            declared_by: "consumer".into(),
+        };
+        assert_eq!(db.cell_refcount(&cell).unwrap(), 1);
+        assert_eq!(db.name_users(&a).unwrap(), vec![user.clone()]);
+        let mut next = candidate.clone();
+        next.source = Some(b.clone());
+        db.cell_update_name_metadata(&alias, next).unwrap();
+        assert!(db.name_users(&a).unwrap().is_empty());
+        assert_eq!(db.name_users(&b).unwrap(), vec![user.clone()]);
+        assert_eq!(db.cell_refcount(&cell).unwrap(), 1);
+        db.abort().unwrap();
+        db.begin().unwrap();
+        assert_eq!(db.name_users(&a).unwrap(), vec![user]);
+        assert!(db.name_users(&b).unwrap().is_empty());
+        db.cell_delete_name(&alias).unwrap();
+        db.cell_collect_garbage().unwrap();
+        assert!(db.name_users(&a).unwrap().is_empty());
+        assert!(db.cell_formula(&cell).unwrap().is_none());
     }
 }

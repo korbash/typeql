@@ -25,7 +25,9 @@ impl Work {
             }
         }
         for cell in added {
-            let formula = store.cell_formula(&cell)?.ok_or("user without a formula cell")?;
+            let formula = store
+                .cell_formula(&cell)?
+                .ok_or("user without a formula cell")?;
             let lookup = formula.operation.is_lookup();
             let operands = formula.inputs.iter().filter_map(|input| match input {
                 Input::Cell(input) => Some(input),
@@ -33,7 +35,12 @@ impl Work {
             });
             let mut dependencies = BTreeSet::new();
             for (position, input) in operands.enumerate() {
-                if lookup && position != 0 && !store.cell_formula(input)?.is_some_and(|formula| matches!(formula.operation, operation::Operation::Scope(_))) {
+                if lookup
+                    && position != 0
+                    && !store.cell_formula(input)?.is_some_and(|formula| {
+                        matches!(formula.operation, operation::Operation::Scope(_))
+                    })
+                {
                     continue;
                 }
                 if self.pending.contains(input) {
@@ -50,7 +57,10 @@ impl Work {
             self.ready.insert(cell);
         } else {
             for dependency in &dependencies {
-                self.wake.entry(dependency.clone()).or_default().insert(cell.clone());
+                self.wake
+                    .entry(dependency.clone())
+                    .or_default()
+                    .insert(cell.clone());
             }
             self.waiting.insert(cell, dependencies);
         }
@@ -87,7 +97,10 @@ impl Wave {
 }
 
 fn extend_subscriptions(names: &mut BTreeSet<NameKey>) {
-    let subscriptions = names.iter().flat_map(NameKey::subscriptions).collect::<Vec<_>>();
+    let subscriptions = names
+        .iter()
+        .flat_map(NameKey::subscriptions)
+        .collect::<Vec<_>>();
     names.extend(subscriptions);
 }
 
@@ -104,29 +117,69 @@ impl Store {
     }
     fn cell_retarget_roots(&self, old: &CellId, new: &CellId) -> Result<BTreeSet<NameKey>> {
         let mut changed = BTreeSet::new();
-        let roots=self.cell_root_users(old)?;
+        let roots = self.cell_root_users(old)?;
         for (key, module) in &roots {
             if matches!(key, NameKey::Diagnostic { .. }) {
                 // Diagnostic keys contain the current erroneous CellId. Retarget
                 // by ordinary remove+publish, so a public root and its existing
                 // diagnostic converge on one canonical Name/refcount.
-                let diagnostics=self.cell_get_name(&key)?.into_iter().filter(|value|value.cell==*old && value.metadata.owner() == module).collect::<Vec<_>>();
-                self.cell_remove_candidate(key,module,old)?;
-                if matches!(self.cell_result_required(new)?.value,crate::semantic_plan::values::Value::Error(_)) {
+                let diagnostics = self
+                    .cell_get_name(&key)?
+                    .into_iter()
+                    .filter(|value| value.cell == *old && value.metadata.owner() == module)
+                    .collect::<Vec<_>>();
+                self.cell_remove_candidate(key, module, old)?;
+                if matches!(
+                    self.cell_result_required(new)?.value,
+                    crate::semantic_plan::values::Value::Error(_)
+                ) {
                     for value in diagnostics {
-                        changed.extend(self.cell_publish_error(new,&value.metadata,value.metadata.diagnostic_subject().and_then(|subject| subject.scope.as_deref()).unwrap_or(""), value.metadata.diagnostic_subject().and_then(|subject| subject.name.as_deref()).unwrap_or(""))?);
+                        changed.extend(
+                            self.cell_publish_error(
+                                new,
+                                &value.metadata,
+                                value
+                                    .metadata
+                                    .diagnostic_subject()
+                                    .and_then(|subject| subject.scope.as_deref())
+                                    .unwrap_or(""),
+                                value
+                                    .metadata
+                                    .diagnostic_subject()
+                                    .and_then(|subject| subject.name.as_deref())
+                                    .unwrap_or(""),
+                            )?,
+                        );
                     }
                 }
-                changed.insert(key.clone());continue;
+                changed.insert(key.clone());
+                continue;
             }
             if self.cell_retarget_candidate(key, module, old, new)? {
-                let target=self.cell_current_metric_key(key,new)?;
-                let target=if self.cell_get_name(&target)?.is_some_and(|candidate|candidate.cell==*new && candidate.metadata.owner() == module) {target}else{key.clone()};
+                let target = self.cell_current_metric_key(key, new)?;
+                let target = if self.cell_get_name(&target)?.is_some_and(|candidate| {
+                    candidate.cell == *new && candidate.metadata.owner() == module
+                }) {
+                    target
+                } else {
+                    key.clone()
+                };
                 changed.insert(target.clone());
                 if !matches!(key, NameKey::Diagnostic { .. }) {
-                    for candidate in self.cell_get_name(&target)?.into_iter().filter(|candidate|candidate.cell==*new && candidate.metadata.owner() == module) {
+                    for candidate in self
+                        .cell_get_name(&target)?
+                        .into_iter()
+                        .filter(|candidate| {
+                            candidate.cell == *new && candidate.metadata.owner() == module
+                        })
+                    {
                         let address = target.address();
-                        changed.extend(self.cell_publish_error(new,&candidate.metadata,&address.namespace,&address.name)?);
+                        changed.extend(self.cell_publish_error(
+                            new,
+                            &candidate.metadata,
+                            &address.namespace,
+                            &address.name,
+                        )?);
                     }
                 }
                 changed.insert(key.clone());
@@ -135,12 +188,29 @@ impl Store {
         extend_subscriptions(&mut changed);
         Ok(changed)
     }
-    fn cell_name_dependents(&self, seeds:impl IntoIterator<Item=NameKey>)->Result<BTreeSet<NameKey>> {
-        let mut pending=seeds.into_iter().collect::<BTreeSet<_>>();let mut names=BTreeSet::new();
-        while let Some(key)=pending.pop_first() {if names.insert(key.clone()) {for user in self.name_users(&key)? {if let User::Name{key,..}=user {pending.insert(key);}}}}
+    fn cell_name_dependents(
+        &self,
+        seeds: impl IntoIterator<Item = NameKey>,
+    ) -> Result<BTreeSet<NameKey>> {
+        let mut pending = seeds.into_iter().collect::<BTreeSet<_>>();
+        let mut names = BTreeSet::new();
+        while let Some(key) = pending.pop_first() {
+            if names.insert(key.clone()) {
+                for user in self.name_users(&key)? {
+                    if let User::Name { key, .. } = user {
+                        pending.insert(key);
+                    }
+                }
+            }
+        }
         Ok(names)
     }
-    fn cell_reselect_aliases(&self, keys:&BTreeSet<NameKey>, select:&mut impl FnMut(&Formula,&BTreeSet<NameKey>)->Result<Formula>, evaluate:&mut impl FnMut(&Formula)->Result<(Formula,CellResult)>)->Result<BTreeSet<NameKey>> {
+    fn cell_reselect_aliases(
+        &self,
+        keys: &BTreeSet<NameKey>,
+        select: &mut impl FnMut(&Formula, &BTreeSet<NameKey>) -> Result<Formula>,
+        evaluate: &mut impl FnMut(&Formula) -> Result<(Formula, CellResult)>,
+    ) -> Result<BTreeSet<NameKey>> {
         let mut keys = self.cell_name_dependents(keys.iter().cloned())?;
         let mut changed = BTreeSet::new();
         // Name users cover both direct aliases and an exact metric slot that
@@ -148,11 +218,18 @@ impl Store {
         let mut pending = 'bindings: loop {
             let mut aliases = BTreeMap::new();
             for key in &keys {
-                let Some(candidate) = self.cell_get_name(key)? else { continue };
+                let Some(candidate) = self.cell_get_name(key)? else {
+                    continue;
+                };
                 if let Some(target) = &candidate.metadata.blocked_metric_key {
                     if self.cell_get_name(target)?.is_none()
                         && !self.cell_declaration_retiring(candidate.metadata.owner(), key)
-                        && self.cell_retarget_candidate(key, candidate.metadata.owner(), &candidate.cell, &candidate.cell)?
+                        && self.cell_retarget_candidate(
+                            key,
+                            candidate.metadata.owner(),
+                            &candidate.cell,
+                            &candidate.cell,
+                        )?
                     {
                         let moved = BTreeSet::from([key.clone(), target.clone()]);
                         self.cell_sync_wave_roots(&moved)?;
@@ -163,7 +240,10 @@ impl Store {
                 }
                 if let Some(source) = &candidate.source {
                     let seed = Formula {
-                        operation: operation::Operation::NamedValue { key: source.clone(), condition: None },
+                        operation: operation::Operation::NamedValue {
+                            key: source.clone(),
+                            condition: None,
+                        },
                         inputs: vec![Input::Name(source.clone())],
                     };
                     let formula = select(&seed, &keys)?;
@@ -174,20 +254,75 @@ impl Store {
         };
         // The normal selector diagnoses alias cycles before topological repair.
         while !pending.is_empty() {
-            let ready=pending.iter().filter(|(_, (candidate,formula))|formula.operation.condition().is_some() || candidate.source.as_ref().is_none_or(|source|!pending.contains_key(source))).map(|(key,_)|key.clone()).collect::<Vec<_>>();
-            if ready.is_empty() {return Err("alias selection failed to reject cyclic Names".into());}
+            let ready = pending
+                .iter()
+                .filter(|(_, (candidate, formula))| {
+                    formula.operation.condition().is_some()
+                        || candidate
+                            .source
+                            .as_ref()
+                            .is_none_or(|source| !pending.contains_key(source))
+                })
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>();
+            if ready.is_empty() {
+                return Err("alias selection failed to reject cyclic Names".into());
+            }
             for key in ready {
-                let (candidate,seed)=pending.remove(&key).unwrap();let formula=select(&seed,&keys)?;
-                let new=if formula.operation.condition().is_none() {formula.inputs.iter().find_map(|input|if let Input::Cell(cell)=input {Some(cell.clone())}else{None})}else{None};
-                let new=match new {Some(cell)=>cell,None=>{let (formula,result)=evaluate(&formula)?;let cell=self.cell_put(&formula)?;self.cell_complete(&cell,&result)?;cell}};
-                if candidate.cell!=new && self.cell_retarget_candidate(&key,candidate.metadata.owner(),&candidate.cell,&new)? {
-                    let address = key.address();
-                    for (error_key,module) in self.cell_root_users(&candidate.cell)? {
-                        if matches!(error_key, NameKey::Diagnostic { .. }) {if let Some(error) = self.cell_get_name(&error_key)? {
-                            if error.metadata.diagnostic_subject().is_some_and(|subject| subject.scope.as_deref() == Some(&address.namespace) && subject.name.as_deref() == Some(&address.name)) {self.cell_remove_candidate(&error_key,&module,&candidate.cell)?;}
-                        }}
+                let (candidate, seed) = pending.remove(&key).unwrap();
+                let formula = select(&seed, &keys)?;
+                let new = if formula.operation.condition().is_none() {
+                    formula.inputs.iter().find_map(|input| {
+                        if let Input::Cell(cell) = input {
+                            Some(cell.clone())
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    None
+                };
+                let new = match new {
+                    Some(cell) => cell,
+                    None => {
+                        let (formula, result) = evaluate(&formula)?;
+                        let cell = self.cell_put(&formula)?;
+                        self.cell_complete(&cell, &result)?;
+                        cell
                     }
-                    changed.extend(self.cell_publish_error(&new,&candidate.metadata,&address.namespace,&address.name)?);changed.insert(key);
+                };
+                if candidate.cell != new
+                    && self.cell_retarget_candidate(
+                        &key,
+                        candidate.metadata.owner(),
+                        &candidate.cell,
+                        &new,
+                    )?
+                {
+                    let address = key.address();
+                    for (error_key, module) in self.cell_root_users(&candidate.cell)? {
+                        if matches!(error_key, NameKey::Diagnostic { .. }) {
+                            if let Some(error) = self.cell_get_name(&error_key)? {
+                                if error.metadata.diagnostic_subject().is_some_and(|subject| {
+                                    subject.scope.as_deref() == Some(&address.namespace)
+                                        && subject.name.as_deref() == Some(&address.name)
+                                }) {
+                                    self.cell_remove_candidate(
+                                        &error_key,
+                                        &module,
+                                        &candidate.cell,
+                                    )?;
+                                }
+                            }
+                        }
+                    }
+                    changed.extend(self.cell_publish_error(
+                        &new,
+                        &candidate.metadata,
+                        &address.namespace,
+                        &address.name,
+                    )?);
+                    changed.insert(key);
                 }
             }
         }
@@ -201,13 +336,15 @@ impl Store {
                     users.insert(child);
                 }
                 User::Name { key, .. } => {
-                    let mut names=self.cell_name_dependents([key])?;
+                    let mut names = self.cell_name_dependents([key])?;
                     extend_subscriptions(&mut names);
-                    for key in names {for user in self.name_users(&key)? {
-                        if let User::Cell(child) = user {
-                            users.insert(child);
+                    for key in names {
+                        for user in self.name_users(&key)? {
+                            if let User::Cell(child) = user {
+                                users.insert(child);
+                            }
                         }
-                    }}
+                    }
                 }
             }
         }
@@ -217,14 +354,18 @@ impl Store {
         &self,
         replacements: BTreeMap<CellId, CellId>,
         changed_names: &BTreeSet<NameKey>,
-        mut select: impl FnMut(&Formula,&BTreeSet<NameKey>) -> Result<Formula>,
+        mut select: impl FnMut(&Formula, &BTreeSet<NameKey>) -> Result<Formula>,
         mut evaluate: impl FnMut(&Formula) -> Result<(Formula, CellResult)>,
     ) -> Result<Wave> {
         let mut updated_names = changed_names.clone();
         // Namespace range readers subscribe in the same names.users index.
         // No bound wildcard Cell or materialized export catalogue is needed.
         extend_subscriptions(&mut updated_names);
-        updated_names.extend(self.cell_reselect_aliases(changed_names,&mut select,&mut evaluate)?);
+        updated_names.extend(self.cell_reselect_aliases(
+            changed_names,
+            &mut select,
+            &mut evaluate,
+        )?);
         extend_subscriptions(&mut updated_names);
         let mut frontier = BTreeSet::new();
         // Explicit replacements are already evaluated formulas, never inferred
@@ -265,14 +406,21 @@ impl Store {
                     }
                 }
             }
-            let name_changed = formula.inputs.iter().any(|input| matches!(input, Input::Name(key) if updated_names.contains(key)));
+            let name_changed = formula
+                .inputs
+                .iter()
+                .any(|input| matches!(input, Input::Name(key) if updated_names.contains(key)));
             let mut late_names = BTreeSet::new();
             if substituted || name_changed || formula.operation.is_lookup() {
                 let selected = select(&formula, &updated_names)?;
-                let dependencies = selected.inputs.iter().filter_map(|input| match input {
-                    Input::Cell(cell) if work.pending.contains(cell) => Some(cell.clone()),
-                    _ => None,
-                }).collect::<BTreeSet<_>>();
+                let dependencies = selected
+                    .inputs
+                    .iter()
+                    .filter_map(|input| match input {
+                        Input::Cell(cell) if work.pending.contains(cell) => Some(cell.clone()),
+                        _ => None,
+                    })
+                    .collect::<BTreeSet<_>>();
                 if !dependencies.is_empty() {
                     work.wait(old, dependencies);
                     continue;
@@ -289,7 +437,11 @@ impl Store {
             work.finish(&old);
             if !late_names.is_empty() {
                 self.cell_sync_wave_roots(&late_names)?;
-                late_names.extend(self.cell_reselect_aliases(&late_names, &mut select, &mut evaluate)?);
+                late_names.extend(self.cell_reselect_aliases(
+                    &late_names,
+                    &mut select,
+                    &mut evaluate,
+                )?);
                 // Retarget the existing users edges in the same transaction
                 // before a late subscriber can revisit a newly produced Cell.
                 extend_subscriptions(&mut late_names);
@@ -299,9 +451,13 @@ impl Store {
                 // Add the checked Name's users to this same work set.
                 let mut users = BTreeSet::new();
                 for key in &late_names {
-                    if matches!(key, NameKey::Diagnostic { .. }) { continue; }
+                    if matches!(key, NameKey::Diagnostic { .. }) {
+                        continue;
+                    }
                     for user in self.name_users(key)? {
-                        if let User::Cell(cell) = user { users.insert(cell); }
+                        if let User::Cell(cell) = user {
+                            users.insert(cell);
+                        }
                     }
                 }
                 updated_names.extend(late_names);
@@ -318,11 +474,14 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use operation::{Datum, Operation};
+    use serde_json::json;
     fn put(db: &Store, operation: &str, inputs: Vec<Input>, value: i64) -> CellId {
-        let operation = if operation == "literal" { Operation::Literal(Datum::Integer(value)) }
-            else { Operation::Fixture(operation.into(), Datum::Null) };
+        let operation = if operation == "literal" {
+            Operation::Literal(Datum::Integer(value))
+        } else {
+            Operation::Fixture(operation.into(), Datum::Null)
+        };
         let formula = Formula { operation, inputs };
         let id = db.cell_put(&formula).unwrap();
         db.cell_complete(&id, &super::test_result(json!(value)))
@@ -331,34 +490,107 @@ mod tests {
     }
     #[test]
     fn graph_error_roots_retarget_without_duplicate_references_and_repair_collects_them() {
-        use crate::semantic_plan::values::{Completed,StaticType,Value as OwnedValue};
-        let db=Store::memory().unwrap();
-        let first=put(&db,"literal",vec![],1);
-        let root=put(&db,"derived",vec![Input::Cell(first.clone())],1);
-        db.cell_bind("consumer","total",&Name{source:None,cell:root.clone(),metadata: NameMetadata::fixture("consumer", Some(DeclarationLocation { path: "consumer.lua".into(), line: 4 }), None)}).unwrap();
-        let unrelated=db.cell_put(&Formula{operation: crate::storage::cell_operation::Operation::Error("other cause".into()), inputs: vec![]}).unwrap();
-        db.cell_complete(&unrelated,&Completed::new(OwnedValue::Error("other cause".into()),StaticType::Error).unwrap()).unwrap();
-        db.cell_publish_error(&unrelated,&NameMetadata::fixture("other", Some(DeclarationLocation { path: "other.lua".into(), line: 2 }), None),"","other").unwrap();
-        let untouched=db.cell_members("@error/other").unwrap()[0].1.cell.clone();
-        let mut input=first;
-        let mut previous=root;
-        for value in [-1,-2,1,-1,1] {
-            let next=put(&db,"literal",vec![],value);
-            let wave=db.cell_substitute(BTreeMap::from([(input,next.clone())]),&BTreeSet::new(),|formula,_|Ok(formula.clone()),|formula| {
-                let Input::Cell(input)=&formula.inputs[0] else{panic!("cell input")};
-                let value=super::test_value(&db.cell_result_required(input)?.value).as_i64().unwrap();
-                let result=if value<0 {Completed::new(OwnedValue::Error(format!("cause {value}").into()),StaticType::Error)?}else{super::test_result(json!(value))};
-                Ok((formula.clone(),result))
-            }).unwrap();
-            let current=wave.replacements[&previous].clone();
-            let errors=db.cell_members("@error/consumer").unwrap();
-            assert_eq!(errors.len(),usize::from(value<0),"an error-to-error wave must retarget the existing diagnostic");
-            assert_eq!(db.cell_refcount(&current).unwrap(),if value<0{2}else{1},"one public candidate plus at most one diagnostic candidate");
-            assert_eq!(db.cell_members("@error/other").unwrap()[0].1.cell,untouched);
+        use crate::semantic_plan::values::{Completed, StaticType, Value as OwnedValue};
+        let db = Store::memory().unwrap();
+        let first = put(&db, "literal", vec![], 1);
+        let root = put(&db, "derived", vec![Input::Cell(first.clone())], 1);
+        db.cell_bind(
+            "consumer",
+            "total",
+            &Name {
+                source: None,
+                cell: root.clone(),
+                metadata: NameMetadata::fixture(
+                    "consumer",
+                    Some(DeclarationLocation {
+                        path: "consumer.lua".into(),
+                        line: 4,
+                    }),
+                    None,
+                ),
+            },
+        )
+        .unwrap();
+        let unrelated = db
+            .cell_put(&Formula {
+                operation: crate::storage::cell_operation::Operation::Error("other cause".into()),
+                inputs: vec![],
+            })
+            .unwrap();
+        db.cell_complete(
+            &unrelated,
+            &Completed::new(OwnedValue::Error("other cause".into()), StaticType::Error).unwrap(),
+        )
+        .unwrap();
+        db.cell_publish_error(
+            &unrelated,
+            &NameMetadata::fixture(
+                "other",
+                Some(DeclarationLocation {
+                    path: "other.lua".into(),
+                    line: 2,
+                }),
+                None,
+            ),
+            "",
+            "other",
+        )
+        .unwrap();
+        let untouched = db.cell_members("@error/other").unwrap()[0].1.cell.clone();
+        let mut input = first;
+        let mut previous = root;
+        for value in [-1, -2, 1, -1, 1] {
+            let next = put(&db, "literal", vec![], value);
+            let wave = db
+                .cell_substitute(
+                    BTreeMap::from([(input, next.clone())]),
+                    &BTreeSet::new(),
+                    |formula, _| Ok(formula.clone()),
+                    |formula| {
+                        let Input::Cell(input) = &formula.inputs[0] else {
+                            panic!("cell input")
+                        };
+                        let value = super::test_value(&db.cell_result_required(input)?.value)
+                            .as_i64()
+                            .unwrap();
+                        let result = if value < 0 {
+                            Completed::new(
+                                OwnedValue::Error(format!("cause {value}").into()),
+                                StaticType::Error,
+                            )?
+                        } else {
+                            super::test_result(json!(value))
+                        };
+                        Ok((formula.clone(), result))
+                    },
+                )
+                .unwrap();
+            let current = wave.replacements[&previous].clone();
+            let errors = db.cell_members("@error/consumer").unwrap();
+            assert_eq!(
+                errors.len(),
+                usize::from(value < 0),
+                "an error-to-error wave must retarget the existing diagnostic"
+            );
+            assert_eq!(
+                db.cell_refcount(&current).unwrap(),
+                if value < 0 { 2 } else { 1 },
+                "one public candidate plus at most one diagnostic candidate"
+            );
+            assert_eq!(
+                db.cell_members("@error/other").unwrap()[0].1.cell,
+                untouched
+            );
             db.cell_collect_garbage().unwrap();
-            if previous!=current {assert!(db.cell_formula(&previous).unwrap().is_none());}
-            assert_eq!(db.cell_formula(&current).unwrap().unwrap().operation, Operation::Fixture("derived".into(), Datum::Null));
-            input=next;previous=current;
+            if previous != current {
+                assert!(db.cell_formula(&previous).unwrap().is_none());
+            }
+            assert_eq!(
+                db.cell_formula(&current).unwrap().unwrap().operation,
+                Operation::Fixture("derived".into(), Datum::Null)
+            );
+            input = next;
+            previous = current;
         }
     }
 
@@ -382,7 +614,8 @@ mod tests {
         db.cell_bind(
             "test",
             "root",
-            &Name {source:None,
+            &Name {
+                source: None,
                 cell: diamond.clone(),
                 metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
             },
@@ -394,9 +627,11 @@ mod tests {
             .cell_substitute(
                 BTreeMap::from([(a.clone(), new_a)]),
                 &BTreeSet::new(),
-                |formula,_|Ok(formula.clone()),
+                |formula, _| Ok(formula.clone()),
                 |formula| {
-                    let Operation::Fixture(name, _) = &formula.operation else { panic!("dependent formula") };
+                    let Operation::Fixture(name, _) = &formula.operation else {
+                        panic!("dependent formula")
+                    };
                     *calls.entry(name.clone()).or_default() += 1;
                     let mut sum = 0;
                     for input in &formula.inputs {
@@ -433,7 +668,8 @@ mod tests {
         db.cell_bind(
             "output",
             "selected",
-            &Name {source:None,
+            &Name {
+                source: None,
                 cell: old.clone(),
                 metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
             },
@@ -441,11 +677,16 @@ mod tests {
         .unwrap();
         let candidate = put(&db, "literal", vec![], 9);
         let wave = db
-            .cell_substitute(BTreeMap::new(), &BTreeSet::from([key]), |formula,_|Ok(formula.clone()), |formula| {
-                let mut formula = formula.clone();
-                formula.inputs.push(Input::Cell(candidate.clone()));
-                Ok((formula, super::test_result(json!(9))))
-            })
+            .cell_substitute(
+                BTreeMap::new(),
+                &BTreeSet::from([key]),
+                |formula, _| Ok(formula.clone()),
+                |formula| {
+                    let mut formula = formula.clone();
+                    formula.inputs.push(Input::Cell(candidate.clone()));
+                    Ok((formula, super::test_result(json!(9))))
+                },
+            )
             .unwrap();
         assert_eq!(
             super::test_value(
@@ -467,7 +708,8 @@ mod tests {
             db.cell_bind(
                 "scope",
                 name,
-                &Name {source:None,
+                &Name {
+                    source: None,
                     cell: old.clone(),
                     metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
                 },
@@ -490,26 +732,34 @@ mod tests {
             db.cell_bind(
                 "output",
                 name,
-                &Name {source:None,
+                &Name {
+                    source: None,
                     cell: cell.clone(),
                     metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
                 },
             )
             .unwrap();
         }
-        assert!(db.cell_retarget_candidate(&key_a, "fixture", &old, &new).unwrap());
+        assert!(db
+            .cell_retarget_candidate(&key_a, "fixture", &old, &new)
+            .unwrap());
         let mut calls = 0;
         let wave = db
-            .cell_substitute(BTreeMap::new(), &BTreeSet::from([key_a]), |formula,_|Ok(formula.clone()), |formula| {
-                calls += 1;
-                let mut formula = formula.clone();
-                for input in &mut formula.inputs {
-                    if let Input::Cell(id) = input {
-                        *id = new.clone();
+            .cell_substitute(
+                BTreeMap::new(),
+                &BTreeSet::from([key_a]),
+                |formula, _| Ok(formula.clone()),
+                |formula| {
+                    calls += 1;
+                    let mut formula = formula.clone();
+                    for input in &mut formula.inputs {
+                        if let Input::Cell(id) = input {
+                            *id = new.clone();
+                        }
                     }
-                }
-                Ok((formula, super::test_result(json!(2))))
-            })
+                    Ok((formula, super::test_result(json!(2))))
+                },
+            )
             .unwrap();
         assert_eq!(calls, 1);
         assert!(wave.replacements.contains_key(&a_user));
@@ -537,21 +787,39 @@ mod metric_retarget_tests {
         let store = Store::memory().unwrap();
         let metric = |domain: Type, value: i64| {
             let formula = Formula {
-                operation: operation::Operation::Fixture("retargeted metric".into(), operation::Datum::Integer(value)),
+                operation: operation::Operation::Fixture(
+                    "retargeted metric".into(),
+                    operation::Datum::Integer(value),
+                ),
                 inputs: vec![],
             };
             let cell = store.cell_put(&formula).unwrap();
             let expression = Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
-                kind: crate::formula::ExpressionKind::Literal { value: value.into() },
+                kind: crate::formula::ExpressionKind::Literal {
+                    value: value.into(),
+                },
             }));
-            let completed = Completed::new(Value::Metric(MetricPlan {
-                shape: crate::model::MetricShape::Scalar,
-                source: Source::Nominal { domain: domain.clone() },
-                expression,
-                properties: crate::metric_properties::Properties { nullable: false, unused: false, unused_origins: None },
-                unique: false,
-            }), StaticType::Metric(MetricType { domain, result: Type::builtin(BuiltinKind::Number) })).unwrap();
+            let completed = Completed::new(
+                Value::Metric(MetricPlan {
+                    shape: crate::model::MetricShape::Scalar,
+                    source: Source::Nominal {
+                        domain: domain.clone(),
+                    },
+                    expression,
+                    properties: crate::metric_properties::Properties {
+                        nullable: false,
+                        unused: false,
+                        unused_origins: None,
+                    },
+                    unique: false,
+                }),
+                StaticType::Metric(MetricType {
+                    domain,
+                    result: Type::builtin(BuiltinKind::Number),
+                }),
+            )
+            .unwrap();
             store.cell_complete(&cell, &completed).unwrap();
             cell
         };
@@ -560,25 +828,67 @@ mod metric_retarget_tests {
         let original = metric(narrow.clone(), 1);
         let occupied = metric(broad.clone(), 2);
         let replacement = metric(broad.clone(), 3);
-        let key = |domain| NameKey::metric("demo", "score", crate::semantic_plan::domains::Domain::typed(domain).key().unwrap());
+        let key = |domain| {
+            NameKey::metric(
+                "demo",
+                "score",
+                crate::semantic_plan::domains::Domain::typed(domain)
+                    .key()
+                    .unwrap(),
+            )
+        };
         let previous = key(narrow);
         let target = key(broad);
-        for (key, cell, owner) in [(&previous, original, "consumer"), (&target, occupied, "provider")] {
-            store.cell_put_name(key, &Name { cell, source: None, metadata: NameMetadata::fixture(owner, None, None) }).unwrap();
+        for (key, cell, owner) in [
+            (&previous, original, "consumer"),
+            (&target, occupied, "provider"),
+        ] {
+            store
+                .cell_put_name(
+                    key,
+                    &Name {
+                        cell,
+                        source: None,
+                        metadata: NameMetadata::fixture(owner, None, None),
+                    },
+                )
+                .unwrap();
         }
-        assert!(store.cell_retarget_candidate(&previous, "consumer", &original, &replacement).unwrap());
-        assert_eq!(store.cell_get_name(&target).unwrap().unwrap().cell, occupied);
-        assert_eq!(store.cell_get_name(&previous).unwrap().unwrap().cell, replacement);
-        assert_eq!(store.name_users(&target).unwrap(), vec![User::Name { key: previous.clone(), declared_by: "consumer".into() }]);
+        assert!(store
+            .cell_retarget_candidate(&previous, "consumer", &original, &replacement)
+            .unwrap());
+        assert_eq!(
+            store.cell_get_name(&target).unwrap().unwrap().cell,
+            occupied
+        );
+        assert_eq!(
+            store.cell_get_name(&previous).unwrap().unwrap().cell,
+            replacement
+        );
+        assert_eq!(
+            store.name_users(&target).unwrap(),
+            vec![User::Name {
+                key: previous.clone(),
+                declared_by: "consumer".into()
+            }]
+        );
 
         store.commit().unwrap();
         store.begin().unwrap();
         store.cell_delete_name(&target).unwrap();
-        store.cell_substitute(BTreeMap::new(), &BTreeSet::from([target.clone()]), |_, _| {
-            panic!("a vacancy does not execute a formula")
-        }, |_| panic!("a vacancy does not require Lua or a new Cell")).unwrap();
+        store
+            .cell_substitute(
+                BTreeMap::new(),
+                &BTreeSet::from([target.clone()]),
+                |_, _| panic!("a vacancy does not execute a formula"),
+                |_| panic!("a vacancy does not require Lua or a new Cell"),
+            )
+            .unwrap();
 
-        assert_eq!(store.cell_get_name(&target).unwrap().unwrap().cell, replacement);
+        assert_eq!(
+            store.cell_get_name(&target).unwrap().unwrap().cell,
+            replacement
+        );
         assert!(store.cell_get_name(&previous).unwrap().is_none());
         assert!(store.name_users(&target).unwrap().is_empty());
         assert_eq!(store.cell_refcount(&replacement).unwrap(), 1);

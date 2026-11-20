@@ -123,8 +123,9 @@ fn decode(value: &Value, column: &Value) -> Value {
             .ok()
             .filter(|n| n.is_finite())
             .map_or_else(|| value.clone(), |n| json!(n)),
-        "array" => serde_json::from_str::<Vec<Value>>(text)
-            .map_or_else(|_| value.clone(), Value::Array),
+        "array" => {
+            serde_json::from_str::<Vec<Value>>(text).map_or_else(|_| value.clone(), Value::Array)
+        }
         "fixed" => {
             let number = text.parse::<f64>().ok().filter(|n| n.is_finite());
             if column["scale"].as_u64().unwrap_or(0) == 0 {

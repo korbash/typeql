@@ -113,20 +113,67 @@ mod script_context_tests {
     #[test]
     fn script_module_owns_errors_until_the_command_ends() {
         for finish in [Transaction::Commit, Transaction::Abort] {
-            let directory=std::env::temp_dir().join(format!("typeql-script-context-{}-{:?}",std::process::id(),std::time::SystemTime::now()));
+            let directory = std::env::temp_dir().join(format!(
+                "typeql-script-context-{}-{:?}",
+                std::process::id(),
+                std::time::SystemTime::now()
+            ));
             std::fs::create_dir_all(&directory).unwrap();
-            let script=directory.join("script.lua");std::fs::write(&script,"return true").unwrap();
-            let mut engine=crate::Engine::memory().unwrap();
-            engine.configure(crate::EngineInputs{root:directory.clone(),engine_hash:crate::ENGINE_HASH.into(),..Default::default()}).unwrap();
+            let script = directory.join("script.lua");
+            std::fs::write(&script, "return true").unwrap();
+            let mut engine = crate::Engine::memory().unwrap();
+            engine
+                .configure(crate::EngineInputs {
+                    root: directory.clone(),
+                    engine_hash: crate::ENGINE_HASH.into(),
+                    ..Default::default()
+                })
+                .unwrap();
             engine.command(crate::Transaction::Begin).unwrap();
-            engine.script_module_begin(script.to_str().unwrap()).unwrap();
+            engine
+                .script_module_begin(script.to_str().unwrap())
+                .unwrap();
             let root = &engine.0;
-            assert_eq!(root.store.saved_name_context(),Some(("script".into(),false)));
-            let cell=root.store.cell_put(&crate::storage::CellFormula{operation: crate::storage::cell_operation::Operation::Error("cause".into()), inputs: vec![]}).unwrap();
-            root.store.cell_complete(&cell,&crate::semantic_plan::values::Completed::new(crate::semantic_plan::values::Value::Error("cause".into()),crate::semantic_plan::values::StaticType::Error).unwrap()).unwrap();
-            root.store.cell_publish_error_at(&cell, crate::storage::DeclarationLocation { path: "different-source.lua".into(), line: 4 }.into(), None, "", "failure").unwrap();
-            assert_eq!(root.store.cell_members("@error/script").unwrap().len(),1);
-            assert!(root.store.cell_members("@error/different-source.lua").unwrap().is_empty());
+            assert_eq!(
+                root.store.saved_name_context(),
+                Some(("script".into(), false))
+            );
+            let cell = root
+                .store
+                .cell_put(&crate::storage::CellFormula {
+                    operation: crate::storage::cell_operation::Operation::Error("cause".into()),
+                    inputs: vec![],
+                })
+                .unwrap();
+            root.store
+                .cell_complete(
+                    &cell,
+                    &crate::semantic_plan::values::Completed::new(
+                        crate::semantic_plan::values::Value::Error("cause".into()),
+                        crate::semantic_plan::values::StaticType::Error,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            root.store
+                .cell_publish_error_at(
+                    &cell,
+                    crate::storage::DeclarationLocation {
+                        path: "different-source.lua".into(),
+                        line: 4,
+                    }
+                    .into(),
+                    None,
+                    "",
+                    "failure",
+                )
+                .unwrap();
+            assert_eq!(root.store.cell_members("@error/script").unwrap().len(), 1);
+            assert!(root
+                .store
+                .cell_members("@error/different-source.lua")
+                .unwrap()
+                .is_empty());
             engine.command(finish).unwrap();
             assert!(engine.0.store.saved_name_context().is_none());
             if finish == Transaction::Abort {
@@ -134,10 +181,19 @@ mod script_context_tests {
                 continue;
             }
             engine.command(crate::Transaction::Begin).unwrap();
-            assert!(engine.0.store.saved_name_context().is_none(),"a plain command must not inherit the script owner");
-            let unowned = engine.module_failure(None, "unowned.lua", "unowned failure", None).unwrap_err();
-            assert!(matches!(unowned,CoreError::Internal(_)),"{unowned}");
-            assert_eq!(engine.command(crate::Transaction::Commit).unwrap_err(),unowned,"an Internal failure must remain sticky until rollback");
+            assert!(
+                engine.0.store.saved_name_context().is_none(),
+                "a plain command must not inherit the script owner"
+            );
+            let unowned = engine
+                .module_failure(None, "unowned.lua", "unowned failure", None)
+                .unwrap_err();
+            assert!(matches!(unowned, CoreError::Internal(_)), "{unowned}");
+            assert_eq!(
+                engine.command(crate::Transaction::Commit).unwrap_err(),
+                unowned,
+                "an Internal failure must remain sticky until rollback"
+            );
             engine.command(crate::Transaction::Abort).unwrap();
             std::fs::remove_dir_all(directory).unwrap();
         }

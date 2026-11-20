@@ -1,8 +1,11 @@
 //! Scalar operation typing and expression construction.
-use crate::formula::ExpressionKind;
 use super::{BinaryValue, Expr, Operand, Type};
+use crate::formula::ExpressionKind;
 use crate::formula::{Expression, Metadata, Operator};
-use crate::{operations::{BasicMethod, Evaluation, Method as Verb, ScalarCall}, temporal::Builtins};
+use crate::{
+    operations::{BasicMethod, Evaluation, Method as Verb, ScalarCall},
+    temporal::Builtins,
+};
 use serde_json::Value;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
@@ -22,7 +25,9 @@ pub(crate) struct Method {
 }
 
 pub(crate) fn method(method: Verb, kind: &str, argument_count: usize) -> Option<Method> {
-    let Evaluation::Basic(method) = method.evaluator() else { return None; };
+    let Evaluation::Basic(method) = method.evaluator() else {
+        return None;
+    };
     let operation = match method {
         BasicMethod::Operation(operation) => operation,
         BasicMethod::Contains if kind == "string" => Operation::Call(ScalarCall::Contains),
@@ -36,7 +41,10 @@ pub(crate) fn method(method: Verb, kind: &str, argument_count: usize) -> Option<
         BasicMethod::Contains | BasicMethod::Special => return None,
     };
     let default_zero = matches!(operation, Operation::Call(ScalarCall::Round));
-    Some(Method { operation, default_zero })
+    Some(Method {
+        operation,
+        default_zero,
+    })
 }
 pub(crate) struct Input {
     pub value: Operand,
@@ -69,11 +77,7 @@ pub(crate) struct Public {
     pub method: Verb,
     pub precision: Option<f64>,
 }
-fn kind(
-    m: &Input,
-    accepted: &str,
-    name: &str,
-) -> Result<()> {
+fn kind(m: &Input, accepted: &str, name: &str) -> Result<()> {
     crate::metrics::require_scalar(m.value.shape, name)?;
     let actual = m.value.dtype.storage_kind()?;
     crate::metrics::require_kind(&actual, &[accepted], &actual, name)
@@ -111,9 +115,15 @@ pub(crate) fn apply(
     let mut returns = receiver.value.dtype.clone();
     let mut nullable = receiver.value.nullable || arguments.iter().any(|a| a.value.nullable);
     let mut compare_date = (false, false);
-    let date_plan = if let Date(op)=operation {Some(super::dates::plan(op,&receiver,&arguments,types)?)}else{None};
+    let date_plan = if let Date(op) = operation {
+        Some(super::dates::plan(op, &receiver, &arguments, types)?)
+    } else {
+        None
+    };
     match operation {
-        Date(_) => { returns=date_plan.as_ref().unwrap().returns.clone(); }
+        Date(_) => {
+            returns = date_plan.as_ref().unwrap().returns.clone();
+        }
         Choose => {
             if arguments.len() != 2 {
                 return Err(format!("{name} expects two arguments").into());
@@ -121,8 +131,15 @@ pub(crate) fn apply(
             let (condition, yes, no) = (&receiver, &arguments[0], &arguments[1]);
             crate::metrics::require_scalar(condition.value.shape, name)?;
             let condition_kind = condition.value.dtype.storage_kind()?;
-            crate::metrics::require_kind(&condition_kind, &["boolean", "null"], &condition_kind, name)?;
-            for branch in [yes, no] { crate::metrics::require_scalar(branch.value.shape, name)?; }
+            crate::metrics::require_kind(
+                &condition_kind,
+                &["boolean", "null"],
+                &condition_kind,
+                name,
+            )?;
+            for branch in [yes, no] {
+                crate::metrics::require_scalar(branch.value.shape, name)?;
+            }
             let yes_kind = yes.value.dtype.storage_kind()?;
             let no_kind = no.value.dtype.storage_kind()?;
             crate::metrics::require_compatible(&yes_kind, &no_kind, &yes_kind, &no_kind, name)?;
@@ -134,13 +151,7 @@ pub(crate) fn apply(
                 crate::metrics::require_scalar(argument.value.shape, name)?;
                 let a = receiver.value.dtype.storage_kind()?;
                 let b = argument.value.dtype.storage_kind()?;
-                crate::metrics::require_compatible(
-                    &a,
-                    &b,
-                    &a,
-                    &b,
-                    name,
-                )?;
+                crate::metrics::require_compatible(&a, &b, &a, &b, name)?;
             }
             nullable = receiver.value.nullable && arguments.iter().all(|a| a.value.nullable);
         }
@@ -153,7 +164,9 @@ pub(crate) fn apply(
                     _ => None,
                 };
                 if let Some(hint) = hint {
-                    return Err(format!("comparison with literal nil is unsupported; use {hint}").into());
+                    return Err(
+                        format!("comparison with literal nil is unsupported; use {hint}").into(),
+                    );
                 }
             }
             crate::metrics::require_scalar(b.value.shape, name)?;
@@ -166,7 +179,9 @@ pub(crate) fn apply(
                 &b_kind,
                 operator.as_str(),
             )?;
-            if matches!(a_kind.as_str(), "datetime" | "date") && matches!(b_kind.as_str(), "datetime" | "date") {
+            if matches!(a_kind.as_str(), "datetime" | "date")
+                && matches!(b_kind.as_str(), "datetime" | "date")
+            {
                 let day = types.require("Day")?;
                 let left_date = receiver.value.dtype.subtype(day)?;
                 let right_date = b.value.dtype.subtype(day)?;
@@ -176,24 +191,23 @@ pub(crate) fn apply(
         }
         Unary(operator) => match operator {
             Operator::Subtract => {
-                kind( &receiver, "number", "unary -")?;
-                returns = if crate::temporal::is_temporal( &receiver.value.value_type, types)?
-                {
+                kind(&receiver, "number", "unary -")?;
+                returns = if crate::temporal::is_temporal(&receiver.value.value_type, types)? {
                     receiver.value.value_type.clone()
                 } else {
                     types.require("Number")?.clone()
                 };
             }
             Operator::Not => {
-                kind( &receiver, "boolean", "not")?;
+                kind(&receiver, "boolean", "not")?;
                 returns = types.require("Bool")?.clone();
             }
             _ => return Err("invalid unary operator".into()),
         },
         Boolean(operator) => {
-            kind( &receiver, "boolean", name)?;
+            kind(&receiver, "boolean", name)?;
             let b = arguments.first().ok_or("missing boolean operand")?;
-            kind( b, "boolean", name)?;
+            kind(b, "boolean", name)?;
             if !matches!(operator, Operator::And | Operator::Or) {
                 return Err("invalid boolean operator".into());
             }
@@ -205,7 +219,8 @@ pub(crate) fn apply(
                 return Err(format!(
                     "invalid argument count for {name}: got {}, expected {min}..={max}",
                     arguments.len() + 1
-                ).into());
+                )
+                .into());
             }
             returns = types.require(result)?.clone();
         }
@@ -221,41 +236,64 @@ pub(crate) fn apply(
     } else {
         let a = leaf(&receiver);
         let node = match operation {
-            Date(_)=>unreachable!("temporal plan already built"),
+            Date(_) => unreachable!("temporal plan already built"),
             Choose => {
                 let (condition, yes, no) = (a, leaf(&arguments[0]), leaf(&arguments[1]));
-                Expression { meta: Metadata::default(), kind: ExpressionKind::Case { branches: vec![crate::formula::Branch { when: condition, then_value: yes }], default: no } }
+                Expression {
+                    meta: Metadata::default(),
+                    kind: ExpressionKind::Case {
+                        branches: vec![crate::formula::Branch {
+                            when: condition,
+                            then_value: yes,
+                        }],
+                        default: no,
+                    },
+                }
             }
-            Coalesce => Expression { meta: Metadata::default(), kind: ExpressionKind::Coalesce {
-                arguments: std::iter::once(a)
-                    .chain(arguments.iter().map(leaf))
-                    .collect(),
-            } },
-            Compare(operator) => Expression { meta: Metadata::default(), kind: ExpressionKind::Compare {
-                operator: *operator,
-                left: a.instant(compare_date.0),
-                right: leaf(&arguments[0]).instant(compare_date.1),
-            } },
-            Unary(operator) => Expression { meta: Metadata::default(), kind: ExpressionKind::Unary {
-                operator: *operator,
-                operand: a,
-            } },
-            Boolean(operator) => Expression { meta: Metadata::default(), kind: ExpressionKind::Boolean {
-                operator: *operator,
-                left: a,
-                right: leaf(&arguments[0]),
-            } },
-            Call(function) => Expression { meta: Metadata::default(), kind: ExpressionKind::Call {
-                name: function.signature().0.into(),
-                arguments: std::iter::once(a)
-                    .chain(arguments.iter().map(leaf))
-                    .collect(),
-            } },
+            Coalesce => Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Coalesce {
+                    arguments: std::iter::once(a)
+                        .chain(arguments.iter().map(leaf))
+                        .collect(),
+                },
+            },
+            Compare(operator) => Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Compare {
+                    operator: *operator,
+                    left: a.instant(compare_date.0),
+                    right: leaf(&arguments[0]).instant(compare_date.1),
+                },
+            },
+            Unary(operator) => Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Unary {
+                    operator: *operator,
+                    operand: a,
+                },
+            },
+            Boolean(operator) => Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Boolean {
+                    operator: *operator,
+                    left: a,
+                    right: leaf(&arguments[0]),
+                },
+            },
+            Call(function) => Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Call {
+                    name: function.signature().0.into(),
+                    arguments: std::iter::once(a)
+                        .chain(arguments.iter().map(leaf))
+                        .collect(),
+                },
+            },
         };
         Expr::Node(Box::new(node))
     };
     Ok(BinaryValue {
-
         expression: plan,
         source: receiver.value.source,
         returns,
@@ -270,7 +308,12 @@ mod tests {
     type Out = BinaryValue;
     fn input(name: &str, dtype: &str, source: &str) -> In {
         use crate::semantic_plan::identity::BuiltinKind::*;
-        let dtype = Type::builtin(match dtype { "null" => Null, "boolean" => Bool, "number" => Number, _ => unreachable!() });
+        let dtype = Type::builtin(match dtype {
+            "null" => Null,
+            "boolean" => Bool,
+            "number" => Number,
+            _ => unreachable!(),
+        });
         Input {
             value: Operand {
                 expression: Expr::Input(crate::storage::CellId::fixture(name)),
@@ -290,17 +333,41 @@ mod tests {
     #[test]
     fn comparisons_distinguish_literal_nil_and_validate_sources() {
         use crate::semantic_plan::identity::BuiltinKind::*;
-        let types = [Number, Bool, Null].into_iter().map(|kind| (kind.name().into(), Type::builtin(kind))).collect();
-        for (operator, hint) in [(Operator::Equal, "x:is()"), (Operator::NotEqual, "x:is_not()")] {
+        let types = [Number, Bool, Null]
+            .into_iter()
+            .map(|kind| (kind.name().into(), Type::builtin(kind)))
+            .collect();
+        for (operator, hint) in [
+            (Operator::Equal, "x:is()"),
+            (Operator::NotEqual, "x:is_not()"),
+        ] {
             let mut null = input("nil", "null", "unit");
             null.value.literal = true;
             null.value.nullable = true;
-            let result: Result<Out> = apply(&Operation::Compare(operator), input("a", "number", "Item"), vec![null], &types, None);
-            assert!(matches!(result, Err(crate::CoreError::Invalid(cause)) if cause.contains(hint)));
+            let result: Result<Out> = apply(
+                &Operation::Compare(operator),
+                input("a", "number", "Item"),
+                vec![null],
+                &types,
+                None,
+            );
+            assert!(
+                matches!(result, Err(crate::CoreError::Invalid(cause)) if cause.contains(hint))
+            );
             let mut nullable = input("nullable", "number", "Item");
             nullable.value.nullable = true;
-            let compared: Out = apply(&Operation::Compare(operator), input("a", "number", "Item"), vec![nullable], &types, None).unwrap();
-            assert!(compared.nullable, "nullable expressions remain comparison operands");
+            let compared: Out = apply(
+                &Operation::Compare(operator),
+                input("a", "number", "Item"),
+                vec![nullable],
+                &types,
+                None,
+            )
+            .unwrap();
+            assert!(
+                compared.nullable,
+                "nullable expressions remain comparison operands"
+            );
         }
         let mismatch: Result<Out> = apply(
             &Operation::Compare(Operator::Equal),

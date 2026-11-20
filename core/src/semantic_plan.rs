@@ -8,12 +8,12 @@ pub(crate) mod application;
 pub(crate) mod basic;
 pub(crate) mod dates;
 pub(crate) mod domains;
+pub(crate) mod evaluation;
 pub(crate) mod identity;
 pub(crate) mod inference;
 pub(crate) mod membership;
 pub(crate) mod presentation;
 pub(crate) mod product;
-pub(crate) mod evaluation;
 mod types;
 pub(crate) mod values;
 use crate::temporal::Builtins;
@@ -45,10 +45,13 @@ pub(crate) enum Expr {
 }
 impl Expr {
     fn call(name: &str, arguments: Vec<Self>) -> Self {
-        Self::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Call {
-            name: name.into(),
-            arguments,
-        } }))
+        Self::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Call {
+                name: name.into(),
+                arguments,
+            },
+        }))
     }
     fn instant(self, calendar_date: bool) -> Self {
         if calendar_date {
@@ -95,10 +98,13 @@ impl Binary {
                 left_date,
             } => {
                 let right = if negate {
-                    Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Unary {
-                        operator: Operator::Subtract,
-                        operand: right,
-                    } }))
+                    Expr::Node(Box::new(Expression {
+                        meta: Metadata::default(),
+                        kind: ExpressionKind::Unary {
+                            operator: Operator::Subtract,
+                            operand: right,
+                        },
+                    }))
                 } else {
                     right
                 };
@@ -111,11 +117,14 @@ impl Binary {
                     vec![left.instant(left_date), right],
                 )
             }
-            TemporalBinary::Ordinary => Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Binary {
-                operator: self.operator,
-                left,
-                right,
-            } })),
+            TemporalBinary::Ordinary => Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Binary {
+                    operator: self.operator,
+                    left,
+                    right,
+                },
+            })),
         };
         if self.date_result {
             Expr::call("cast_date", vec![plan])
@@ -140,12 +149,16 @@ mod tests {
         .plan(Expr::Input(a.clone()), Expr::Input(b.clone())) else {
             panic!("binary node")
         };
-        let Expression { kind: ExpressionKind::Binary {
-            operator,
-            left,
-            right,
+        let Expression {
+            kind:
+                ExpressionKind::Binary {
+                    operator,
+                    left,
+                    right,
+                    ..
+                },
             ..
-        }, .. } = *node
+        } = *node
         else {
             panic!("binary operation")
         };
@@ -325,7 +338,11 @@ mod binary_tests {
         let Expr::Node(node) = result.expression else {
             panic!("owned binary result")
         };
-        let Expression { kind: ExpressionKind::Binary { left, right, .. }, .. } = *node else {
+        let Expression {
+            kind: ExpressionKind::Binary { left, right, .. },
+            ..
+        } = *node
+        else {
             panic!("binary AST")
         };
         assert!(matches!(left,Expr::Input(id) if id==CellId::fixture("a")));
@@ -391,19 +408,25 @@ pub(crate) fn literal(
         if display_names { &expected_kind } else { "" },
     )?;
     let plan = if is_null {
-        Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Null {} }))
+        Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Null {},
+        }))
     } else {
         let nonfinite = value["nonfinite"] == true;
-        Expr::Node(Box::new(Expression { meta: Metadata {
+        Expr::Node(Box::new(Expression {
+            meta: Metadata {
                 nonfinite: nonfinite.then_some(true),
                 ..Default::default()
-            }, kind: ExpressionKind::Literal {
-            value: if nonfinite {
-                serde_json::Value::Null
-            } else {
-                value.clone()
             },
-        } }))
+            kind: ExpressionKind::Literal {
+                value: if nonfinite {
+                    serde_json::Value::Null
+                } else {
+                    value.clone()
+                },
+            },
+        }))
     };
     Ok(LiteralValue {
         plan,

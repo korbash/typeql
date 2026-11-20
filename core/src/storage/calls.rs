@@ -1,7 +1,7 @@
 //! Memo outputs belong to a whole exported call, never to constructor steps.
 use super::*;
-use crate::CoreError;
 use crate::lua_boundary::{CallMemo, CallStart, DimensionInput};
+use crate::CoreError;
 use std::collections::{BTreeMap, BTreeSet};
 mod code;
 mod outputs;
@@ -22,7 +22,9 @@ pub(super) struct Frame {
 }
 impl Store {
     pub(super) fn capture_name(&self, key: &CellNameKey, value: &CellName) {
-        if key.call_output() || matches!(key, CellNameKey::Project(ProjectName::Composition(_))) { return; }
+        if key.call_output() || matches!(key, CellNameKey::Project(ProjectName::Composition(_))) {
+            return;
+        }
         let owner = value.metadata.owner();
         for frame in self.call_frames.borrow_mut().iter_mut() {
             if owner == frame.caller.declared_by {
@@ -46,7 +48,9 @@ impl Store {
             Some(value) => Some(value),
             None => self.cell_saved_name(key)?,
         };
-        let Some(mut value) = value else { return Ok(None) };
+        let Some(mut value) = value else {
+            return Ok(None);
+        };
         self.cell_result_required(&value.cell)?;
         value.metadata = value.metadata.with_owner(caller.clone());
         Ok(Some(value))
@@ -62,7 +66,10 @@ impl Store {
         let db = self;
         let bypass = |reason: String| {
             eprintln!("exported Lua memo: {reason}");
-            CallMemo::Bypass { bypass: true, reason }
+            CallMemo::Bypass {
+                bypass: true,
+                reason,
+            }
         };
         if let Some(reason) = request.reason {
             return Ok(bypass(reason));
@@ -89,25 +96,35 @@ impl Store {
         if let Some(saved) = saved {
             let mut available = saved.inputs == saved.inputs.current(db)?;
             let mut bindings = Vec::new();
-            for (public,cache) in &saved.names {
-                match db.call_name_candidate(cache,&caller)? {
-                    Some(value)=>{
-                        let mut cache_value=value.clone();
-                        let mut public_value=value;
+            for (public, cache) in &saved.names {
+                match db.call_name_candidate(cache, &caller)? {
+                    Some(value) => {
+                        let mut cache_value = value.clone();
+                        let mut public_value = value;
                         public_value.metadata.restore_declaration()?;
                         // Presentation remains in ordinary current Name candidates,
                         // never in the immutable memo entry.
-                        let current=db.cell_get_name(&public)?;
-                        let current=if current.is_none(){db.cell_saved_name(public)?}else{current};
-                        if let Some(current)=current {
-                            public_value.metadata.refresh_from_publication(&current.metadata);
-                            cache_value.metadata.refresh_from_publication(&current.metadata);
+                        let current = db.cell_get_name(&public)?;
+                        let current = if current.is_none() {
+                            db.cell_saved_name(public)?
+                        } else {
+                            current
+                        };
+                        if let Some(current) = current {
+                            public_value
+                                .metadata
+                                .refresh_from_publication(&current.metadata);
+                            cache_value
+                                .metadata
+                                .refresh_from_publication(&current.metadata);
                         }
-                        bindings.push((cache.clone(),cache_value));
-                        if public.public_export() { db.cell_check_export(public, None)?; }
-                        bindings.push((public.clone(),public_value));
+                        bindings.push((cache.clone(), cache_value));
+                        if public.public_export() {
+                            db.cell_check_export(public, None)?;
+                        }
+                        bindings.push((public.clone(), public_value));
                     }
-                    None=>available=false,
+                    None => available = false,
                 }
             }
             for name in outputs::cache_names(&saved.outputs) {
@@ -123,7 +140,11 @@ impl Store {
                     db.cell_put_name(&name, &value)?;
                 }
                 let outputs = outputs::project(db, &saved.outputs, &handles)?;
-                return Ok(CallMemo::Hit { key, hit: true, outputs });
+                return Ok(CallMemo::Hit {
+                    key,
+                    hit: true,
+                    outputs,
+                });
             }
             // Collected internal cache roots evict the memo. There is no
             // readiness/proof check and no saved Cell/native result to replay.
@@ -155,17 +176,27 @@ impl Store {
         let key = request.key;
         let frame = self.call_cancel(&key)?;
         let outputs = outputs::capture(self, &key, &frame.caller, request.results, resolve)?;
-        let mut names=Vec::new();
-        for ((public,initial),mut value) in frame.names {
+        let mut names = Vec::new();
+        for ((public, initial), mut value) in frame.names {
             // A produced declaration is rooted independently of its mutable public
             // binding. Borrowed Name outputs do not enter this map.
-            let name=format!("declaration/{:x}",Sha256::digest(canonical_key(&(&public,initial))?));
-            let cache = CellNameKey::Project(ProjectName::CallOutput { call: key.clone(), name });
+            let name = format!(
+                "declaration/{:x}",
+                Sha256::digest(canonical_key(&(&public, initial))?)
+            );
+            let cache = CellNameKey::Project(ProjectName::CallOutput {
+                call: key.clone(),
+                name,
+            });
             value.metadata.cache_result();
             self.cell_put_name(&cache, &value)?;
-            names.push((public,cache));
+            names.push((public, cache));
         }
-        let saved = Saved { inputs: frame.inputs, outputs, names };
+        let saved = Saved {
+            inputs: frame.inputs,
+            outputs,
+            names,
+        };
         let bytes = encode(&saved)?;
         self.write(|tx| {
             tx.open_table(CALLS)

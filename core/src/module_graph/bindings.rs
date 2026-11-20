@@ -1,6 +1,8 @@
 //! Lua records become typed physical contracts, separately from logical cells.
 use super::*;
-use crate::lua_boundary::{DimensionInput, DisplayScope, ExpressionSite, NamedSource, PhysicalInput, TableBinding};
+use crate::lua_boundary::{
+    DimensionInput, DisplayScope, ExpressionSite, NamedSource, PhysicalInput, TableBinding,
+};
 use crate::storage::{bindings::*, CellInput, CellNameKey, NameNamespace, ProjectName};
 fn binding_key(value: &impl serde::Serialize) -> Result<String> {
     Ok(format!(
@@ -9,7 +11,10 @@ fn binding_key(value: &impl serde::Serialize) -> Result<String> {
     ))
 }
 impl Graph {
-    pub(crate) fn physical_binding_key(&self, reference: crate::lua_boundary::PhysicalInput) -> Result<String> {
+    pub(crate) fn physical_binding_key(
+        &self,
+        reference: crate::lua_boundary::PhysicalInput,
+    ) -> Result<String> {
         match reference {
             PhysicalInput::Key { key } => Ok(key),
             PhysicalInput::Address(address) => match self.address_value(&address)? {
@@ -27,7 +32,12 @@ impl Graph {
         let (scope_cell, context) = self.file_scope_value_for(scope, None)?;
         let file_scope = Self::selection_scope_key_for(scope, None);
         let formula = CellFormula {
-            operation: Operation::Interface(cell_operation::Interface::new(cell_operation::AccessScope { key: file_scope.clone(), qualified: scope.namespace.is_some() || scope.source.is_some() })),
+            operation: Operation::Interface(cell_operation::Interface::new(
+                cell_operation::AccessScope {
+                    key: file_scope.clone(),
+                    qualified: scope.namespace.is_some() || scope.source.is_some(),
+                },
+            )),
             inputs: vec![
                 CellInput::Cell(domain.clone()),
                 CellInput::Cell(scope_cell),
@@ -55,10 +65,18 @@ impl Graph {
         }
         Ok((complete(selected.formula)?, context))
     }
-    fn physical_publish(&self, key: &str, domain: &CellId, contract: Contract, origin: NameOwner) -> Result<()> {
+    fn physical_publish(
+        &self,
+        key: &str,
+        domain: &CellId,
+        contract: Contract,
+        origin: NameOwner,
+    ) -> Result<()> {
         crate::context::with(|c| {
-            c.store
-                .cell_check_export(&CellNameKey::Project(ProjectName::Binding(key.into())), None)?;
+            c.store.cell_check_export(
+                &CellNameKey::Project(ProjectName::Binding(key.into())),
+                None,
+            )?;
             let owner = origin.declared_by.clone();
             let factory = origin.is_factory();
             c.store.physical_put(
@@ -79,7 +97,13 @@ impl Graph {
             )
         })
     }
-    pub(super) fn binding_source(&mut self, site: &ExpressionSite, input: DimensionInput, storage: TableBinding, scope: &DisplayScope) -> Result<()> {
+    pub(super) fn binding_source(
+        &mut self,
+        site: &ExpressionSite,
+        input: DimensionInput,
+        storage: TableBinding,
+        scope: &DisplayScope,
+    ) -> Result<()> {
         self.saved_cell_wave()?;
         let domain = self.syntax_cell(input)?;
         let (selection, scope) = self.physical_selection(&domain, scope)?;
@@ -88,11 +112,20 @@ impl Graph {
             return Err("materialized_as requires nonempty database and table".into());
         }
         let origin = crate::context::with(|c| c.store.name_owner(site.location.as_ref()))?;
-        let key = binding_key(&("representation", &origin.declared_by, &domain, &scope, &database, &table))?;
+        let key = binding_key(&(
+            "representation",
+            &origin.declared_by,
+            &domain,
+            &scope,
+            &database,
+            &table,
+        ))?;
         let (domain_ref, selection_ref) = crate::context::with(|c| {
             Ok::<_, CoreError>((
-                c.store.physical_input(&key, "domain", domain.clone(), origin.clone())?,
-                c.store.physical_input(&key, "selection", selection, origin.clone())?,
+                c.store
+                    .physical_input(&key, "domain", domain.clone(), origin.clone())?,
+                c.store
+                    .physical_input(&key, "selection", selection, origin.clone())?,
             ))
         })?;
         self.physical_publish(
@@ -102,18 +135,23 @@ impl Graph {
                 domain: domain_ref,
                 selection: selection_ref,
                 scope,
-                storage: Storage::Table {
-                    database,
-                    table,
-                },
+                storage: Storage::Table { database, table },
             }),
             origin,
         )?;
         self.binding_read_columns(&key)?;
-        self.values.insert(site.reference.clone(), AddressValue::Physical(key));
+        self.values
+            .insert(site.reference.clone(), AddressValue::Physical(key));
         Ok(())
     }
-    pub(super) fn binding_catalog(&mut self, site: &ExpressionSite, input: DimensionInput, rows: Vec<BTreeMap<String, PhysicalLiteral>>, label: Option<String>, scope: &DisplayScope) -> Result<()> {
+    pub(super) fn binding_catalog(
+        &mut self,
+        site: &ExpressionSite,
+        input: DimensionInput,
+        rows: Vec<BTreeMap<String, PhysicalLiteral>>,
+        label: Option<String>,
+        scope: &DisplayScope,
+    ) -> Result<()> {
         let domain = self.syntax_cell(input)?;
         let (selection, scope) = self.physical_selection(&domain, scope)?;
         let members = crate::context::with(|c| columns(&c.store, &selection))?;
@@ -128,12 +166,20 @@ impl Graph {
         for row in &rows {
             for name in row.keys() {
                 if !types.contains_key(name) {
-                    return Err(format!("catalog column {name} is absent from the selected schema view").into());
+                    return Err(format!(
+                        "catalog column {name} is absent from the selected schema view"
+                    )
+                    .into());
                 }
             }
             for (name, dtype) in &types {
-                let value = row.get(name).map(cell_operation::Datum::from).unwrap_or_default();
-                let accepts = self.with_builtin_types(|builtins| crate::membership::accepts(dtype, &value, builtins))?;
+                let value = row
+                    .get(name)
+                    .map(cell_operation::Datum::from)
+                    .unwrap_or_default();
+                let accepts = self.with_builtin_types(|builtins| {
+                    crate::membership::accepts(dtype, &value, builtins)
+                })?;
                 if !accepts {
                     return Err(format!("catalog value does not belong to column {name}").into());
                 }
@@ -144,15 +190,26 @@ impl Graph {
         let key = binding_key(&("catalog", &origin.declared_by, &domain, &scope, &label))?;
         let (domain_ref, selection_ref) = crate::context::with(|c| {
             Ok::<_, CoreError>((
-                c.store.physical_input(&key, "domain", domain.clone(), origin.clone())?,
-                c.store.physical_input(&key, "selection", selection, origin.clone())?,
+                c.store
+                    .physical_input(&key, "domain", domain.clone(), origin.clone())?,
+                c.store
+                    .physical_input(&key, "selection", selection, origin.clone())?,
             ))
         })?;
-        self.physical_publish(&key, &domain, Contract::Representation(Representation {
-            domain: domain_ref, selection: selection_ref, scope, storage: Storage::Finite { rows },
-        }), origin)?;
+        self.physical_publish(
+            &key,
+            &domain,
+            Contract::Representation(Representation {
+                domain: domain_ref,
+                selection: selection_ref,
+                scope,
+                storage: Storage::Finite { rows },
+            }),
+            origin,
+        )?;
         self.binding_read_columns(&key)?;
-        self.values.insert(site.reference.clone(), AddressValue::Physical(key));
+        self.values
+            .insert(site.reference.clone(), AddressValue::Physical(key));
         Ok(())
     }
     fn binding_read_columns(&self, key: &str) -> Result<()> {
@@ -168,7 +225,9 @@ impl Graph {
         })?;
         let columns =
             crate::context::with(|c| columns(&c.store, &source.selection.cell(&c.store)?))?;
-        let namespace = NameNamespace::Columns { binding: key.into() };
+        let namespace = NameNamespace::Columns {
+            binding: key.into(),
+        };
         for (name, _) in columns {
             let field = complete(CellFormula {
                 operation: Operation::ImplementationColumn(name.clone()),
@@ -179,34 +238,56 @@ impl Graph {
             })?;
             let key = CellNameKey::metric(namespace.clone(), name, cell.to_string());
             crate::context::with(|c| {
-                c.store.cell_put_name(&key,
+                c.store.cell_put_name(
+                    &key,
                     &CellName {
                         source: None,
                         cell: field,
-                        metadata: NameMetadata::new(NameOwner::new(binding.owner.clone(), binding.factory), NameProvenance::ImplementationColumn),
+                        metadata: NameMetadata::new(
+                            NameOwner::new(binding.owner.clone(), binding.factory),
+                            NameProvenance::ImplementationColumn,
+                        ),
                     },
                 )
             })?;
         }
         Ok(())
     }
-    pub(super) fn binding_read(&mut self, site: &ExpressionSite, input: PhysicalInput) -> Result<()> {
+    pub(super) fn binding_read(
+        &mut self,
+        site: &ExpressionSite,
+        input: PhysicalInput,
+    ) -> Result<()> {
         let key = self.physical_binding_key(input)?;
         let binding = crate::context::with(|c| c.store.physical_binding(&key))?
             .ok_or("selected physical source no longer exists")?;
         let Contract::Representation(source) = binding.contract else {
             return Err("from read requires a representation handle".into());
         };
-        self.complete_expression(site, "binding_read", CellFormula {
-            operation: Operation::ImplementationRead(key.clone()),
-            inputs: vec![CellInput::Cell(crate::context::with(|c| source.domain.cell(&c.store))?)],
-        })
+        self.complete_expression(
+            site,
+            "binding_read",
+            CellFormula {
+                operation: Operation::ImplementationRead(key.clone()),
+                inputs: vec![CellInput::Cell(crate::context::with(|c| {
+                    source.domain.cell(&c.store)
+                })?)],
+            },
+        )
     }
     pub(super) fn binding_from(
-        &mut self, target: DimensionInput, target_scope: &DisplayScope, decoded: DimensionInput,
-        decoded_scope: &DisplayScope, sources: Vec<NamedSource>, identity: String,
+        &mut self,
+        target: DimensionInput,
+        target_scope: &DisplayScope,
+        decoded: DimensionInput,
+        decoded_scope: &DisplayScope,
+        sources: Vec<NamedSource>,
+        identity: String,
     ) -> Result<()> {
-        let publication_site = target_scope.path.as_ref().map(|path| DeclarationLocation { path: path.clone(), line: 1 });
+        let publication_site = target_scope.path.as_ref().map(|path| DeclarationLocation {
+            path: path.clone(),
+            line: 1,
+        });
         let target = self.syntax_cell(target)?;
         let decoded = self.syntax_cell(decoded)?;
         if target_scope.namespace.is_none() {
@@ -214,23 +295,40 @@ impl Graph {
         }
         let (target_selection, target_view) = self.physical_selection(&target, target_scope)?;
         let (decoded_selection, decoded_view) = self.physical_selection(&decoded, decoded_scope)?;
-        let sources = sources.into_iter().map(|source| {
-            Ok((source.name, self.physical_binding_key(source.value)?))
-        }).collect::<Result<BTreeMap<_, _>>>()?;
+        let sources = sources
+            .into_iter()
+            .map(|source| Ok((source.name, self.physical_binding_key(source.value)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
         if sources.is_empty() {
             return Err("from requires at least one explicitly selected source".into());
         }
         let origin = crate::context::with(|c| c.store.name_owner(publication_site.as_ref()))?;
-        let key = binding_key(&("recovery", &origin.declared_by, &target, &target_view, &sources))?;
+        let key = binding_key(&(
+            "recovery",
+            &origin.declared_by,
+            &target,
+            &target_view,
+            &sources,
+        ))?;
         let (target_ref, target_selection_ref, decoded_ref, decoded_selection_ref) =
             crate::context::with(|c| {
                 Ok::<_, CoreError>((
-                    c.store.physical_input(&key, "target", target.clone(), origin.clone())?,
                     c.store
-                        .physical_input(&key, "target_selection", target_selection, origin.clone())?,
-                    c.store.physical_input(&key, "decoded", decoded, origin.clone())?,
+                        .physical_input(&key, "target", target.clone(), origin.clone())?,
+                    c.store.physical_input(
+                        &key,
+                        "target_selection",
+                        target_selection,
+                        origin.clone(),
+                    )?,
                     c.store
-                        .physical_input(&key, "decoded_selection", decoded_selection, origin.clone())?,
+                        .physical_input(&key, "decoded", decoded, origin.clone())?,
+                    c.store.physical_input(
+                        &key,
+                        "decoded_selection",
+                        decoded_selection,
+                        origin.clone(),
+                    )?,
                 ))
             })?;
         let recovery = Recovery {
@@ -274,13 +372,13 @@ impl Graph {
                 }
                 continue;
             }
-            if matches!(
-                formula.operation,
-                Operation::SourceField { .. }
-            ) {
+            if matches!(formula.operation, Operation::SourceField { .. }) {
                 return Err("decoder needs an explicitly selected physical read; logical properties are not physical inputs".into());
             }
-            if matches!(formula.operation, Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_)) {
+            if matches!(
+                formula.operation,
+                Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_)
+            ) {
                 continue;
             }
             pending.extend(formula.inputs.into_iter().filter_map(|input| {

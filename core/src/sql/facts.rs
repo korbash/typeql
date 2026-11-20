@@ -1,16 +1,16 @@
 //! Set union operates on facts, independently of the visible projection.
 //! Carry an exact (not hashed) identity through views, then remove repeated
 //! occurrences before any consumer can count, aggregate or navigate the union.
-use crate::formula::ExpressionKind;
 use super::*;
+use crate::formula::ExpressionKind;
 
 pub(super) use crate::model::{FACT_IDENTITY as FACT, FACT_KEY as KEY};
 const COUNT: &str = "__typeql_fact_variants";
 
 pub(super) fn has_fact_domain(plan: &Plan) -> bool {
-    plan.fact_domain.as_ref().is_some_and(|domain| {
-        domain.starts_with("base:") || domain.starts_with("read:")
-    })
+    plan.fact_domain
+        .as_ref()
+        .is_some_and(|domain| domain.starts_with("base:") || domain.starts_with("read:"))
 }
 
 impl Compiler {
@@ -21,17 +21,53 @@ impl Compiler {
             return Ok(Some(self.tag_fact(id, domain.clone())?));
         }
         let expression = match expression {
-            Expression { meta, kind: ExpressionKind::CubeAxis { row, index, projection: CubeProjection::Value { keyed: true, .. } } } => {
-                Expression { meta, kind: ExpressionKind::CubeAxis { row, index, projection: CubeProjection::Key } }
+            Expression {
+                meta,
+                kind:
+                    ExpressionKind::CubeAxis {
+                        row,
+                        index,
+                        projection: CubeProjection::Value { keyed: true, .. },
+                    },
+            } => Expression {
+                meta,
+                kind: ExpressionKind::CubeAxis {
+                    row,
+                    index,
+                    projection: CubeProjection::Key,
+                },
+            },
+            Expression {
+                kind: ExpressionKind::Top { value, .. },
+                ..
+            } if self.fact_key(value)?.is_some() => Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Call {
+                    name: TOP_KEY.into(),
+                    arguments: vec![id],
+                },
+            },
+            Expression {
+                kind:
+                    ExpressionKind::Call {
+                        name, arguments, ..
+                    },
+                ..
+            } if name == KEYED_VALUE => {
+                return arguments
+                    .get(1)
+                    .copied()
+                    .map(Some)
+                    .ok_or("missing projected fact key".into());
             }
-            Expression { kind: ExpressionKind::Top { value, .. }, .. } if self.fact_key(value)?.is_some() => {
-                Expression { meta: Default::default(), kind: ExpressionKind::Call { name: TOP_KEY.into(), arguments: vec![id],
-                } }
-            }
-            Expression { kind: ExpressionKind::Call { name, arguments, .. }, .. } if name == KEYED_VALUE => {
-                return arguments.get(1).copied().map(Some).ok_or("missing projected fact key".into());
-            }
-            Expression { meta, kind: ExpressionKind::Call { name, mut arguments } } if name == "tuple" => {
+            Expression {
+                meta,
+                kind:
+                    ExpressionKind::Call {
+                        name,
+                        mut arguments,
+                    },
+            } if name == "tuple" => {
                 let mut typed = false;
                 for value in &mut arguments {
                     if let Some(key) = self.fact_key(*value)? {
@@ -39,30 +75,56 @@ impl Compiler {
                         typed = true;
                     }
                 }
-                if !typed { return Ok(None); }
-                Expression { meta, kind: ExpressionKind::Call { name, arguments } }
+                if !typed {
+                    return Ok(None);
+                }
+                Expression {
+                    meta,
+                    kind: ExpressionKind::Call { name, arguments },
+                }
             }
-            Expression { kind: ExpressionKind::Field { plan, name, .. }, .. } if name == FACT => {
+            Expression {
+                kind: ExpressionKind::Field { plan, name, .. },
+                ..
+            } if name == FACT => {
                 let population = self.plan(plan)?;
                 if population.tag == PlanKind::Union {
-                    Expression { meta: Default::default(), kind: ExpressionKind::Field { plan, name: KEY.into(),
-                    } }
+                    Expression {
+                        meta: Default::default(),
+                        kind: ExpressionKind::Field {
+                            plan,
+                            name: KEY.into(),
+                        },
+                    }
                 } else if has_fact_domain(&population) {
                     return Ok(Some(self.tag_fact(id, population.fact_domain.unwrap())?));
                 } else {
                     return Ok(None);
                 }
             }
-            Expression { kind: ExpressionKind::Field { plan, name, .. }, .. } => {
+            Expression {
+                kind: ExpressionKind::Field { plan, name, .. },
+                ..
+            } => {
                 return self.column_fact_key(plan, &name, id);
             }
-            Expression { meta, kind: ExpressionKind::Property { name, .. } } => {
+            Expression {
+                meta,
+                kind: ExpressionKind::Property { name, .. },
+            } => {
                 return match meta.target_plan {
                     Some(plan) => self.column_fact_key(plan, &name, id),
                     None => Ok(None),
                 };
             }
-            Expression { meta, kind: ExpressionKind::Case { mut branches, mut default } } => {
+            Expression {
+                meta,
+                kind:
+                    ExpressionKind::Case {
+                        mut branches,
+                        mut default,
+                    },
+            } => {
                 let mut typed = false;
                 for branch in &mut branches {
                     if let Some(key) = self.fact_key(branch.then_value)? {
@@ -74,19 +136,57 @@ impl Compiler {
                     default = key;
                     typed = true;
                 }
-                if !typed { return Ok(None); }
-                Expression { meta, kind: ExpressionKind::Case { branches, default } }
+                if !typed {
+                    return Ok(None);
+                }
+                Expression {
+                    meta,
+                    kind: ExpressionKind::Case { branches, default },
+                }
             }
-            Expression { meta, kind: ExpressionKind::MetricRelation { parent, key, value, value_source } } => {
-                let Some(value) = self.fact_key(value)? else { return Ok(None); };
-                Expression { meta, kind: ExpressionKind::MetricRelation { parent, key, value, value_source } }
+            Expression {
+                meta,
+                kind:
+                    ExpressionKind::MetricRelation {
+                        parent,
+                        key,
+                        value,
+                        value_source,
+                    },
+            } => {
+                let Some(value) = self.fact_key(value)? else {
+                    return Ok(None);
+                };
+                Expression {
+                    meta,
+                    kind: ExpressionKind::MetricRelation {
+                        parent,
+                        key,
+                        value,
+                        value_source,
+                    },
+                }
             }
-            Expression { meta, kind: ExpressionKind::Coalesce { ref arguments } } => {
-                let keys = arguments.iter().map(|id| self.fact_key(*id)).collect::<Result<Vec<_>>>()?;
-                if keys.iter().all(Option::is_none) { return Ok(None); }
-                let arguments = keys.into_iter().zip(arguments)
-                    .map(|(key, value)| key.unwrap_or(*value)).collect();
-                Expression { meta, kind: ExpressionKind::Coalesce { arguments } }
+            Expression {
+                meta,
+                kind: ExpressionKind::Coalesce { ref arguments },
+            } => {
+                let keys = arguments
+                    .iter()
+                    .map(|id| self.fact_key(*id))
+                    .collect::<Result<Vec<_>>>()?;
+                if keys.iter().all(Option::is_none) {
+                    return Ok(None);
+                }
+                let arguments = keys
+                    .into_iter()
+                    .zip(arguments)
+                    .map(|(key, value)| key.unwrap_or(*value))
+                    .collect();
+                Expression {
+                    meta,
+                    kind: ExpressionKind::Coalesce { arguments },
+                }
             }
             _ => return Ok(None),
         };
@@ -94,17 +194,28 @@ impl Compiler {
     }
 
     fn column_fact_key(&mut self, plan: Id, name: &str, value: Id) -> Result<Option<Id>> {
-        let domain = self.plan(plan)?.schema.into_iter().find(|column| column.name == name)
+        let domain = self
+            .plan(plan)?
+            .schema
+            .into_iter()
+            .find(|column| column.name == name)
             .and_then(|column| column.type_key)
             .filter(|domain| domain.starts_with("base:"));
-        domain.map(|domain| self.tag_fact(value, domain)).transpose()
+        domain
+            .map(|domain| self.tag_fact(value, domain))
+            .transpose()
     }
 
     pub(super) fn fact_keys(&mut self, left: Id, right: Id, source: &Source) -> Result<(Id, Id)> {
-        let Some(left_key) = self.fact_key(left)? else { return Ok((left, right)); };
+        let Some(left_key) = self.fact_key(left)? else {
+            return Ok((left, right));
+        };
         let right_key = match self.fact_key(right)? {
             Some(key) => Some(key),
-            None => source.grouping().map(|group| self.group_fact_key(&group.dimensions)).transpose()?,
+            None => source
+                .grouping()
+                .map(|group| self.group_fact_key(&group.dimensions))
+                .transpose()?,
         };
         Ok(right_key.map_or((left, right), |key| (left_key, key)))
     }
@@ -116,22 +227,40 @@ impl Compiler {
             }
         }
         let domain = self.fact_domain_label("group".into());
-        let tag = self.graph.expressions.add(Expression { meta: Default::default(), kind: ExpressionKind::Literal { value: domain.into(),
-        } })?;
+        let tag = self.graph.expressions.add(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Literal {
+                value: domain.into(),
+            },
+        })?;
         let mut arguments = vec![tag];
         for key in keys {
             arguments.push(self.fact_key(*key)?.unwrap_or(*key));
         }
-        self.graph.expressions.add(Expression { meta: Default::default(), kind: ExpressionKind::Call { name: "tuple".into(), arguments,
-        } })
+        self.graph.expressions.add(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Call {
+                name: "tuple".into(),
+                arguments,
+            },
+        })
     }
 
     fn tag_fact(&mut self, value: Id, domain: String) -> Result<Id> {
         let domain = self.fact_domain_label(domain);
-        let tag = self.graph.expressions.add(Expression { meta: Default::default(), kind: ExpressionKind::Literal { value: domain.into(),
-        } })?;
-        self.graph.expressions.add(Expression { meta: Default::default(), kind: ExpressionKind::Call { name: KEY.into(), arguments: vec![tag, value],
-        } })
+        let tag = self.graph.expressions.add(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Literal {
+                value: domain.into(),
+            },
+        })?;
+        self.graph.expressions.add(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Call {
+                name: KEY.into(),
+                arguments: vec![tag, value],
+            },
+        })
     }
 
     fn fact_domain_label(&mut self, key: String) -> String {
@@ -194,14 +323,31 @@ impl Compiler {
             return Err(format!("cyclic fact identity in {}", p.name).into());
         }
         let sql = if p.tag == PlanKind::Cube {
-            let mut entries = selected.iter().map(|column| Ok(Entry {
-                name: column.name.clone(),
-                expression: column.expression.ok_or("cube field has no expression")?,
-            })).collect::<Result<Vec<_>>>()?;
-            let expression = p.schema.iter().find(|column| Some(&column.name) == p.identity.as_ref())
-                .and_then(|column| column.expression).ok_or("cube has no structural fact expression")?;
-            entries.push(Entry { name: FACT.into(), expression });
-            self.compile_cube_rows(entries, p.result_source.clone().ok_or("cube has no grouping source")?)?
+            let mut entries = selected
+                .iter()
+                .map(|column| {
+                    Ok(Entry {
+                        name: column.name.clone(),
+                        expression: column.expression.ok_or("cube field has no expression")?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let expression = p
+                .schema
+                .iter()
+                .find(|column| Some(&column.name) == p.identity.as_ref())
+                .and_then(|column| column.expression)
+                .ok_or("cube has no structural fact expression")?;
+            entries.push(Entry {
+                name: FACT.into(),
+                expression,
+            });
+            self.compile_cube_rows(
+                entries,
+                p.result_source
+                    .clone()
+                    .ok_or("cube has no grouping source")?,
+            )?
         } else if p.tag == PlanKind::Result && p.fact_domain.is_none() {
             // Bound dimensions have an explicit nominal domain and decoded
             // identity. Only anonymous result populations use grouping keys.
@@ -215,15 +361,16 @@ impl Compiler {
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let keys = source.grouping().map_or(source.dimensions.as_slice(), |group| &group.dimensions);
+            let keys = source
+                .grouping()
+                .map_or(source.dimensions.as_slice(), |group| &group.dimensions);
             let fact = self.group_fact_key(keys)?;
             entries.push(Entry {
                 name: FACT.into(),
                 expression: fact,
             });
             self.compile_entries(entries, source)?
-        } else if p.fact_domain.is_some() || matches!(p.tag, PlanKind::Table | PlanKind::Values)
-        {
+        } else if p.fact_domain.is_some() || matches!(p.tag, PlanKind::Table | PlanKind::Values) {
             // A declared ID is authoritative. Otherwise a relation's complete
             // record is its synthetic key; projected fields alone are never it.
             let keys = if let Some(identity) = p
@@ -311,7 +458,9 @@ impl Compiler {
             let mut windows = Vec::new();
             for condition in &p.conditions {
                 let value = self.render(*condition, &mut renderer)?;
-                if self.contains(*condition, |node| matches!(node, ExpressionKind::Window { .. }))? {
+                if self.contains(*condition, |node| {
+                    matches!(node, ExpressionKind::Window { .. })
+                })? {
                     windows.push(value);
                 } else {
                     conditions.push(value);

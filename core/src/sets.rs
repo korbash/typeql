@@ -244,7 +244,7 @@ pub(crate) fn accepts(predicate: Predicate, number: Option<f64>, text: Option<&s
 
 #[cfg(test)]
 mod tests {
-    use crate::semantic_plan::{Type, identity::BuiltinKind};
+    use crate::semantic_plan::{identity::BuiltinKind, Type};
 
     #[test]
     fn inclusion_distinguishes_nominal_carriers_and_product_roles() {

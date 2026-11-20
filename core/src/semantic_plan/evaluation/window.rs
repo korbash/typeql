@@ -1,6 +1,6 @@
 //! Window formulas retain the receiver population and reference their explicit keys.
-use crate::formula::ExpressionKind;
 use super::*;
+use crate::formula::ExpressionKind;
 use crate::{formula::Metadata, metric_properties, metrics::require_scalar, temporal::Builtins};
 use cell_operation::{Argument as Syntax, TableKey};
 
@@ -31,11 +31,17 @@ impl Evaluator {
         let offset = options.option("offset").filter(|offset| !offset.is_null());
         let arguments = if nullable {
             let offset = offset.map_or(Ok(1), |offset| {
-                offset.value().and_then(cell_operation::Datum::positive_integer).ok_or("lag offset must be a positive integer")
+                offset
+                    .value()
+                    .and_then(cell_operation::Datum::positive_integer)
+                    .ok_or("lag offset must be a positive integer")
             })?;
-            vec![Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
-                value: offset.into(),
-            } }))]
+            vec![Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Literal {
+                    value: offset.into(),
+                },
+            }))]
         } else {
             if offset.is_some() {
                 return Err("row_number does not accept offset".into());
@@ -70,20 +76,24 @@ impl Evaluator {
             Expr::Input(receiver.cell.clone())
         } else {
             // ROW_NUMBER only uses the population and its ordering keys.
-            Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Literal {
-                value: 1.into(),
-            } }))
+            Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Literal { value: 1.into() },
+            }))
         };
-        let expression = Expr::Node(Box::new(Expression { meta: Metadata {
+        let expression = Expr::Node(Box::new(Expression {
+            meta: Metadata {
                 source_type: Some(source.clone()),
                 ..Default::default()
-            }, kind: ExpressionKind::Window {
-            name: name.into(),
-            metric: receiver_value,
-            arguments,
-            partition_by,
-            order_by,
-        } }));
+            },
+            kind: ExpressionKind::Window {
+                name: name.into(),
+                metric: receiver_value,
+                arguments,
+                partition_by,
+                order_by,
+            },
+        }));
         let result = if nullable {
             dtype.result.union(self.builtins.require("Null")?)?
         } else {
@@ -131,11 +141,20 @@ fn window_source(
 }
 
 fn window_keys(syntax: Option<&Syntax>) -> Result<Vec<usize>> {
-    let Some(syntax) = syntax.filter(|value| !value.is_null()) else { return Ok(Vec::new()); };
-    let index = |value: &Syntax| value.input().ok_or_else(|| "ordering requires a metric".into());
+    let Some(syntax) = syntax.filter(|value| !value.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let index = |value: &Syntax| {
+        value
+            .input()
+            .ok_or_else(|| "ordering requires a metric".into())
+    };
     if let Some(entries) = syntax.table() {
         let mut ordered = entries.iter().collect::<Vec<_>>();
-        if ordered.iter().any(|(key, _)| !matches!(key, TableKey::Index(_))) {
+        if ordered
+            .iter()
+            .any(|(key, _)| !matches!(key, TableKey::Index(_)))
+        {
             ordered.sort_by_cached_key(|(key, _)| match key {
                 TableKey::Index(index) => format!("n:{index}"),
                 TableKey::Name(name) => format!("s:{name}"),

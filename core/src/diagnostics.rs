@@ -1,7 +1,7 @@
 //! Opt-in transport timing; counters and cache sizes belong to one CoreContext.
 use serde::Serialize;
-use std::collections::BTreeMap;
 use std::cell::Cell;
+use std::collections::BTreeMap;
 #[derive(Default)]
 pub(crate) struct Stats {
     pub enabled: Cell<bool>,

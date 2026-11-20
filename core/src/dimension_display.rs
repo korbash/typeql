@@ -65,8 +65,15 @@ pub(crate) fn read(store: &Store, engine: &Engine, request: DisplayRequest) -> R
     let cell = match request.selector {
         DisplayTarget::Name { saved: address } => {
             address.validate().map_err(CoreError::Invalid)?;
-            let key = crate::storage::NameAddress { namespace: address.namespace, name: address.name, domain: address.domain }.key();
-            let candidate = store.cell_get_name(&key)?.filter(|candidate| candidate.cell.to_string() == address.cell)
+            let key = crate::storage::NameAddress {
+                namespace: address.namespace,
+                name: address.name,
+                domain: address.domain,
+            }
+            .key();
+            let candidate = store
+                .cell_get_name(&key)?
+                .filter(|candidate| candidate.cell.to_string() == address.cell)
                 .ok_or("saved dimension name changed; open its current name")?;
             if scope.path.is_none() {
                 return Err("dimension display requires the request file scope".into());
@@ -291,7 +298,8 @@ pub(crate) fn select(
     cell: &CellId,
     scope: &DisplayScope,
 ) -> Result<crate::semantic_plan::evaluation::Selection> {
-    let key = CellNameKey::FileScope(store.canonical_file_path(scope.path.as_deref().unwrap_or("")));
+    let key =
+        CellNameKey::FileScope(store.canonical_file_path(scope.path.as_deref().unwrap_or("")));
     let qualified = scope
         .namespace
         .as_deref()

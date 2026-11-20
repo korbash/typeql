@@ -1,6 +1,6 @@
 //! Rank a metric's categories by summed scores and label its original facts.
-use crate::formula::ExpressionKind;
 use super::*;
+use crate::formula::ExpressionKind;
 use crate::{
     formula::Metadata,
     metric_properties,
@@ -16,14 +16,18 @@ impl Evaluator {
         arguments: &[Syntax],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
-
         let [options] = arguments else {
             return Err("top expects an options table".into());
         };
-        if options.table().is_none() { return Err("top expects an options table".into()); }
+        if options.table().is_none() {
+            return Err("top expects an options table".into());
+        }
         let by = options.option("by").ok_or("top requires by")?;
         let limit = options.option("limit").map_or(Ok(10), |value| {
-            value.value().and_then(cell_operation::Datum::positive_integer).ok_or("top limit must be a positive integer")
+            value
+                .value()
+                .and_then(cell_operation::Datum::positive_integer)
+                .ok_or("top limit must be a positive integer")
         })?;
         let inputs = self.check_inputs(formula, fetch)?;
         let receiver = inputs.first().ok_or("top requires a metric")?;
@@ -69,13 +73,16 @@ impl Evaluator {
             category
         };
         let source = Source::Input(receiver.cell.clone());
-        let expression = Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Top {
-            value: Expr::Input(receiver.cell.clone()),
-            by: by.expression,
-            other: other.expression,
-            limit,
-            input_source: Some(source.clone()),
-        } }));
+        let expression = Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Top {
+                value: Expr::Input(receiver.cell.clone()),
+                by: by.expression,
+                other: other.expression,
+                limit,
+                input_source: Some(source.clone()),
+            },
+        }));
         let parents = inputs
             .iter()
             .filter_map(|input| metric(input).ok())

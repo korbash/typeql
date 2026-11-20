@@ -18,7 +18,13 @@ fn literal(e: &mut Evaluator, cells: &mut Cells, value: Json) -> CellId {
     };
     let set = insert(
         cells,
-        CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("fixture-type".into(), crate::storage::cell_operation::Datum::from(json!(dtype))), inputs: vec![] },
+        CellFormula {
+            operation: crate::storage::cell_operation::Operation::Fixture(
+                "fixture-type".into(),
+                crate::storage::cell_operation::Datum::from(json!(dtype)),
+            ),
+            inputs: vec![],
+        },
         Completed::new(
             Value::Set {
                 plan: SetPlan::Static(dtype.clone()),
@@ -28,16 +34,24 @@ fn literal(e: &mut Evaluator, cells: &mut Cells, value: Json) -> CellId {
         )
         .unwrap(),
     );
-    let formula = CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::from(value)), inputs: vec![CellInput::Cell(set)] };
+    let formula = CellFormula {
+        operation: crate::storage::cell_operation::Operation::Literal(
+            crate::storage::cell_operation::Datum::from(value),
+        ),
+        inputs: vec![CellInput::Cell(set)],
+    };
     let result = evaluate(e, &formula, cells);
     insert(cells, formula, result)
 }
 fn case(receiver: &CellId, pairs: &[(CellId, CellId)], default: &CellId) -> CellFormula {
-    CellFormula { operation: crate::storage::cell_operation::Operation::Case, inputs: std::iter::once(receiver.clone())
+    CellFormula {
+        operation: crate::storage::cell_operation::Operation::Case,
+        inputs: std::iter::once(receiver.clone())
             .chain(pairs.iter().flat_map(|(c, v)| [c.clone(), v.clone()]))
             .chain(std::iter::once(default.clone()))
             .map(CellInput::Cell)
-            .collect() }
+            .collect(),
+    }
 }
 fn result_type(value: &Completed) -> &Type {
     let StaticType::Metric(dtype) = &value.r#type else {
@@ -79,14 +93,12 @@ fn ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filteri
         assert!(matches!(&plan.source,Source::Input(id) if id==&rows));
         let id = insert(&mut cells, f, result);
         let compile = |table: &str| {
-            let graph = sql_fixture::dimension(&cells, &id, "choice",
-                |_, _| {
-                    serde_json::from_value(
-                        json!({"id":0,"tag":"table","name":"items","table":table,"schema":[]}),
-                    )
-                    .unwrap()
-                },
-            )
+            let graph = sql_fixture::dimension(&cells, &id, "choice", |_, _| {
+                serde_json::from_value(
+                    json!({"id":0,"tag":"table","name":"items","table":table,"schema":[]}),
+                )
+                .unwrap()
+            })
             .unwrap();
             crate::sql::compile_graph(graph).unwrap().sql
         };

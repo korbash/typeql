@@ -61,7 +61,7 @@ pub(super) fn formula(value: &Formula) -> Result<Vec<u8>> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    compact(& (&value.operation, inputs))
+    compact(&(&value.operation, inputs))
 }
 pub(super) fn read_formula(bytes: &[u8]) -> Result<Formula> {
     let (operation, inputs): (operation::Operation, Vec<StoredInput>) = decode(bytes)?;
@@ -77,11 +77,7 @@ pub(super) fn read_formula(bytes: &[u8]) -> Result<Formula> {
     })
 }
 pub(super) fn candidate(value: &Name) -> Result<Vec<u8>> {
-    encode(&(
-        Id(value.cell.0),
-        &value.source,
-        &value.metadata,
-    ))
+    encode(&(Id(value.cell.0), &value.source, &value.metadata))
 }
 pub(super) fn read_candidate(bytes: &[u8]) -> Result<Name> {
     let (cell, source, metadata): (Id, Option<NameKey>, NameMetadata) = decode(bytes)?;
@@ -103,10 +99,7 @@ pub(super) fn user(value: &User) -> Result<Vec<u8>> {
 pub(super) fn read_user(bytes: &[u8]) -> Result<User> {
     Ok(match decode::<StoredUser>(bytes)? {
         StoredUser::Cell(cell) => User::Cell(cell.cell()),
-        StoredUser::Name(key, declared_by) => User::Name {
-            key,
-            declared_by,
-        },
+        StoredUser::Name(key, declared_by) => User::Name { key, declared_by },
     })
 }
 // Encode the completed value and type inside a positional result envelope.

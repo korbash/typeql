@@ -28,7 +28,9 @@ fn example_workspace(root: &Path) {
     fs::create_dir_all(root.join("app/target/release")).unwrap();
     let binary = format!("typeql-lsp{}", std::env::consts::EXE_SUFFIX);
     fs::copy(
-        std::env::var_os("TYPEQL_TEST_LSP_BINARY").map(PathBuf::from).unwrap_or_else(||repository.join("app/target/release").join(&binary)),
+        std::env::var_os("TYPEQL_TEST_LSP_BINARY")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| repository.join("app/target/release").join(&binary)),
         root.join("app/target/release").join(&binary),
     )
     .unwrap();
@@ -459,21 +461,46 @@ fn public_examples_editor_snapshot_equivalence() {
         .unwrap();
         let mut model = capture(&root, files);
         if std::env::var_os("TYPEQL_EDITOR_FILE").is_none() {
-            let minimum = match name { "builtins" => Some((258,54)), "dimensions" => Some((244,69)), "reverse" => Some((105,29)), _=>None };
-            if let Some((hover,completion)) = minimum {
+            let minimum = match name {
+                "builtins" => Some((258, 54)),
+                "dimensions" => Some((244, 69)),
+                "reverse" => Some((105, 29)),
+                _ => None,
+            };
+            if let Some((hover, completion)) = minimum {
                 let requests = model["requests"].as_array().unwrap();
-                let actual_hover = requests.iter().filter(|r|r["operation"]=="hover" && r["response"]["result"]["contents"]["value"].as_str().is_some_and(|v|!v.trim().is_empty())).count();
-                let actual_completion = requests.iter().filter(|r|r["operation"]=="completion" && r["response"]["result"]["items"].as_array().is_some_and(|v|!v.is_empty())).count();
+                let actual_hover = requests
+                    .iter()
+                    .filter(|r| {
+                        r["operation"] == "hover"
+                            && r["response"]["result"]["contents"]["value"]
+                                .as_str()
+                                .is_some_and(|v| !v.trim().is_empty())
+                    })
+                    .count();
+                let actual_completion = requests
+                    .iter()
+                    .filter(|r| {
+                        r["operation"] == "completion"
+                            && r["response"]["result"]["items"]
+                                .as_array()
+                                .is_some_and(|v| !v.is_empty())
+                    })
+                    .count();
                 eprintln!("editor-snapshot: {name} nonempty hover/completion {actual_hover}/{actual_completion}");
                 canonical_snapshot(&mut model, &crate::platform::normalized(&root));
-                fs::write(output.with_extension(format!("{name}.json")),serde_json::to_vec(&json!({(name):model.clone()})).unwrap()).unwrap();
+                fs::write(
+                    output.with_extension(format!("{name}.json")),
+                    serde_json::to_vec(&json!({(name):model.clone()})).unwrap(),
+                )
+                .unwrap();
                 assert!(actual_hover>=hover && actual_completion>=completion,"{name}: nonempty hover/completion {actual_hover}/{actual_completion}, baseline minimum {hover}/{completion}");
             }
         }
         canonical_snapshot(&mut model, &crate::platform::normalized(&root));
         snapshot.insert(name.into(), model);
     }
-    assert!(!snapshot.is_empty(),"No selected example model");
+    assert!(!snapshot.is_empty(), "No selected example model");
     let snapshot = Value::Object(snapshot);
     fs::write(&output, serde_json::to_vec(&snapshot).unwrap()).unwrap();
     eprintln!("editor snapshot written to {}", output.display());
@@ -484,7 +511,7 @@ fn public_examples_editor_snapshot_equivalence() {
         Value::Object(
             models
                 .iter()
-                .filter(|(name, _, _, _)|snapshot.get(*name).is_some())
+                .filter(|(name, _, _, _)| snapshot.get(*name).is_some())
                 .map(|(name, _, _, _)| {
                     let value = serde_json::from_slice(
                         &fs::read(baseline.join(format!("{name}.json"))).unwrap(),

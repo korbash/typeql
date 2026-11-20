@@ -5,10 +5,13 @@ fn provider(offset: u32, kind: &str) -> String {
 }
 const CONSUMER:&str="local tq=require('typeql');tq.use('cases');local User=tq.namespace('cases').User;local Bot=tq.namespace('cases').Bot;local f=assert(io.open('case-calls','ab'));f:write('x');f:close();local out=User.with_namespace(tq.namespace('case_out'));out.email=User:case{{Bot,Bot.owner.email},default=User.contact.email};out.value=User:case{{Bot,Bot.value},default=0};out.scalar=User.amount:case{{User.flag,User.amount},default=0};out.false_key=User.flag:case{{false,99},{tq.False,0},{tq.True,1},default=2};out.missing=User:case{{User.flag}};out.partial=User:case{{Bot.only,1}};tq.namespace('case_out').defined=tq.one_of{User.flag,User.amount,User.flag};tq.namespace('case_out').empty=tq.one_of{User.flag:choose(nil,nil),User.flag:choose(nil,nil)};return true";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
-    published_body(model,model.rpc(
-        "typeql/inspect",
-        json!({"cell":named(report,"case_out",name)}),
-    ))
+    published_body(
+        model,
+        model.rpc(
+            "typeql/inspect",
+            json!({"cell":named(report,"case_out",name)}),
+        ),
+    )
 }
 fn saved(model: &Model, report: &Value) {
     assert!(
@@ -90,7 +93,10 @@ fn case_narrowing_keeps_the_receiver_domain_and_repairs_saved_names_without_cons
     assert_eq!(repaired["errors"], json!([]), "{repaired}");
     saved(&model, &repaired);
     assert_eq!(named(&repaired, "case_out", "value"), changed_cell);
-    let rebound = provider(2, "Number").replace("ns.Bot.with_namespace(ns).value=ns.Bot.raw+2", "ns.Bot.with_namespace(ns).value=ns.Bot.raw+3");
+    let rebound = provider(2, "Number").replace(
+        "ns.Bot.with_namespace(ns).value=ns.Bot.raw+2",
+        "ns.Bot.with_namespace(ns).value=ns.Bot.raw+3",
+    );
     let rebound = model.save("demo/provider.lua", &rebound);
     assert_eq!(rebound["errors"], json!([]), "{rebound}");
     saved(&model, &rebound);
@@ -137,29 +143,92 @@ return out"#;
         if let Some(literal) = literal {
             assert_eq!(dtype["Set"]["tag"], "literal", "{name}");
             assert_eq!(dtype["Set"]["value"], literal, "{name}");
-            assert_eq!(dtype["Set"]["primitive"], json!({"Base":{"Builtin":builtin}}), "{name}");
+            assert_eq!(
+                dtype["Set"]["primitive"],
+                json!({"Base":{"Builtin":builtin}}),
+                "{name}"
+            );
         } else {
             assert_eq!(*dtype, json!({"Base":{"Builtin":builtin}}), "{name}");
         }
     }
     for retired in ["where", "map"] {
-        let bad = source.replace("return out", &format!("out.bad=out.text.{retired};return out"));
+        let bad = source.replace(
+            "return out",
+            &format!("out.bad=out.text.{retired};return out"),
+        );
         let report = model.save("demo/model.lua", &bad);
-        assert!(report["errors"].to_string().contains(&format!("no metric {retired}")), "{report}");
+        assert!(
+            report["errors"]
+                .to_string()
+                .contains(&format!("no metric {retired}")),
+            "{report}"
+        );
     }
 }
 
 #[test]
 fn case_over_independent_base_union_uses_namespace_bindings_and_saved_substitution() {
     for union in ["ns.Human|ns.Bot", "tq.one_of{ns.Human,ns.Bot,ns.Human}"] {
-    let initial=provider(1,"Number").replace("ns.User=tq.dimension(tq.Number);ns.Bot=tq.dimension(tq.Number,{parent=ns.User});", &format!("ns.Human=tq.dimension(tq.Number);ns.Bot=tq.dimension(tq.Number);ns.User={union};"));
-    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",&initial),("demo/consumer.lua",CONSUMER)]);
-    let first=model.rebuild();assert_eq!(first["errors"],json!([]),"{first}");
-    let defined=model.rpc("typeql/inspect",json!({"cell":named(&first,"case_out","defined")}));assert!(defined["result"]["value"]["Set"]["source"]["Union"].as_array().unwrap().iter().all(|part|part["Filter"].is_object()),"{defined}");
-    let empty=model.rpc("typeql/inspect",json!({"cell":named(&first,"case_out","empty")}));assert_eq!(empty["result"]["type"]["Set"]["Set"]["tag"],"empty","{empty}");
-    let email=inspect(&model,&first,"email");assert_eq!(email["result"]["value"]["Metric"]["properties"]["nullable"],false,"{email}");
-    let changed=model.save("demo/provider.lua",&initial.replace("ns.Bot.raw+1","ns.Bot.raw+2"));assert_eq!(changed["errors"],json!([]),"{changed}");saved(&model,&changed);
-    let broken=model.save("demo/provider.lua",&initial.replace("declare('raw',tq.Number)","declare('raw',tq.String)"));assert!(!broken["errors"].as_array().unwrap().is_empty(),"{broken}");saved(&model,&broken);
-    let repaired=model.save("demo/provider.lua",&initial);assert_eq!(repaired["errors"],json!([]),"{repaired}");saved(&model,&repaired);assert_eq!(named(&first,"case_out","value"),named(&repaired,"case_out","value"));
+        let initial = provider(1, "Number").replace(
+            "ns.User=tq.dimension(tq.Number);ns.Bot=tq.dimension(tq.Number,{parent=ns.User});",
+            &format!(
+                "ns.Human=tq.dimension(tq.Number);ns.Bot=tq.dimension(tq.Number);ns.User={union};"
+            ),
+        );
+        let model = Model::new(&[
+            (
+                "demo/model.lua",
+                "require('demo.provider');require('demo.consumer');return true",
+            ),
+            ("demo/provider.lua", &initial),
+            ("demo/consumer.lua", CONSUMER),
+        ]);
+        let first = model.rebuild();
+        assert_eq!(first["errors"], json!([]), "{first}");
+        let defined = model.rpc(
+            "typeql/inspect",
+            json!({"cell":named(&first,"case_out","defined")}),
+        );
+        assert!(
+            defined["result"]["value"]["Set"]["source"]["Union"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|part| part["Filter"].is_object()),
+            "{defined}"
+        );
+        let empty = model.rpc(
+            "typeql/inspect",
+            json!({"cell":named(&first,"case_out","empty")}),
+        );
+        assert_eq!(
+            empty["result"]["type"]["Set"]["Set"]["tag"], "empty",
+            "{empty}"
+        );
+        let email = inspect(&model, &first, "email");
+        assert_eq!(
+            email["result"]["value"]["Metric"]["properties"]["nullable"], false,
+            "{email}"
+        );
+        let changed = model.save(
+            "demo/provider.lua",
+            &initial.replace("ns.Bot.raw+1", "ns.Bot.raw+2"),
+        );
+        assert_eq!(changed["errors"], json!([]), "{changed}");
+        saved(&model, &changed);
+        let broken = model.save(
+            "demo/provider.lua",
+            &initial.replace("declare('raw',tq.Number)", "declare('raw',tq.String)"),
+        );
+        assert!(!broken["errors"].as_array().unwrap().is_empty(), "{broken}");
+        saved(&model, &broken);
+        let repaired = model.save("demo/provider.lua", &initial);
+        assert_eq!(repaired["errors"], json!([]), "{repaired}");
+        saved(&model, &repaired);
+        assert_eq!(
+            named(&first, "case_out", "value"),
+            named(&repaired, "case_out", "value")
+        );
     }
 }

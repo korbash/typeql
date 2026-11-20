@@ -41,7 +41,8 @@ fn result(value: Value) -> Result<Value, String> {
 }
 fn operation_result(value: Value) -> Result<Value, RequestFailure> {
     if let Some(error) = value["error"].as_str() {
-        let reason = serde_json::from_value(value["reason"].clone()).unwrap_or(FailureReason::Internal);
+        let reason =
+            serde_json::from_value(value["reason"].clone()).unwrap_or(FailureReason::Internal);
         Err(RequestFailure::new(reason, error))
     } else {
         Ok(value["result"].clone())
@@ -271,7 +272,8 @@ impl Client {
     ) -> Result<Value, String> {
         self.call_until(method, params, || {
             cancel.load(std::sync::atomic::Ordering::Acquire)
-        }).map_err(String::from)
+        })
+        .map_err(String::from)
     }
     pub(crate) fn call_until(
         &self,
@@ -574,7 +576,9 @@ fn handle(
             let request =
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
             let peer = PeerWatch::start(&stream, &model)?;
-            Ok(crate::saved::wire(model.execute_saved(request, || peer.gone())?)?)
+            Ok(crate::saved::wire(
+                model.execute_saved(request, || peer.gone())?,
+            )?)
         }
         "report" => Ok(model.report()?),
         "rebuild" => model.rebuild(|| false),
@@ -646,7 +650,9 @@ fn handle(
         "environment_names" => Ok(json!(model.host.environment_names()?)),
         "script" => {
             let environment = params["environment"].clone();
-            Ok(json!(model.host.bind_script_context(session, environment)?))
+            Ok(json!(model
+                .host
+                .bind_script_context(session, environment)?))
         }
         "inputs" => Ok(json!(model.input_version()?)),
         _ => Err(format!("Unknown workspace owner operation: {method}").into()),
@@ -705,7 +711,10 @@ pub fn stop(workspace: &Workspace) -> Result<(), String> {
         &fs::read(directory.join("workspace-owner.json")).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let address=info["address"].as_str().filter(|s|is_local_address(s)).ok_or("Workspace owner has an invalid local endpoint")?;
+    let address = info["address"]
+        .as_str()
+        .filter(|s| is_local_address(s))
+        .ok_or("Workspace owner has an invalid local endpoint")?;
     let stream = Stream::connect(address).map_err(|e| e.to_string())?;
     local_transport::verify(
         &stream,

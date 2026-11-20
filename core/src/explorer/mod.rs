@@ -82,8 +82,9 @@ pub(crate) fn read(request: ExplorerRead) -> Result<Value, CoreError> {
             graph_metrics.as_ref(),
             &query
         ))),
-        Resource { .. } | Navigation { .. } =>
-            Err("Explorer requires a saved Name, Cell or returned dimension".into()),
+        Resource { .. } | Navigation { .. } => {
+            Err("Explorer requires a saved Name, Cell or returned dimension".into())
+        }
         // Fixture operations exercise exactly the production algorithms through
         // the native boundary, without shipping a JS semantic implementation.
         FixtureView {
@@ -206,4 +207,3 @@ pub(crate) fn read(request: ExplorerRead) -> Result<Value, CoreError> {
         }
     }
 }
-

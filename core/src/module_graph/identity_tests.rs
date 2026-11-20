@@ -1,50 +1,85 @@
-use crate::formula::ExpressionKind;
 use super::*;
+use crate::formula::ExpressionKind;
 pub(super) fn reference(graph: &Graph, value: &Value) -> Result<CellId> {
-    let input = serde_json::from_value(value.clone()).map_err(|error| CoreError::Invalid(error.to_string()))?;
+    let input = serde_json::from_value(value.clone())
+        .map_err(|error| CoreError::Invalid(error.to_string()))?;
     graph.syntax_cell(input)
 }
 pub(super) fn append_fixture(engine: &crate::Engine, payload: Value) -> Result<()> {
-    let batch = serde_json::from_value(payload).map_err(|error| CoreError::Invalid(error.to_string()))?;
+    let batch =
+        serde_json::from_value(payload).map_err(|error| CoreError::Invalid(error.to_string()))?;
     engine.name_facts(batch, false)
 }
 
-pub(super) fn proven_fixture(mut value:Value) -> Value {
+pub(super) fn proven_fixture(mut value: Value) -> Value {
     use crate::semantic_plan::identity::BuiltinKind;
-    let mut keys=[("string",BuiltinKind::String),("number",BuiltinKind::Number),("null",BuiltinKind::Null),
-        ("record",BuiltinKind::Record),("time",BuiltinKind::Time),("duration",BuiltinKind::Duration),
-        ("calendar",BuiltinKind::CalendarDuration),("boolean",BuiltinKind::Bool)].into_iter()
-        .map(|(key,kind)|(key,json!({"$typeql_builtin":kind}))).collect::<BTreeMap<_,_>>();
-    keys.insert("integer", json!({"$typeql_refinement":{"$typeql_builtin":"Number"},"predicate":"integer"}));
-    fn walk(value:&mut Value,keys:&BTreeMap<&str,Value>) {
-        if let Some(object)=value.as_object_mut() {
-            if matches!(object.get("kind").and_then(Value::as_str),Some("field"|"dimension"|"formula")) {
-                let location=object.entry("location").or_insert(json!({}));
-                let location=location.as_object_mut().unwrap();
-                location.entry("path").or_insert(json!("fixture.lua"));location.entry("line").or_insert(json!(1));
-                let namespace=object.remove("declared_by").unwrap_or(json!("fixture"));
+    let mut keys = [
+        ("string", BuiltinKind::String),
+        ("number", BuiltinKind::Number),
+        ("null", BuiltinKind::Null),
+        ("record", BuiltinKind::Record),
+        ("time", BuiltinKind::Time),
+        ("duration", BuiltinKind::Duration),
+        ("calendar", BuiltinKind::CalendarDuration),
+        ("boolean", BuiltinKind::Bool),
+    ]
+    .into_iter()
+    .map(|(key, kind)| (key, json!({"$typeql_builtin":kind})))
+    .collect::<BTreeMap<_, _>>();
+    keys.insert(
+        "integer",
+        json!({"$typeql_refinement":{"$typeql_builtin":"Number"},"predicate":"integer"}),
+    );
+    fn walk(value: &mut Value, keys: &BTreeMap<&str, Value>) {
+        if let Some(object) = value.as_object_mut() {
+            if matches!(
+                object.get("kind").and_then(Value::as_str),
+                Some("field" | "dimension" | "formula")
+            ) {
+                let location = object.entry("location").or_insert(json!({}));
+                let location = location.as_object_mut().unwrap();
+                location.entry("path").or_insert(json!("fixture.lua"));
+                location.entry("line").or_insert(json!(1));
+                let namespace = object.remove("declared_by").unwrap_or(json!("fixture"));
                 object.entry("namespace").or_insert(namespace);
             }
         }
         match value {
-            Value::Array(values)=>for value in values {walk(value,keys)},
-            Value::Object(values)=>for (name,value) in values {
-                if matches!(name.as_str(),"input"|"parent"|"left"|"right"|"returns"|"representation") {
-                    if let Some(key)=value.as_str().and_then(|key|keys.get(key)) {*value=key.clone();continue;}
+            Value::Array(values) => {
+                for value in values {
+                    walk(value, keys)
                 }
-                walk(value,keys);
-            },
-            _=>(),
+            }
+            Value::Object(values) => {
+                for (name, value) in values {
+                    if matches!(
+                        name.as_str(),
+                        "input" | "parent" | "left" | "right" | "returns" | "representation"
+                    ) {
+                        if let Some(key) = value.as_str().and_then(|key| keys.get(key)) {
+                            *value = key.clone();
+                            continue;
+                        }
+                    }
+                    walk(value, keys);
+                }
+            }
+            _ => (),
         }
     }
-    walk(&mut value,&keys);value
+    walk(&mut value, &keys);
+    value
 }
 
 #[test]
 fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
-    use crate::semantic_plan::{identity::{BaseIdentity,BuiltinKind},values::{StaticType,Value as OwnedValue}};
-    let boolean="boolean";
-    let mut engine=crate::Engine::memory().unwrap();engine.command(crate::Transaction::Begin).unwrap();
+    use crate::semantic_plan::{
+        identity::{BaseIdentity, BuiltinKind},
+        values::{StaticType, Value as OwnedValue},
+    };
+    let boolean = "boolean";
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command(crate::Transaction::Begin).unwrap();
     append_fixture(&engine,proven_fixture(json!({"builtins":[{"input":"number","name":"Number"},{"input":"string","name":"String"},{"input":"null","name":"Null"},{"input":"record","name":"Record"},{"input":boolean,"name":"Bool"}],"records":[
         {"kind":"dimension","ref":"@typeql:row","name":"ConditionalRow","representation":"number"},
         {"kind":"field","ref":"@typeql:amount","domain":"@typeql:row","name":"amount","returns":"number","nullable":true},
@@ -73,42 +108,110 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
         }
         Ok(())
     })).unwrap();
-    engine.with(||crate::context::with(|c|->Result<()> {
-        let mut graph=c.module_graph.borrow_mut();
-        let call=|graph:&mut Graph,input:&Value,name:&str,arguments:Value,result:&str|->Result<()> {
-            let receiver=reference(graph,input)?;
-            let callee=format!("{result}:method");
-            graph.values.insert(callee.clone(), AddressValue::Method { receiver, method: cell_operation::Method::from_name(name).unwrap() });
-            graph.call(serde_json::from_value(json!({"ref":result,"callee":callee,"arguments":arguments}))
-                .map_err(|error| CoreError::Invalid(error.to_string()))?)
-        };
-        for (name,kind,literal) in [("amount","number",json!(0)),("flag","boolean",json!(false)),("text","string",json!("")),("missing","number",json!(0))] {
-            call(&mut graph,&json!(format!("@typeql:input-{name}")),"coalesce",json!([{"kind":kind,"value":literal}]),&format!("@typeql:result-{name}"))?;
-        }
-        call(&mut graph,&json!("@typeql:input-amount"),"is_not",json!([]),"@typeql:condition")?;
-        call(&mut graph,&json!("@typeql:condition"),"choose",json!([{"reference":"@typeql:input-amount"},{"kind":"number","value":0}]),"@typeql:result-choose")?;
-        Ok(())
-    })).unwrap();
-    engine.with(||crate::context::with(|c|->Result<()> {
-        let graph=c.module_graph.borrow();
-        for (name,kind) in [("amount",BuiltinKind::Number),("flag",BuiltinKind::Bool),("text",BuiltinKind::String),("choose",BuiltinKind::Number)] {
-            let cell=reference(&graph,&json!(format!("@typeql:result-{name}")))?;
-            let result=c.store.cell_result_required(&cell)?;
-            let StaticType::Metric(dtype)=result.r#type else {panic!("metric result")};
-            let OwnedValue::Metric(plan)=result.value else {panic!("metric plan")};
-            assert!(!plan.properties.nullable);
-            let expected=crate::semantic_plan::Type::Base(BaseIdentity::Builtin(kind));
-            assert!(dtype.result.subtype(&expected)? && expected.subtype(&dtype.result)?, "{name}");
-        }
-        let missing = reference(&graph,&json!("@typeql:result-missing"))?;
-        let result = c.store.cell_result_required(&missing)?;
-        let StaticType::Metric(dtype)=result.r#type else {panic!("metric result")};
-        assert_eq!(dtype.result.tag(),"literal","a genuinely Null input keeps the exact fallback, rather than broadening it");
-        Ok(())
-    })).unwrap();
+    engine
+        .with(|| {
+            crate::context::with(|c| -> Result<()> {
+                let mut graph = c.module_graph.borrow_mut();
+                let call = |graph: &mut Graph,
+                            input: &Value,
+                            name: &str,
+                            arguments: Value,
+                            result: &str|
+                 -> Result<()> {
+                    let receiver = reference(graph, input)?;
+                    let callee = format!("{result}:method");
+                    graph.values.insert(
+                        callee.clone(),
+                        AddressValue::Method {
+                            receiver,
+                            method: cell_operation::Method::from_name(name).unwrap(),
+                        },
+                    );
+                    graph.call(
+                        serde_json::from_value(
+                            json!({"ref":result,"callee":callee,"arguments":arguments}),
+                        )
+                        .map_err(|error| CoreError::Invalid(error.to_string()))?,
+                    )
+                };
+                for (name, kind, literal) in [
+                    ("amount", "number", json!(0)),
+                    ("flag", "boolean", json!(false)),
+                    ("text", "string", json!("")),
+                    ("missing", "number", json!(0)),
+                ] {
+                    call(
+                        &mut graph,
+                        &json!(format!("@typeql:input-{name}")),
+                        "coalesce",
+                        json!([{"kind":kind,"value":literal}]),
+                        &format!("@typeql:result-{name}"),
+                    )?;
+                }
+                call(
+                    &mut graph,
+                    &json!("@typeql:input-amount"),
+                    "is_not",
+                    json!([]),
+                    "@typeql:condition",
+                )?;
+                call(
+                    &mut graph,
+                    &json!("@typeql:condition"),
+                    "choose",
+                    json!([{"reference":"@typeql:input-amount"},{"kind":"number","value":0}]),
+                    "@typeql:result-choose",
+                )?;
+                Ok(())
+            })
+        })
+        .unwrap();
+    engine
+        .with(|| {
+            crate::context::with(|c| -> Result<()> {
+                let graph = c.module_graph.borrow();
+                for (name, kind) in [
+                    ("amount", BuiltinKind::Number),
+                    ("flag", BuiltinKind::Bool),
+                    ("text", BuiltinKind::String),
+                    ("choose", BuiltinKind::Number),
+                ] {
+                    let cell = reference(&graph, &json!(format!("@typeql:result-{name}")))?;
+                    let result = c.store.cell_result_required(&cell)?;
+                    let StaticType::Metric(dtype) = result.r#type else {
+                        panic!("metric result")
+                    };
+                    let OwnedValue::Metric(plan) = result.value else {
+                        panic!("metric plan")
+                    };
+                    assert!(!plan.properties.nullable);
+                    let expected = crate::semantic_plan::Type::Base(BaseIdentity::Builtin(kind));
+                    assert!(
+                        dtype.result.subtype(&expected)? && expected.subtype(&dtype.result)?,
+                        "{name}"
+                    );
+                }
+                let missing = reference(&graph, &json!("@typeql:result-missing"))?;
+                let result = c.store.cell_result_required(&missing)?;
+                let StaticType::Metric(dtype) = result.r#type else {
+                    panic!("metric result")
+                };
+                assert_eq!(
+                    dtype.result.tag(),
+                    "literal",
+                    "a genuinely Null input keeps the exact fallback, rather than broadening it"
+                );
+                Ok(())
+            })
+        })
+        .unwrap();
 }
 
-fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<(crate::storage::CellId, Option<crate::semantic_plan::Type>)> {
+fn declarations(
+    engine: &mut crate::Engine,
+    line: u32,
+    reversed: bool,
+) -> Vec<(crate::storage::CellId, Option<crate::semantic_plan::Type>)> {
     let mut records = Vec::new();
     let modules = if reversed { ["b", "a"] } else { ["a", "b"] };
     for module in modules {
@@ -123,20 +226,24 @@ fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<(c
             "declared_by":format!("models.{module}"),"location":{"path":format!("models/{module}.lua"),"line":line+1}}),
         );
     }
-    append_fixture(engine, proven_fixture(json!({"records":records})))
-        .unwrap();
-    engine.with(|| crate::context::with(|context| {
-        let graph = context.module_graph.borrow();
-        ["a", "a:field", "b", "b:field"].into_iter().map(|address| {
-            let cell = reference(&graph, &json!(format!("@typeql:{address}"))).unwrap();
-            let dtype = context.store.cell_result_required(&cell).unwrap().r#type;
-            let dtype = match dtype {
-                crate::semantic_plan::values::StaticType::Set(dtype) => Some(dtype),
-                _ => None,
-            };
-            (cell, dtype)
-        }).collect()
-    }))
+    append_fixture(engine, proven_fixture(json!({"records":records}))).unwrap();
+    engine.with(|| {
+        crate::context::with(|context| {
+            let graph = context.module_graph.borrow();
+            ["a", "a:field", "b", "b:field"]
+                .into_iter()
+                .map(|address| {
+                    let cell = reference(&graph, &json!(format!("@typeql:{address}"))).unwrap();
+                    let dtype = context.store.cell_result_required(&cell).unwrap().r#type;
+                    let dtype = match dtype {
+                        crate::semantic_plan::values::StaticType::Set(dtype) => Some(dtype),
+                        _ => None,
+                    };
+                    (cell, dtype)
+                })
+                .collect()
+        })
+    })
 }
 
 #[test]
@@ -151,7 +258,11 @@ fn independent_runs_and_positions_preserve_cell_identity() {
             for (namespace, index) in [("models.a", 0), ("models.b", 2)] {
                 let binding = c.store.cell_name(namespace, "Status").unwrap().unwrap();
                 assert_eq!(binding.cell.to_string(), before[index].0.to_string());
-                assert_eq!(binding.metadata.definition().unwrap().line, 1,"the original publication retains its diagnostic position");
+                assert_eq!(
+                    binding.metadata.definition().unwrap().line,
+                    1,
+                    "the original publication retains its diagnostic position"
+                );
             }
         })
     });
@@ -162,16 +273,22 @@ fn independent_runs_and_positions_preserve_cell_identity() {
     for (old, new) in before.iter().zip(fresh) {
         assert_eq!(old, &new);
     }
-    for (namespace,index) in [("models.a",0),("models.b",2)] {
-        let name_reference=json!({"$typeql_name":{"namespace":namespace,"name":"Status"}});
+    for (namespace, index) in [("models.a", 0), ("models.b", 2)] {
+        let name_reference = json!({"$typeql_name":{"namespace":namespace,"name":"Status"}});
 
-        engine.with(||crate::context::with(|c| {
-            let actual=c.store.cell_name(namespace,"Status").unwrap().unwrap();
-            assert_eq!(actual.cell,before[index].0);
-            let graph=c.module_graph.borrow();let input=reference(&graph,&name_reference).unwrap();
-            assert_ne!(input.to_string(),before[index].0.to_string());
-            assert!(matches!(c.store.cell_formula(&input).unwrap().unwrap().operation, Operation::NamedValue { .. }));
-        }));
+        engine.with(|| {
+            crate::context::with(|c| {
+                let actual = c.store.cell_name(namespace, "Status").unwrap().unwrap();
+                assert_eq!(actual.cell, before[index].0);
+                let graph = c.module_graph.borrow();
+                let input = reference(&graph, &name_reference).unwrap();
+                assert_ne!(input.to_string(), before[index].0.to_string());
+                assert!(matches!(
+                    c.store.cell_formula(&input).unwrap().unwrap().operation,
+                    Operation::NamedValue { .. }
+                ));
+            })
+        });
     }
 }
 
@@ -180,10 +297,16 @@ fn nominal_type_hash_uses_namespace_and_not_a_native_key() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command(crate::Transaction::Begin).unwrap();
     engine.with(|| {
-        let dtype = |namespace:&str| crate::semantic_plan::Type::Base(
-            crate::semantic_plan::identity::BaseIdentity::Declared(
-                crate::semantic_plan::identity::NominalDeclKey { namespace:namespace.into(),name:"Status".into() }
-            ));
+        let dtype = |namespace: &str| {
+            crate::semantic_plan::Type::Base(
+                crate::semantic_plan::identity::BaseIdentity::Declared(
+                    crate::semantic_plan::identity::NominalDeclKey {
+                        namespace: namespace.into(),
+                        name: "Status".into(),
+                    },
+                ),
+            )
+        };
         let cell = |namespace| type_cell_for(&dtype(namespace), &mut complete).unwrap();
         let a = cell("models.a");
         let b = cell("models.b");
@@ -203,19 +326,31 @@ fn inference_shape_reuses_input_types_after_formula_changes() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command(crate::Transaction::Begin).unwrap();
     engine.with(|| {
-        let dtype=crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Number);
-        let number=type_cell_for(&dtype,&mut complete).unwrap();
+        let dtype = crate::semantic_plan::Type::builtin(
+            crate::semantic_plan::identity::BuiltinKind::Number,
+        );
+        let number = type_cell_for(&dtype, &mut complete).unwrap();
         let literal = |value| {
-            complete(
-                CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::from(json!(value))), inputs: vec![crate::storage::CellInput::Cell(number.clone())] })
+            complete(CellFormula {
+                operation: crate::storage::cell_operation::Operation::Literal(
+                    crate::storage::cell_operation::Datum::from(json!(value)),
+                ),
+                inputs: vec![crate::storage::CellInput::Cell(number.clone())],
+            })
             .unwrap()
         };
         let two = literal(2);
         let three = literal(3);
-        let shape = |input| CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("result-domain".into(), crate::storage::cell_operation::Datum::from(json!(["amount"]))), inputs: (vec![input])
+        let shape = |input| CellFormula {
+            operation: crate::storage::cell_operation::Operation::Fixture(
+                "result-domain".into(),
+                crate::storage::cell_operation::Datum::from(json!(["amount"])),
+            ),
+            inputs: (vec![input])
                 .into_iter()
                 .map(crate::storage::CellInput::Cell)
-                .collect() };
+                .collect(),
+        };
         let old = shape(two);
         let new = shape(three);
         assert_ne!(old.id().unwrap(), new.id().unwrap());
@@ -232,13 +367,29 @@ fn shared_error_cells_preserve_each_references_original_cause() {
     engine.command(crate::Transaction::Begin).unwrap();
     // Rejections are emitted during saved module execution, as in production.
     engine.saved_names_begin("errors").unwrap();
-    engine.with(|| crate::context::with(|c| {
-        let mut graph = c.module_graph.borrow_mut();
-        for (reference, cause, line) in [("@typeql:first", "missing-first", 1), ("@typeql:second", "missing-second", 2)] {
-            graph.reject_module(Some(reference), crate::lua_boundary::DeclarationLocation { path:"errors.lua".into(), line }, None, None, cause)?;
-        }
-        Ok::<_, CoreError>(())
-    })).unwrap();
+    engine
+        .with(|| {
+            crate::context::with(|c| {
+                let mut graph = c.module_graph.borrow_mut();
+                for (reference, cause, line) in [
+                    ("@typeql:first", "missing-first", 1),
+                    ("@typeql:second", "missing-second", 2),
+                ] {
+                    graph.reject_module(
+                        Some(reference),
+                        crate::lua_boundary::DeclarationLocation {
+                            path: "errors.lua".into(),
+                            line,
+                        },
+                        None,
+                        None,
+                        cause,
+                    )?;
+                }
+                Ok::<_, CoreError>(())
+            })
+        })
+        .unwrap();
     append_fixture(&engine,json!({"records":[
         {"kind":"member","ref":"@typeql:first-member","receiver":"@typeql:first","name":"value","location":{"path":"errors.lua","line":3}},
         {"kind":"member","ref":"@typeql:second-member","receiver":"@typeql:second","name":"value","location":{"path":"errors.lua","line":4}},
@@ -250,7 +401,9 @@ fn shared_error_cells_preserve_each_references_original_cause() {
         ("first-dependent", "missing-first"),
         ("second-dependent", "missing-second"),
     ] {
-        let failure = engine.check_references(&[format!("@typeql:{reference}")]).unwrap_err();
+        let failure = engine
+            .check_references(&[format!("@typeql:{reference}")])
+            .unwrap_err();
         assert!(failure.to_string().contains(cause), "{failure}");
     }
 }
@@ -286,9 +439,7 @@ fn error_results_distinguish_causes_and_ignore_declaration_locations() {
         .unwrap();
     engine.saved_names_finish().unwrap();
     for (reference, message) in [("@typeql:a", "first cause"), ("@typeql:b", "second cause")] {
-        let error = engine
-            .check_references(&[reference.into()])
-            .unwrap_err();
+        let error = engine.check_references(&[reference.into()]).unwrap_err();
         assert_eq!(error.to_string(), message);
     }
 }
@@ -309,15 +460,13 @@ fn changed_binary_formulas_keep_the_descendants_type_hash() {
         {"kind":"binary","ref":"@typeql:new","left":{"reference":"@typeql:field"},"right":{"kind":"number","value":3},"operator":"*"},
         {"kind":"binary","ref":"@typeql:new-child","left":{"reference":"@typeql:new"},"right":{"reference":"@typeql:field"},"operator":"+"}
     ] }))).unwrap();
-    engine
-        .validate_declarations()
-        .unwrap();
+    engine.validate_declarations().unwrap();
     engine
         .with(|| {
             crate::context::with(|c| {
                 let graph = c.module_graph.borrow();
-                let old = reference(&graph,&json!("@typeql:old-child"))?;
-                let new = reference(&graph,&json!("@typeql:new-child"))?;
+                let old = reference(&graph, &json!("@typeql:old-child"))?;
+                let new = reference(&graph, &json!("@typeql:new-child"))?;
                 assert_ne!(old, new);
                 assert_eq!(cell_type_hash(&old)?, cell_type_hash(&new)?);
                 Ok::<_, CoreError>(())
@@ -328,28 +477,63 @@ fn changed_binary_formulas_keep_the_descendants_type_hash() {
 
 #[test]
 fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
-    let mut engine=crate::Engine::memory().unwrap();engine.command(crate::Transaction::Begin).unwrap();
-    engine.saved_names_begin("entry").unwrap();engine.saved_name_scope("one",false,true).unwrap();
-    declarations(&mut engine,1,false);
-    engine.saved_name_scope("two",false,true).unwrap();
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command(crate::Transaction::Begin).unwrap();
+    engine.saved_names_begin("entry").unwrap();
+    engine.saved_name_scope("one", false, true).unwrap();
+    declarations(&mut engine, 1, false);
+    engine.saved_name_scope("two", false, true).unwrap();
     append_fixture(&engine,proven_fixture(json!({"records":[
         {"kind":"field","ref":"@typeql:extra","domain":"@typeql:a","namespace":"models.a","name":"extra","returns":"number","location":{"path":"models/extra.lua","line":1}}
     ]}))).unwrap();
-    engine.with(||crate::context::with(|c| {
-        use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
-        let domain = BaseIdentity::Declared(NominalDeclKey { namespace: "models.a".into(), name: "Status".into() });
-        let value_key=crate::storage::CellNameKey::metric("models.a", "value", domain.key()?);
-        let extra_key=crate::storage::CellNameKey::metric("models.a", "extra", domain.key()?);
-        for (key,owner) in [(&value_key,"one"),(&extra_key,"two")] {
-            let candidate = c.store.cell_get_name(key)?.expect("exact candidate");
-            assert_eq!(candidate.metadata.owner(), owner);
-            assert!(c.store.cell_get_name(&crate::storage::CellNameKey::object(key.member().unwrap().0.clone(),key.member().unwrap().1))?.is_none(),"an object key cannot address a metric");
-        }
-        assert!(c.store.cell_get_name(&crate::storage::CellNameKey::NamespaceMembers { namespace: "models.a".into() })?.is_none());
-        let writes=c.store.stats().writes;
-        for _ in 0..2 {let names=c.store.cell_selector_bindings(&crate::storage::CellNameKey::NamespaceMembers { namespace: "models.a".into() })?;assert!(names.iter().any(|binding|binding.key == value_key));assert!(names.iter().any(|binding|binding.key == extra_key));}
-        assert_eq!(c.store.stats().writes,writes,"range reads create no catalogue or copied roots");
-        Ok::<(),CoreError>(())
-    })).unwrap();
+    engine
+        .with(|| {
+            crate::context::with(|c| {
+                use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
+                let domain = BaseIdentity::Declared(NominalDeclKey {
+                    namespace: "models.a".into(),
+                    name: "Status".into(),
+                });
+                let value_key =
+                    crate::storage::CellNameKey::metric("models.a", "value", domain.key()?);
+                let extra_key =
+                    crate::storage::CellNameKey::metric("models.a", "extra", domain.key()?);
+                for (key, owner) in [(&value_key, "one"), (&extra_key, "two")] {
+                    let candidate = c.store.cell_get_name(key)?.expect("exact candidate");
+                    assert_eq!(candidate.metadata.owner(), owner);
+                    assert!(
+                        c.store
+                            .cell_get_name(&crate::storage::CellNameKey::object(
+                                key.member().unwrap().0.clone(),
+                                key.member().unwrap().1
+                            ))?
+                            .is_none(),
+                        "an object key cannot address a metric"
+                    );
+                }
+                assert!(c
+                    .store
+                    .cell_get_name(&crate::storage::CellNameKey::NamespaceMembers {
+                        namespace: "models.a".into()
+                    })?
+                    .is_none());
+                let writes = c.store.stats().writes;
+                for _ in 0..2 {
+                    let names = c.store.cell_selector_bindings(
+                        &crate::storage::CellNameKey::NamespaceMembers {
+                            namespace: "models.a".into(),
+                        },
+                    )?;
+                    assert!(names.iter().any(|binding| binding.key == value_key));
+                    assert!(names.iter().any(|binding| binding.key == extra_key));
+                }
+                assert_eq!(
+                    c.store.stats().writes,
+                    writes,
+                    "range reads create no catalogue or copied roots"
+                );
+                Ok::<(), CoreError>(())
+            })
+        })
+        .unwrap();
 }
-

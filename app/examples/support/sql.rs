@@ -364,7 +364,8 @@ fn stamp(d: DateTime<FixedOffset>) -> Json {
     json!(d.to_rfc3339_opts(SecondsFormat::AutoSi, true))
 }
 fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
-    if !matches!(name, "ARRAY_CONSTRUCT" | "ARRAY_CONSTRUCT_COMPACT") && a.iter().any(Json::is_null) {
+    if !matches!(name, "ARRAY_CONSTRUCT" | "ARRAY_CONSTRUCT_COMPACT") && a.iter().any(Json::is_null)
+    {
         return Ok(Json::Null);
     }
     let text = |i: usize| {
@@ -374,7 +375,9 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
     let date = |i: usize| parse(text(i)?);
     let result = match name {
         "ARRAY_CONSTRUCT" => Json::Array(a.to_vec()),
-        "ARRAY_CONSTRUCT_COMPACT" => Json::Array(a.iter().filter(|v| !v.is_null()).cloned().collect()),
+        "ARRAY_CONSTRUCT_COMPACT" => {
+            Json::Array(a.iter().filter(|v| !v.is_null()).cloned().collect())
+        }
         "GET" => a[0]
             .as_array()
             .ok_or("GET expects array")?
@@ -538,8 +541,12 @@ fn normalize(v: &Json, dates: bool) -> Json {
         Json::Bool(b) => json!(if *b { 1.0 } else { 0.0 }),
         // Large integer results must compare exactly: rounding through f64
         // would make distinct integer identities compare equal.
-        Json::Number(n) if n.as_i64().is_some_and(|i| i.unsigned_abs() >= (1 << 53))
-            || n.as_u64().is_some_and(|i| i >= (1 << 53)) => v.clone(),
+        Json::Number(n)
+            if n.as_i64().is_some_and(|i| i.unsigned_abs() >= (1 << 53))
+                || n.as_u64().is_some_and(|i| i >= (1 << 53)) =>
+        {
+            v.clone()
+        }
         Json::Number(n) => json!((n.as_f64().unwrap() * 1e9).round() / 1e9),
         Json::String(s) if dates && s.len() >= 10 && parse(s).is_ok() => json!(&s[..10]),
         Json::Array(a) => Json::Array(a.iter().map(|v| normalize(v, dates)).collect()),
@@ -566,7 +573,11 @@ fn check_shape(query: &Json, sql: &str) {
     for property in ["contains", "excludes"] {
         for fragment in shape[property].as_array().into_iter().flatten() {
             let fragment = fragment.as_str().expect("SQL fragment must be text");
-            assert_eq!(sql.contains(fragment), property == "contains", "{name}: {property} {fragment:?}\n{sql}");
+            assert_eq!(
+                sql.contains(fragment),
+                property == "contains",
+                "{name}: {property} {fragment:?}\n{sql}"
+            );
         }
     }
     if let Some(fields) = shape["fields"].as_object() {
@@ -575,25 +586,42 @@ fn check_shape(query: &Json, sql: &str) {
         }
     }
     if let Some(names) = shape["columns"].as_array() {
-        let actual: Vec<_> = list(&query["inspection"]["columns"]).iter().map(|col| col["name"].clone()).collect();
+        let actual: Vec<_> = list(&query["inspection"]["columns"])
+            .iter()
+            .map(|col| col["name"].clone())
+            .collect();
         assert_eq!(&actual, names, "{name}: visible columns");
     }
     if let Some(names) = shape["parameter_names"].as_array() {
-        let actual: Vec<_> = list(&query["parameters"]).iter().map(|param| param["name"].clone()).collect();
+        let actual: Vec<_> = list(&query["parameters"])
+            .iter()
+            .map(|param| param["name"].clone())
+            .collect();
         assert_eq!(&actual, names, "{name}: SQL parameters");
     }
     if let Some(text) = shape["dimension_type_contains"].as_str() {
-        assert!(query["inspection"]["dimension"]["type"]["name"].as_str().unwrap().contains(text), "{name}: dimension type");
+        assert!(
+            query["inspection"]["dimension"]["type"]["name"]
+                .as_str()
+                .unwrap()
+                .contains(text),
+            "{name}: dimension type"
+        );
     }
     if let Some(columns) = shape["column_types"].as_object() {
         for (column, expected) in columns {
-            let actual = list(&query["inspection"]["columns"]).iter()
-                .find(|col| col["name"] == *column).expect("expected visible column");
+            let actual = list(&query["inspection"]["columns"])
+                .iter()
+                .find(|col| col["name"] == *column)
+                .expect("expected visible column");
             if let Some(dtype) = expected.get("type") {
                 assert_eq!(&actual["type"]["name"], dtype, "{name}: type of {column}");
             }
             if let Some(nullable) = expected.get("nullable") {
-                assert_eq!(&actual["nullable"], nullable, "{name}: nullability of {column}");
+                assert_eq!(
+                    &actual["nullable"], nullable,
+                    "{name}: nullability of {column}"
+                );
             }
         }
     }
@@ -605,7 +633,7 @@ pub fn check(group: &Json, dates: bool) -> usize {
     let mut schemas = BTreeSet::new();
     for t in list(&group["tables"]) {
         let schema = t["database"].as_str().unwrap();
-        if schemas.insert(schema) && schema!="main" {
+        if schemas.insert(schema) && schema != "main" {
             db.execute_batch(&format!("ATTACH DATABASE ':memory:' AS {}", quote(schema)))
                 .unwrap();
         }
@@ -664,7 +692,9 @@ pub fn check(group: &Json, dates: bool) -> usize {
     let queries = list(&group["queries"]);
     for q in queries {
         if let Some(expected) = q["expected_compile_error"].as_str() {
-            let error = q["compile_error"].as_str().expect("expected saved SQL compilation to fail");
+            let error = q["compile_error"]
+                .as_str()
+                .expect("expected saved SQL compilation to fail");
             assert!(error.contains(expected), "{}: {error}", q["name"]);
             continue;
         }
@@ -672,20 +702,23 @@ pub fn check(group: &Json, dates: bool) -> usize {
         if q["shape"].is_object() {
             check_shape(q, compiled);
             if let Some(other) = q["shape"]["different_cube_schema"].as_str() {
-                let other = queries.iter().find(|query| query["name"] == other).expect("missing comparison cube");
-                let first = q["grouping"]["cube"]["schema"].as_str().expect("missing cube schema");
-                let second = other["grouping"]["cube"]["schema"].as_str().expect("missing comparison cube schema");
+                let other = queries
+                    .iter()
+                    .find(|query| query["name"] == other)
+                    .expect("missing comparison cube");
+                let first = q["grouping"]["cube"]["schema"]
+                    .as_str()
+                    .expect("missing cube schema");
+                let second = other["grouping"]["cube"]["schema"]
+                    .as_str()
+                    .expect("missing comparison cube schema");
                 assert_ne!(first, second);
             }
             if q.get("expected").is_none() && q.get("expected_error").is_none() {
                 continue;
             }
         }
-        let sql = translate(
-            compiled,
-            &q["parameters"],
-            &group["bindings"],
-        );
+        let sql = translate(compiled, &q["parameters"], &group["bindings"]);
         let mut statement = db
             .prepare(&sql)
             .unwrap_or_else(|e| panic!("{}: {e}", q["name"]));

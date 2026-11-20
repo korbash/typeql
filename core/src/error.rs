@@ -16,7 +16,9 @@ impl CoreError {
         match self {
             Self::InputConflict(_) => "input-conflict",
             Self::Storage(_) => "storage",
-            Self::Invalid(_) | Self::UnavailableReference(_) | Self::Semantic(_) => "invalid-request",
+            Self::Invalid(_) | Self::UnavailableReference(_) | Self::Semantic(_) => {
+                "invalid-request"
+            }
             Self::Internal(_) => "internal",
             Self::Limit(_) => "resource-limit",
         }
@@ -33,7 +35,10 @@ impl CoreError {
         Self::Internal(text)
     }
     pub(crate) fn invalidates_command(&self) -> bool {
-        !matches!(self, Self::Invalid(_) | Self::UnavailableReference(_) | Self::Semantic(_))
+        !matches!(
+            self,
+            Self::Invalid(_) | Self::UnavailableReference(_) | Self::Semantic(_)
+        )
     }
 }
 impl From<String> for CoreError {

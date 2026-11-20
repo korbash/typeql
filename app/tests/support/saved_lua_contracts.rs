@@ -36,21 +36,43 @@ return shown
     assert_eq!(report["errors"], json!([]), "{report}");
     assert_eq!(report["attempt"]["barriers"], 0, "{report}");
     let shown = display(&model, "demo/model.lua");
-    assert_eq!(column_names(&shown), ["any_support", "explicit", "key", "null_support", "support", "total"]);
+    assert_eq!(
+        column_names(&shown),
+        [
+            "any_support",
+            "explicit",
+            "key",
+            "null_support",
+            "support",
+            "total"
+        ]
+    );
     for (index, nullable) in [(0, true), (1, true), (4, true), (5, false)] {
         let column = &shown["columns"][index];
         assert_eq!(column["nullable"], nullable, "{column}");
-        assert!(column["type"]["name"].as_str().unwrap().contains("Unit"), "{column}");
+        assert!(
+            column["type"]["name"].as_str().unwrap().contains("Unit"),
+            "{column}"
+        );
     }
     let result = aggregate_sql(&model, "demo/model.lua");
-    assert!(result["sql"].as_str().unwrap().contains("IS NOT NULL"), "{result}");
+    assert!(
+        result["sql"].as_str().unwrap().contains("IS NOT NULL"),
+        "{result}"
+    );
     assert!(result["sql"].as_str().unwrap().contains("CASE"), "{result}");
-    assert_eq!(sql_execution::check(&json!({"tables":[],"queries":[{
-        "name":"symbolic unit support",
-        "sql":result["sql"], "parameters":result["parameters"],
-        "expected":[{"any_support":"unit","explicit":"unit","key":1,"null_support":null,"support":"unit","total":"unit"},
-                    {"any_support":null,"explicit":null,"key":2,"null_support":null,"support":null,"total":"unit"}]
-    }]}), false), 1);
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables":[],"queries":[{
+                "name":"symbolic unit support",
+                "sql":result["sql"], "parameters":result["parameters"],
+                "expected":[{"any_support":"unit","explicit":"unit","key":1,"null_support":null,"support":"unit","total":"unit"},
+                            {"any_support":null,"explicit":null,"key":2,"null_support":null,"support":null,"total":"unit"}]
+            }]}),
+            false
+        ),
+        1
+    );
 }
 
 #[test]
@@ -87,14 +109,28 @@ return tq.defined(Row.optional).with_namespace(ns:only{'id','optional'})
         assert_eq!(column_names(&shown), vec!["id", "optional"]);
         assert_eq!(shown["columns"][1]["nullable"], nullable, "{shown}");
         let query = aggregate_sql(&model, "demo/model.lua");
-        assert_eq!(sql_execution::check(&json!({"tables":tables,"queries":[{
-            "name":"defined optional facts",
-            "sql":query["sql"],"parameters":query["parameters"],"expected":expected
-        }]}), false), 1);
+        assert_eq!(
+            sql_execution::check(
+                &json!({"tables":tables,"queries":[{
+                    "name":"defined optional facts",
+                    "sql":query["sql"],"parameters":query["parameters"],"expected":expected
+                }]}),
+                false
+            ),
+            1
+        );
     };
-    verify(&model.rebuild(), false, json!([{"id":1,"optional":"present"}]));
+    verify(
+        &model.rebuild(),
+        false,
+        json!([{"id":1,"optional":"present"}]),
+    );
     let related = source.replace("defined(Row.optional)", "defined(Row.parent.optional)");
-    verify(&model.save("demo/model.lua", &related), true, json!([{"id":2,"optional":null}]));
+    verify(
+        &model.save("demo/model.lua", &related),
+        true,
+        json!([{"id":2,"optional":null}]),
+    );
 }
 
 #[test]
@@ -135,13 +171,20 @@ return out
     let changed = model.save("demo/model.lua", &changed_source);
     assert_eq!(changed["errors"], json!([]), "{changed}");
     for field in ["id", "account"] {
-        assert_eq!(metric(&changed, "inverse_source", field), metric(&initial, "inverse_source", field));
+        assert_eq!(
+            metric(&changed, "inverse_source", field),
+            metric(&initial, "inverse_source", field)
+        );
     }
     let changed_sql = read_key(99);
     assert_ne!(changed_sql, original_sql);
-    let broken = changed_source.replace("'account',tq.Number,{inverse=true}", "'account',tq.Number");
+    let broken =
+        changed_source.replace("'account',tq.Number,{inverse=true}", "'account',tq.Number");
     let report = model.save("demo/model.lua", &broken);
-    assert!(report["errors"].to_string().contains("invertible"), "{report}");
+    assert!(
+        report["errors"].to_string().contains("invertible"),
+        "{report}"
+    );
     let restored = model.save("demo/model.lua", &changed_source);
     assert_eq!(restored["errors"], json!([]), "{restored}");
     assert_eq!(read_key(99), changed_sql);
@@ -168,22 +211,40 @@ return Row
     for (needle, line) in [
         ("cannot return null", "Row:declare('broken'"),
         ("parameter name", "Row.bad_name="),
-        ("parameter expects a name and description", "Row.bad_description="),
+        (
+            "parameter expects a name and description",
+            "Row.bad_description=",
+        ),
         ("case expects one ordered branch table", "Row.bad_branches="),
         ("case branch needs a condition", "Row.missing_condition="),
     ] {
-        let error = errors.iter().find(|error| error["message"].as_str().unwrap_or("").contains(needle))
+        let error = errors
+            .iter()
+            .find(|error| error["message"].as_str().unwrap_or("").contains(needle))
             .unwrap_or_else(|| panic!("missing {needle}: {errors:?}"));
-        let line = source.lines().position(|source_line| source_line.starts_with(line)).unwrap() + 1;
+        let line = source
+            .lines()
+            .position(|source_line| source_line.starts_with(line))
+            .unwrap()
+            + 1;
         assert_eq!(error["line"], line, "{error}");
     }
     let healthy = metric(&invalid, "constructor_errors", "healthy");
     let inspected = model.rpc("typeql/inspect", json!({"cell":healthy}));
-    assert_eq!(inspected["result"]["type"]["Metric"]["result"], json!({"Base":{"Builtin":"Number"}}));
+    assert_eq!(
+        inspected["result"]["type"]["Metric"]["result"],
+        json!({"Base":{"Builtin":"Number"}})
+    );
     let repaired_code = source
         .replace("'broken',tq.Number|nil", "'broken',tq.Number")
-        .replace("parameter('', 'Missing name')", "parameter('limit', 'Limit')")
-        .replace("parameter('threshold')", "parameter('threshold', 'Threshold')")
+        .replace(
+            "parameter('', 'Missing name')",
+            "parameter('limit', 'Limit')",
+        )
+        .replace(
+            "parameter('threshold')",
+            "parameter('threshold', 'Threshold')",
+        )
         .replace("Row:case(1)", "Row:case{{true,1}}")
         .replace("Row:case{{[2]=1}}", "Row:case{{true,1}}");
     let repaired = model.save("demo/model.lua", &repaired_code);
@@ -214,20 +275,38 @@ ns.query=function() return Item.with_namespace(ns:only{'amount'}) end
 return ns
 "#;
     let entry = "return require('demo.provider').query()";
-    let make = |data| Model::new(&[("demo/model.lua", entry), ("demo/provider.lua", provider), ("demo/data.lua", data)]);
+    let make = |data| {
+        Model::new(&[
+            ("demo/model.lua", entry),
+            ("demo/provider.lua", provider),
+            ("demo/data.lua", data),
+        ])
+    };
     let left = make("return {amount=5,marker=true}");
     let right = make("return {amount=2}");
     for (model, marker, amount) in [(&left, true, 5), (&right, false, 2), (&left, true, 5)] {
         let report = model.rebuild();
         assert_eq!(report["errors"], json!([]), "{report}");
         assert_eq!(report["attempt"]["barriers"], 0, "{report}");
-        assert_eq!(report["names"].as_array().unwrap().iter()
-            .any(|row| row[0] == "shared_model" && row[1] == "Marker"), marker);
+        assert_eq!(
+            report["names"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row[0] == "shared_model" && row[1] == "Marker"),
+            marker
+        );
         let query = aggregate_sql(model, "demo/model.lua");
-        assert_eq!(sql_execution::check(&json!({"tables":[],"queries":[{
-            "name":"independent stored rows",
-            "sql":query["sql"],"parameters":query["parameters"],"expected":[{"amount":amount}]
-        }]}), false), 1);
+        assert_eq!(
+            sql_execution::check(
+                &json!({"tables":[],"queries":[{
+                    "name":"independent stored rows",
+                    "sql":query["sql"],"parameters":query["parameters"],"expected":[{"amount":amount}]
+                }]}),
+                false
+            ),
+            1
+        );
     }
 }
 
@@ -256,16 +335,30 @@ bot:declare('name',tq.String)
     assert_eq!(report["errors"], json!([]), "{report}");
     assert_eq!(report["attempt"]["barriers"], 0, "{report}");
     let view = display(&model, "demo/model.lua");
-    let selected = view["columns"].as_array().unwrap().iter().map(|column| (
-        column["name"].as_str().unwrap(),
-        column["binding"]["namespace"].as_str().unwrap(),
-        column["applicability"].as_str().unwrap(),
-    )).collect::<Vec<_>>();
-    assert_eq!(selected, vec![
-        ("confirmed", "core", "full"), ("email", "core", "full"),
-        ("id", "bots", "full"), ("kind", "core", "full"), ("name", "bots", "full"),
-        ("registration_date", "core", "full"), ("upper_name", "core", "full"),
-    ]);
+    let selected = view["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|column| {
+            (
+                column["name"].as_str().unwrap(),
+                column["binding"]["namespace"].as_str().unwrap(),
+                column["applicability"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        selected,
+        vec![
+            ("confirmed", "core", "full"),
+            ("email", "core", "full"),
+            ("id", "bots", "full"),
+            ("kind", "core", "full"),
+            ("name", "bots", "full"),
+            ("registration_date", "core", "full"),
+            ("upper_name", "core", "full"),
+        ]
+    );
 }
 
 #[test]

@@ -3,7 +3,10 @@ include!("support/saved_lsp.rs");
 fn did_change_without_save_uses_disk_hover() {
     let mut lsp = Lsp::baseline();
     let before = lsp.builds();
-    lsp.change(2, &SOURCE.replace("tq.namespace('demo').Item.field", "true"));
+    lsp.change(
+        2,
+        &SOURCE.replace("tq.namespace('demo').Item.field", "true"),
+    );
     string_hover(&lsp.hover_ready(3));
     assert_eq!(lsp.builds(), before);
     let r = lsp.report();
@@ -126,8 +129,10 @@ fn save_during_rebuild_waits_for_the_next_revision() {
     for kind in ["Bool", "String"] {
         let mut lsp = Lsp::baseline();
         let before = lsp.report();
-        let gated = model(0., "Number")
-            .replace("local ns=tq.namespace('demo');", &(gate() + "local ns=tq.namespace('demo');"));
+        let gated = model(0., "Number").replace(
+            "local ns=tq.namespace('demo');",
+            &(gate() + "local ns=tq.namespace('demo');"),
+        );
         lsp.saved("demo/model.lua", &gated);
         lsp.hover(3);
         stopped_executor(&lsp);
@@ -175,7 +180,10 @@ fn rebuild_and_check_build_saved_files_and_check_fails() {
 ",
     );
     assert!(!lsp.cli("check").status.success());
-    lsp.saved("demo/model.lua","local tq=require('typeql');error('semantic factory failure')");
+    lsp.saved(
+        "demo/model.lua",
+        "local tq=require('typeql');error('semantic factory failure')",
+    );
     let semantic = lsp.cli("check");
     assert!(
         !semantic.status.success(),
@@ -195,7 +203,8 @@ fn rebuild_and_check_build_saved_files_and_check_fails() {
 fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
     let mut lsp = Lsp::baseline();
     let first = |kind: &str, table: &str| {
-        format!(r#"local tq=require('typeql')
+        format!(
+            r#"local tq=require('typeql')
 local ns=tq.namespace('first');ns.First=tq.dimension(tq.Number)
 local first=ns.First.with_namespace(ns)
 first:declare('id',tq.Number,{{inverse=true}})
@@ -206,22 +215,33 @@ first:from(source,function(read)
  local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded)
  out.id=raw.id;out.value=raw.value;return out
 end,{{identity='id'}})
-return first"#)
+return first"#
+        )
     };
     let entry = |model_source: String| {
         "local a=require('demo.first');".to_owned()
             + &model_source.replace("return true", "return a")
     };
-    fs::write(lsp.root.join("demo/first.lua"), first("String", "first_old")).unwrap();
+    fs::write(
+        lsp.root.join("demo/first.lua"),
+        first("String", "first_old"),
+    )
+    .unwrap();
     lsp.saved("demo/model.lua", &entry(model(0., "String")));
     string_hover(&lsp.hover_ready(3));
     let sql = lsp.cli("sql");
-    assert!(sql.status.success(), "{}", String::from_utf8_lossy(&sql.stderr));
+    assert!(
+        sql.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sql.stderr)
+    );
     assert!(String::from_utf8_lossy(&sql.stdout).contains("\"main\".\"first_old\""));
     let before = lsp.report();
     lsp.saved("demo/first.lua", &first("Bool", "first_new"));
-    let gated =
-        model(0., "Number").replace("local ns=tq.namespace('demo');", &(gate() + "local ns=tq.namespace('demo');"));
+    let gated = model(0., "Number").replace(
+        "local ns=tq.namespace('demo');",
+        &(gate() + "local ns=tq.namespace('demo');"),
+    );
     lsp.saved("demo/model.lua", &entry(gated));
     lsp.hover(4);
     let pid = stopped_executor(&lsp);
@@ -256,20 +276,41 @@ return first"#)
     );
     assert!(lsp.report()["pending"].as_object().unwrap().is_empty());
     let sql = lsp.cli("sql");
-    assert!(sql.status.success(), "{}", String::from_utf8_lossy(&sql.stderr));
+    assert!(
+        sql.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sql.stderr)
+    );
     let sql = String::from_utf8_lossy(&sql.stdout);
-    assert!(sql.contains("\"main\".\"first_new\"") && !sql.contains("first_old"), "{sql}");
+    assert!(
+        sql.contains("\"main\".\"first_new\"") && !sql.contains("first_old"),
+        "{sql}"
+    );
 }
 fn twenty() -> Lsp {
-    let lsp=Lsp::new(0.);let mut entry=String::new();
+    let lsp = Lsp::new(0.);
+    let mut entry = String::new();
     for i in 0..20 {
-        entry+=&format!("require('demo.m{i}');\n");
+        entry += &format!("require('demo.m{i}');\n");
         let mut source=format!("local tq=require('typeql')\nlocal ns=tq.namespace('m{i}');ns.Item=tq.dimension(tq.Number);tq.use(ns)\n");
-        for j in 0..100 {source+=&format!("ns.Item.with_namespace(ns):declare('field{j}',tq.String)\n");}
-        source+="local field0=ns.Item.field0\nreturn true\n";fs::write(lsp.root.join(format!("demo/m{i}.lua")),source).unwrap();
+        for j in 0..100 {
+            source += &format!("ns.Item.with_namespace(ns):declare('field{j}',tq.String)\n");
+        }
+        source += "local field0=ns.Item.field0\nreturn true\n";
+        fs::write(lsp.root.join(format!("demo/m{i}.lua")), source).unwrap();
     }
-    entry+="return true\n";fs::write(lsp.root.join("demo/model.lua"),entry).unwrap();
-    let mut lsp=lsp;lsp.open(&SOURCE);let path=lsp.root.join("demo/m0.lua");let source=fs::read_to_string(&path).unwrap();let offset=source.rfind("ns.Item.field0").unwrap()+9;let line=source[..offset].matches('\n').count();let character=offset-source[..offset].rfind('\n').map_or(0,|i|i+1);lsp.target=Some((path,line,character));string_hover(&lsp.hover_ready(2));lsp
+    entry += "return true\n";
+    fs::write(lsp.root.join("demo/model.lua"), entry).unwrap();
+    let mut lsp = lsp;
+    lsp.open(&SOURCE);
+    let path = lsp.root.join("demo/m0.lua");
+    let source = fs::read_to_string(&path).unwrap();
+    let offset = source.rfind("ns.Item.field0").unwrap() + 9;
+    let line = source[..offset].matches('\n').count();
+    let character = offset - source[..offset].rfind('\n').map_or(0, |i| i + 1);
+    lsp.target = Some((path, line, character));
+    string_hover(&lsp.hover_ready(2));
+    lsp
 }
 
 fn edited_twenty_module_model() -> (Lsp, Value, Value) {
@@ -288,7 +329,12 @@ fn edited_twenty_module_model() -> (Lsp, Value, Value) {
     let reply = lsp.hover_ready(3);
     eprintln!("2k saved edit-to-hover: {:?}", edit.elapsed());
     assert!(reply.get("error").is_none(), "{reply}");
-    assert!(reply["result"]["contents"]["value"].as_str().is_some_and(|text| text.contains("**metric:** [`false | true`]")), "{reply}");
+    assert!(
+        reply["result"]["contents"]["value"]
+            .as_str()
+            .is_some_and(|text| text.contains("**metric:** [`false | true`]")),
+        "{reply}"
+    );
     let report = lsp.report();
     eprintln!("2k rebuild counters: {}", report["attempt"]);
     (lsp, before, report)
@@ -300,7 +346,11 @@ fn one_of_twenty_saved_modules_executes_and_rebuilds_only_users() {
     assert_eq!(report["attempt"]["modules"], json!(["demo.m0"]), "{report}");
     assert_eq!(report["attempt"]["modules_executed"], 1);
     assert_eq!(report["attempt"]["new_cells"], 3, "{}", report["attempt"]);
-    assert_eq!(report["attempt"]["deleted_cells"], 2, "{}", report["attempt"]);
+    assert_eq!(
+        report["attempt"]["deleted_cells"], 2,
+        "{}",
+        report["attempt"]
+    );
     assert_eq!(report["attempt"]["barriers"], 0, "{}", report["attempt"]);
     for i in 1..20 {
         let name = format!("demo.m{i}");
@@ -363,7 +413,7 @@ fn moving_saved_declaration_only_rewrites_name_locations() {
             "position edit wrote semantic table {table}: {report}"
         );
     }
-    let (_,line,character)=lsp.target.as_ref().unwrap();
+    let (_, line, character) = lsp.target.as_ref().unwrap();
     lsp.send(json!({"id":4,"method":"textDocument/definition","params":{"textDocument":{"uri":lsp.uri()},"position":{"line":line,"character":character}}}));
     let definition = lsp.response(4);
     assert!(
@@ -401,10 +451,7 @@ fn a_created_module_is_discovered_and_built_on_the_next_request() {
     // reported, so the edited entry point must be found by rehashing known paths.
     fs::write(
         lsp.root.join("demo/model.lua"),
-        model(0., "String").replace(
-            "return true",
-            "require('demo.extra');return true",
-        ),
+        model(0., "String").replace("return true", "require('demo.extra');return true"),
     )
     .unwrap();
     lsp.send(json!({"method":"workspace/didChangeWatchedFiles","params":{"changes":[{"uri":file_uri(&extra),"type":1}]}}));

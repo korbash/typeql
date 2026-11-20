@@ -74,18 +74,28 @@ mod tests {
             unused: true,
             unused_origins: Some(vec!["Hidden".into()]),
         };
-        for (nullable, explicit_returns, expected) in [(None, false, true), (None, true, false), (Some(false), false, false)] {
-            let child = infer_properties(PropertyDeclaration {
-                shape: MetricShape::Scalar,
-                nullable,
-                explicit_returns,
-                unused: false,
-                unused_origins: None,
-                name: None,
-            }, std::slice::from_ref(&parent));
+        for (nullable, explicit_returns, expected) in [
+            (None, false, true),
+            (None, true, false),
+            (Some(false), false, false),
+        ] {
+            let child = infer_properties(
+                PropertyDeclaration {
+                    shape: MetricShape::Scalar,
+                    nullable,
+                    explicit_returns,
+                    unused: false,
+                    unused_origins: None,
+                    name: None,
+                },
+                std::slice::from_ref(&parent),
+            );
             assert_eq!(child.nullable, expected);
             assert!(child.unused);
-            assert_eq!(child.unused_origins.as_deref(), parent.unused_origins.as_deref());
+            assert_eq!(
+                child.unused_origins.as_deref(),
+                parent.unused_origins.as_deref()
+            );
         }
     }
 }

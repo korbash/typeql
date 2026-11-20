@@ -90,7 +90,7 @@ fn script_exit_code_and_stdout_pass_through_the_host() {
 
 #[test]
 fn explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces() {
-    let fixture=Fixture::new();
+    let fixture = Fixture::new();
     let output=fixture.run(r#"
 local tq=require('typeql')
 local expect=require('spec.support')
@@ -110,11 +110,19 @@ for _,ns in ipairs{first,second} do
 end
 io.write('script-errors-ready\n')
 "#);
-    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout,b"script-errors-ready\n");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"script-errors-ready\n");
     let failed=fixture.run("local tq=require('typeql');local ns=tq.namespace('first');ns.Row=tq.dimension(tq.Number);ns.Row.with_namespace(ns):declare('text',tq.String);tq.use(ns);local value=ns.Row.text.missing;require('typeql.native').request{operation='module_graph',method='validate'}");
     assert!(!failed.status.success());
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("no metric missing"),"{}",String::from_utf8_lossy(&failed.stderr));
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("no metric missing"),
+        "{}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
 }
 #[test]
 fn semantic_commands_keep_their_protected_call_after_global_replacement() {
@@ -131,20 +139,34 @@ return {
 "#,
     )
     .unwrap();
-    fs::write(fixture.0.join("lua/third_party/spec.lua"), r#"
+    fs::write(
+        fixture.0.join("lua/third_party/spec.lua"),
+        r#"
 local protected=require('third_party.protected')
 it('replaces pcall',function() assert(protected.replace()==42) end)
 it('keeps invoking callbacks',function() assert(protected.answer()==43) end)
 it('reports failed callbacks',function() protected.fail() end)
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let workspace = typeql_lsp::workspace::Workspace::load(&fixture.0).unwrap();
     let mut bridge = typeql_lsp::tool_bridge::Bridge::new(&workspace).unwrap();
-    assert_eq!(load_specs(&mut bridge), json!(["replaces pcall", "keeps invoking callbacks", "reports failed callbacks"]));
+    assert_eq!(
+        load_specs(&mut bridge),
+        json!([
+            "replaces pcall",
+            "keeps invoking callbacks",
+            "reports failed callbacks"
+        ])
+    );
     assert_eq!(run_spec(&mut bridge, 1)["ok"], true);
     assert_eq!(run_spec(&mut bridge, 2)["ok"], true);
     let failure = run_spec(&mut bridge, 3);
     assert_eq!(failure["ok"], false);
-    assert!(failure["error"].as_str().unwrap().contains("expected callback failure"));
+    assert!(failure["error"]
+        .as_str()
+        .unwrap()
+        .contains("expected callback failure"));
 }
 #[test]
 fn engine_identity_is_a_stable_build_constant() {
@@ -326,33 +348,53 @@ assert(coroutine.resume(co))
 }
 
 fn load_specs(bridge: &mut typeql_lsp::tool_bridge::Bridge) -> serde_json::Value {
-    bridge.request(json!({"op":"spec_load","module":"third_party.spec"})).unwrap()
+    bridge
+        .request(json!({"op":"spec_load","module":"third_party.spec"}))
+        .unwrap()
 }
 
 fn run_spec(bridge: &mut typeql_lsp::tool_bridge::Bridge, index: usize) -> serde_json::Value {
-    bridge.request(json!({"op":"spec_run","index":index})).unwrap()
+    bridge
+        .request(json!({"op":"spec_run","index":index}))
+        .unwrap()
 }
 
 #[test]
 fn cli_spec_commands_isolate_modules_and_globals_and_reject_stale_indices() {
     let fixture = Fixture::new();
-    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    fs::write(fixture.0.join("typeql.json"), json!({"library":sdk,"entrypoint":"third_party.project"}).to_string()).unwrap();
+    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    fs::write(
+        fixture.0.join("typeql.json"),
+        json!({"library":sdk,"entrypoint":"third_party.project"}).to_string(),
+    )
+    .unwrap();
     fs::write(fixture.0.join("lua/third_party/project.lua"), "return true").unwrap();
-    fs::write(fixture.0.join("lua/third_party/state.lua"), r#"
+    fs::write(
+        fixture.0.join("lua/third_party/state.lua"),
+        r#"
 local count=0
 return function(expected)
   count=count+1
   assert(count==expected)
 end
-"#).unwrap();
-    fs::write(fixture.0.join("lua/third_party/file.lua"), r#"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("lua/third_party/file.lua"),
+        r#"
 local ok,message=pcall(function() return _G.command_leak end)
 assert(not ok and message:find('undeclared global command_leak',1,true),tostring(message))
 _G.command_leak='private'
 return true
-"#).unwrap();
-    fs::write(fixture.0.join("lua/third_party/spec.lua"), r#"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("lua/third_party/spec.lua"),
+        r#"
 local bump=require('third_party.state')
 describe('private',function()
   it('starts with clean state',function()
@@ -375,11 +417,20 @@ describe('private',function()
     file:close()
   end)
 end)
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let workspace = typeql_lsp::workspace::Workspace::load(&fixture.0).unwrap();
     let mut first = typeql_lsp::tool_bridge::Bridge::new(&workspace).unwrap();
     let names = load_specs(&mut first);
-    assert_eq!(names, json!(["private / starts with clean state", "private / retains live closures", "private / writes the worker pid"]));
+    assert_eq!(
+        names,
+        json!([
+            "private / starts with clean state",
+            "private / retains live closures",
+            "private / writes the worker pid"
+        ])
+    );
     assert_eq!(run_spec(&mut first, 1)["ok"], true);
     let mut second = typeql_lsp::tool_bridge::Bridge::new(&workspace).unwrap();
     assert_eq!(load_specs(&mut second), names);
@@ -393,7 +444,10 @@ end)
     #[cfg(target_os = "linux")]
     {
         assert_eq!(run_spec(&mut third, 3)["ok"], true);
-        let pid = fs::read_to_string(fixture.0.join("spec-pid")).unwrap().parse::<libc::pid_t>().unwrap();
+        let pid = fs::read_to_string(fixture.0.join("spec-pid"))
+            .unwrap()
+            .parse::<libc::pid_t>()
+            .unwrap();
         assert!(pid > 1);
         assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
         let request = || json!({"op":"spec_run","index":2});

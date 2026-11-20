@@ -65,7 +65,11 @@ impl Analysis<'_> {
         use crate::sets::Node as Set;
         if let Some(parent) = dtype.refinement_parent() {
             let physical = self.physical(parent)?;
-            return Ok(if &physical == parent && dtype.predicate().is_some() { dtype.clone() } else { physical });
+            return Ok(if &physical == parent && dtype.predicate().is_some() {
+                dtype.clone()
+            } else {
+                physical
+            });
         }
         match dtype.set_node() {
             Some(Set::Literal { value, .. }) => self.literal(value),
@@ -74,16 +78,26 @@ impl Analysis<'_> {
                 let mut out = if union { Type::empty() } else { Type::any() };
                 for part in parts {
                     let t = self.physical(part)?;
-                    out = if union { out.union(&t)? } else { out.intersection(&t)? };
+                    out = if union {
+                        out.union(&t)?
+                    } else {
+                        out.intersection(&t)?
+                    };
                 }
                 Ok(out)
             }
             Some(Set::Negate { parent }) => {
-                if matches!(parent, Type::Base(_)) && !self.builtins.values().any(|value| value == parent) {
+                if matches!(parent, Type::Base(_))
+                    && !self.builtins.values().any(|value| value == parent)
+                {
                     return Ok(Type::any());
                 }
                 let t = self.physical(parent)?;
-                Ok(if t == Type::any() { Type::any() } else { t.negate() })
+                Ok(if t == Type::any() {
+                    Type::any()
+                } else {
+                    t.negate()
+                })
             }
             Some(Set::Product { .. }) => Ok(Type::any()),
             None if matches!(dtype, Type::Base(_)) => {
@@ -125,7 +139,10 @@ impl Analysis<'_> {
             return Ok(());
         };
         match &n {
-            E { meta, kind: ExpressionKind::NullCheck { value, .. } } => {
+            E {
+                meta,
+                kind: ExpressionKind::NullCheck { value, .. },
+            } => {
                 let id = *value;
                 let t = self.eval(id, w, depth + 1)?;
                 let t = if truth == (meta.negated.unwrap_or(false)) {
@@ -135,26 +152,38 @@ impl Analysis<'_> {
                 };
                 w.insert(id, t);
             }
-            E { kind: ExpressionKind::Boolean {
-                left,
-                right,
-                operator,
+            E {
+                kind:
+                    ExpressionKind::Boolean {
+                        left,
+                        right,
+                        operator,
+                        ..
+                    },
                 ..
-            }, .. } if (*operator == O::And && truth) || (*operator == O::Or && !truth) => {
+            } if (*operator == O::And && truth) || (*operator == O::Or && !truth) => {
                 self.assume(*left, truth, w, depth + 1)?;
                 self.assume(*right, truth, w, depth + 1)?;
             }
-            E { kind: ExpressionKind::Unary {
-                operand,
-                operator: O::Not,
+            E {
+                kind:
+                    ExpressionKind::Unary {
+                        operand,
+                        operator: O::Not,
+                        ..
+                    },
                 ..
-            }, .. } => self.assume(*operand, !truth, w, depth + 1)?,
-            E { kind: ExpressionKind::Compare {
-                left,
-                right,
-                operator,
+            } => self.assume(*operand, !truth, w, depth + 1)?,
+            E {
+                kind:
+                    ExpressionKind::Compare {
+                        left,
+                        right,
+                        operator,
+                        ..
+                    },
                 ..
-            }, .. } => {
+            } => {
                 let left = *left;
                 let right = *right;
                 let a = self.eval(left, w, depth + 1)?;
@@ -167,7 +196,10 @@ impl Analysis<'_> {
                         w.insert(left, t);
                     }
                 }
-                if *operator == O::Equal && !truth && matches!(b.set_node(), Some(crate::sets::Node::Literal { .. })) {
+                if *operator == O::Equal
+                    && !truth
+                    && matches!(b.set_node(), Some(crate::sets::Node::Literal { .. }))
+                {
                     let not_b = b.negate();
                     w.insert(left, a.intersection(&not_b)?);
                 }
@@ -193,7 +225,12 @@ impl Analysis<'_> {
         if let Some(t) = w.get(&id) {
             return Ok(t.clone());
         }
-        let fallback = self.inputs.types.get(&id).cloned().unwrap_or_else(Type::any);
+        let fallback = self
+            .inputs
+            .types
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(Type::any);
         if depth > 100 {
             return Ok(fallback);
         }
@@ -205,7 +242,10 @@ impl Analysis<'_> {
             return Ok(fallback);
         };
         match &n {
-            E { kind: ExpressionKind::Literal { value, .. }, .. } => {
+            E {
+                kind: ExpressionKind::Literal { value, .. },
+                ..
+            } => {
                 let declared = self.clean(&fallback)?;
                 if matches!(declared, Type::Base(_)) {
                     if declared.singleton().as_ref() == Some(value) {
@@ -215,8 +255,14 @@ impl Analysis<'_> {
                 }
                 self.literal(value)
             }
-            E { kind: ExpressionKind::Null {..}, .. } => Ok(self.null.clone()),
-            E { meta, kind: ExpressionKind::NullCheck { value, .. } } => {
+            E {
+                kind: ExpressionKind::Null { .. },
+                ..
+            } => Ok(self.null.clone()),
+            E {
+                meta,
+                kind: ExpressionKind::NullCheck { value, .. },
+            } => {
                 let t = self.eval(*value, w, depth + 1)?;
                 let yes = !t.disjoint(self.null)?;
                 let nonnull = self.clean(&t)?;
@@ -233,12 +279,16 @@ impl Analysis<'_> {
                 }
                 Ok(out)
             }
-            E { kind: ExpressionKind::Compare {
-                left,
-                right,
-                operator,
+            E {
+                kind:
+                    ExpressionKind::Compare {
+                        left,
+                        right,
+                        operator,
+                        ..
+                    },
                 ..
-            }, .. } => {
+            } => {
                 let a = self.eval(*left, w, depth + 1)?;
                 let b = self.eval(*right, w, depth + 1)?;
                 let ac = self.clean(&a)?;
@@ -250,7 +300,8 @@ impl Analysis<'_> {
                     let disjoint = pa.disjoint(&pb)?;
                     let same = pa.subtype(&pb)?
                         && pb.subtype(&pa)?
-                        && (matches!(pa.set_node(), Some(crate::sets::Node::Literal { .. })) || matches!(pb.set_node(), Some(crate::sets::Node::Literal { .. })));
+                        && (matches!(pa.set_node(), Some(crate::sets::Node::Literal { .. }))
+                            || matches!(pb.set_node(), Some(crate::sets::Node::Literal { .. })));
                     out = if (*operator == O::Equal && disjoint)
                         || (*operator == O::NotEqual && same)
                     {
@@ -268,12 +319,16 @@ impl Analysis<'_> {
                 }
                 Ok(out)
             }
-            E { kind: ExpressionKind::Boolean {
-                left,
-                right,
-                operator,
+            E {
+                kind:
+                    ExpressionKind::Boolean {
+                        left,
+                        right,
+                        operator,
+                        ..
+                    },
                 ..
-            }, .. } => {
+            } => {
                 let a = self.eval(*left, w, depth + 1)?;
                 let b = self.eval(*right, w, depth + 1)?;
                 let mut out = Type::empty();
@@ -303,11 +358,15 @@ impl Analysis<'_> {
                 }
                 Ok(out)
             }
-            E { kind: ExpressionKind::Unary {
-                operand,
-                operator: O::Not,
+            E {
+                kind:
+                    ExpressionKind::Unary {
+                        operand,
+                        operator: O::Not,
+                        ..
+                    },
                 ..
-            }, .. } => {
+            } => {
                 let input = self.eval(*operand, w, depth + 1)?;
                 let mut out = Type::empty();
                 for v in [false, true] {
@@ -321,11 +380,15 @@ impl Analysis<'_> {
                 }
                 Ok(out)
             }
-            E { kind: ExpressionKind::Case {
-                branches,
-                default: default_value,
+            E {
+                kind:
+                    ExpressionKind::Case {
+                        branches,
+                        default: default_value,
+                        ..
+                    },
                 ..
-            }, .. } => {
+            } => {
                 let mut remaining = w.clone();
                 let mut out = Type::empty();
                 let mut default = true;
@@ -354,7 +417,10 @@ impl Analysis<'_> {
                 }
                 Ok(out)
             }
-            E { kind: ExpressionKind::Coalesce { arguments, .. }, .. } => {
+            E {
+                kind: ExpressionKind::Coalesce { arguments, .. },
+                ..
+            } => {
                 let mut out = Type::empty();
                 let mut missing = true;
                 for arg in arguments {
@@ -371,11 +437,15 @@ impl Analysis<'_> {
                 }
                 Ok(out)
             }
-            E { meta, kind: ExpressionKind::Call {
-                name,
-                arguments: args,
-                ..
-            } } => {
+            E {
+                meta,
+                kind:
+                    ExpressionKind::Call {
+                        name,
+                        arguments: args,
+                        ..
+                    },
+            } => {
                 let name = name.as_str();
                 if name.starts_with("tuple_left_") || name.starts_with("tuple_right_") {
                     let t = self.eval(
@@ -429,7 +499,10 @@ impl Analysis<'_> {
                 }
                 Ok(t)
             }
-            E { kind: ExpressionKind::Binary { left, right, .. }, .. } => {
+            E {
+                kind: ExpressionKind::Binary { left, right, .. },
+                ..
+            } => {
                 let a = self.eval(*left, w, depth + 1)?;
                 let b = self.eval(*right, w, depth + 1)?;
                 let mut t = self.clean(&fallback)?;
@@ -470,14 +543,16 @@ mod tests {
             .collect()
     }
     fn literal(value: Value) -> Node {
-        E { meta: Metadata::default(), kind: ExpressionKind::Literal {
-            value,
-        } }
+        E {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Literal { value },
+        }
     }
     fn coalesce(arguments: Vec<usize>) -> Node {
-        E { meta: Metadata::default(), kind: ExpressionKind::Coalesce {
-            arguments,
-        } }
+        E {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Coalesce { arguments },
+        }
     }
     fn equivalent(a: &Type, b: &Type) {
         assert!(
@@ -529,23 +604,27 @@ mod tests {
         inputs.types.insert(0, optional.clone());
         inputs.nodes.insert(
             1,
-            E { meta: Metadata {
+            E {
+                meta: Metadata {
                     negated: Some(true),
                     ..Default::default()
-                }, kind: ExpressionKind::NullCheck {
-                value: 0,
-            } },
+                },
+                kind: ExpressionKind::NullCheck { value: 0 },
+            },
         );
         inputs.nodes.insert(2, literal(json!(0)));
         inputs.nodes.insert(
             3,
-            E { meta: Metadata::default(), kind: ExpressionKind::Case {
-                branches: vec![crate::formula::Branch {
-                    when: 1,
-                    then_value: 0,
-                }],
-                default: 2,
-            } },
+            E {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Case {
+                    branches: vec![crate::formula::Branch {
+                        when: 1,
+                        then_value: 0,
+                    }],
+                    default: 2,
+                },
+            },
         );
         inputs.nodes.insert(4, coalesce(vec![3, 0]));
         let actual = result(4, &inputs, &types).unwrap();
@@ -557,13 +636,16 @@ mod tests {
         inputs.nodes.remove(&1);
         inputs.nodes.insert(
             3,
-            E { meta: Metadata::default(), kind: ExpressionKind::Case {
-                branches: vec![crate::formula::Branch {
-                    when: 1,
-                    then_value: 2,
-                }],
-                default: 0,
-            } },
+            E {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Case {
+                    branches: vec![crate::formula::Branch {
+                        when: 1,
+                        then_value: 2,
+                    }],
+                    default: 0,
+                },
+            },
         );
         let actual = result(4, &inputs, &types).unwrap();
         equivalent(&actual, &optional);

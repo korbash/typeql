@@ -11,7 +11,8 @@
 include!("support/saved_lsp.rs");
 
 fn assert_clean_rebuild(lsp: &Lsp) {
-    let report=lsp.rebuild();assert!(report["errors"].as_array().unwrap().is_empty(),"{report}");
+    let report = lsp.rebuild();
+    assert!(report["errors"].as_array().unwrap().is_empty(), "{report}");
 }
 fn project(entry: &str, files: &[(&str, &str)]) -> Lsp {
     let root = std::env::temp_dir().join(format!("typeql-target-{}", uuid::Uuid::new_v4()));
@@ -48,17 +49,15 @@ impl Lsp {
         serde_json::from_slice(&output.stdout).unwrap()
     }
     fn run(&self, args: &[&str]) -> std::process::Output {
-        Command::new(
-            lsp_test_binary(),
-        )
-        .args(args)
-        .current_dir(&self.root)
-        .env("TYPEQL_SELECTED_LAUNCHER", "test")
-        .env("TYPEQL_SELECTED_CHECKER", "1")
-        .env_remove("TYPEQL_ROOT")
-        .env_remove("TYPEQL_STORE_FILE")
-        .output()
-        .unwrap()
+        Command::new(lsp_test_binary())
+            .args(args)
+            .current_dir(&self.root)
+            .env("TYPEQL_SELECTED_LAUNCHER", "test")
+            .env("TYPEQL_SELECTED_CHECKER", "1")
+            .env_remove("TYPEQL_ROOT")
+            .env_remove("TYPEQL_STORE_FILE")
+            .output()
+            .unwrap()
     }
 }
 #[test]
@@ -66,17 +65,36 @@ fn c4_graph_only_invalid_result_is_diagnostic_and_cli_failure() {
     let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('id',tq.Number,{inverse=true})\nItem:declare('a',tq.Number)\nlocal view=p:only{'id','a'};local target=Item.with_namespace(view);local source=target:materialized_as{database='main',table='items'};local decoded=tq.file_namespace('decoded');target:from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.id;out.a=raw.a;return out end,{identity='id'});return true\n";
     let consumer="local tq=require('typeql');local ns=tq.use('target');ns.Item.with_namespace(ns).total=ns.Item.a+1;return true";
     let entry="local tq=require('typeql');require('demo.provider');require('demo.consumer');return tq.namespace('target').Item.with_namespace(tq.namespace('target'))";
-    let mut lsp=project("demo.model",&[("demo/provider.lua",provider),("demo/consumer.lua",consumer),("demo/model.lua",entry)]);
+    let mut lsp = project(
+        "demo.model",
+        &[
+            ("demo/provider.lua", provider),
+            ("demo/consumer.lua", consumer),
+            ("demo/model.lua", entry),
+        ],
+    );
     assert_clean_rebuild(&lsp);
-    lsp.saved("demo/provider.lua",&provider.replace("Item:declare('a',tq.Number)\n",""));
-    let rebuilt=lsp.rebuild();let id=owned_name_cell(&lsp.report(),"demo.consumer","total");
-    let observed=lsp.inspect(210,json!({"cell":id}));
-    assert!(observed["result"]["value"]["Error"].is_string(),"{observed}");
-    let errors=lsp.inspect(211,json!({"namespace":"@error/demo.consumer"}));
-    assert!(errors.as_object().is_some_and(|e|!e.is_empty()),"graph-only Error was hidden: {observed}; diagnostics={errors}; rebuilt={rebuilt}");
-    assert_cli_model_error(&lsp,observed["result"]["value"]["Error"].as_str().unwrap());
-    lsp.saved("demo/provider.lua",provider);assert_clean_rebuild(&lsp);
-    assert!(lsp.run(&["check"]).status.success());assert!(lsp.run(&["sql"]).status.success());
+    lsp.saved(
+        "demo/provider.lua",
+        &provider.replace("Item:declare('a',tq.Number)\n", ""),
+    );
+    let rebuilt = lsp.rebuild();
+    let id = owned_name_cell(&lsp.report(), "demo.consumer", "total");
+    let observed = lsp.inspect(210, json!({"cell":id}));
+    assert!(
+        observed["result"]["value"]["Error"].is_string(),
+        "{observed}"
+    );
+    let errors = lsp.inspect(211, json!({"namespace":"@error/demo.consumer"}));
+    assert!(
+        errors.as_object().is_some_and(|e| !e.is_empty()),
+        "graph-only Error was hidden: {observed}; diagnostics={errors}; rebuilt={rebuilt}"
+    );
+    assert_cli_model_error(&lsp, observed["result"]["value"]["Error"].as_str().unwrap());
+    lsp.saved("demo/provider.lua", provider);
+    assert_clean_rebuild(&lsp);
+    assert!(lsp.run(&["check"]).status.success());
+    assert!(lsp.run(&["sql"]).status.success());
 }
 
 #[test]
@@ -85,60 +103,154 @@ fn c4_provider_name_repair_rebuilds_errors_without_consumer_lua() {
     let consumer="local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nlocal Item=ns.Item;local i=Item\nItem.total=i.missing_metric+1\nItem.uses=i.total*2\nreturn true\n";
     let unrelated="local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal i=ns.Item;ns.Item.unrelated=i.other_missing\nreturn true\n";
     let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nrequire('demo.unrelated')\nreturn provider.Item\n";
-    let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",consumer),("demo/unrelated.lua",unrelated)]);
-    let cold=lsp.rebuild();
-    assert!(!cold["errors"].to_string().contains("not a composition"),"{cold}");
+    let mut lsp = project(
+        "demo.model",
+        &[
+            ("demo/model.lua", entry),
+            ("demo/provider.lua", provider),
+            ("demo/consumer.lua", consumer),
+            ("demo/unrelated.lua", unrelated),
+        ],
+    );
+    let cold = lsp.rebuild();
+    assert!(
+        !cold["errors"].to_string().contains("not a composition"),
+        "{cold}"
+    );
     assert_current_safe_interface(&mut lsp);
-    let executions=fs::read(lsp.root.join("consumer-executions")).unwrap();
-    let errors=lsp.inspect(201,json!({"namespace":"@error/demo.consumer"}));
-    let old_errors=errors.as_object().unwrap().values().flat_map(|values|values.as_array().unwrap().iter().map(|value|value["cell"].clone())).collect::<Vec<_>>();
-    assert!(cold["errors"].to_string().contains("missing_metric"),"{cold}");
-    assert!(errors.as_object().is_some_and(|e|e.len()>=2),"{errors}");
-    let mut original=None;
+    let executions = fs::read(lsp.root.join("consumer-executions")).unwrap();
+    let errors = lsp.inspect(201, json!({"namespace":"@error/demo.consumer"}));
+    let old_errors = errors
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|values| {
+            values
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value["cell"].clone())
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        cold["errors"].to_string().contains("missing_metric"),
+        "{cold}"
+    );
+    assert!(errors.as_object().is_some_and(|e| e.len() >= 2), "{errors}");
+    let mut original = None;
     for candidates in errors.as_object().unwrap().values() {
         for candidate in candidates.as_array().unwrap() {
-            let message=candidate["message"].as_str().unwrap();
-            assert!(message.contains("missing_metric"),"dependent must retain first cause: {errors}");
-            if let Some(cause)=&original {assert_eq!(message,cause);}else{original=Some(message.to_owned());}
-            let observed=lsp.inspect(202,json!({"cell":candidate["cell"]}));
-            assert!(matches!(observed["formula"]["operation"].as_str(),Some("member"|"binary"|"formula")),"error must retain original evaluable operation: {observed}");
-            assert!(observed["result"]["value"]["Error"].is_string(),"{observed}");
+            let message = candidate["message"].as_str().unwrap();
+            assert!(
+                message.contains("missing_metric"),
+                "dependent must retain first cause: {errors}"
+            );
+            if let Some(cause) = &original {
+                assert_eq!(message, cause);
+            } else {
+                original = Some(message.to_owned());
+            }
+            let observed = lsp.inspect(202, json!({"cell":candidate["cell"]}));
+            assert!(
+                matches!(
+                    observed["formula"]["operation"].as_str(),
+                    Some("member" | "binary" | "formula")
+                ),
+                "error must retain original evaluable operation: {observed}"
+            );
+            assert!(
+                observed["result"]["value"]["Error"].is_string(),
+                "{observed}"
+            );
         }
     }
-    let unrelated_errors=lsp.inspect(203,json!({"namespace":"@error/demo.unrelated"}));
-    assert_cli_model_error(&lsp,original.as_deref().unwrap());
-    let repaired=provider.replace("return {namespace", "Item:declare('missing_metric',tq.Number)\nreturn {namespace");
-    for (source,broken) in [(repaired.as_str(),false),(provider,true),(repaired.as_str(),false)] {
-        lsp.saved("demo/provider.lua",source);
-        let report=lsp.rebuild();
-        assert_eq!(report["attempt"]["modules"],json!(["demo.provider"]),"{report}");
-        assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions,"unchanged consumer executed");
-        let errors=lsp.inspect(204,json!({"namespace":"@error/demo.consumer"}));
-        assert_eq!(errors.as_object().is_some_and(|e|!e.is_empty()),broken,"{errors}");
-        assert_eq!(lsp.inspect(205,json!({"namespace":"@error/demo.unrelated"})),unrelated_errors,"skipped module errors were erased");
+    let unrelated_errors = lsp.inspect(203, json!({"namespace":"@error/demo.unrelated"}));
+    assert_cli_model_error(&lsp, original.as_deref().unwrap());
+    let repaired = provider.replace(
+        "return {namespace",
+        "Item:declare('missing_metric',tq.Number)\nreturn {namespace",
+    );
+    for (source, broken) in [
+        (repaired.as_str(), false),
+        (provider, true),
+        (repaired.as_str(), false),
+    ] {
+        lsp.saved("demo/provider.lua", source);
+        let report = lsp.rebuild();
+        assert_eq!(
+            report["attempt"]["modules"],
+            json!(["demo.provider"]),
+            "{report}"
+        );
+        assert_eq!(
+            fs::read(lsp.root.join("consumer-executions")).unwrap(),
+            executions,
+            "unchanged consumer executed"
+        );
+        let errors = lsp.inspect(204, json!({"namespace":"@error/demo.consumer"}));
+        assert_eq!(
+            errors.as_object().is_some_and(|e| !e.is_empty()),
+            broken,
+            "{errors}"
+        );
+        assert_eq!(
+            lsp.inspect(205, json!({"namespace":"@error/demo.unrelated"})),
+            unrelated_errors,
+            "skipped module errors were erased"
+        );
         assert_current_safe_interface(&mut lsp);
-        if !broken {for old in &old_errors {assert!(lsp.inspect(212,json!({"cell":old})).is_null(),"repaired error cells must be collected");}}
-        for name in ["total","uses"] {
-            let id=module_cell(&lsp.report(),"demo.consumer",name);
-            let observed=lsp.inspect(206,json!({"cell":id}));
-            if broken {assert_eq!(observed["result"]["value"]["Error"],original.clone().unwrap());}
-            else {assert!(observed["result"]["value"]["Metric"].is_object(),"{observed}");assert!(observed["result"]["type"]["Metric"].is_object(),"{observed}");}
+        if !broken {
+            for old in &old_errors {
+                assert!(
+                    lsp.inspect(212, json!({"cell":old})).is_null(),
+                    "repaired error cells must be collected"
+                );
+            }
+        }
+        for name in ["total", "uses"] {
+            let id = module_cell(&lsp.report(), "demo.consumer", name);
+            let observed = lsp.inspect(206, json!({"cell":id}));
+            if broken {
+                assert_eq!(
+                    observed["result"]["value"]["Error"],
+                    original.clone().unwrap()
+                );
+            } else {
+                assert!(
+                    observed["result"]["value"]["Metric"].is_object(),
+                    "{observed}"
+                );
+                assert!(
+                    observed["result"]["type"]["Metric"].is_object(),
+                    "{observed}"
+                );
+            }
         }
     }
 }
 
-fn assert_current_safe_interface(lsp:&mut Lsp) {
-    let safe=module_cell(&lsp.report(),"demo.provider","safe");
-    let result=lsp.inspect(209,json!({"cell":safe}));
-    assert!(result["result"]["value"]["Metric"].is_object(),"{result}");
+fn assert_current_safe_interface(lsp: &mut Lsp) {
+    let safe = module_cell(&lsp.report(), "demo.provider", "safe");
+    let result = lsp.inspect(209, json!({"cell":safe}));
+    assert!(result["result"]["value"]["Metric"].is_object(), "{result}");
 }
 
-fn assert_cli_model_error(lsp:&Lsp,cause:&str) {
-    for args in [vec!["check"],vec!["sql"]] {
-        let output=lsp.run(&args);
-        let diagnostic=format!("{}{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
-        assert!(!output.status.success(),"{args:?} accepted a model error: {diagnostic}");
-        assert!(diagnostic.contains(cause),"{args:?} must fail for the original model cause {cause}: {diagnostic}");
+fn assert_cli_model_error(lsp: &Lsp, cause: &str) {
+    for args in [vec!["check"], vec!["sql"]] {
+        let output = lsp.run(&args);
+        let diagnostic = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !output.status.success(),
+            "{args:?} accepted a model error: {diagnostic}"
+        );
+        assert!(
+            diagnostic.contains(cause),
+            "{args:?} must fail for the original model cause {cause}: {diagnostic}"
+        );
     }
 }
 
@@ -147,7 +259,8 @@ fn assert_cli_model_error(lsp:&Lsp,cause:&str) {
 fn cross_module_graph() -> Lsp {
     let provider = "local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('a',tq.Number)\np.Output=tq.dimension(tq.Number);local Output=p.Output;return {namespace=p,Item=Item,Output=Output}\n";
     let consumer = "local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\nItem.total=i.a+1\nreturn true\n";
-    let entry = "local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
+    let entry =
+        "local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
     let lsp = project(
         "demo.model",
         &[
@@ -162,9 +275,13 @@ fn cross_module_graph() -> Lsp {
 fn module_cell(report: &Value, module: &str, name: &str) -> Value {
     report["cells"][module]
         .as_object()
-        .unwrap_or_else(||panic!("missing module {module}: {report}"))
+        .unwrap_or_else(|| panic!("missing module {module}: {report}"))
         .iter()
-        .find(|(key, _)| key.rsplit("::").next().is_some_and(|key|key.split('\0').next()==Some(name)))
+        .find(|(key, _)| {
+            key.rsplit("::")
+                .next()
+                .is_some_and(|key| key.split('\0').next() == Some(name))
+        })
         .unwrap_or_else(|| panic!("missing {module}.{name}: {report}"))
         .1
         .clone()
@@ -177,79 +294,231 @@ fn change_provider(lsp: &mut Lsp) {
     );
 }
 
-fn assert_saved_basic_operation(expression: &str, returns: &str, operation: &str, expected_plan: Value) {
+fn assert_saved_basic_operation(
+    expression: &str,
+    returns: &str,
+    operation: &str,
+    expected_plan: Value,
+) {
     let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('a',tq.Number)\nreturn {namespace=p,Item=Item}\n";
     let consumer=format!("local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nItem.total={expression}\nreturn true\n");
-    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
-    let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",&consumer)]);
+    let entry =
+        "local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
+    let mut lsp = project(
+        "demo.model",
+        &[
+            ("demo/model.lua", entry),
+            ("demo/provider.lua", provider),
+            ("demo/consumer.lua", &consumer),
+        ],
+    );
     assert_clean_rebuild(&lsp);
-    let executions=fs::read(lsp.root.join("consumer-executions")).unwrap();
-    let old=module_cell(&lsp.report(),"demo.consumer","total");
-    let original=lsp.inspect(220,json!({"cell":old}));
-    assert!(original["result"]["value"]["Metric"].is_object(),"{original}");
-    let body=original["formula"]["inputs"][1]["Cell"].clone();
-    let body=lsp.inspect(221,json!({"cell":body}));
-    assert_eq!(body["formula"]["operation"],operation,"{body}");
-    let expected=lsp.inspect(223,json!({"namespace":"@sdk","name":returns}));
-    let expected=lsp.inspect(224,json!({"cell":expected[0]["cell"]}));
-    assert_eq!(body["result"]["type"]["Metric"]["result"],expected["result"]["type"]["Set"],"exact public result type: {body}");
-    let plan=&body["result"]["value"]["Metric"]["expression"]["Node"];
-    for (key,value) in expected_plan.as_object().unwrap() {assert_eq!(&plan[key],value,"exact operation plan: {body}");}
-    fn has_literal(plan:&Value,value:&Value)->bool {
-        if plan["tag"]=="literal" && &plan["value"]==value || plan["tag"]=="null" && value.is_null() {return true;}
-        match plan {Value::Array(values)=>values.iter().any(|node|has_literal(node,value)),Value::Object(values)=>values.values().any(|node|has_literal(node,value)),_=>false}
+    let executions = fs::read(lsp.root.join("consumer-executions")).unwrap();
+    let old = module_cell(&lsp.report(), "demo.consumer", "total");
+    let original = lsp.inspect(220, json!({"cell":old}));
+    assert!(
+        original["result"]["value"]["Metric"].is_object(),
+        "{original}"
+    );
+    let body = original["formula"]["inputs"][1]["Cell"].clone();
+    let body = lsp.inspect(221, json!({"cell":body}));
+    assert_eq!(body["formula"]["operation"], operation, "{body}");
+    let expected = lsp.inspect(223, json!({"namespace":"@sdk","name":returns}));
+    let expected = lsp.inspect(224, json!({"cell":expected[0]["cell"]}));
+    assert_eq!(
+        body["result"]["type"]["Metric"]["result"], expected["result"]["type"]["Set"],
+        "exact public result type: {body}"
+    );
+    let plan = &body["result"]["value"]["Metric"]["expression"]["Node"];
+    for (key, value) in expected_plan.as_object().unwrap() {
+        assert_eq!(&plan[key], value, "exact operation plan: {body}");
     }
-    for literal in body["formula"]["literals"]["arguments"].as_array().into_iter().flatten().filter(|v|v["kind"].is_string()) {assert!(has_literal(plan,&literal["value"]),"literal changed or disappeared: {literal}; {body}");}
+    fn has_literal(plan: &Value, value: &Value) -> bool {
+        if plan["tag"] == "literal" && &plan["value"] == value
+            || plan["tag"] == "null" && value.is_null()
+        {
+            return true;
+        }
+        match plan {
+            Value::Array(values) => values.iter().any(|node| has_literal(node, value)),
+            Value::Object(values) => values.values().any(|node| has_literal(node, value)),
+            _ => false,
+        }
+    }
+    for literal in body["formula"]["literals"]["arguments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|v| v["kind"].is_string())
+    {
+        assert!(
+            has_literal(plan, &literal["value"]),
+            "literal changed or disappeared: {literal}; {body}"
+        );
+    }
 
     change_provider(&mut lsp);
     assert_clean_rebuild(&lsp);
-    let after=lsp.report();
-    assert_eq!(after["attempt"]["modules"],json!(["demo.provider"]),"{after}");
-    assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions);
-    let new=module_cell(&after,"demo.consumer","total");
-    assert_ne!(old,new);
-    let changed=lsp.inspect(222,json!({"cell":new}));
-    assert!(changed["result"]["value"]["Metric"].is_object(),"{changed}");
-    assert_eq!(changed["result"]["type"]["Metric"]["domain"],original["result"]["type"]["Metric"]["domain"],"inferred result changes retain the declaration domain");
+    let after = lsp.report();
+    assert_eq!(
+        after["attempt"]["modules"],
+        json!(["demo.provider"]),
+        "{after}"
+    );
+    assert_eq!(
+        fs::read(lsp.root.join("consumer-executions")).unwrap(),
+        executions
+    );
+    let new = module_cell(&after, "demo.consumer", "total");
+    assert_ne!(old, new);
+    let changed = lsp.inspect(222, json!({"cell":new}));
+    assert!(
+        changed["result"]["value"]["Metric"].is_object(),
+        "{changed}"
+    );
+    assert_eq!(
+        changed["result"]["type"]["Metric"]["domain"],
+        original["result"]["type"]["Metric"]["domain"],
+        "inferred result changes retain the declaration domain"
+    );
 }
 
 #[test]
 fn c2_saved_conditionals_recompute_without_consumer_lua() {
-    for expression in ["i.a:gt(0):choose(i.a,i.a)","(function() local select=i.a:gt(0).choose; return select(i.a:gt(0),i.a,i.a) end)()"] {
-        assert_saved_basic_operation(expression,"Number","call",json!({"tag":"case"}));
+    for expression in [
+        "i.a:gt(0):choose(i.a,i.a)",
+        "(function() local select=i.a:gt(0).choose; return select(i.a:gt(0),i.a,i.a) end)()",
+    ] {
+        assert_saved_basic_operation(expression, "Number", "call", json!({"tag":"case"}));
     }
 }
 
 #[test]
 fn c2_saved_coalesce_recomputes_without_consumer_lua() {
-    for expression in ["i.a:coalesce(0)","(function() local fallback=i.a.coalesce; return fallback(i.a,0) end)()"] {
-        assert_saved_basic_operation(expression,"Number","call",json!({"tag":"coalesce"}));
+    for expression in [
+        "i.a:coalesce(0)",
+        "(function() local fallback=i.a.coalesce; return fallback(i.a,0) end)()",
+    ] {
+        assert_saved_basic_operation(expression, "Number", "call", json!({"tag":"coalesce"}));
     }
 }
 
 #[test]
 fn c2_saved_unary_recomputes_without_consumer_lua() {
-    assert_saved_basic_operation("-i.a","Number","unary",json!({"tag":"unary","operator":"-"}));
+    assert_saved_basic_operation(
+        "-i.a",
+        "Number",
+        "unary",
+        json!({"tag":"unary","operator":"-"}),
+    );
 }
 
 #[test]
 fn c2_saved_basic_calls_recompute_without_consumer_lua() {
-    for (expression,returns,plan) in [
-        ("i.a:floor()","Integer",json!({"tag":"call","name":"floor"})),
-        ("(function() local floor=i.a.floor; return floor(i.a) end)()","Integer",json!({"tag":"call","name":"floor"})),
-        ("i.a:ceil()","Integer",json!({"tag":"call","name":"ceil"})),("i.a:abs()","Number",json!({"tag":"call","name":"abs"})),
-        ("i.a:round()","Integer",json!({"tag":"call","name":"round"})),("i.a:round(2)","Number",json!({"tag":"call","name":"round"})),
-        ("i.a:eq(0)","Bool",json!({"tag":"compare","operator":"="})),("i.a:ne(0)","Bool",json!({"tag":"compare","operator":"<>"})),
-        ("i.a:lt(0)","Bool",json!({"tag":"compare","operator":"<"})),("i.a:lte(0)","Bool",json!({"tag":"compare","operator":"<="})),
-        ("i.a:gt(0)","Bool",json!({"tag":"compare","operator":">"})),("i.a:gte(0)","Bool",json!({"tag":"compare","operator":">="})),
-        ("i.a:eq(0):and_(false)","Bool",json!({"tag":"boolean","operator":"AND"})),("i.a:eq(0):or_(false)","Bool",json!({"tag":"boolean","operator":"OR"})),
-        ("i.a:eq(0):not_()","Bool",json!({"tag":"unary","operator":"NOT"})),
-        ("i.a:is()","Bool",json!({"tag":"null_check","negated":false})),("i.a:is_not()","Bool",json!({"tag":"null_check","negated":true})),
-        ("i.a:to_string():lower():upper():strip()","String",json!({"tag":"call","name":"trim"})),
-        ("i.a:to_string():substring(1,2)","String",json!({"tag":"call","name":"substring"})),("i.a:to_string():contains('')","Bool",json!({"tag":"call","name":"contains"})),
-        ("i.a:to_string():regexp_like('')","Bool",json!({"tag":"call","name":"regexp_like"})),("i.a:to_string():split_part(',',1)","String",json!({"tag":"call","name":"split_part"})),
-        ("i.a:to_string():to_number()","Number",json!({"tag":"call","name":"to_number"})),("i.a:to_string():to_boolean()","Bool",json!({"tag":"call","name":"cast_boolean"})),
-    ] {assert_saved_basic_operation(expression,returns,"call",plan);}
+    for (expression, returns, plan) in [
+        (
+            "i.a:floor()",
+            "Integer",
+            json!({"tag":"call","name":"floor"}),
+        ),
+        (
+            "(function() local floor=i.a.floor; return floor(i.a) end)()",
+            "Integer",
+            json!({"tag":"call","name":"floor"}),
+        ),
+        ("i.a:ceil()", "Integer", json!({"tag":"call","name":"ceil"})),
+        ("i.a:abs()", "Number", json!({"tag":"call","name":"abs"})),
+        (
+            "i.a:round()",
+            "Integer",
+            json!({"tag":"call","name":"round"}),
+        ),
+        (
+            "i.a:round(2)",
+            "Number",
+            json!({"tag":"call","name":"round"}),
+        ),
+        ("i.a:eq(0)", "Bool", json!({"tag":"compare","operator":"="})),
+        (
+            "i.a:ne(0)",
+            "Bool",
+            json!({"tag":"compare","operator":"<>"}),
+        ),
+        ("i.a:lt(0)", "Bool", json!({"tag":"compare","operator":"<"})),
+        (
+            "i.a:lte(0)",
+            "Bool",
+            json!({"tag":"compare","operator":"<="}),
+        ),
+        ("i.a:gt(0)", "Bool", json!({"tag":"compare","operator":">"})),
+        (
+            "i.a:gte(0)",
+            "Bool",
+            json!({"tag":"compare","operator":">="}),
+        ),
+        (
+            "i.a:eq(0):and_(false)",
+            "Bool",
+            json!({"tag":"boolean","operator":"AND"}),
+        ),
+        (
+            "i.a:eq(0):or_(false)",
+            "Bool",
+            json!({"tag":"boolean","operator":"OR"}),
+        ),
+        (
+            "i.a:eq(0):not_()",
+            "Bool",
+            json!({"tag":"unary","operator":"NOT"}),
+        ),
+        (
+            "i.a:is()",
+            "Bool",
+            json!({"tag":"null_check","negated":false}),
+        ),
+        (
+            "i.a:is_not()",
+            "Bool",
+            json!({"tag":"null_check","negated":true}),
+        ),
+        (
+            "i.a:to_string():lower():upper():strip()",
+            "String",
+            json!({"tag":"call","name":"trim"}),
+        ),
+        (
+            "i.a:to_string():substring(1,2)",
+            "String",
+            json!({"tag":"call","name":"substring"}),
+        ),
+        (
+            "i.a:to_string():contains('')",
+            "Bool",
+            json!({"tag":"call","name":"contains"}),
+        ),
+        (
+            "i.a:to_string():regexp_like('')",
+            "Bool",
+            json!({"tag":"call","name":"regexp_like"}),
+        ),
+        (
+            "i.a:to_string():split_part(',',1)",
+            "String",
+            json!({"tag":"call","name":"split_part"}),
+        ),
+        (
+            "i.a:to_string():to_number()",
+            "Number",
+            json!({"tag":"call","name":"to_number"}),
+        ),
+        (
+            "i.a:to_string():to_boolean()",
+            "Bool",
+            json!({"tag":"call","name":"cast_boolean"}),
+        ),
+    ] {
+        assert_saved_basic_operation(expression, returns, "call", plan);
+    }
 }
 #[test]
 fn c2_cross_module_descendants_rebuild_without_executing_unchanged_lua() {
@@ -307,7 +576,6 @@ fn c2_an_unchanged_exported_factory_body_executes_zero_times() {
     assert_ne!(module_cell(&lsp.report(), "demo.consumer", "total"), old);
 }
 
-
 fn returned_factory(named: bool) -> Lsp {
     let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');p.Item=tq.dimension(tq.Number);local a=p.Item.with_namespace(p):declare('a',tq.Number);return {Item=p.Item,a=a}\n";
     let result = if named { "a" } else { "Item.a+1" };
@@ -332,7 +600,7 @@ fn consumer_cache_roots(report: &Value) -> Vec<(String, String, Value)> {
         .filter_map(|row| {
             let namespace = row[0].as_str()?;
             (namespace.starts_with("@project/calls/")
-                && row[2]["metadata"]["kind"]=="call-output"
+                && row[2]["metadata"]["kind"] == "call-output"
                 && row[2]["metadata"]["declared_by"] == "demo.model")
                 .then(|| {
                     (
@@ -396,11 +664,15 @@ fn c2_anonymous_factory_outputs_follow_graph_rewrites_and_survive_another_memo_h
     let current = lsp.inspect(74, json!({"namespace":namespace,"name":name}))[0]["cell"].clone();
     assert!(!current.is_null());
     assert!(!lsp.inspect(75, json!({"cell":current})).is_null());
-    let source=fs::read_to_string(lsp.root.join("demo/model.lua")).unwrap();
-    lsp.saved("demo/model.lua",&format!("local marker=1;{source}"));
+    let source = fs::read_to_string(lsp.root.join("demo/model.lua")).unwrap();
+    lsp.saved("demo/model.lua", &format!("local marker=1;{source}"));
     assert_clean_rebuild(&lsp);
-    assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions,"memo-only wave must decode current owned output");
-    assert!(lsp.report()["attempt"]["memo_hits"].as_u64()>Some(0));
+    assert_eq!(
+        fs::read(lsp.root.join("consumer-executions")).unwrap(),
+        executions,
+        "memo-only wave must decode current owned output"
+    );
+    assert!(lsp.report()["attempt"]["memo_hits"].as_u64() > Some(0));
     assert_eq!(lsp.report()["attempt"]["modules"], json!(["demo.model"]));
 }
 #[test]
@@ -425,123 +697,214 @@ fn c2_named_factory_outputs_keep_the_original_symbolic_name() {
     let read = lsp.inspect(78, json!({"cell":formula["inputs"][1]["Cell"]}));
     assert_eq!(read["formula"]["operation"], "lookup-read");
     let inputs = read["formula"]["inputs"].as_array().unwrap();
-    assert!(inputs.iter().any(|input| input["Name"]["namespace"] == "target" && input["Name"]["name"] == "a"), "{read}");
-    assert!(inputs.iter().any(|input| input["Cell"] == selected), "named return must select the new a: {read}");
+    assert!(
+        inputs
+            .iter()
+            .any(|input| input["Name"]["namespace"] == "target" && input["Name"]["name"] == "a"),
+        "{read}"
+    );
+    assert!(
+        inputs.iter().any(|input| input["Cell"] == selected),
+        "named return must select the new a: {read}"
+    );
     no_call_cache_name_inputs(&mut lsp, &total);
     assert!(consumer_cache_roots(&report).is_empty());
 }
 
-
-
-
 fn owned_name_cell(report: &Value, module: &str, name: &str) -> Value {
-    report["names"].as_array().unwrap().iter().find(|row|row[1].as_str().is_some_and(|key|key.split('\0').next()==Some(name)) && row[2]["metadata"]["declared_by"]==module).unwrap_or_else(||panic!("missing owned {module}.{name}: {report}"))[2]["cell"].clone()
+    report["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| {
+            row[1]
+                .as_str()
+                .is_some_and(|key| key.split('\0').next() == Some(name))
+                && row[2]["metadata"]["declared_by"] == module
+        })
+        .unwrap_or_else(|| panic!("missing owned {module}.{name}: {report}"))[2]["cell"]
+        .clone()
 }
-
 
 #[test]
 fn c2_same_name_and_domain_with_different_call_arguments_reports_duplicate_publication() {
     let provider="local tq=require('typeql');local p=tq.namespace('target');p.Item=tq.dimension(tq.Number);return {p=p,Item=p.Item}";
     let declare="local tq=require('typeql');return function(p,Item,kind) return Item.with_namespace(p):declare('a',kind=='integer' and tq.Integer or tq.Number) end";
-    let caller=|kind:&str|format!("local v=require('demo.provider');require('demo.declare')(v.p,v.Item,'{kind}');return true");
-    let entry="local v=require('demo.provider');require('demo.left');require('demo.right');return v.Item";
-    let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/declare.lua",declare),("demo/left.lua",&caller("number")),("demo/right.lua",&caller("integer"))]);
-    let first=lsp.rebuild();assert!(first["errors"].to_string().contains("duplicate export target.a"),"{first}");
-    let accepted=owned_name_cell(&first,"demo.left","a");
-    let result=lsp.inspect(89,json!({"cell":accepted}));assert_eq!(result["result"]["type"]["Metric"]["result"],json!({"Base":{"Builtin":"Number"}}));
-    lsp.saved("demo/left.lua",&format!("local marker=1;{}",caller("number")));
-    let rebuilt=lsp.rebuild();assert!(rebuilt["errors"].to_string().contains("duplicate export target.a"),"{rebuilt}");
-    let checked=lsp.run(&["check"]);assert!(!checked.status.success());assert!(format!("{}{}",String::from_utf8_lossy(&checked.stdout),String::from_utf8_lossy(&checked.stderr)).contains("duplicate export target.a"));
-    assert_eq!(owned_name_cell(&lsp.report(),"demo.left","a"),accepted);
+    let caller = |kind: &str| {
+        format!("local v=require('demo.provider');require('demo.declare')(v.p,v.Item,'{kind}');return true")
+    };
+    let entry =
+        "local v=require('demo.provider');require('demo.left');require('demo.right');return v.Item";
+    let mut lsp = project(
+        "demo.model",
+        &[
+            ("demo/model.lua", entry),
+            ("demo/provider.lua", provider),
+            ("demo/declare.lua", declare),
+            ("demo/left.lua", &caller("number")),
+            ("demo/right.lua", &caller("integer")),
+        ],
+    );
+    let first = lsp.rebuild();
+    assert!(
+        first["errors"]
+            .to_string()
+            .contains("duplicate export target.a"),
+        "{first}"
+    );
+    let accepted = owned_name_cell(&first, "demo.left", "a");
+    let result = lsp.inspect(89, json!({"cell":accepted}));
+    assert_eq!(
+        result["result"]["type"]["Metric"]["result"],
+        json!({"Base":{"Builtin":"Number"}})
+    );
+    lsp.saved(
+        "demo/left.lua",
+        &format!("local marker=1;{}", caller("number")),
+    );
+    let rebuilt = lsp.rebuild();
+    assert!(
+        rebuilt["errors"]
+            .to_string()
+            .contains("duplicate export target.a"),
+        "{rebuilt}"
+    );
+    let checked = lsp.run(&["check"]);
+    assert!(!checked.status.success());
+    assert!(format!(
+        "{}{}",
+        String::from_utf8_lossy(&checked.stdout),
+        String::from_utf8_lossy(&checked.stderr)
+    )
+    .contains("duplicate export target.a"));
+    assert_eq!(owned_name_cell(&lsp.report(), "demo.left", "a"), accepted);
 }
-
 
 #[test]
 fn c3_removing_the_entry_call_retires_its_old_declarations_and_call_roots() {
-    let mut lsp=returned_factory(false);
-    let before=lsp.report();let old=module_cell(&before,"demo.model","total");
-    lsp.saved("demo/model.lua","return require('typeql').Unit\n");
-    let retired=lsp.rebuild();
+    let mut lsp = returned_factory(false);
+    let before = lsp.report();
+    let old = module_cell(&before, "demo.model", "total");
+    lsp.saved("demo/model.lua", "return require('typeql').Unit\n");
+    let retired = lsp.rebuild();
     assert_eq!(retired["errors"], json!([]), "{retired}");
-    let after=lsp.report();
-    assert!(after["names"].as_array().unwrap().iter().all(|row|row[2]["metadata"]["declared_by"]!="demo.model" || !(row[0].as_str().is_some_and(|scope|scope.starts_with("@project/calls/")) || row[1].as_str().is_some_and(|name|name.starts_with("total\0")))),"{after}");
-    assert!(lsp.inspect(91,json!({"cell":old})).is_null());
+    let after = lsp.report();
+    assert!(
+        after["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row[2]["metadata"]["declared_by"] != "demo.model"
+                || !(row[0]
+                    .as_str()
+                    .is_some_and(|scope| scope.starts_with("@project/calls/"))
+                    || row[1]
+                        .as_str()
+                        .is_some_and(|name| name.starts_with("total\0")))),
+        "{after}"
+    );
+    assert!(lsp.inspect(91, json!({"cell":old})).is_null());
 }
 
 #[test]
 fn c2_distinct_public_names_from_different_call_arguments_remain_independent() {
     let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');p.Item=tq.dimension(tq.Number);return {p=p,Item=p.Item}\n";
     let declare="local tq=require('typeql')\nreturn function(p,Item,name,kind) local out=assert(io.open('declare-executions','ab'));out:write('x');out:close();return Item.with_namespace(p):declare(name,kind=='integer' and tq.Integer or tq.Number) end\n";
-    let caller=|name: &str,kind: &str|format!("local v=require('demo.provider')\nrequire('demo.declare')(v.p,v.Item,'{name}','{kind}')\nreturn true\n");
+    let caller = |name: &str, kind: &str| {
+        format!("local v=require('demo.provider')\nrequire('demo.declare')(v.p,v.Item,'{name}','{kind}')\nreturn true\n")
+    };
     let entry="local tq=require('typeql')\nlocal v=require('demo.provider')\nrequire('demo.left')\nrequire('demo.right')\nreturn v.Item\n";
-    let mut lsp=project("demo.model", &[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/declare.lua",declare),("demo/left.lua",&caller("lefta","number")),("demo/right.lua",&caller("righta","integer"))]);
+    let mut lsp = project(
+        "demo.model",
+        &[
+            ("demo/model.lua", entry),
+            ("demo/provider.lua", provider),
+            ("demo/declare.lua", declare),
+            ("demo/left.lua", &caller("lefta", "number")),
+            ("demo/right.lua", &caller("righta", "integer")),
+        ],
+    );
     assert_clean_rebuild(&lsp);
-    let before=lsp.report();
-    let left=owned_name_cell(&before,"demo.left","lefta");
-    let right=owned_name_cell(&before,"demo.right","righta");
-    assert_ne!(left,right);
-    let number=lsp.inspect(92,json!({"cell":left}))["result"]["type_hash"].clone();
-    let integer=lsp.inspect(93,json!({"cell":right}))["result"]["type_hash"].clone();
-    assert_ne!(number,integer);
-    lsp.saved("demo/left.lua",&format!("local marker=1;{}",caller("lefta","number")));
+    let before = lsp.report();
+    let left = owned_name_cell(&before, "demo.left", "lefta");
+    let right = owned_name_cell(&before, "demo.right", "righta");
+    assert_ne!(left, right);
+    let number = lsp.inspect(92, json!({"cell":left}))["result"]["type_hash"].clone();
+    let integer = lsp.inspect(93, json!({"cell":right}))["result"]["type_hash"].clone();
+    assert_ne!(number, integer);
+    lsp.saved(
+        "demo/left.lua",
+        &format!("local marker=1;{}", caller("lefta", "number")),
+    );
     assert_clean_rebuild(&lsp);
-    let after=lsp.report();
-    assert_eq!(owned_name_cell(&after,"demo.left","lefta"),left);
-    assert_eq!(owned_name_cell(&after,"demo.right","righta"),right);
-    assert_eq!(fs::read(lsp.root.join("declare-executions")).unwrap(),b"xx");
+    let after = lsp.report();
+    assert_eq!(owned_name_cell(&after, "demo.left", "lefta"), left);
+    assert_eq!(owned_name_cell(&after, "demo.right", "righta"), right);
+    assert_eq!(
+        fs::read(lsp.root.join("declare-executions")).unwrap(),
+        b"xx"
+    );
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[test]
 fn c2_created_declarations_recreate_the_canonical_cell_when_code_reverts() {
     let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');p.Item=tq.dimension(tq.Number);return {p=p,Item=p.Item}\n";
     let declare="local tq=require('typeql')\nreturn function(p,Item) local out=assert(io.open('code-executions','ab'));out:write('x');out:close();return Item.with_namespace(p):declare('a',tq.Number) end\n";
-    let caller="local v=require('demo.provider')\nrequire('demo.declare')(v.p,v.Item)\nreturn true\n";
-    let entry="local v=require('demo.provider')\nrequire('demo.caller')\nreturn v.Item\n";
-    let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/declare.lua",declare),("demo/caller.lua",caller)]);
-    assert_clean_rebuild(&lsp);let first=owned_name_cell(&lsp.report(),"demo.caller","a");
-    let number=lsp.inspect(194,json!({"cell":first}))["result"]["type_hash"].clone();
-    lsp.saved("demo/declare.lua",&declare.replace("'a',tq.Number","'a',tq.Integer"));assert_clean_rebuild(&lsp);
-    let integer=owned_name_cell(&lsp.report(),"demo.caller","a");assert_ne!(integer,first);
-    assert_ne!(lsp.inspect(195,json!({"cell":integer}))["result"]["type_hash"],number);
-    assert!(lsp.inspect(196,json!({"cell":first})).is_null());
-    lsp.saved("demo/declare.lua",declare);assert_clean_rebuild(&lsp);
-    let restored=owned_name_cell(&lsp.report(),"demo.caller","a");assert_eq!(restored,first);
-    assert_eq!(lsp.inspect(197,json!({"cell":restored}))["result"]["type_hash"],number);
-    assert_eq!(fs::read(lsp.root.join("code-executions")).unwrap(),b"xxx");
+    let caller =
+        "local v=require('demo.provider')\nrequire('demo.declare')(v.p,v.Item)\nreturn true\n";
+    let entry = "local v=require('demo.provider')\nrequire('demo.caller')\nreturn v.Item\n";
+    let mut lsp = project(
+        "demo.model",
+        &[
+            ("demo/model.lua", entry),
+            ("demo/provider.lua", provider),
+            ("demo/declare.lua", declare),
+            ("demo/caller.lua", caller),
+        ],
+    );
+    assert_clean_rebuild(&lsp);
+    let first = owned_name_cell(&lsp.report(), "demo.caller", "a");
+    let number = lsp.inspect(194, json!({"cell":first}))["result"]["type_hash"].clone();
+    lsp.saved(
+        "demo/declare.lua",
+        &declare.replace("'a',tq.Number", "'a',tq.Integer"),
+    );
+    assert_clean_rebuild(&lsp);
+    let integer = owned_name_cell(&lsp.report(), "demo.caller", "a");
+    assert_ne!(integer, first);
+    assert_ne!(
+        lsp.inspect(195, json!({"cell":integer}))["result"]["type_hash"],
+        number
+    );
+    assert!(lsp.inspect(196, json!({"cell":first})).is_null());
+    lsp.saved("demo/declare.lua", declare);
+    assert_clean_rebuild(&lsp);
+    let restored = owned_name_cell(&lsp.report(), "demo.caller", "a");
+    assert_eq!(restored, first);
+    assert_eq!(
+        lsp.inspect(197, json!({"cell":restored}))["result"]["type_hash"],
+        number
+    );
+    assert_eq!(fs::read(lsp.root.join("code-executions")).unwrap(), b"xxx");
 }
-
-
-
-
-
-
 
 #[test]
 fn c2_cold_literal_branches_have_completed_number_metric_results() {
-    let mut results=Vec::new();
-    for branch in [1,2] {
+    let mut results = Vec::new();
+    for branch in [1, 2] {
         let source=format!("local tq=require('typeql')\nlocal ns=tq.namespace('target');ns.Output=tq.dimension(tq.Number);ns.Output.with_namespace(ns).seen={branch};return ns.Output\n");
-        let mut lsp=project("demo.model",&[("demo/model.lua",&source)]);assert_clean_rebuild(&lsp);
-        let seen=owned_name_cell(&lsp.report(),"demo.model","seen");let result=lsp.inspect(200+branch,json!({"cell":seen}))["result"].clone();
-        results.push((branch,result));
+        let mut lsp = project("demo.model", &[("demo/model.lua", &source)]);
+        assert_clean_rebuild(&lsp);
+        let seen = owned_name_cell(&lsp.report(), "demo.model", "seen");
+        let result = lsp.inspect(200 + branch, json!({"cell":seen}))["result"].clone();
+        results.push((branch, result));
     }
-    for (branch,result) in &results {
+    for (branch, result) in &results {
         assert!(result["value"].get("Metric").is_some(),"cold branch{branch} must produce a completed Metric, not a latent error; both fresh results: {results:?}");
-        assert_eq!(result["type"]["Metric"]["result"],json!({"Base":{"Builtin":"Number"}}));
+        assert_eq!(
+            result["type"]["Metric"]["result"],
+            json!({"Base":{"Builtin":"Number"}})
+        );
     }
 }
 
@@ -576,16 +939,47 @@ fn c5_bases_are_nominal_and_structural_formulas_share_one_cell() {
 #[test]
 fn c6_physical_binding_changes_sql_but_creates_no_logical_cells() {
     let people="local tq=require('typeql');local core=tq.namespace('core');core.User=tq.dimension(tq.Number);local user=core.User.with_namespace(core);user:declare('id',tq.Number,{inverse=true});user:declare('name',tq.String);return core.User";
-    let storage=|column:&str|format!("local tq=require('typeql');local User=require('people');local core=tq.namespace('core');local user=User.with_namespace(core);local view=tq.file_namespace('stored');local out=User.with_namespace(view);out.{column}=user.id;out.name=user.name;local source=out:materialized_as{{database='main',table='users'}};local decoded=tq.file_namespace('decoded');User.with_namespace(core):from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.{column};out.name=raw.name;return out end,{{identity='id'}});return true");
+    let storage = |column: &str| {
+        format!("local tq=require('typeql');local User=require('people');local core=tq.namespace('core');local user=User.with_namespace(core);local view=tq.file_namespace('stored');local out=User.with_namespace(view);out.{column}=user.id;out.name=user.name;local source=out:materialized_as{{database='main',table='users'}};local decoded=tq.file_namespace('decoded');User.with_namespace(core):from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.{column};out.name=raw.name;return out end,{{identity='id'}});return true")
+    };
     let entry="local tq=require('typeql');local User=require('people');require('storage');return User.with_namespace(tq.namespace('core'):only{'name'})";
-    let mut lsp=project("main",&[("main.lua",entry),("people.lua",people),("storage.lua",&storage("user_id"))]);
-    let before=lsp.run(&["sql"]);assert!(before.status.success(),"{}",String::from_utf8_lossy(&before.stderr));
-    let logical=|report:&Value| report["cells"].as_object().unwrap().values().flat_map(|members|members.as_object().unwrap().iter()).filter(|(key,_)|key.starts_with("core::")).map(|(key,value)|(key.clone(),value.clone())).collect::<std::collections::BTreeMap<_,_>>();
-    let cells=logical(&lsp.report());assert!(!cells.is_empty());
-    lsp.saved("storage.lua",&storage("account_id"));let after=lsp.run(&["sql"]);assert!(after.status.success(),"{}",String::from_utf8_lossy(&after.stderr));
+    let mut lsp = project(
+        "main",
+        &[
+            ("main.lua", entry),
+            ("people.lua", people),
+            ("storage.lua", &storage("user_id")),
+        ],
+    );
+    let before = lsp.run(&["sql"]);
+    assert!(
+        before.status.success(),
+        "{}",
+        String::from_utf8_lossy(&before.stderr)
+    );
+    let logical = |report: &Value| {
+        report["cells"]
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|members| members.as_object().unwrap().iter())
+            .filter(|(key, _)| key.starts_with("core::"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let cells = logical(&lsp.report());
+    assert!(!cells.is_empty());
+    lsp.saved("storage.lua", &storage("account_id"));
+    let after = lsp.run(&["sql"]);
+    assert!(
+        after.status.success(),
+        "{}",
+        String::from_utf8_lossy(&after.stderr)
+    );
     // Typed implementation columns may change; no logical declaration changes.
     // The direct canonical-row unit also asserts exactly zero cell creations.
-    assert_eq!(logical(&lsp.report()),cells);assert_ne!(before.stdout,after.stdout);
+    assert_eq!(logical(&lsp.report()), cells);
+    assert_ne!(before.stdout, after.stdout);
     assert!(String::from_utf8_lossy(&after.stdout).contains("ACCOUNT_ID"));
 }
 
@@ -593,35 +987,85 @@ fn c6_physical_binding_changes_sql_but_creates_no_logical_cells() {
 
 #[test]
 fn c4_saved_unary_type_error_keeps_its_cause_and_repairs_without_consumer_lua() {
-    assert_saved_scalar_type_error("-i.a","unary - is not available");
+    assert_saved_scalar_type_error("-i.a", "unary - is not available");
 }
 
-
-fn assert_saved_scalar_type_error(expression:&str,cause_fragment:&str) {
+fn assert_saved_scalar_type_error(expression: &str, cause_fragment: &str) {
     let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('a',tq.Number)\nreturn {namespace=p,Item=Item}\n";
     let consumer=format!("local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nItem.total={expression}\nItem.uses=i.total+1\nreturn true\n");
-    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
-    let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",&consumer)]);
-    assert_clean_rebuild(&lsp);let executions=fs::read(lsp.root.join("consumer-executions")).unwrap();
-    lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number","'a',tq.String"));
-    let failed=lsp.rebuild();assert!(!failed["errors"].as_array().unwrap().is_empty(),"{failed}");
-    assert_eq!(lsp.report()["attempt"]["modules"],json!(["demo.provider"]));
-    let total=module_cell(&lsp.report(),"demo.consumer","total");
-    let total=lsp.inspect(225,json!({"cell":total}));let cause=&total["result"]["value"]["Error"];
-    assert!(cause.as_str().is_some_and(|cause|cause.contains(cause_fragment)),"{total}");
-    let body=lsp.inspect(230,json!({"cell":total["formula"]["inputs"][1]["Cell"]}));
-    assert_eq!(body["formula"]["operation"],if expression.starts_with('-'){"unary"}else{"call"},"Invalid must preserve the original operation formula: {body}");
-    assert_eq!(&body["result"]["value"]["Error"],cause);
-    let uses=module_cell(&lsp.report(),"demo.consumer","uses");let uses=lsp.inspect(226,json!({"cell":uses}));
-    assert_eq!(&uses["result"]["value"]["Error"],cause,"dependent must preserve primary cause");
-    assert_cli_model_error(&lsp,cause.as_str().unwrap());
-    let errors=lsp.inspect(227,json!({"namespace":"@error/demo.consumer"}));assert!(!errors.as_object().unwrap().is_empty());
-    let old_errors=errors.as_object().unwrap().values().flat_map(|v|v.as_array().unwrap()).map(|v|v["cell"].clone()).collect::<Vec<_>>();
-    lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number","'a',tq.Integer"));assert_clean_rebuild(&lsp);
-    assert_eq!(lsp.report()["attempt"]["modules"],json!(["demo.provider"]));
-    assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions);
-    assert!(lsp.inspect(228,json!({"namespace":"@error/demo.consumer"})).as_object().unwrap().is_empty());
-    for cell in old_errors {assert!(lsp.inspect(229,json!({"cell":cell})).is_null());}
+    let entry =
+        "local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
+    let mut lsp = project(
+        "demo.model",
+        &[
+            ("demo/model.lua", entry),
+            ("demo/provider.lua", provider),
+            ("demo/consumer.lua", &consumer),
+        ],
+    );
+    assert_clean_rebuild(&lsp);
+    let executions = fs::read(lsp.root.join("consumer-executions")).unwrap();
+    lsp.saved(
+        "demo/provider.lua",
+        &provider.replace("'a',tq.Number", "'a',tq.String"),
+    );
+    let failed = lsp.rebuild();
+    assert!(!failed["errors"].as_array().unwrap().is_empty(), "{failed}");
+    assert_eq!(lsp.report()["attempt"]["modules"], json!(["demo.provider"]));
+    let total = module_cell(&lsp.report(), "demo.consumer", "total");
+    let total = lsp.inspect(225, json!({"cell":total}));
+    let cause = &total["result"]["value"]["Error"];
+    assert!(
+        cause
+            .as_str()
+            .is_some_and(|cause| cause.contains(cause_fragment)),
+        "{total}"
+    );
+    let body = lsp.inspect(230, json!({"cell":total["formula"]["inputs"][1]["Cell"]}));
+    assert_eq!(
+        body["formula"]["operation"],
+        if expression.starts_with('-') {
+            "unary"
+        } else {
+            "call"
+        },
+        "Invalid must preserve the original operation formula: {body}"
+    );
+    assert_eq!(&body["result"]["value"]["Error"], cause);
+    let uses = module_cell(&lsp.report(), "demo.consumer", "uses");
+    let uses = lsp.inspect(226, json!({"cell":uses}));
+    assert_eq!(
+        &uses["result"]["value"]["Error"], cause,
+        "dependent must preserve primary cause"
+    );
+    assert_cli_model_error(&lsp, cause.as_str().unwrap());
+    let errors = lsp.inspect(227, json!({"namespace":"@error/demo.consumer"}));
+    assert!(!errors.as_object().unwrap().is_empty());
+    let old_errors = errors
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|v| v.as_array().unwrap())
+        .map(|v| v["cell"].clone())
+        .collect::<Vec<_>>();
+    lsp.saved(
+        "demo/provider.lua",
+        &provider.replace("'a',tq.Number", "'a',tq.Integer"),
+    );
+    assert_clean_rebuild(&lsp);
+    assert_eq!(lsp.report()["attempt"]["modules"], json!(["demo.provider"]));
+    assert_eq!(
+        fs::read(lsp.root.join("consumer-executions")).unwrap(),
+        executions
+    );
+    assert!(lsp
+        .inspect(228, json!({"namespace":"@error/demo.consumer"}))
+        .as_object()
+        .unwrap()
+        .is_empty());
+    for cell in old_errors {
+        assert!(lsp.inspect(229, json!({"cell":cell})).is_null());
+    }
 }
 
 #[test]
@@ -635,61 +1079,140 @@ fn c2_coalesce_literal_fallback_has_the_canonical_integer_result() {
     assert_coalesce_provider_type_change("i.a:coalesce(0)");
 }
 
-fn assert_coalesce_provider_type_change(expression:&str) {
-    assert_saved_provider_type_change(expression,"coalesce");
+fn assert_coalesce_provider_type_change(expression: &str) {
+    assert_saved_provider_type_change(expression, "coalesce");
 }
 
 #[test]
 fn c2_conditionals_provider_only_nullable_type_change_replaces_consumer_type_and_plan() {
     for expression in ["i.a:is_not():choose(i.a,i.fallback)"] {
-        assert_saved_provider_type_change(expression,"case");
+        assert_saved_provider_type_change(expression, "case");
     }
 }
 
-fn assert_saved_provider_type_change(expression:&str,plan_tag:&str) {
+fn assert_saved_provider_type_change(expression: &str, plan_tag: &str) {
     let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('a',tq.Number|nil)\nItem:declare('fallback',tq.Integer)\nreturn {namespace=p,Item=Item}\n";
     let consumer=format!("local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nItem.total={expression}\nreturn true\n");
-    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
-    let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",&consumer)]);
-    assert_clean_rebuild(&lsp);let executions=fs::read(lsp.root.join("consumer-executions")).unwrap();
-    let old=module_cell(&lsp.report(),"demo.consumer","total");let original=lsp.inspect(231,json!({"cell":old}));
-    lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number|nil","'a',tq.Integer|nil"));assert_clean_rebuild(&lsp);
-    let after=lsp.report();assert_eq!(after["attempt"]["modules"],json!(["demo.provider"]));
-    assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions);
-    let new=module_cell(&after,"demo.consumer","total");assert_ne!(old,new);
-    let changed=lsp.inspect(232,json!({"cell":new}));assert_ne!(changed["result"]["type_hash"],original["result"]["type_hash"]);
-    let integer=lsp.inspect(233,json!({"namespace":"@sdk","name":"Integer"}));let integer=lsp.inspect(234,json!({"cell":integer[0]["cell"]}));
-    assert_eq!(changed["result"]["type"]["Metric"]["result"],integer["result"]["type"]["Set"]);
-    let body=lsp.inspect(235,json!({"cell":changed["formula"]["inputs"][1]["Cell"]}));
-    assert_eq!(body["result"]["value"]["Metric"]["expression"]["Node"]["tag"],plan_tag);
-    assert_ne!(changed["formula"]["inputs"][1],original["formula"]["inputs"][1]);
+    let entry =
+        "local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
+    let mut lsp = project(
+        "demo.model",
+        &[
+            ("demo/model.lua", entry),
+            ("demo/provider.lua", provider),
+            ("demo/consumer.lua", &consumer),
+        ],
+    );
+    assert_clean_rebuild(&lsp);
+    let executions = fs::read(lsp.root.join("consumer-executions")).unwrap();
+    let old = module_cell(&lsp.report(), "demo.consumer", "total");
+    let original = lsp.inspect(231, json!({"cell":old}));
+    lsp.saved(
+        "demo/provider.lua",
+        &provider.replace("'a',tq.Number|nil", "'a',tq.Integer|nil"),
+    );
+    assert_clean_rebuild(&lsp);
+    let after = lsp.report();
+    assert_eq!(after["attempt"]["modules"], json!(["demo.provider"]));
+    assert_eq!(
+        fs::read(lsp.root.join("consumer-executions")).unwrap(),
+        executions
+    );
+    let new = module_cell(&after, "demo.consumer", "total");
+    assert_ne!(old, new);
+    let changed = lsp.inspect(232, json!({"cell":new}));
+    assert_ne!(
+        changed["result"]["type_hash"],
+        original["result"]["type_hash"]
+    );
+    let integer = lsp.inspect(233, json!({"namespace":"@sdk","name":"Integer"}));
+    let integer = lsp.inspect(234, json!({"cell":integer[0]["cell"]}));
+    assert_eq!(
+        changed["result"]["type"]["Metric"]["result"],
+        integer["result"]["type"]["Set"]
+    );
+    let body = lsp.inspect(235, json!({"cell":changed["formula"]["inputs"][1]["Cell"]}));
+    assert_eq!(
+        body["result"]["value"]["Metric"]["expression"]["Node"]["tag"],
+        plan_tag
+    );
+    assert_ne!(
+        changed["formula"]["inputs"][1],
+        original["formula"]["inputs"][1]
+    );
 }
 
 #[test]
 fn c2_saved_products_recompute_without_consumer_lua() {
-    for (expression,operation,tag) in [
-        ("tq.tuple(i.a,i.fallback)","tuple","call"),
-        ("tq.tuple{amount=i.a,flag=false,note=''}","tuple","call"),
-        ("tq.pair(i.a,i.fallback)","pair","pair"),
-        ("(function() local amount=i.a; return tq.tuple(amount,i.fallback) end)()","tuple","call"),
-        ("(function() local tuple=tq.tuple; return tuple(i.a,i.fallback) end)()","tuple","call"),
+    for (expression, operation, tag) in [
+        ("tq.tuple(i.a,i.fallback)", "tuple", "call"),
+        ("tq.tuple{amount=i.a,flag=false,note=''}", "tuple", "call"),
+        ("tq.pair(i.a,i.fallback)", "pair", "pair"),
+        (
+            "(function() local amount=i.a; return tq.tuple(amount,i.fallback) end)()",
+            "tuple",
+            "call",
+        ),
+        (
+            "(function() local tuple=tq.tuple; return tuple(i.a,i.fallback) end)()",
+            "tuple",
+            "call",
+        ),
     ] {
         let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('a',tq.Number|nil)\nItem:declare('fallback',tq.Integer)\nreturn {namespace=p,Item=Item}\n";
         let consumer=format!("local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nlocal i=ns.Item;ns.Item.total={expression}\nreturn true\n");
         let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
-        let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",&consumer)]);
-        assert_clean_rebuild(&lsp);let executions=fs::read(lsp.root.join("consumer-executions")).unwrap();
-        let old=module_cell(&lsp.report(),"demo.consumer","total");let original=lsp.inspect(270,json!({"cell":old}));
-        let body=lsp.inspect(271,json!({"cell":original["formula"]["inputs"][1]["Cell"]}));
-        assert_eq!(body["formula"]["operation"],operation);assert_eq!(body["result"]["value"]["Metric"]["expression"]["Node"]["tag"],tag);
-        let domain=body["result"]["type"]["Metric"]["domain"].clone();
-        lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number|nil","'a',tq.Integer|nil"));assert_clean_rebuild(&lsp);
-        let after=lsp.report();assert_eq!(after["attempt"]["modules"],json!(["demo.provider"]));assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions);
-        let new=module_cell(&after,"demo.consumer","total");assert_ne!(old,new);
-        let changed=lsp.inspect(272,json!({"cell":new}));assert_ne!(changed["result"]["type_hash"],original["result"]["type_hash"]);
-        let next=lsp.inspect(273,json!({"cell":changed["formula"]["inputs"][1]["Cell"]}));assert_eq!(next["result"]["type"]["Metric"]["domain"],domain);
-        assert_eq!(next["formula"]["operation"],operation);assert_eq!(next["result"]["value"]["Metric"]["expression"]["Node"]["tag"],tag);
-        assert_ne!(changed["formula"]["inputs"][1],original["formula"]["inputs"][1]);
+        let mut lsp = project(
+            "demo.model",
+            &[
+                ("demo/model.lua", entry),
+                ("demo/provider.lua", provider),
+                ("demo/consumer.lua", &consumer),
+            ],
+        );
+        assert_clean_rebuild(&lsp);
+        let executions = fs::read(lsp.root.join("consumer-executions")).unwrap();
+        let old = module_cell(&lsp.report(), "demo.consumer", "total");
+        let original = lsp.inspect(270, json!({"cell":old}));
+        let body = lsp.inspect(
+            271,
+            json!({"cell":original["formula"]["inputs"][1]["Cell"]}),
+        );
+        assert_eq!(body["formula"]["operation"], operation);
+        assert_eq!(
+            body["result"]["value"]["Metric"]["expression"]["Node"]["tag"],
+            tag
+        );
+        let domain = body["result"]["type"]["Metric"]["domain"].clone();
+        lsp.saved(
+            "demo/provider.lua",
+            &provider.replace("'a',tq.Number|nil", "'a',tq.Integer|nil"),
+        );
+        assert_clean_rebuild(&lsp);
+        let after = lsp.report();
+        assert_eq!(after["attempt"]["modules"], json!(["demo.provider"]));
+        assert_eq!(
+            fs::read(lsp.root.join("consumer-executions")).unwrap(),
+            executions
+        );
+        let new = module_cell(&after, "demo.consumer", "total");
+        assert_ne!(old, new);
+        let changed = lsp.inspect(272, json!({"cell":new}));
+        assert_ne!(
+            changed["result"]["type_hash"],
+            original["result"]["type_hash"]
+        );
+        let next = lsp.inspect(273, json!({"cell":changed["formula"]["inputs"][1]["Cell"]}));
+        assert_eq!(next["result"]["type"]["Metric"]["domain"], domain);
+        assert_eq!(next["formula"]["operation"], operation);
+        assert_eq!(
+            next["result"]["value"]["Metric"]["expression"]["Node"]["tag"],
+            tag
+        );
+        assert_ne!(
+            changed["formula"]["inputs"][1],
+            original["formula"]["inputs"][1]
+        );
     }
 }
 
@@ -697,38 +1220,97 @@ fn c2_saved_products_recompute_without_consumer_lua() {
 fn c4_saved_products_preserve_original_errors_and_repair_independently_without_lua() {
     let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('a',tq.Number)\nItem:declare('b',tq.Number)\nreturn {namespace=p,Item=Item}\n";
     let consumer="local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nItem.total=tq.tuple(i.a+1,0)\nItem.independent=tq.tuple(-i.b,0)\nItem.uses=tq.tuple(i.total,1)\nreturn true\n";
-    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
-    let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",consumer)]);
-    assert_clean_rebuild(&lsp);let executions=fs::read(lsp.root.join("consumer-executions")).unwrap();
-    let broken=provider.replace("'a',tq.Number","'a',tq.String").replace("'b',tq.Number","'b',tq.String");
-    lsp.saved("demo/provider.lua",&broken);let failed=lsp.rebuild();assert!(!failed["errors"].as_array().unwrap().is_empty());
-    let report=lsp.report();assert_eq!(report["attempt"]["modules"],json!(["demo.provider"]));
-    let total=lsp.inspect(280,json!({"cell":module_cell(&report,"demo.consumer","total")}));let cause=total["result"]["value"]["Error"].clone();assert!(cause.as_str().is_some_and(|cause|cause.contains("literal type")),"{total}");
-    let body=lsp.inspect(281,json!({"cell":total["formula"]["inputs"][1]["Cell"]}));assert_eq!(body["formula"]["operation"],"tuple");assert_eq!(body["result"]["value"]["Error"],cause);
-    let primary=lsp.inspect(287,json!({"cell":body["formula"]["inputs"][0]["Cell"]}));assert_eq!(primary["formula"]["operation"],"binary");assert_eq!(primary["result"]["value"]["Error"],cause,"product must retain the original operand error");
-    let uses=lsp.inspect(282,json!({"cell":module_cell(&report,"demo.consumer","uses")}));assert_eq!(uses["result"]["value"]["Error"],cause);
-    assert_cli_model_error(&lsp,cause.as_str().unwrap());
-    let independent=lsp.inspect(283,json!({"cell":module_cell(&report,"demo.consumer","independent")}));let remaining=independent["result"]["value"]["Error"].clone();assert_ne!(remaining,cause,"independent errors must keep distinct causes");
-    lsp.saved("demo/provider.lua",&broken.replace("'a',tq.String","'a',tq.Integer"));let partial=lsp.rebuild();assert!(!partial["errors"].as_array().unwrap().is_empty());
-    let report=lsp.report();assert_eq!(report["attempt"]["modules"],json!(["demo.provider"]));
-    for name in ["total","uses"] {let result=lsp.inspect(284,json!({"cell":module_cell(&report,"demo.consumer",name)}));assert!(result["result"]["value"]["Metric"].is_object(),"{result}");}
-    let independent=lsp.inspect(285,json!({"cell":module_cell(&report,"demo.consumer","independent")}));assert_eq!(independent["result"]["value"]["Error"],remaining);
-    lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number","'a',tq.Integer").replace("'b',tq.Number","'b',tq.Integer"));assert_clean_rebuild(&lsp);
-    assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions);
-    assert!(lsp.inspect(286,json!({"namespace":"@error/demo.consumer"})).as_object().unwrap().is_empty());
+    let entry =
+        "local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
+    let mut lsp = project(
+        "demo.model",
+        &[
+            ("demo/model.lua", entry),
+            ("demo/provider.lua", provider),
+            ("demo/consumer.lua", consumer),
+        ],
+    );
+    assert_clean_rebuild(&lsp);
+    let executions = fs::read(lsp.root.join("consumer-executions")).unwrap();
+    let broken = provider
+        .replace("'a',tq.Number", "'a',tq.String")
+        .replace("'b',tq.Number", "'b',tq.String");
+    lsp.saved("demo/provider.lua", &broken);
+    let failed = lsp.rebuild();
+    assert!(!failed["errors"].as_array().unwrap().is_empty());
+    let report = lsp.report();
+    assert_eq!(report["attempt"]["modules"], json!(["demo.provider"]));
+    let total = lsp.inspect(
+        280,
+        json!({"cell":module_cell(&report,"demo.consumer","total")}),
+    );
+    let cause = total["result"]["value"]["Error"].clone();
+    assert!(
+        cause
+            .as_str()
+            .is_some_and(|cause| cause.contains("literal type")),
+        "{total}"
+    );
+    let body = lsp.inspect(281, json!({"cell":total["formula"]["inputs"][1]["Cell"]}));
+    assert_eq!(body["formula"]["operation"], "tuple");
+    assert_eq!(body["result"]["value"]["Error"], cause);
+    let primary = lsp.inspect(287, json!({"cell":body["formula"]["inputs"][0]["Cell"]}));
+    assert_eq!(primary["formula"]["operation"], "binary");
+    assert_eq!(
+        primary["result"]["value"]["Error"], cause,
+        "product must retain the original operand error"
+    );
+    let uses = lsp.inspect(
+        282,
+        json!({"cell":module_cell(&report,"demo.consumer","uses")}),
+    );
+    assert_eq!(uses["result"]["value"]["Error"], cause);
+    assert_cli_model_error(&lsp, cause.as_str().unwrap());
+    let independent = lsp.inspect(
+        283,
+        json!({"cell":module_cell(&report,"demo.consumer","independent")}),
+    );
+    let remaining = independent["result"]["value"]["Error"].clone();
+    assert_ne!(
+        remaining, cause,
+        "independent errors must keep distinct causes"
+    );
+    lsp.saved(
+        "demo/provider.lua",
+        &broken.replace("'a',tq.String", "'a',tq.Integer"),
+    );
+    let partial = lsp.rebuild();
+    assert!(!partial["errors"].as_array().unwrap().is_empty());
+    let report = lsp.report();
+    assert_eq!(report["attempt"]["modules"], json!(["demo.provider"]));
+    for name in ["total", "uses"] {
+        let result = lsp.inspect(
+            284,
+            json!({"cell":module_cell(&report,"demo.consumer",name)}),
+        );
+        assert!(result["result"]["value"]["Metric"].is_object(), "{result}");
+    }
+    let independent = lsp.inspect(
+        285,
+        json!({"cell":module_cell(&report,"demo.consumer","independent")}),
+    );
+    assert_eq!(independent["result"]["value"]["Error"], remaining);
+    lsp.saved(
+        "demo/provider.lua",
+        &provider
+            .replace("'a',tq.Number", "'a',tq.Integer")
+            .replace("'b',tq.Number", "'b',tq.Integer"),
+    );
+    assert_clean_rebuild(&lsp);
+    assert_eq!(
+        fs::read(lsp.root.join("consumer-executions")).unwrap(),
+        executions
+    );
+    assert!(lsp
+        .inspect(286, json!({"namespace":"@error/demo.consumer"}))
+        .as_object()
+        .unwrap()
+        .is_empty());
 }
 
 // Barrier origin is the declaration, not its Name's publication owner.
-
-
-
-
-
-
-
-
-
-
-
-
-
