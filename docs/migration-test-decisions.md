@@ -4354,7 +4354,7 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 - batches_preserve_order_and_session_ownership — uses the common Literal packet without changing transaction assertions.
 - aborted_sessions_reject_implicit_work_until_explicit_begin — uses the common Literal packet for the aborted module output.
 - oversized_reply_returns_an_error_instead_of_holding_the_session — sends the large result in the common Literal packet.
-- external_sigkill_rolls_back_an_uncommitted_module_result — uses the common Literal packet for the previous module output.
+- external_sigkill_rolls_back_an_uncommitted_module_result — uses the common Literal packet for the previous and interrupted module outputs. Fault injection and rollback assertions are preserved.
 
 - rejects_unknown_variants_bad_reference_types_and_unknown_fields — exercises the typed expression deserializer.
 - absent_required_references_are_errors_and_optional_metadata_stays_optional — decodes the expression without an intermediate formula map.
@@ -4368,7 +4368,8 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 - d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_lua — checks the typed MetricFamily subscription.
 - public_dimension_product_sources_and_projections_rebind_without_consumer_lua — checks the typed object-name inputs for both operands and parent.
 
-- external_sigkill_does_not_publish_partial_work, embedded_runtime_preserves_data_debug_and_pure_lua_without_external_tools and the Lua raw module packet fixture use the shared literal and container encoding. Fault injection, exact values, distinct containers and worker limits remain covered.
+- embedded_runtime_preserves_data_debug_and_pure_lua_without_external_tools uses the shared literal and container packet. Pure Lua, native transport, exact values and worker limits remain covered.
+- keeps false, Null, empty arrays and transport errors distinct uses the shared literal and container packet. All transport distinctions are preserved.
 - explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces moves the original repeated, valid and nested callbacks in both namespaces to a fresh Rust SDK fixture. The executable still checks two explicit script namespaces and a failing project check.
 - logical_namespace_expression_documentation_spec runs the same three named specs as a separate fresh fixture in the Rust SDK runner. The complete Lua suite still runs all namespace specs.
 - d9_cached_return_keeps_its_live_name_when_a_consumer_is_replayed checks the exact object variant for the source alias.
