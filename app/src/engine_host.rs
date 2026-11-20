@@ -1659,7 +1659,7 @@ mod tests {
     fn save_probe(path: &std::path::Path, value: &str) -> Value {
         json!({
             "operation":"storage","method":"module_save","name":"probe","path":path,
-            "output":{"kind":"Scalar","value":value},
+            "output":{"kind":"Literal","value":value},
             "callables":{},"requires":[],"conservative":[]
         })
     }
@@ -1907,7 +1907,7 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         );
         let output = "x".repeat(6 * 1024 * 1024);
         assert!(c.call(json!({"operation":"storage","method":"module_save","name":"large",
-            "path":path,"output":{"kind":"Scalar","value":output},"callables":{},"requires":[],"conservative":[]})).ok);
+            "path":path,"output":{"kind":"Literal","value":output},"callables":{},"requires":[],"conservative":[]})).ok);
         let request =
             json!({"operation":"storage","method":"module_get","name":"large","path":path});
         assert!(c.call(request.clone()).ok);

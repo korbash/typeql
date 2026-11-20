@@ -1,8 +1,10 @@
 //! Execution records keyed by module name. Semantic exports remain live Names.
 use super::*;
+#[cfg(test)]
+use crate::lua_boundary::ModuleInput;
 use crate::lua_boundary::{
-    CallableCode, CallableKey, DimensionInput, LogicalShape, ModuleInfo, ModuleInput, ModuleOutput,
-    ModuleSave, OutputKey, PhysicalInput,
+    CallableCode, CallableKey, DimensionInput, LogicalShape, ModuleInfo, ModuleOutput, ModuleSave,
+    OutputKey, OutputTables, PhysicalInput,
 };
 use crate::CoreError;
 use std::collections::{BTreeMap, BTreeSet};
@@ -286,52 +288,6 @@ impl ModuleCapture {
         let key = CellNameKey::Project(ProjectName::ModuleReturn(name));
         self.roots.push((key.clone(), cell));
         Ok(CellInput::Name(key))
-    }
-
-    fn output(
-        &mut self,
-        input: ModuleInput,
-        path: &mut Vec<OutputKey>,
-        logical: &mut impl FnMut(DimensionInput) -> Result<CellInput>,
-        physical: &mut impl FnMut(PhysicalInput) -> Result<String>,
-    ) -> Result<ModuleOutput> {
-        Ok(match input {
-            ModuleInput::Scalar(value) => ModuleOutput::Scalar(value),
-            ModuleInput::Symbolic { input, shape, view } => {
-                let input = self.root(logical(input)?, path)?;
-                ModuleOutput::Symbolic { input, shape, view }
-            }
-            ModuleInput::Fact {
-                dtype,
-                literal,
-                unit,
-                annotated,
-            } => {
-                let dtype = self.root(logical(dtype)?, path)?;
-                ModuleOutput::Fact {
-                    dtype,
-                    literal,
-                    unit,
-                    annotated,
-                }
-            }
-            ModuleInput::Namespace(view) => ModuleOutput::Namespace(view),
-            ModuleInput::Physical(input) => ModuleOutput::Physical(physical(input)?),
-            ModuleInput::Callable(key) => ModuleOutput::Callable(key),
-            ModuleInput::Container { id, entries } => {
-                let entries = entries
-                    .into_iter()
-                    .map(|(key, input)| {
-                        path.push(key.clone());
-                        let output = self.output(input, path, logical, physical);
-                        path.pop();
-                        Ok((key, output?))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                ModuleOutput::Container { id, entries }
-            }
-            ModuleInput::Alias(id) => ModuleOutput::Alias(id),
-        })
     }
 }
 
@@ -811,7 +767,13 @@ impl Store {
             name: result.name.clone(),
             roots: Vec::new(),
         };
-        let output = capture.output(result.output, &mut Vec::new(), &mut logical, &mut physical)?;
+        let output = OutputTables::default().capture(
+            result.output,
+            &mut Vec::new(),
+            &mut |input, path| capture.root(logical(input)?, path),
+            &mut physical,
+            true,
+        )?;
         for (key, cell) in capture.roots {
             self.cell_put_name(
                 &key,
@@ -1236,9 +1198,7 @@ mod code_observation_tests {
     }
     #[test]
     fn scalar_import_changes_consumer_executable_version() {
-        let fixture = Fixture::new(ModuleOutput::Scalar(
-            crate::lua_boundary::LuaScalar::Integer(1),
-        ));
+        let fixture = Fixture::new(ModuleOutput::Literal(crate::datum::Datum::Integer(1)));
         let before = fixture.version();
         fixture.edit();
         assert_ne!(before, fixture.version());
@@ -1376,7 +1336,7 @@ mod returned_dimension_tests {
             ModuleSave {
                 name: "model".into(),
                 path: path.to_string_lossy().into(),
-                output: ModuleInput::Scalar(crate::lua_boundary::LuaScalar::Boolean(true)),
+                output: ModuleInput::Literal(crate::datum::Datum::Boolean(true)),
                 callables: Default::default(),
                 requires: vec![],
                 conservative: vec![],

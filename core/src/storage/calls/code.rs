@@ -3,12 +3,12 @@ use super::*;
 #[cfg(test)]
 use crate::formula::ExpressionKind;
 use crate::lua_boundary::{
-    ArgumentHandle, ArgumentKey, CallableKey, DimensionInput, LuaScalar, MemoValue, NamespaceView,
+    ArgumentHandle, ArgumentKey, CallableKey, DimensionInput, MemoValue, NamespaceView,
 };
 
 #[derive(Serialize)]
 enum CanonicalArgument {
-    Literal(Option<LuaScalar>),
+    Literal(crate::datum::Datum),
     Symbol(CellInput, Option<NamespaceView>),
     Namespace(NamespaceView),
     List(Vec<CanonicalArgument>),
@@ -25,7 +25,14 @@ fn argument(
     handles: &mut Vec<ArgumentHandle>,
 ) -> Result<CanonicalArgument> {
     Ok(match value {
-        MemoValue::Literal(value) => CanonicalArgument::Literal(value),
+        MemoValue::Literal(value)
+            if !matches!(
+                value,
+                crate::datum::Datum::List(_) | crate::datum::Datum::Record(_)
+            ) =>
+        {
+            CanonicalArgument::Literal(value)
+        }
         MemoValue::Symbolic { input, view, .. } => {
             let input = resolve(input)?;
             handles.push(ArgumentHandle {

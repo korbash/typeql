@@ -622,12 +622,12 @@ pub enum OutputKey {
     Number(String),
 }
 
-/// Values crossing the exported-call boundary. Arguments, saved results and
-/// projected hits differ in how they resolve symbolic references.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// Lua values exchanged by module loading and exported callable memoization.
+/// Each consumer supplies its symbolic and physical reference types.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", content = "value", deny_unknown_fields)]
-pub enum MemoValue<Input> {
-    Literal(Option<LuaScalar>),
+pub enum LuaValue<Input, Physical = PhysicalInput> {
+    Literal(Datum),
     Symbolic {
         input: Input,
         shape: LogicalShape,
@@ -635,19 +635,95 @@ pub enum MemoValue<Input> {
     },
     Fact {
         dtype: Input,
-        literal: LuaDatum,
+        literal: Datum,
         unit: bool,
+        #[serde(default)]
         annotated: bool,
     },
     Namespace(NamespaceView),
-    List(Vec<MemoValue<Input>>),
-    Map(std::collections::BTreeMap<String, MemoValue<Input>>),
+    Callable(CallableKey),
+    Physical(Physical),
+    List(Vec<LuaValue<Input, Physical>>),
+    Map(std::collections::BTreeMap<String, LuaValue<Input, Physical>>),
     Container {
         path: Vec<OutputKey>,
-        entries: Vec<(OutputKey, MemoValue<Input>)>,
+        entries: Vec<(OutputKey, LuaValue<Input, Physical>)>,
     },
     Alias(Vec<OutputKey>),
     Argument(Vec<ArgumentKey>),
+}
+
+pub type ModuleInput = LuaValue<DimensionInput>;
+pub type ModuleOutput = LuaValue<CellInput, String>;
+pub type MemoValue<Input> = LuaValue<Input>;
+
+#[derive(Default)]
+pub(crate) struct OutputTables(std::collections::BTreeSet<Vec<OutputKey>>);
+
+impl OutputTables {
+    pub(crate) fn capture<Input, Physical, Saved, Binding>(
+        &mut self,
+        value: LuaValue<Input, Physical>,
+        path: &mut Vec<OutputKey>,
+        logical: &mut impl FnMut(Input, &[OutputKey]) -> Result<Saved, crate::CoreError>,
+        physical: &mut impl FnMut(Physical) -> Result<Binding, crate::CoreError>,
+        module: bool,
+    ) -> Result<LuaValue<Saved, Binding>, crate::CoreError> {
+        use LuaValue::*;
+        Ok(match value {
+            Literal(
+                value @ (Datum::Boolean(_)
+                | Datum::Integer(_)
+                | Datum::Unsigned(_)
+                | Datum::Number(_)
+                | Datum::String(_)),
+            ) => Literal(value),
+            Literal(Datum::Null) if !module => Literal(Datum::Null),
+            Symbolic { input, shape, view } => Symbolic {
+                input: logical(input, path)?,
+                shape,
+                view,
+            },
+            Fact {
+                dtype,
+                literal,
+                unit,
+                annotated,
+            } => Fact {
+                dtype: logical(dtype, path)?,
+                literal,
+                unit,
+                annotated,
+            },
+            Namespace(view) => Namespace(view),
+            Callable(key) if module => Callable(key),
+            Physical(input) if module => Physical(physical(input)?),
+            Container {
+                path: address,
+                entries,
+            } => {
+                if *path != address || !self.0.insert(address.clone()) {
+                    return Err("invalid Lua return table address".into());
+                }
+                let entries = entries
+                    .into_iter()
+                    .map(|(key, value)| {
+                        path.push(key.clone());
+                        let value = self.capture(value, path, logical, physical, module);
+                        path.pop();
+                        Ok((key, value?))
+                    })
+                    .collect::<Result<Vec<_>, crate::CoreError>>()?;
+                Container {
+                    path: address,
+                    entries,
+                }
+            }
+            Alias(address) if self.0.contains(&address) => Alias(address),
+            Alias(_) => return Err("missing Lua return table alias".into()),
+            _ => return Err("invalid Lua return value".into()),
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -665,7 +741,7 @@ pub struct CallStart {
     pub(crate) reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum ArgumentKey {
     Index(usize),
@@ -849,58 +925,6 @@ pub struct CallableCode {
     pub(crate) documentation: Option<CallableDescription>,
     #[serde(default)]
     pub(crate) opaque: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", content = "value", deny_unknown_fields)]
-pub enum ModuleInput {
-    Scalar(LuaScalar),
-    Symbolic {
-        input: DimensionInput,
-        shape: LogicalShape,
-        view: Option<NamespaceView>,
-    },
-    Namespace(NamespaceView),
-    Physical(PhysicalInput),
-    Callable(CallableKey),
-    Fact {
-        dtype: DimensionInput,
-        literal: LuaDatum,
-        unit: bool,
-        #[serde(default)]
-        annotated: bool,
-    },
-    Container {
-        id: u64,
-        entries: Vec<(OutputKey, ModuleInput)>,
-    },
-    Alias(u64),
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(tag = "kind", content = "value", deny_unknown_fields)]
-pub enum ModuleOutput {
-    Scalar(LuaScalar),
-    Symbolic {
-        input: CellInput,
-        shape: LogicalShape,
-        view: Option<NamespaceView>,
-    },
-    Namespace(NamespaceView),
-    Physical(String),
-    Callable(CallableKey),
-    Fact {
-        dtype: CellInput,
-        literal: LuaDatum,
-        unit: bool,
-        #[serde(default)]
-        annotated: bool,
-    },
-    Container {
-        id: u64,
-        entries: Vec<(OutputKey, ModuleOutput)>,
-    },
-    Alias(u64),
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 use super::*;
 #[cfg(test)]
 use crate::formula::ExpressionKind;
-use crate::lua_boundary::{DimensionInput, MemoValue, OutputKey as Key};
+use crate::lua_boundary::{DimensionInput, MemoValue, OutputKey as Key, OutputTables};
 #[cfg(test)]
 use crate::semantic_plan::Type;
 
@@ -11,7 +11,6 @@ pub(super) type Output = MemoValue<CellNameKey>;
 struct Capture<'a> {
     db: &'a Store,
     call: String,
-    containers: BTreeSet<Vec<Key>>,
     anonymous: BTreeMap<CellId, CellNameKey>,
     roots: Vec<(CellNameKey, CellId)>,
 }
@@ -38,59 +37,6 @@ impl Capture<'_> {
             }
         }
     }
-    fn value(
-        &mut self,
-        syntax: MemoValue<DimensionInput>,
-        path: Vec<Key>,
-        resolve: &mut impl FnMut(DimensionInput) -> Result<CellInput>,
-    ) -> Result<Output> {
-        Ok(match syntax {
-            MemoValue::Literal(value) => Output::Literal(value),
-            MemoValue::Symbolic { input, shape, view } => {
-                let key = self.leaf(resolve(input)?, &path)?;
-                Output::Symbolic {
-                    input: key,
-                    shape,
-                    view,
-                }
-            }
-            MemoValue::Fact {
-                dtype,
-                literal,
-                unit,
-                annotated,
-            } => {
-                let dtype = self.leaf(resolve(dtype)?, &path)?;
-                Output::Fact {
-                    dtype,
-                    literal,
-                    unit,
-                    annotated,
-                }
-            }
-            MemoValue::Namespace(namespace) => Output::Namespace(namespace),
-            MemoValue::Container {
-                path: address,
-                entries,
-            } => {
-                if path != address || !self.containers.insert(path.clone()) {
-                    return Err("invalid Lua return table address".into());
-                }
-                let entries = entries
-                    .into_iter()
-                    .map(|(key, value)| {
-                        let mut child = path.clone();
-                        child.push(key.clone());
-                        Ok((key, self.value(value, child, resolve)?))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                Output::Container { path, entries }
-            }
-            MemoValue::Alias(path) if self.containers.contains(&path) => Output::Alias(path),
-            MemoValue::Alias(_) => return Err("missing Lua return table alias".into()),
-            _ => return Err("invalid memo return value".into()),
-        })
-    }
 }
 pub(super) fn capture(
     db: &Store,
@@ -102,14 +48,22 @@ pub(super) fn capture(
     let mut capture = Capture {
         db,
         call: key.into(),
-        containers: BTreeSet::new(),
         anonymous: BTreeMap::new(),
         roots: Vec::new(),
     };
+    let mut containers = OutputTables::default();
     let outputs = results
         .into_iter()
         .enumerate()
-        .map(|(index, value)| capture.value(value, vec![Key::Return(index)], &mut resolve))
+        .map(|(index, value)| {
+            containers.capture(
+                value,
+                &mut vec![Key::Return(index)],
+                &mut |input, path| capture.leaf(resolve(input)?, path),
+                &mut |_| Err("memo outputs cannot contain physical bindings".into()),
+                false,
+            )
+        })
         .collect::<Result<Vec<_>>>()?;
     // No partial cache roots if a later output is unsupported.
     for (key, cell) in capture.roots {
@@ -154,7 +108,7 @@ pub(super) fn cache_names(outputs: &[Output]) -> BTreeSet<CellNameKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lua_boundary::{LogicalShape, LuaScalar};
+    use crate::lua_boundary::LogicalShape;
     use serde_json::json;
     fn module(db: &Store, name: &str) {
         db.save_module(&crate::storage::modules::ModuleRecord {
@@ -207,16 +161,19 @@ mod tests {
             entries: vec![
                 (
                     Key::Number("1".into()),
-                    MemoValue::Literal(Some(LuaScalar::Integer(0))),
+                    MemoValue::Literal(crate::datum::Datum::Integer(0)),
                 ),
-                (Key::Number("2".into()), MemoValue::Literal(None)),
+                (
+                    Key::Number("2".into()),
+                    MemoValue::Literal(crate::datum::Datum::Null),
+                ),
                 (
                     Key::String("flag".into()),
-                    MemoValue::Literal(Some(LuaScalar::Boolean(false))),
+                    MemoValue::Literal(crate::datum::Datum::Boolean(false)),
                 ),
                 (
                     Key::String("empty".into()),
-                    MemoValue::Literal(Some(LuaScalar::String(String::new()))),
+                    MemoValue::Literal(crate::datum::Datum::String(String::new())),
                 ),
             ],
         };

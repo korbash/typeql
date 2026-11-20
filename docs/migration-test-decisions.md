@@ -4344,3 +4344,14 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 - reopen_restores_declaration_focus_and_falls_back_when_removed serializes the typed Explorer packet for the focus regression.
 - saved_revision_zero_and_one_are_presentation_strings_in_a_read_only_context builds the typed Explorer link metadata and keeps the same revision assertions.
 - The saved worker fixtures serialize the typed cell result in their JSON comparison helper.
+
+- literals_containers_aliases_and_nil_keep_their_data_shape — uses the shared Datum variants for falsy values and nil.
+- scalar_import_changes_consumer_executable_version — uses the shared Literal variant for the saved scalar module output.
+- anonymous_module_return_uses_export_users_and_retires_with_its_module — records the shared Literal variant when replacing the returned dimension.
+- byte_reads_of_lua_files_do_not_use_the_source_semantic_fingerprint — sends a shared Literal output packet.
+- cached_module_returns_still_guard_their_original_file_inputs_at_commit — sends and matches the shared Literal variant.
+- disconnected_writer_aborts_and_unblocks_another_session — uses the common Literal packet for both test module outputs.
+- batches_preserve_order_and_session_ownership — uses the common Literal packet without changing transaction assertions.
+- aborted_sessions_reject_implicit_work_until_explicit_begin — uses the common Literal packet for the aborted module output.
+- oversized_reply_returns_an_error_instead_of_holding_the_session — sends the large result in the common Literal packet.
+- external_sigkill_rolls_back_an_uncommitted_module_result — uses the common Literal packet for the previous module output.

@@ -159,111 +159,27 @@ local function restore_fact(value)
   return D.recorded_fact(dtype,clean(value.literal),value.unit,value.annotated)
 end
 
-function M.module_output(value,name,source)
-  local declarations=require('typeql.runtime.declarations')
-  local callables=J.object()
-  local bound,seen,tables={},{},{}
-  local function encode(value,path)
-    local kind=type(value)
-    if kind=='boolean' or kind=='number' or kind=='string' then
-      if kind=='number' and (value~=value or value==math.huge or value==-math.huge) then unsupported('uncacheable Lua number') end
-      return {kind='Scalar',value=value}
-    end
-    local symbolic=logical_output(value)
-    if symbolic then return {kind="Symbolic",value=symbolic} end
-    if D.is_value(value) then return {kind="Fact",value=fact_output(value)} end
-    local namespace=NS.state(value)
-    if namespace and not namespace.source then
-      return {kind='Namespace',value={namespace=namespace.namespace or namespace.name,views=namespace.views or J.array()}}
-    end
-    if require('typeql.source').state(value) then
-      return {kind='Physical',value=declarations.reference(value)}
-    end
-    if kind=='function' then
-      local old=functions[value]
-      local key=old and old.code or named_functions[value] or bound[value]
-      if not key then
-        if debug.getinfo(value,'S').source:sub(1,1)~='@' then unsupported('native functions cannot be cached') end
-        key={module=name,selector=J.encode(path)}
-        callables[key.selector]=callable_record(value)
-        bound[value]=key
-      end
-      return {kind='Callable',value=key}
-    end
-    if not require('typeql.util').is_plain(value) then unsupported('uncacheable Lua module result') end
-    if seen[value] then return {kind='Alias',value=seen[value]} end
-    local id=#tables+1;tables[id]=value;seen[value]=id
-    local entries=J.array()
-    for _,name in ipairs(sorted(value)) do
-      local key=module_key(name)
-      path[#path+1]=key
-      entries[#entries+1]=J.array{key,encode(value[name],path)}
-      path[#path]=nil
-    end
-    return {kind='Container',value={id=id,entries=entries}}
-  end
-  local output,reason=encode_optional(encode,value,J.array())
-  if not output then return nil,reason end
-  return output,callables,function(saved)
-    for fn,key in pairs(bound) do module_function(key,callables[key.selector],fn,source) end
-    return M.module_result(saved,tables)
-  end
-end
-
-function M.module_result(output,tables)
-  tables=tables or {}
-  local function decode(spec)
-    local kind,value=spec.kind,spec.value
-    if kind=='Scalar' then return value end
-    if kind=='Callable' then return module_function(value) end
-    if kind=='Namespace' then return NS.restore_view(value) end
-    if kind=='Physical' then return require('typeql.source').new(value) end
-    if kind=="Fact" then return restore_fact(value) end
-    if kind=="Symbolic" then return restore_logical(value) end
-    if kind=='Alias' then return assert(tables[value],'missing Lua module table alias') end
-    assert(kind=='Container','unknown Lua module result '..tostring(kind))
-    local t=tables[value.id] or {};tables[value.id]=t
-    for _,entry in ipairs(value.entries) do t[output_key(entry[1])]=decode(entry[2]) end
-    return t
-  end
-  return decode(output)
-end
-local function memo_codec(mode,args)
-  local active,seen,containers,references={},{},{},{}
-  local function value(input,path)
+local function encoder(mode,context)
+  local module=mode=='module'
+  local argument=mode=='argument'
+  local active,seen={},{}
+  local function encode(input,path)
     local kind=type(input)
-    if mode=='decode' then
-      local tag,data=input.kind,input.value
-      if tag=='Literal' then return clean(data) end
-      if tag=='Argument' then
-        local argument=args
-        for _,key in ipairs(data) do argument=argument[key] end
-        return argument
+    if kind=='boolean' or kind=='number' or kind=='string' or
+        not module and (input==nil or input==J.null) then
+      if module and kind=='number' and (input~=input or math.abs(input)==math.huge) then
+        unsupported('uncacheable Lua number')
       end
-      if tag=='Symbolic' then
-        local key=J.encode(data)
-        if not references[key] then references[key]=restore_logical(data) end
-        return references[key]
-      end
-      if tag=='Namespace' then return NS.restore_view(data) end
-      if tag=='Fact' then return restore_fact(data) end
-      if tag=='Alias' then return assert(containers[J.encode(data)],'missing memo container alias') end
-      assert(tag=='Container','unknown memo output '..tostring(tag))
-      local result={};containers[J.encode(data.path)]=result
-      for _,entry in ipairs(data.entries) do result[output_key(entry[1])]=value(entry[2]) end
-      return result
-    end
-    if input==nil or input==J.null or kind=='boolean' or kind=='number' or kind=='string' then
       return {kind='Literal',value=input==nil and J.null or input}
     end
+    local symbolic=logical_output(input)
+    if symbolic then return {kind='Symbolic',value=symbolic} end
     local ns=NS.state(input)
     if ns and not ns.source then
       return {kind='Namespace',value={namespace=ns.namespace or ns.name,views=ns.views or J.array()}}
     end
-    local symbolic=logical_output(input)
-    if symbolic then return {kind='Symbolic',value=symbolic} end
     local plain=require('typeql.util').is_plain(input)
-    if mode=='argument' then
+    if argument then
       local mt=getmetatable(input)
       if kind~='table' or not (plain or type(mt)=='table' and mt.__typeql_json_kind) then
         unsupported('runtime arguments need a fresh callable invocation')
@@ -274,37 +190,99 @@ local function memo_codec(mode,args)
       local result=array and J.array() or J.object()
       for key in pairs(input) do
         if array then
-          if type(key)~='number' or key%1~=0 or key<1 or key>#input then unsupported('mixed table arguments need a fresh invocation') end
-        else
-          if type(key)~='string' then unsupported('callable option names must be strings') end
+          if type(key)~='number' or key%1~=0 or key<1 or key>#input then
+            unsupported('mixed table arguments need a fresh invocation')
+          end
+        elseif type(key)~='string' then
+          unsupported('callable option names must be strings')
         end
       end
       if array then
-        for i=1,#input do result[i]=value(input[i]) end
+        for i=1,#input do result[i]=encode(input[i]) end
       else
-        for key,item in pairs(input) do result[key]=value(item) end
+        for key,item in pairs(input) do result[key]=encode(item) end
       end
       active[input]=nil
       return {kind=array and 'List' or 'Map',value=result}
     end
     if D.is_value(input) then return {kind='Fact',value=fact_output(input)} end
-    if not plain then unsupported('uncacheable Lua return value') end
+    if module then
+      if require('typeql.source').state(input) then
+        return {kind='Physical',value=require('typeql.runtime.declarations').reference(input)}
+      end
+      if kind=='function' then
+        local old=functions[input]
+        local key=old and old.code or named_functions[input] or context.bound[input]
+        if not key then
+          if debug.getinfo(input,'S').source:sub(1,1)~='@' then unsupported('native functions cannot be cached') end
+          key={module=context.name,selector=J.encode(path)}
+          context.callables[key.selector]=callable_record(input)
+          context.bound[input]=key
+        end
+        return {kind='Callable',value=key}
+      end
+    end
+    if not plain then unsupported(module and 'uncacheable Lua module result' or 'uncacheable Lua return value') end
     if seen[input] then return {kind='Alias',value=seen[input]} end
     seen[input]=path
+    if module then context.tables[J.encode(path)]=input end
     local entries=J.array()
     for _,name in ipairs(sorted(input)) do
       local key=module_key(name)
       local child=J.array{table.unpack(path)}
       child[#child+1]=key
-      entries[#entries+1]=J.array{key,value(input[name],child)}
+      entries[#entries+1]=J.array{key,encode(input[name],child)}
     end
     return {kind='Container',value={path=path,entries=entries}}
   end
-  return value
+  return encode
 end
 
+local function decoder(tables,args)
+  tables=tables or {}
+  local references={}
+  local function decode(spec)
+    local kind,value=spec.kind,spec.value
+    if kind=='Literal' then return clean(value) end
+    if kind=='Callable' then return module_function(value) end
+    if kind=='Namespace' then return NS.restore_view(value) end
+    if kind=='Physical' then return require('typeql.source').new(value) end
+    if kind=='Fact' then return restore_fact(value) end
+    if kind=='Argument' then
+      local argument=args
+      for _,key in ipairs(value) do argument=argument[key] end
+      return argument
+    end
+    if kind=='Symbolic' then
+      if not args then return restore_logical(value) end
+      local key=J.encode(value)
+      if not references[key] then references[key]=restore_logical(value) end
+      return references[key]
+    end
+    if kind=='Alias' then return assert(tables[J.encode(value)],'missing Lua return table alias') end
+    assert(kind=='Container','unknown Lua result '..tostring(kind))
+    local key=J.encode(value.path)
+    local result=tables[key] or {};tables[key]=result
+    for _,entry in ipairs(value.entries) do result[output_key(entry[1])]=decode(entry[2]) end
+    return result
+  end
+  return decode
+end
+
+function M.module_output(value,name,source)
+  local context={name=name,callables=J.object(),bound={},tables={}}
+  local output,reason=encode_optional(encoder('module',context),value,J.array())
+  if not output then return nil,reason end
+  return output,context.callables,function(saved)
+    for fn,key in pairs(context.bound) do module_function(key,context.callables[key.selector],fn,source) end
+    return M.module_result(saved,context.tables)
+  end
+end
+
+function M.module_result(output,tables) return decoder(tables)(output) end
+
 local function call_outputs(values)
-  local encode=memo_codec('output')
+  local encode=encoder('output')
   local results=J.array()
   for i=1,values.n do results[i]=encode(values[i],J.array{{Return=i-1}}) end
   return results
@@ -315,7 +293,7 @@ function M.invoke(fn,...)
   if not spec.module_callable then return fn(...) end
   local args=table.pack(...)
   local arguments=J.array()
-  local argument=memo_codec('argument')
+  local argument=encoder('argument')
   local _,reason=encode_optional(function()
     for i=1,args.n do arguments[i]=argument(args[i]) end
     return arguments
@@ -327,7 +305,7 @@ function M.invoke(fn,...)
   if memo.hit then
     local values={}
     M.constructor_memo_hits=(M.constructor_memo_hits or 0)+1
-    local output=memo_codec('decode',args)
+    local output=decoder(nil,args)
     for i,spec in ipairs(memo.outputs) do values[i]=output(spec) end
     return table.unpack(values,1,#memo.outputs)
   end

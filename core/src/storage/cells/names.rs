@@ -1477,8 +1477,8 @@ mod side_effect_exports_tests {
             code: "test".into(),
             exports: vec![],
             requires: vec![],
-            output: Some(crate::lua_boundary::ModuleOutput::Scalar(
-                crate::lua_boundary::LuaScalar::Boolean(true),
+            output: Some(crate::lua_boundary::ModuleOutput::Literal(
+                crate::datum::Datum::Boolean(true),
             )),
             conservative: vec![],
             ..Default::default()

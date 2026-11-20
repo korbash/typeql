@@ -1,7 +1,7 @@
 use serde_json::json;
 use std::fs;
 use typeql_core::{
-    lua_boundary::{CallableKey, CodeFileMode, LuaScalar, ModuleOutput},
+    lua_boundary::{CallableKey, CodeFileMode, ModuleOutput},
     Engine, EngineInputs,
 };
 struct Fixture(std::path::PathBuf);
@@ -126,7 +126,7 @@ fn byte_reads_of_lua_files_do_not_use_the_source_semantic_fingerprint() {
         engine
             .save_module_return(
                 serde_json::from_value(json!({
-                    "name":name,"path":reader,"output":{"kind":"Scalar","value":true},
+                    "name":name,"path":reader,"output":{"kind":"Literal","value":true},
                     "callables":{},"requires":[],"conservative":[]
                 }))
                 .unwrap(),
@@ -176,16 +176,13 @@ fn cached_module_returns_still_guard_their_original_file_inputs_at_commit() {
         .save_module_return(
             serde_json::from_value(json!({
                 "name":"demo","path":module,
-                "output":{"kind":"Scalar","value":fs::read_to_string(&input).unwrap()},
+                "output":{"kind":"Literal","value":fs::read_to_string(&input).unwrap()},
                 "callables":{},"requires":[],"conservative":[]
             }))
             .unwrap(),
         )
         .unwrap();
-    assert_eq!(
-        saved,
-        ModuleOutput::Scalar(LuaScalar::String("String".into()))
-    );
+    assert_eq!(saved, ModuleOutput::Literal("String".into()));
     engine.saved_names_end();
     engine.command(typeql_core::Transaction::Commit).unwrap();
 
