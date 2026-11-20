@@ -192,27 +192,6 @@ pub fn tree(space: &Space, visible: &Members, graph: Option<&BTreeSet<String>>) 
     summarize(&mut roots, visible, graph);
     roots
 }
-fn select(nodes: &[Tree], query: &str) -> Vec<Tree> {
-    nodes
-        .iter()
-        .filter_map(|n| {
-            if format!("{} {}", n.name, n.source.as_deref().unwrap_or(""))
-                .to_lowercase()
-                .contains(query)
-            {
-                return Some(n.clone());
-            }
-            let children = select(&n.children, query);
-            if children.is_empty() {
-                None
-            } else {
-                let mut n = n.clone();
-                n.children = children;
-                Some(n)
-            }
-        })
-        .collect()
-}
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Navigation {
     pub visible: Members,
@@ -288,26 +267,5 @@ impl Navigation {
             counts(trees, &ids, &mut out);
         }
         out
-    }
-}
-pub fn namespace_tree(
-    space: &Space,
-    visible: &Members,
-    graph: Option<&BTreeSet<String>>,
-    query: &str,
-) -> Vec<Tree> {
-    let tree = tree(space, visible, graph);
-    let query = query.trim().to_lowercase();
-    let own = [
-        space.name.as_str(),
-        space.title.as_deref().unwrap_or(""),
-        space.description.as_deref().unwrap_or(""),
-    ]
-    .join(" ")
-    .to_lowercase();
-    if query.is_empty() || own.contains(&query) {
-        tree
-    } else {
-        select(&tree, &query)
     }
 }

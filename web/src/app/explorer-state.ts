@@ -2,7 +2,7 @@ import { selectorFromUrl } from '../../shared/address';
 import { Injectable, computed, inject, signal, effect, untracked } from '@angular/core';
 import { Api } from './api';
 import type { Inspection, InspectionLink, RelatedModel, NamespaceCatalog, NamespaceExport } from '../../shared/inspection';
-import type { GraphData, GraphNode, GraphEdge, ExplorerView, ExplorerScope, ExplorerSession, ExplorerResource, Resolution, ViewOptions, Navigation, ExplorerOpened } from '../../shared/explorer';
+import type { GraphData, GraphNode, GraphEdge, ExplorerView, ExplorerScope, ExplorerSession, ExplorerResource, Resolution, ViewOptions, ExplorerOpened } from '../../shared/explorer';
 
 export const sourcePath = (path = '') => path.replace(/^.*?(?=lua\/)/, '').replace(/^\.\//, '');
 
@@ -15,8 +15,7 @@ export class ExplorerState {
   graphFiles = signal(new Set<string>());
   graphScope = signal<ViewOptions|null>(null);
   prepared = signal<ExplorerView|null>(null);
-  private catalogNavigation = signal<Navigation|null>(null);
-  readonly navigation = computed(()=>this.scope()?.navigation || this.catalogNavigation());
+  readonly navigation = computed(()=>this.scope()?.navigation ?? null);
   private scope = signal<ExplorerScope|null>(null);
   graphNamespaceMetrics = computed(()=>new Map(Object.entries(this.prepared()?.namespaceMetrics || {})));
   selection = signal<GraphNode | GraphEdge | null>(null);
@@ -40,19 +39,11 @@ export class ExplorerState {
   private pending?: Promise<GraphData>;
   private session?: ExplorerSession;
   private sessionAddress?: {selector:ReturnType<ExplorerState['selector']>;documentUrl:string};
-  private resourceVersion = '';
-  private resourceNamespaces:NamespaceCatalog[] = [];
-  private resourcePending?:{key:string;promise:Promise<ExplorerResource>};
-  private navigationId = '';
-  private wantedNavigationId = '';
-  private navigationCache=new Map<string,Navigation>();
-  private navigationPending=new Map<string,Promise<void>>();
   private viewRequest?: AbortController;
   private viewGeneration = 0;
   private generation = 0;
   constructor() {
     effect(()=>{this.namespaceOrder();this.disabled();untracked(()=>{
-      if(!this.session && this.namespaces().length && !/^\/(m|q)\//.test(location.pathname))void this.loadNavigation().catch(()=>{});
       if(this.session && !this.graphScope() && !this.loading())void this.prepare({...this.initialOptions(),focus:this.focus(),context:this.contextId()}).catch(error=>{if(error?.name!=='AbortError')this.error.set(String(error));});
     });});
     try {
@@ -82,31 +73,7 @@ export class ExplorerState {
     return id && this.scope()?.resolutions[id] || {known:false,conflict:false,candidates:[]};
   }
   typeDeclarations(link: InspectionLink) { const id=this.typeId(link);return id && this.scope()?.declarations[id] || []; }
-  async loadNavigation(expectedId='') {
-    const order=this.namespaceOrder(),generation=this.generation,version=this.resourceVersion,key=JSON.stringify([version,order]);
-    const pending=this.navigationPending.get(key);if(pending)return pending;
-    const request=this.api.request<Navigation>('/explorer/navigation',{order}).then(navigation=>{
-      if(generation===this.generation && version===this.resourceVersion && JSON.stringify(order)===JSON.stringify(this.namespaceOrder()) && (!expectedId || navigation.id===expectedId)) {
-        if(navigation.id)this.cacheNavigation(navigation.id,navigation);
-        this.catalogNavigation.set(navigation);this.navigationId=navigation.id || '';
-      }
-    }).finally(()=>this.navigationPending.delete(key));
-    this.navigationPending.set(key,request);return request;
-  }
-  private cacheNavigation(id:string,navigation:Navigation) {
-    if(this.navigationCache.size>=32)this.navigationCache.clear();this.navigationCache.set(id,navigation);
-  }
-  loadResource():Promise<ExplorerResource> {
-    const generation=this.generation,key=JSON.stringify([generation]);
-    if(this.resourcePending?.key===key)return this.resourcePending.promise;
-    const order=this.savedNamespaceOrder();
-    const path=order===null?'/explorer/resource':'/explorer/resource?order='+encodeURIComponent(JSON.stringify(order));
-    const pending=this.api.request<ExplorerResource>(path).then(resource=>{if(generation===this.generation)this.installResource(resource);return resource;});
-    this.resourcePending={key,promise:pending};
-    void pending.finally(()=>{if(this.resourcePending?.promise===pending)this.resourcePending=undefined;}).catch(()=>{});
-    return pending;
-  }
-  installResource(resource:ExplorerResource) {if(resource.navigation && resource.navigationId)this.cacheNavigation(resource.navigationId,resource.navigation);this.resourceVersion=resource.version;if(resource.namespaces)this.resourceNamespaces=resource.namespaces;this.namespaces.set(this.resourceNamespaces);}
+  private installResource(resource:ExplorerResource) { this.namespaces.set(resource.namespaces ?? []); }
   setNamespaces(names: string[], enabled: boolean) {
     const order=this.namespaceOrder().filter(n=>enabled || !names.includes(n));
     if(enabled) for(const name of names) if(!order.includes(name)) order.push(name);
@@ -178,13 +145,7 @@ export class ExplorerState {
     return opened;
   }
   private installView(view:ExplorerView,options:ViewOptions):ExplorerView {
-    const wire=view;
-    this.wantedNavigationId=wire.navigationId || '';
-    if(wire.navigation && wire.navigationId)this.cacheNavigation(wire.navigationId,wire.navigation);
-    const navigation=this.navigationCache.get(wire.navigationId || '');
-    if(navigation){this.navigationId=wire.navigationId || '';this.catalogNavigation.set(navigation);}
-    else void this.loadNavigation(wire.navigationId).catch(()=>{});
-    if(wire.scope)this.scope.set(wire.scope);
+    this.scope.set(view.scope ?? null);
     if(this.graphScope())this.graphScope.set({...options,focus:view.focus,context:view.context});
     this.prepared.set(view);this.data.set({root:view.root,nodes:view.nodes,edges:view.edges});
     this.graphFiles.set(new Set(view.graphFiles));if(options.kind==='types')this.typeData.set({root:view.root,nodes:view.nodes,edges:view.edges});

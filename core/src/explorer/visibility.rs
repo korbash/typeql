@@ -3,6 +3,39 @@ use serde::Serialize;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn type_resolution_keeps_enabled_aliases_and_rejects_disabled_declarations() {
+        let nodes: Vec<Node> = serde_json::from_value(json!([{
+            "id": "base.Item", "name": "Item", "path": "base.Item",
+            "aliases": ["reports.SoldItems"],
+            "declarations": [
+                {"name":"Item", "path":"base.Item", "definition":{"path":"lua/base/items.lua","line":2}},
+                {"name":"SoldItems", "path":"reports.SoldItems", "definition":{"path":"lua/reports/sold.lua","line":3}}
+            ]
+        }])).unwrap();
+        let alias = Link {
+            name: "SoldItems".into(),
+            path: Some("reports.SoldItems".into()),
+            ..Link::default()
+        };
+        let all = Visibility::new(&nodes, None, &HashSet::new()).resolve(&alias);
+        assert_eq!(all.candidates.len(), 2);
+        assert!(!all.conflict);
+        let disabled = HashSet::from(["lua/base/items.lua".into()]);
+        let enabled = Visibility::new(&nodes, None, &disabled).resolve(&alias);
+        assert_eq!(enabled.candidates.len(), 1);
+        assert_eq!(
+            enabled.candidates[0].path.as_deref(),
+            Some("reports.SoldItems")
+        );
+        assert!(!enabled.conflict);
+    }
+}
+
 pub fn names(
     items: &[Link],
     order: &[String],

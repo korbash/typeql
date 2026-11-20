@@ -92,13 +92,6 @@ pub struct SavedDiagnostic {
     pub range: Option<typeql_protocol::lua::SyntaxRange>,
 }
 
-impl ExplorerRead {
-    /// The fixture binary supplies its own graph at the CLI boundary.
-    pub fn evaluate_fixture(self) -> Result<Value, CoreError> {
-        crate::explorer::read(self)
-    }
-}
-
 fn inventory_name(address: NameAddress) -> (String, String) {
     // Preserve the historical inventory wire spelling. Graph addresses do not use it.
     let name = match address.domain {
@@ -123,9 +116,6 @@ impl PublishedModel {
                 crate::dimension_display::compile(store, engine, request)
                     .map(Box::new)
                     .map(ExplorerOutput::Compiled)
-            }
-            ExplorerRequest::Graph(_) => {
-                Err("Explorer requires a saved Name, Cell or returned dimension".into())
             }
         })
     }

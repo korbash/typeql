@@ -104,7 +104,7 @@ pub enum Reference {
     },
 }
 
-pub use crate::explorer::{ExplorerRead, Options as ExplorerOptions};
+pub use crate::explorer::Options as ExplorerOptions;
 use typeql_protocol::protocol::SavedAddress;
 
 #[derive(Deserialize, Serialize)]
@@ -118,7 +118,6 @@ pub enum ExplorerRequest {
     Open(SavedOpen),
     Display(DisplayRequest),
     Compile(DisplayRequest),
-    Graph(Box<ExplorerRead>),
 }
 
 #[derive(Deserialize, Serialize)]

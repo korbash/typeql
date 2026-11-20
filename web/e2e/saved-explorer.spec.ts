@@ -12,8 +12,6 @@ test('saved logical declaration opens without SQL and clears on stale or unsuppo
    expect(route.request().postDataJSON().selector.saved).toEqual(saved);
    return route.fulfill({json:{document,root:'selected',version:'saved',resource:{version:'saved',namespaces:[]}}});
   }
-  if(path==='/api/explorer/resource')return route.fulfill({json:{version:'saved',namespaces:[]}});
-  if(path==='/api/explorer/navigation')return route.fulfill({json:{id:'saved',version:'saved',counts:{},trees:{}}});
   return route.fulfill({json:{}});
  });
  await page.goto(objectAddress({saved})+'?inspect=1');

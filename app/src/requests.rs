@@ -9,7 +9,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::path::Path;
-use typeql_core::read_model::{DisplayRequest, ExplorerRead, ExplorerRequest, SavedOpen};
+use typeql_core::read_model::{DisplayRequest, ExplorerRequest, SavedOpen};
 use typeql_protocol::protocol::SavedAddress;
 #[derive(Clone, Debug)]
 #[cfg(test)]
@@ -146,15 +146,7 @@ pub(crate) fn evaluate_explorer(
 }
 
 pub(crate) fn explorer_contract(request: &ExplorerRequest) -> Option<&'static str> {
-    match request {
-        ExplorerRequest::Open(_) => Some("ExplorerOpened"),
-        ExplorerRequest::Graph(request) => match **request {
-            ExplorerRead::Resource { .. } => Some("ExplorerResource"),
-            ExplorerRead::Navigation { .. } => Some("Navigation"),
-            _ => None,
-        },
-        _ => None,
-    }
+    matches!(request, ExplorerRequest::Open(_)).then_some("ExplorerOpened")
 }
 
 pub(crate) fn explorer_wire(contract: Option<&str>, reply: SavedReply) -> Result<Value, String> {
@@ -226,16 +218,7 @@ pub(crate) fn explorer_args(args: &[String]) -> Result<ExplorerRequest, String> 
             options,
         }));
     }
-    serde_json::from_value(packet)
-        .map(|request| ExplorerRequest::Graph(Box::new(request)))
-        .map_err(|error| {
-            let message = error.to_string();
-            if method.is_none() || message.starts_with("unknown variant") {
-                EXPLORER_NEEDS_SAVED.into()
-            } else {
-                format!("invalid Explorer data: {message}")
-            }
-        })
+    Err(EXPLORER_NEEDS_SAVED.into())
 }
 fn locator_path(root: &Path, uri: &str) -> Result<std::path::PathBuf, String> {
     let path = crate::platform::uri_path(uri)?;

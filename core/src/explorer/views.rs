@@ -56,15 +56,6 @@ pub struct Drawing {
     pub omitted: usize,
 }
 // Same deterministic hop semantics and budgets for drawing and import previews.
-pub fn drawing(
-    data: &Graph,
-    adjacency: &Adjacency,
-    focus: &str,
-    depth: usize,
-    direction: &str,
-) -> Drawing {
-    drawing_parts(&data.nodes, &data.edges, adjacency, focus, depth, direction)
-}
 fn drawing_parts(
     nodes: &[Node],
     edges: &[Edge],
@@ -189,25 +180,6 @@ pub struct Scoped {
     pub type_adjacency: Adjacency,
 }
 impl Scoped {
-    pub fn new(
-        id: String,
-        graph: &Graph,
-        doc: &Document,
-        order: Option<&[String]>,
-        disabled: &HashSet<String>,
-    ) -> Self {
-        Self::with_navigation(
-            id,
-            graph,
-            doc,
-            order,
-            disabled,
-            std::rc::Rc::new(super::navigation::Navigation::new(
-                &graph.namespaces,
-                order.unwrap_or(&[]),
-            )),
-        )
-    }
     pub fn with_navigation(
         id: String,
         graph: &Graph,

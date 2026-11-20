@@ -1,8 +1,10 @@
-import {readFile} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {test,expect} from '@playwright/test';
 import {selectorFromUrl,objectAddress} from '../shared/address.ts';
+import {startServer} from '../server/testing/server.ts';
 test('independent SDK exposes its own model and Angular application',async({page,request})=>{
  const root=process.env.TYPEQL_TEST_PROJECT || fileURLToPath(new URL('../../',import.meta.url));
  const {token}=JSON.parse(await readFile(join(root,'.typeql/browser-test-'+(process.env.TYPEQL_E2E_PORT || '4311')+'.json'),'utf8'));
@@ -19,4 +21,40 @@ test('independent SDK exposes its own model and Angular application',async({page
  const files=await (await request.get('/api/code/files',{headers})).json();
  // typeql.json selects examples as the independent project root.
  expect(files).toContain('project.lua');
+});
+
+test('runs a saved file query and displays the returned rows',async({page})=>{
+ const root=await mkdtemp(join(tmpdir(),'typeql-browser-query-'));
+ const library=fileURLToPath(new URL('../../',import.meta.url));
+ let app:Awaited<ReturnType<typeof startServer>>|undefined;
+ try {
+  await writeFile(join(root,'typeql.json'),JSON.stringify({entrypoint:'report',library}));
+  await writeFile(join(root,'report.lua'),[
+   "local tq=require('typeql')",
+   "local rows=tq.Unit.with_namespace(tq.namespace('report'))",
+   'rows.total=20',
+   'return rows',
+  ].join('\n'));
+  app=await startServer(root);
+  const selector={path:'report.lua'};
+  const compile=page.waitForResponse(reply=>new URL(reply.url()).pathname==='/api/compile');
+  await page.route('**/api/execute',async route=>{
+   const request=route.request().postDataJSON();
+   expect(request.selector).toEqual(selector);
+   expect(request.generation).toMatch(/^\d+$/);
+   await route.fulfill({json:{
+    columns:[{name:'total',displayName:'total',type:'type/Number'}],
+    rows:[[20]],rowCount:1,truncated:false,elapsedMs:1,database:'test',executedSql:'',
+   }});
+  });
+  await page.goto(app.url+objectAddress(selector)+'#typeql-token='+app.token);
+  const reply=await compile;
+  expect(reply.ok(),await reply.text()).toBeTruthy();
+  expect((await reply.json()).sql).toContain('20');
+  const result=page.locator('.result-card');
+  await expect(result.getByRole('gridcell',{name:'20',exact:true})).toBeVisible();
+ } finally {
+  try {await app?.close();}
+  finally {await rm(root,{recursive:true,force:true});}
+ }
 });

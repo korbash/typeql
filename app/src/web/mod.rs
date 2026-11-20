@@ -30,9 +30,7 @@ use std::{
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
-use typeql_core::read_model::{
-    DisplayRequest, DisplayTarget, ExplorerRead, ExplorerRequest, SavedOpen,
-};
+use typeql_core::read_model::{DisplayRequest, DisplayTarget, ExplorerRequest, SavedOpen};
 
 #[derive(Clone, Debug)]
 pub struct ApiError {
@@ -331,32 +329,6 @@ async fn route(
                 .run(key, move |contexts| editor.execute(contexts))
                 .await?
         }
-        (true, _, "/api/explorer/resource") => {
-            let order = param("order")
-                .filter(|s| !s.is_empty())
-                .map(serde_json::from_str)
-                .transpose()
-                .map_err(ApiError::internal)?;
-            app.explore(ExplorerRequest::Graph(Box::new(ExplorerRead::Resource {
-                order,
-                known_version: param("version").map(str::to_owned),
-                known_navigation: param("navigation").map(str::to_owned),
-            })))
-            .await?
-        }
-        (_, true, "/api/explorer/navigation") => {
-            let order = input
-                .get("order")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|error| ApiError::new(422, error.to_string()))?
-                .unwrap_or_default();
-            app.explore(ExplorerRequest::Graph(Box::new(ExplorerRead::Navigation {
-                order,
-            })))
-            .await?
-        }
         (_, true, "/api/explorer/open" | "/api/explorer/view") => {
             let selector =
                 address::validate(input.get("selector").cloned().unwrap_or_else(|| json!({})))?;
@@ -556,8 +528,8 @@ async fn route(
     }
     Ok(json_response(200, result))
 }
-/// Used by the production binary and by the development-only browser fixture.
-pub async fn serve(
+#[cfg(test)]
+async fn serve(
     listener: TcpListener,
     settings: Settings,
     backend: Arc<dyn QueryBackend>,

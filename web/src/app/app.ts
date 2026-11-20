@@ -210,7 +210,7 @@ export class AppComponent implements OnDestroy {
   async initialize() {
     try {
       await this.api.session();
-      await Promise.all([this.openLocation(),this.explorer.loadResource().catch(()=>{})]);
+      await this.openLocation();
     } catch (error) { this.error.set(this.message(error)); this.loading.set(false); }
   }
   message(error: unknown) { return error instanceof Error ? error.message : 'Не удалось загрузить данные'; }
@@ -264,20 +264,20 @@ export class AppComponent implements OnDestroy {
       const selector=selectorFromUrl(location.href);
       const title=selector.saved ? selector.saved.namespace+'.'+selector.saved.name : selector.path || selector.locator?.uri || '';
       this.inspectionPath.set(title);
-      const description=await this.explorer.open(location.pathname,controller.signal);
-      if(generation!==this.generation)return;
-      this.objectUrl.set(objectAddress({...selector,reference:undefined,member:undefined,dimension:undefined,component:undefined}));
-      this.inspection.set(description);
-      setActiveGeneration(description.generation);
-      const params=new URLSearchParams(location.search);
-      if(selector.saved || selector.dimension || selector.component || params.get('inspect')==='1' || ['graph','types','code'].includes(routeView || '') || selector.path?.startsWith('types.') || description.kind==='function' && !params.has('arguments') && !params.has('defaults') || description.unused)return;
-      try {
-        const args=params.get('arguments')?JSON.parse(params.get('arguments')!):undefined;
-        const compiled=await this.api.request<Preview>('/compile',{selector,arguments:args},controller.signal);
+      if(!selector.path?.endsWith('.lua')) {
+        const description=await this.explorer.open(location.pathname,controller.signal);
         if(generation!==this.generation)return;
-        this.preview.set(compiled);
-        if(!compiled.parameters.length)await this.run();
-      } catch(error){if(generation===this.generation)this.error.set(this.message(error));}
+        this.objectUrl.set(objectAddress(selector));
+        this.inspection.set(description);
+        setActiveGeneration(description.generation);
+        return;
+      }
+      const params=new URLSearchParams(location.search);
+      if(params.get('inspect')==='1' || ['graph','types','code'].includes(routeView || ''))return;
+      const compiled=await this.api.request<Preview>('/compile',{selector,arguments:selector.arguments},controller.signal);
+      if(generation!==this.generation)return;
+      this.preview.set(compiled);
+      if(!compiled.parameters.length)await this.run();
     } catch (error) { if (generation === this.generation) this.error.set(this.message(error)); }
     finally { if (generation === this.generation) {
       this.loading.set(false);

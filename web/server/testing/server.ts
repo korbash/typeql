@@ -1,40 +1,30 @@
-import {randomBytes} from 'node:crypto';
-// HTTP integration tests use the production Rust server with a fixture SQL backend.
-import { spawn,spawnSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import { once } from 'node:events';
-import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import {execFile} from 'node:child_process';
+import {once} from 'node:events';
+import {createServer} from 'node:net';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
 
-export async function startServer(root: string) {
+const run = promisify(execFile);
+const extension = process.platform === 'win32' ? '.exe' : '';
+const binary = process.env.TYPEQL_LSP_BIN || fileURLToPath(new URL(`../../../app/target/release/typeql-lsp${extension}`, import.meta.url));
+
+async function freePort(): Promise<number> {
   const socket = createServer();
   socket.listen(0, '127.0.0.1');
   await once(socket, 'listening');
-  const port = (socket.address() as { port: number }).port;
+  const port = (socket.address() as {port: number}).port;
   await new Promise<void>((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
-  const binary = fileURLToPath(new URL('../../../app/target/debug/examples/explorer_fixture' + (process.platform === 'win32' ? '.exe' : ''), import.meta.url));
-  const token=randomBytes(32).toString('hex');
-  const child = spawn(binary, [], {
-    cwd: root, env: { ...process.env, TYPEQL_ROOT: root, PORT: String(port),TYPEQL_HTTP_ACCESS_TOKEN:token },
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
-  let errors = '';
-  let finished = false;
-  child.stderr.on('data', chunk => errors += chunk);
-  const exited = new Promise<void>(resolve => {
-    child.once('error', error => { errors += String(error); finished = true; resolve(); });
-    child.once('exit', () => { finished = true; resolve(); });
-  });
-  let closing:Promise<void>|undefined;
-  const close = () => closing ||= (async () => { child.kill(); await exited; const binary=process.env.TYPEQL_LSP_BIN || fileURLToPath(new URL('../../../app/target/release/typeql-lsp'+(process.platform==='win32'?'.exe':''),import.meta.url));spawnSync(binary,['owner','stop'],{cwd:root,env:{...process.env,TYPEQL_SELECTED_LAUNCHER:'test',TYPEQL_ROOT:root},timeout:8000,stdio:'ignore'}); })();
-  const url = `http://127.0.0.1:${port}`;
-  for (let attempt = 0; attempt < 200; attempt++) {
-    if (finished || child.pid === undefined) break;
-    try {
-      if ((await fetch(url + '/api/health', { signal: AbortSignal.timeout(500) })).ok) return { url, close, token };
-    } catch { /* Wait for the listener. */ }
-    await delay(50);
-  }
-  await close();
-  throw new Error('Rust HTTP fixture did not start: ' + errors);
+  return port;
+}
+
+export async function startServer(root: string, port?: number, extra: NodeJS.ProcessEnv = {}) {
+  const env = {...process.env, ...extra, TYPEQL_SELECTED_LAUNCHER: 'test', TYPEQL_ROOT: root, PORT: String(port ?? await freePort())};
+  const options = {cwd: root, env, timeout: 15000};
+  const {stdout} = await run(binary, ['--web-start'], options);
+  const launch = JSON.parse(stdout) as {origin: string; access_token: string};
+  return {
+    url: launch.origin,
+    token: launch.access_token,
+    async close() { await run(binary, ['owner', 'stop'], options); },
+  };
 }
