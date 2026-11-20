@@ -7,7 +7,7 @@ use crate::formula::ExpressionKind;
 pub(super) use crate::model::{FACT_IDENTITY as FACT, FACT_KEY as KEY};
 const COUNT: &str = "__typeql_fact_variants";
 
-pub(super) fn has_fact_domain(plan: &Plan) -> bool {
+pub(super) fn has_fact_domain(plan: &Relation) -> bool {
     plan.fact_domain
         .as_ref()
         .is_some_and(|domain| domain.starts_with("base:") || domain.starts_with("read:"))
