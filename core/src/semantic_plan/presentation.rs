@@ -8,7 +8,7 @@ use super::{
 use crate::{
     formula::{Expressions, FormulaSource},
     model,
-    storage::{CellFormula, CellId, CellInput},
+    storage::{cell_operation::{FieldKind, Member, Operation}, CellFormula, CellId, CellInput},
 };
 use std::collections::{BTreeMap, BTreeSet};
 mod bindings;
@@ -63,7 +63,7 @@ pub(crate) fn dimension(store:&crate::storage::Store,cell:&CellId,columns:Vec<(S
     let mut evaluator=crate::module_graph::cell_evaluator()?;
     let mut temporary=BTreeMap::new();let mut selected=Vec::new();
     for (name,metric) in columns {
-        let formula=CellFormula{operation:"member".into(),inputs:vec![CellInput::Cell(cell.clone()),CellInput::Cell(metric)],literals:serde_json::json!({})};
+        let formula=CellFormula{operation:Operation::Member(Member::default()),inputs:vec![CellInput::Cell(cell.clone()),CellInput::Cell(metric)]};
         let value=evaluator.evaluate(&formula,|id|Ok((store.cell_formula(id)?.ok_or("missing display metric formula")?,store.cell_result_required(id)?)))?;
         if let Value::Error(cause)=&value.value{return Err(cause.clone().into());}
         let id=formula.id()?;temporary.insert(id.clone(),(formula,value));selected.push((name,id));
@@ -136,16 +136,14 @@ where
             let (formula,value)=self.load(id)?;
             if let (super::values::StaticType::Metric(dtype),Value::Metric(metric))=(value.r#type,value.value) {
                 let key=self.source_key(&metric.source,&formula)?;
-                let declared_field = matches!(formula.operation.as_str(),
-                    "source-field" | "identity-field" | "identity-representation");
-                if declared_field && !self.nominal_plans.contains_key(&key) {
+                let declared_field = match &formula.operation { Operation::SourceField { key, .. } => Some(&key.name), _ => None };
+                if declared_field.is_some() && !self.nominal_plans.contains_key(&key) {
                     self.source(id, &formula, &metric.source)?;
                 }
                 if let Some((plan,name))=self.physical_columns.get(&(key,id.clone())).cloned() {
                     return self.physical_reference(&dtype.domain,plan,name);
                 }
-                if declared_field {
-                    let column = formula.literals["column"].as_str().unwrap_or("<unknown>");
+                if let Some(column) = declared_field {
                     return Err(format!("metric {column} has no explicitly selected physical binding").into());
                 }
             }
@@ -157,7 +155,7 @@ where
             return Err("cycle in owned expression inputs".into());
         }
         let (formula, value) = self.load(id)?;
-        let tagged_axis = self.physical.is_some() && formula.operation == "cube-axis"
+        let tagged_axis = self.physical.is_some() && matches!(formula.operation, Operation::CubeAxis(_))
             && matches!(&value.r#type, super::values::StaticType::Metric(dtype) if bindings::has_nominal(&dtype.result));
         let expression = match value.value {
             Value::Metric(plan) if matches!(plan.source, Source::Cube { .. })
@@ -253,8 +251,8 @@ where
                         .map(|p| (p.parent, p.source.clone(), p.row))
                     {
                         if matches!(
-                            formula.operation.as_str(),
-                            "identity-field" | "identity-representation"
+                            formula.operation,
+                            Operation::SourceField { kind: FieldKind::Identity | FieldKind::IdentityRepresentation, .. }
                         ) || name == "__typeql_fact_identity"
                         {
                             return Ok(parent);

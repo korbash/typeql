@@ -1,5 +1,6 @@
 //! Current immutable inputs adapt to the shared total-check kernel.
 use super::*;
+use cell_operation::{Argument as Syntax, Datum, TableKey};
 use crate::{
     formula::Metadata,
     semantic_plan::{membership as kernel, values::SetPlan},
@@ -9,14 +10,14 @@ impl Evaluator {
     pub(super) fn range_contains(
         &mut self,
         window: &Input,
-        arguments: &[serde_json::Value],
+        arguments: &[Syntax],
         inputs: &[Input],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
         let [candidate] = arguments else { return Err("window:contains expects one value".into()) };
         let window_type = metric(window)?.1.result.clone();
-        let candidate = if let Some(index) = candidate["input"].as_u64() {
-            self.check_operand(inputs.get(index as usize).ok_or("missing window candidate")?, fetch)?
+        let candidate = if let Some(index) = candidate.input() {
+            self.check_operand(inputs.get(index).ok_or("missing window candidate")?, fetch)?
         } else {
             self.basic_literal(candidate, Some(&window_type))?.value
         };
@@ -240,47 +241,42 @@ impl Evaluator {
     }
     pub(super) fn membership_call(
         &mut self, formula: &CellFormula,
+        negated: bool,
+        arguments: &[Syntax],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
         let inputs = self.check_inputs(formula, fetch)?;
         let receiver = self.check_operand(inputs.first().ok_or("is needs a receiver")?, fetch)?;
-        let arguments = formula.literals["arguments"].as_array().ok_or("is needs arguments")?;
-        fn flatten(argument: &serde_json::Value, out: &mut Vec<serde_json::Value>) -> Result<()> {
-            if argument["kind"] == "table" {
-                let entries = argument["entries"].as_object().ok_or("is expects a dense target list")?;
+        let mut flat = Vec::new();
+        for argument in arguments {
+            if let Some(entries) = argument.table() {
                 for index in 1..=entries.len() {
-                    let value = entries.get(&format!("n:{index}")).ok_or("is expects a dense target list")?;
-                    if value["kind"] == "table" { return Err("is target lists cannot be nested".into()); }
-                    out.push(value.clone());
+                    let value = entries.get(&TableKey::Index(index)).ok_or("is expects a dense target list")?;
+                    if value.table().is_some() { return Err("is target lists cannot be nested".into()); }
+                    flat.push(value);
                 }
-            } else { out.push(argument.clone()); }
-            Ok(())
-        }
-        let mut arguments_flat = Vec::new();
-        for argument in arguments { flatten(argument, &mut arguments_flat)?; }
-        // No arguments denotes Null. An explicitly empty table denotes Empty.
-        if arguments.is_empty() { arguments_flat.push(serde_json::json!({"kind":"nil","value":null})); }
-        let mut targets = Vec::new();
-        for argument in &arguments_flat {
-            let index = argument["input"].as_u64().or_else(||argument["dimension"].as_u64());
-            targets.push(if let Some(index) = index {
-                self.membership_target(inputs.get(index as usize).ok_or("is lost a target input")?, fetch)?
             } else {
-                let literal = self.basic_literal(argument, None)?;
-                let key = if let Some(index) = argument["dtype"]["input"].as_u64() {
-                    let input = inputs.get(index as usize).ok_or("is lost a literal type")?;
-                    let StaticType::Set(dtype) = &input.value.r#type else {return Err("is literal type must be a dimension".into());};
-                    dtype.carrier().literal(&argument["value"])?
-                } else { literal.value.inference_type };
-                (key, None)
+                flat.push(argument);
+            }
+        }
+        // No arguments denotes Null. An explicitly empty table denotes Empty.
+        let null = Syntax::NULL;
+        if arguments.is_empty() { flat.push(&null); }
+        let mut targets = Vec::new();
+        for argument in flat {
+            targets.push(match argument {
+                Syntax::Input(index) | Syntax::Dimension(index) =>
+                    self.membership_target(inputs.get(*index).ok_or("is lost a target input")?, fetch)?,
+                _ => (self.basic_literal(argument, None)?.value.inference_type, None),
             });
         }
-        let output = kernel::apply_many(receiver, targets, formula.literals["method"]=="is_not", &self.owned_builtins)?;
+        let output = kernel::apply_many(receiver, targets, negated, &self.owned_builtins)?;
         self.complete_check(output, &inputs)
     }
     pub(super) fn parameter(
         &mut self,
         formula: &CellFormula,
+        arguments: &[Syntax],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
         let inputs = self.check_inputs(formula, fetch)?;
@@ -293,17 +289,13 @@ impl Evaluator {
             ),
             _ => return Err("parameter requires a dimension or metric".into()),
         };
-        let arguments = formula.literals["arguments"]
-            .as_array()
-            .ok_or("parameter needs arguments")?;
+
         if arguments.len() != 2 {
             return Err("parameter expects a name and description".into());
         }
-        let name = arguments[0]["value"]
-            .as_str()
+        let name = arguments[0].value().and_then(Datum::as_str)
             .ok_or("parameter name must be a SQL identifier")?;
-        let description = arguments[1]["value"]
-            .as_str()
+        let description = arguments[1].value().and_then(Datum::as_str)
             .ok_or("parameter description must be a non-empty string")?;
         let scalar =
             crate::semantics::scalar(&dtype, self.owned_builtins.require("Null")?, false)?;

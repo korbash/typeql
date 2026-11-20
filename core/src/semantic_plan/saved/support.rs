@@ -51,7 +51,7 @@ impl Evaluator {
             plan: source.clone(),
             name: "__typeql_fact_identity".into(),
         }));
-        if formula.operation == "fact" {
+        if matches!(formula.operation, Operation::Fact) {
             self.require_public_fact(&first.cell, &first.value, fetch)?;
             if !matches!(first.value.r#type, StaticType::Set(_)) {
                 return Err("fact expects a dimension".into());
@@ -89,7 +89,7 @@ impl Evaluator {
                 value: true.into(),
             }))
         };
-        if formula.operation == "defined" {
+        if matches!(formula.operation, Operation::Defined) {
             let source = if nullable {
                 Source::Filter {
                     input: Box::new(source),

@@ -1,6 +1,7 @@
 //! Terminal saved metrics are described from owned results. No native source or
 //! expression reconstruction, physical binding, publication, or reader writes.
 use super::*;
+use crate::storage::cell_operation::{AccessScope, Argument, Datum, Interface, Member, Method, Operation, Scalar};
 use crate::semantic_plan::values::{StaticType, Value as OwnedValue};
 pub(super) fn owned_metric_packet(
     store: &Store,
@@ -115,13 +116,18 @@ impl Reader<'_> {
         if !qualification.is_object() {return Ok(vec![])}
         let namespace=if qualification["file_namespace"]==true {file_namespace_reference(self.store,self.path,qualification)}else{qualification["namespace"].as_str().ok_or("missing qualified namespace")?.into()};
         let context=crate::scope::FileScope{imports:vec![crate::scope::Import{namespace,views:vec![]}]};
-        Ok(vec![CellInput::Cell(self.evaluate(CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(context)})?)])
+        Ok(vec![CellInput::Cell(self.evaluate(CellFormula{operation: Operation::Scope(context.clone()), inputs: vec![]})?)])
     }
     fn select(&mut self,current:crate::storage::CellId,name:Option<&str>,qualification:&Value)->Result<crate::semantic_plan::saved::Selection,CoreError> {
         use crate::storage::{CellFormula,CellInput,CellNameKey};
         let scope=CellNameKey{domain:None,namespace:crate::scope::FILE_SCOPES.into(),name:self.store.canonical_file_path(self.path)};
         let inputs=std::iter::once(CellInput::Cell(current)).chain(self.scope(qualification)?).collect();
-        let formula=CellFormula{operation:if name.is_some(){"member"}else{"lookup-read"}.into(),inputs,literals:json!({"lookup":{"name":name,"method":if name.is_some(){"resolve"}else{"interface"},"file_scope":scope,"qualified":qualification.is_object()}})};
+        let access = AccessScope { key: scope, qualified: qualification.is_object() };
+        let operation = match name {
+            Some(name) => Operation::Member(Member { name: Some(name.into()), scope: Some(access), ..Default::default() }),
+            None => Operation::Interface(Interface::new(access)),
+        };
+        let formula = CellFormula { operation, inputs };
         let store=self.store;let views=&self.views;
         self.evaluator.select_decision(&formula,|key|store.cell_selector_bindings(key),|cell| {
             if let Some(value)=views.get(cell) {return Ok(value.clone())}
@@ -130,7 +136,7 @@ impl Reader<'_> {
     }
     fn member(&mut self,current:crate::storage::CellId,name:&str,qualification:&Value)->Result<(crate::storage::CellId,Value),CoreError> {
         let decision=self.select(current,Some(name),qualification)?;let mut binding=Value::Null;
-        if decision.names.len()==1 && decision.formula.literals["projection"]!=true {
+        if decision.names.len()==1 && !decision.formula.operation.is_projection() {
             let (key,cell)=&decision.names[0];
             if let Some(candidate)=self.store.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().find(|candidate|candidate.cell==*cell) {
                 binding=binding_descriptor(key,cell,&json!(name),&candidate.metadata,Some(self.path));
@@ -142,28 +148,49 @@ impl Reader<'_> {
         use crate::storage::{CellFormula,CellInput,CellId};
         if depth>32 {return Err("saved AST expression budget exceeded".into())}
         match reference["operation"].as_str() {
-            Some("unary"|"call")=>{
-                let receiver=self.reference(&reference["receiver"],depth+1)?.0;
-                let mut inputs=vec![CellInput::Cell(receiver)];let mut arguments=Vec::new();
+            Some(kind @ ("unary" | "call")) => {
+                let receiver = self.reference(&reference["receiver"], depth + 1)?.0;
+                let mut inputs = vec![CellInput::Cell(receiver)];
+                let mut arguments = Vec::new();
                 for argument in reference["arguments"].as_array().into_iter().flatten() {
-                    if argument["literal"].is_object() {arguments.push(argument["literal"].clone());}
-                    else {let index=inputs.len();inputs.push(CellInput::Cell(self.reference(argument,depth+1)?.0));arguments.push(json!({"input":index}));}
+                    arguments.push(if let Some(literal) = ast_literal(argument)? {
+                        Argument::Scalar(literal)
+                    } else {
+                        let index = inputs.len();
+                        inputs.push(CellInput::Cell(self.reference(argument, depth + 1)?.0));
+                        Argument::Input(index)
+                    });
                 }
-                if reference["operation"]=="call" && matches!(reference["method"].as_str(),Some("fact"|"defined"|"witness")) && arguments.is_empty() {
-                    return Ok((self.evaluate(CellFormula{operation:reference["method"].as_str().unwrap().into(),inputs,literals:Value::Null})?,Value::Null));
-                }
-                let literals=if reference["operation"]=="unary" {reference["operator"].clone()}else{json!({"method":reference["method"],"arguments":arguments})};
-                Ok((self.evaluate(CellFormula{operation:reference["operation"].as_str().unwrap().into(),inputs,literals})?,Value::Null))
-            },
-            Some("binary")=>{
-                let mut inputs=Vec::new();let mut literals=Vec::new();
+                let operation = if kind == "unary" {
+                    Operation::Unary(ast_operator(reference)?)
+                } else {
+                    match reference["method"].as_str() {
+                        Some("fact") if arguments.is_empty() => Operation::Fact,
+                        Some("defined") if arguments.is_empty() => Operation::Defined,
+                        Some("witness") if arguments.is_empty() => Operation::Witness,
+                        Some(method) => Operation::Call {
+                            method: Method::from_name(method).ok_or("unknown saved AST method")?,
+                            arguments,
+                        },
+                        None => return Err("missing saved AST method".into()),
+                    }
+                };
+                Ok((self.evaluate(CellFormula { operation, inputs })?, Value::Null))
+            }
+            Some("binary") => {
+                let mut inputs = Vec::new();
+                let mut operands = Vec::new();
                 for operand in reference["operands"].as_array().ok_or("missing binary operands")? {
-                    if operand["literal"].is_object() {literals.push(operand["literal"].clone());}
-                    else {inputs.push(CellInput::Cell(self.reference(operand,depth+1)?.0));literals.push(Value::Null);}
+                    let literal = ast_literal(operand)?;
+                    if literal.is_none() {
+                        inputs.push(CellInput::Cell(self.reference(operand, depth + 1)?.0));
+                    }
+                    operands.push(literal);
                 }
-                let formula=CellFormula{operation:"binary".into(),inputs,literals:json!({"operator":reference["operator"],"literals":literals})};
-                Ok((self.evaluate(formula)?,Value::Null))
-            },
+                let operands = operands.try_into().map_err(|_| "binary formula has no two operand slots")?;
+                let operation = Operation::Binary { operator: ast_operator(reference)?, operands };
+                Ok((self.evaluate(CellFormula { operation, inputs })?, Value::Null))
+            }
             Some("member")=>{
                 let receiver=self.reference(&reference["receiver"],depth+1)?.0;
                 self.member(receiver,reference["name"].as_str().ok_or("missing AST member")?,&Value::Null)
@@ -183,6 +210,17 @@ impl Reader<'_> {
             }
         }
     }
+}
+fn ast_literal(argument: &Value) -> Result<Option<Scalar>, CoreError> {
+    let literal = &argument["literal"];
+    if !literal.is_object() { return Ok(None); }
+    Ok(Some(Scalar {
+        kind: crate::semantic_plan::LiteralKind::parse(literal["kind"].as_str().unwrap_or(""))?,
+        value: Datum::from(literal["value"].clone()),
+    }))
+}
+fn ast_operator(reference: &Value) -> Result<crate::formula::Operator, CoreError> {
+    serde_json::from_value(reference["operator"].clone()).map_err(|error| CoreError::Invalid(error.to_string()))
 }
 pub(super) fn read_reference(store:&Store,engine:&crate::Engine,types:&TypePresentation,reference:&Value,path:&str,name:&str)->Result<Value,CoreError> {
     let mut reader=Reader{store,evaluator:engine.with(crate::module_graph::cell_evaluator)?,views:Default::default(),path};
@@ -227,14 +265,14 @@ mod tests {
         ));
         let cell=owner.with(|| {
             owner.0.command("begin").unwrap();
-            let declared=owner.0.store.cell_put(&CellFormula{operation:"domain-fixture".into(),inputs:vec![],literals:json!("sample.Input")}).unwrap();
+            let declared=owner.0.store.cell_put(&CellFormula{ operation: Operation::Fixture("domain-fixture".into(), crate::storage::cell_operation::Datum::String("sample.Input".into())), inputs:vec![] }).unwrap();
             owner.0.store.cell_complete(&declared,&Completed::new(OwnedValue::Set{plan:crate::semantic_plan::values::SetPlan::Static(domain_type.clone()),source:None},StaticType::Set(domain_type.clone())).unwrap()).unwrap();
             owner.0.store.cell_bind("sample","Input",&CellName{source:None,cell:declared,metadata:json!({"definition":{"path":"/sample.lua","line":3}})}).unwrap();
-            let cell=owner.0.store.cell_put(&CellFormula{operation:"saved-metric-read-fixture".into(),inputs:vec![],literals:json!(7)}).unwrap();
+            let cell=owner.0.store.cell_put(&CellFormula{ operation: Operation::Fixture("saved-metric-read-fixture".into(), crate::storage::cell_operation::Datum::Integer(7)), inputs:vec![] }).unwrap();
             let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
             owner.0.store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:domain_type.clone()},formula:expression.clone(),expression,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:domain_type.clone(),result:number.clone()})).unwrap()).unwrap();
             for name in ["first","second"] {owner.0.store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata:json!({"doc":name,"definition":{"path":"/sample.lua","line":1}})}).unwrap();}
-            let scope=crate::scope::FileScope::default();let formula=CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(scope)};let scope_cell=owner.0.store.cell_put(&formula).unwrap();owner.0.store.cell_complete(&scope_cell,&Completed::new(OwnedValue::Scope(scope),StaticType::Scope).unwrap()).unwrap();owner.0.store.cell_bind(crate::scope::FILE_SCOPES,"/sample.lua",&CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
+            let scope=crate::scope::FileScope::default();let formula=CellFormula{operation: Operation::Scope(scope.clone()), inputs: vec![]};let scope_cell=owner.0.store.cell_put(&formula).unwrap();owner.0.store.cell_complete(&scope_cell,&Completed::new(OwnedValue::Scope(scope),StaticType::Scope).unwrap()).unwrap();owner.0.store.cell_bind(crate::scope::FILE_SCOPES,"/sample.lua",&CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
             owner.0.command("commit").unwrap();cell
         });
         let reader = Store::reader(&owner.published().unwrap()).unwrap();
@@ -322,11 +360,7 @@ mod tests {
             let cell = owner
                 .0
                 .store
-                .cell_put(&CellFormula {
-                    operation: "domain-fixture".into(),
-                    inputs: vec![],
-                    literals: json!("sample.Other"),
-                })
+                .cell_put(&CellFormula { operation: Operation::Fixture("domain-fixture".into(), crate::storage::cell_operation::Datum::String("sample.Other".into())), inputs: vec![] })
                 .unwrap();
             owner
                 .0

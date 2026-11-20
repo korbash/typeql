@@ -21,11 +21,8 @@ impl Evaluator {
         let StaticType::Set(domain) = domain.r#type else {
             return Err("implementation read requires a represented dimension".into());
         };
-        if formula.operation == "implementation-read" {
-            let binding = formula.literals["binding"]
-                .as_str()
-                .ok_or("implementation read has no selected source")?
-                .into();
+        if let Operation::ImplementationRead(binding) = &formula.operation {
+            let binding = binding.clone();
             return Completed::new(
                 Value::Set {
                     plan: super::super::values::SetPlan::Static(domain.clone()),
@@ -38,9 +35,7 @@ impl Evaluator {
         let Value::Composition { members, .. } = selection.value else {
             return Err("stored column needs its representation view".into());
         };
-        let name = formula.literals["column"]
-            .as_str()
-            .ok_or("stored column needs a name")?;
+        let Operation::ImplementationColumn(name) = &formula.operation else { unreachable!() };
         let represented = members
             .iter()
             .find(|(column, _)| column == name)
@@ -55,10 +50,7 @@ impl Evaluator {
         let expression = Expr::Node(Box::new(Expression::Field {
             meta: Default::default(),
             plan: source.clone(),
-            name: formula.literals["column"]
-                .as_str()
-                .ok_or("stored column needs a name")?
-                .into(),
+            name: name.clone(),
         }));
         Completed::new(
             Value::Metric(MetricPlan {

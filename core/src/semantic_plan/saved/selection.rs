@@ -65,30 +65,30 @@ impl Evaluator {
         mut name:impl FnMut(&CellNameKey)->Result<Vec<NameBinding>>,
         mut fetch:impl FnMut(&CellId)->Result<(CellFormula,Completed)>,
     )->Result<Selection> {
-        if formula.operation=="metric-family" {return self.select_metric_family(formula,name,fetch);}
-        if formula.operation=="scope" {return self.select_scope(formula,None,name,fetch);}
+        if let Operation::MetricFamily { key, .. } = &formula.operation { return self.select_metric_family(formula, key, name, fetch); }
+        if let Operation::Scope(scope) = &formula.operation { return self.select_scope(formula, scope, name, fetch); }
         let mut base=formula.clone();
-        if base.literals["declaration"]["domain"].is_string() {
-            if let Some(CellInput::Cell(domain))=base.inputs.first() {
-                let (formula,value)=fetch(domain)?;
-                if let Some(domain)=Domain::dimension(&formula,&value,&mut fetch)? {base.literals["declaration"]["domain"]=serde_json::json!(domain.key()?);}
+        if let Operation::SourceField { key, .. } = &mut base.operation {
+            if let Some(CellInput::Cell(domain)) = base.inputs.first() {
+                let (formula, value) = fetch(domain)?;
+                if let Some(domain) = Domain::dimension(&formula, &value, &mut fetch)? { key.domain = domain.key()?; }
             }
         }
-        if let Some(literals) = base.literals.as_object_mut() {
-            literals.remove("projection");
-            if base.operation == "member" { literals.remove("path"); }
+        if let Operation::Member(member) = &mut base.operation {
+            member.projection = false;
+            member.path = None;
         }
-        if let Some(lookup)=base.literals.get_mut("lookup").and_then(serde_json::Value::as_object_mut) {lookup.remove("condition");}
-        let mut decision=self.select_candidates(&base,&mut name,&mut fetch)?;
-        if decision.formula.literals["lookup"]["condition"].is_object() {return Ok(decision);}
+        if base.operation.is_lookup() { base.operation.set_condition(None); }
+        let mut decision = self.select_candidates(&base, &mut name, &mut fetch)?;
+        if decision.formula.operation.condition().is_some() { return Ok(decision); }
         let selected=&mut decision.formula;
         if let Some(condition)=self.name_cycle_condition(&decision.names,&mut name,&mut fetch)? {
-            let receiver=(selected.literals["lookup"]["method"]!="value").then(||selected.inputs.iter().find_map(|input|if let CellInput::Cell(cell)=input {Some(cell.clone())}else{None})).flatten();
+            let receiver=(!matches!(selected.operation, Operation::NamedValue { .. })).then(||selected.inputs.iter().find_map(|input|if let CellInput::Cell(cell)=input {Some(cell.clone())}else{None})).flatten();
             let mut inputs=Vec::new();
             for input in &selected.inputs {
-                match input {CellInput::Name(_)=>inputs.push(input.clone()),CellInput::Cell(cell)=>if Some(cell)==receiver.as_ref() || Self::scope_context(&fetch(cell)?.0)?.is_some() {inputs.push(input.clone());}}
+                match input {CellInput::Name(_)=>inputs.push(input.clone()),CellInput::Cell(cell)=>if Some(cell)==receiver.as_ref() || Self::scope_context(&fetch(cell)?.0).is_some() {inputs.push(input.clone());}}
             }
-            selected.inputs=inputs;selected.literals["lookup"]["condition"]=serde_json::json!(condition);
+            selected.inputs=inputs; selected.operation.set_condition(Some(condition));
             decision.names.clear();
         }
         Ok(decision)
@@ -105,10 +105,10 @@ impl Evaluator {
             if let StaticType::Metric(dtype)=value.r#type {active.remove(cell);return Ok(Some(dtype));}
             if !matches!(value.r#type,StaticType::Error) {active.remove(cell);return Ok(None);}
             let inputs=formula.inputs.iter().filter_map(|input|if let CellInput::Cell(cell)=input {Some(cell)}else{None}).collect::<Vec<_>>();
-            let domain=match formula.operation.as_str() {
-                "formula"|"source-field"|"identity-field"|"identity-representation"=>match inputs.first() {Some(cell)=>match fetch(cell)?.1.r#type {StaticType::Set(dtype)=>Some(dtype),_=>None},None=>None},
-                "member"|"lookup-read"=>match inputs.first() {Some(cell)=>match fetch(cell)?.1.r#type {StaticType::Set(dtype)=>Some(dtype),StaticType::Metric(dtype)=>Some(dtype.domain),_=>walk(cell,fetch,active)?.map(|dtype|dtype.domain)},None=>None},
-                "binary"|"unary"|"call"|"contains"=>{
+            let domain=match formula.operation {
+                Operation::Formula { .. } | Operation::LiftLiteral | Operation::SourceField { .. }=>match inputs.first() {Some(cell)=>match fetch(cell)?.1.r#type {StaticType::Set(dtype)=>Some(dtype),_=>None},None=>None},
+                Operation::Member(_) | Operation::Interface(_) | Operation::NamedValue { .. } =>match inputs.first() {Some(cell)=>match fetch(cell)?.1.r#type {StaticType::Set(dtype)=>Some(dtype),StaticType::Metric(dtype)=>Some(dtype.domain),_=>walk(cell,fetch,active)?.map(|dtype|dtype.domain)},None=>None},
+                Operation::Binary { .. } | Operation::Unary(_) | Operation::Call { .. } =>{
                     let mut domain=None;for cell in inputs {if let Some(dtype)=walk(cell,fetch,active)? {domain=Some(dtype.domain);break;}if let StaticType::Set(dtype)=fetch(cell)?.1.r#type {domain=Some(dtype);break;}}domain
                 },_=>None,
             };
@@ -123,39 +123,53 @@ impl Evaluator {
         let mut current=cell.clone();let mut seen=std::collections::BTreeSet::new();
         while seen.insert(current.clone()) {
             let (formula,value)=fetch(&current)?;
-            if formula.operation!="formula" {break;}
-            let cells=formula.inputs.iter().filter_map(|input|if let CellInput::Cell(cell)=input{Some(cell)}else{None}).collect::<Vec<_>>();
-            let [domain,body,..]=cells.as_slice() else{break};
-            let (body,_)=fetch(body)?;
-            if body.operation!="member" || body.inputs.first()!=Some(&CellInput::Cell((*domain).clone())) || body.literals["path"]!=serde_json::json!([]) {break;}
-            let Some(CellInput::Cell(selected))=body.inputs.get(1) else{break};
-            let (selected_formula,selected_value)=fetch(selected)?;
-            let (Some(alias_domain),Some(selected_domain))=(
-                Domain::metric(&formula,&value,fetch)?,
-                Domain::metric(&selected_formula,&selected_value,fetch)?,
-            ) else {break};
-            if !alias_domain.equivalent(&selected_domain)? {break;}
-            current=selected.clone();
+            if !matches!(formula.operation, Operation::Formula { .. }) { break; }
+            let cells = formula.inputs.iter().filter_map(|input| if let CellInput::Cell(cell) = input { Some(cell) } else { None }).collect::<Vec<_>>();
+            let [domain, body, ..] = cells.as_slice() else { break };
+            let (body, _) = fetch(body)?;
+            if !matches!(body.operation, Operation::Member(ref member) if member.path.as_ref().is_some_and(Vec::is_empty))
+                || body.inputs.first() != Some(&CellInput::Cell((*domain).clone()))
+            { break; }
+            let Some(CellInput::Cell(selected)) = body.inputs.get(1) else { break };
+            let (selected_formula, selected_value) = fetch(selected)?;
+            let (Some(alias_domain), Some(selected_domain)) = (
+                Domain::metric(&formula, &value, fetch)?,
+                Domain::metric(&selected_formula, &selected_value, fetch)?,
+            ) else { break };
+            if !alias_domain.equivalent(&selected_domain)? { break; }
+            current = selected.clone();
         }
         Ok(current)
     }
+
     pub(super) fn select_candidates(
         &mut self,
         formula: &CellFormula,
-        mut name: impl FnMut(&CellNameKey)->Result<Vec<NameBinding>>,
+        mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
         mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Selection> {
-        if formula.operation=="lookup-read" && formula.literals["lookup"]["method"]=="value" {
-            let key:CellNameKey=serde_json::from_value(formula.literals["lookup"]["binding"].clone()).map_err(|e|crate::CoreError::Invalid(e.to_string()))?;
-            let unique=name(&key)?.into_iter().map(|binding|binding.cell).collect::<std::collections::BTreeSet<_>>();
-            let mut result=formula.clone();
-            result.inputs=unique.iter().cloned().map(CellInput::Cell).chain(std::iter::once(CellInput::Name(key.clone()))).collect();
-            if unique.len()>1 {result.literals["lookup"]["condition"]=serde_json::json!(SelectionCondition::RejectedNameConflict{conflicts:vec![NameConflict{name:key.name.clone(),bindings:vec![key.clone()]}]});}
-            let mut decision=Selection::empty(result);decision.names=unique.into_iter().map(|cell|(key.clone(),cell)).collect();return Ok(decision);
+        if let Operation::NamedValue { key, .. } = &formula.operation {
+            let unique = name(key)?.into_iter().map(|binding| binding.cell).collect::<BTreeSet<_>>();
+            let mut result = formula.clone();
+            result.inputs = unique.iter().cloned().map(CellInput::Cell)
+                .chain(std::iter::once(CellInput::Name(key.clone()))).collect();
+            if unique.len() > 1 {
+                result.operation.set_condition(Some(SelectionCondition::RejectedNameConflict {
+                    conflicts: vec![NameConflict { name: key.name.clone(), bindings: vec![key.clone()] }],
+                }));
+            }
+            let mut decision = Selection::empty(result);
+            decision.names = unique.into_iter().map(|cell| (key.clone(), cell)).collect();
+            return Ok(decision);
         }
-        if !matches!(formula.operation.as_str(),"member"|"lookup-read") {
-            return Ok(Selection::empty(formula.clone()));
-        }
+        let (mode, wanted, access) = match &formula.operation {
+            Operation::Member(member) => (RankMode::Resolve, member.name.as_deref(), member.scope.as_ref()),
+            Operation::Interface(interface) => (
+                if interface.name.is_some() { RankMode::Resolve } else { RankMode::Interface },
+                interface.name.as_deref(), Some(&interface.scope),
+            ),
+            _ => return Ok(Selection::empty(formula.clone())),
+        };
         let receiver = formula
             .inputs
             .iter()
@@ -181,32 +195,33 @@ impl Evaluator {
         };
         // A named component is structural even when an imported metric has
         // that spelling. Positional sides retain ordinary metric precedence.
-        let structural = if formula.operation == "member" {
-            formula.literals["lookup"]["name"].as_str()
-                .map(|name| super::super::product::projection_path(dtype, name, &null))
-                .transpose()?.flatten()
+        let structural = if matches!(formula.operation, Operation::Member(_)) {
+            wanted.map(|name| super::super::product::projection_path(dtype, name, &null)).transpose()?.flatten()
         } else { None };
-        let named_component = formula.literals["lookup"]["name"].as_str()
-            .map(|name| dtype.named_path(name, &null))
+        let named_component = wanted.map(|name| dtype.named_path(name, &null))
             .transpose()?.flatten().is_some();
         if structural.is_some() && named_component {
             let mut result = formula.clone();
             result.inputs = vec![CellInput::Cell(receiver.clone())];
-            result.literals["projection"] = serde_json::json!(true);
+            if let Operation::Member(member) = &mut result.operation { member.projection = true; }
             return Ok(Selection::empty(result));
         }
-        let scope_key:CellNameKey=serde_json::from_value(formula.literals["lookup"]["file_scope"].clone())
-            .map_err(|error|crate::CoreError::Invalid(format!("lookup has no file Scope: {error}")))?;
-        let mut scope=crate::scope::FileScope::default();let mut scope_cell=None;
-        for NameBinding{cell,..} in if formula.literals["lookup"]["qualified"]==true {vec![]} else {name(&scope_key)?} {
-            if let Some(context)=Self::scope_context(&fetch(&cell)?.0)? {scope=context;scope_cell=Some(cell);break;}
+        let access = access.ok_or("lookup has no file Scope")?;
+        let scope_key = &access.key;
+        let mut scope = crate::scope::FileScope::default();
+        let mut scope_cell = None;
+        for NameBinding { cell, .. } in if access.qualified { vec![] } else { name(scope_key)? } {
+            if let Some(context) = Self::scope_context(&fetch(&cell)?.0) { scope = context; scope_cell = Some(cell); break; }
         }
         if scope_cell.is_none() {
-            for input in &formula.inputs {if let CellInput::Cell(cell)=input {if let Some(context)=Self::scope_context(&fetch(cell)?.0)? {scope=context;scope_cell=Some(cell.clone());break;}}}
+            for input in &formula.inputs {
+                if let CellInput::Cell(cell) = input {
+                    if let Some(context) = Self::scope_context(&fetch(cell)?.0) { scope = context; scope_cell = Some(cell.clone()); break; }
+                }
+            }
         }
-        let wanted=formula.literals["lookup"]["name"].as_str();
-        let (visible,mut checked)=Self::visible_metrics(&scope,wanted,&mut name,&mut fetch)?;
-        if formula.literals["lookup"]["qualified"]!=true {checked.insert(scope_key);}
+        let (visible, mut checked) = Self::visible_metrics(&scope, wanted, &mut name, &mut fetch)?;
+        if !access.qualified { checked.insert(scope_key.clone()); }
         let mut expanded=BTreeSet::new();
         for (key,visible) in visible {
             if wanted.is_some_and(|wanted|visible!=wanted) {continue;}
@@ -242,14 +257,13 @@ impl Evaluator {
         }
         // An errored binding with no computable domain still carries the original cause; inventing a domain or
         // dropping the binding would turn it into a misleading missing name.
-        if formula.operation=="member" && wanted.is_some() && !untyped_errors.is_empty() {
+        if matches!(formula.operation, Operation::Member(_)) && wanted.is_some() && !untyped_errors.is_empty() {
             let mut decision=Selection::empty(formula.clone());
             decision.formula.inputs=std::iter::once(CellInput::Cell(receiver.clone())).chain(untyped_errors.iter().map(|(_,cell)|CellInput::Cell(cell.clone()))).chain(scope_cell.into_iter().map(CellInput::Cell)).chain(checked.into_iter().map(CellInput::Name)).collect();
             decision.names=untyped_errors;return Ok(decision);
         }
-        let method=if formula.operation=="lookup-read" {formula.literals["lookup"]["method"].as_str().ok_or("lookup read has no method")?} else {"resolve"};
         let response = crate::dimensions::resolve_exact(
-            RankRequest {mode: RankMode::from_method(method), receiver_type: dtype, null: &null, name: wanted},
+            RankRequest {mode, receiver_type: dtype, null: &null, name: wanted},
             &declarations, &exact_receiver, &exact_domains,
         )?;
         let mut result_types = std::collections::BTreeMap::new();
@@ -258,7 +272,7 @@ impl Evaluator {
             Ranking::Entries { entries, .. } => {
                 for (name, entry) in entries {
                     if let Some(dtype) = &entry.result { result_types.insert(name.clone(), dtype.clone()); }
-                    if method == "interface" {
+                    if mode == RankMode::Interface {
                         for candidate in &entry.best { selections.push((name.as_str(), candidate)); }
                     }
                 }
@@ -269,16 +283,16 @@ impl Evaluator {
         }
         selections.sort_by(|(an, a), (bn, b)| an.cmp(bn).then_with(|| cells.get(a.id - 1).cmp(&cells.get(b.id - 1))));
         let selected = selections.iter().map(|(_, candidate)| *candidate).collect::<Vec<_>>();
-        if method == "resolve" && selected.is_empty() && structural.is_some() {
+        if matches!(formula.operation, Operation::Member(_)) && selected.is_empty() && structural.is_some() {
             let mut result = formula.clone();
             result.inputs = std::iter::once(CellInput::Cell(receiver.clone()))
                 .chain(scope_cell.into_iter().map(CellInput::Cell))
                 .chain(checked.into_iter().map(CellInput::Name)).collect();
-            result.literals["projection"] = serde_json::json!(true);
+            if let Operation::Member(member) = &mut result.operation { member.projection = true; }
             return Ok(Selection::empty(result));
         }
-        let mut condition=if method=="resolve" && selected.len()>1 {Some(SelectionCondition::RejectedNameConflict{conflicts:vec![NameConflict{name:wanted.unwrap_or("").into(),bindings:selected.iter().filter_map(|candidate|keys.get(candidate.id - 1).cloned()).collect()}]})}else{None};
-        if method=="resolve" && wanted.is_some() && selected.is_empty() && !cells.is_empty() {
+        let mut condition=if mode == RankMode::Resolve && selected.len()>1 {Some(SelectionCondition::RejectedNameConflict{conflicts:vec![NameConflict{name:wanted.unwrap_or("").into(),bindings:selected.iter().filter_map(|candidate|keys.get(candidate.id - 1).cloned()).collect()}]})}else{None};
+        if mode == RankMode::Resolve && wanted.is_some() && selected.is_empty() && !cells.is_empty() {
             condition=Some(SelectionCondition::RejectedNameDomain{name:wanted.unwrap().into()});
         }
         let mut result = formula.clone();
@@ -301,16 +315,17 @@ impl Evaluator {
             .chain(scope_cell.into_iter().map(CellInput::Cell))
             .chain(checked.into_iter().map(CellInput::Name))
             .collect();
-        if formula.operation=="lookup-read" {
-            result.literals["members"]=serde_json::json!(selections.iter().map(|(name,_)|name).collect::<Vec<_>>());
-            result.literals["paths"]=serde_json::json!(selected.iter().map(|candidate|&candidate.path).collect::<Vec<_>>());
+        match &mut result.operation {
+            Operation::Interface(interface) => {
+                interface.members = selections.iter().map(|(name, _)| (*name).to_owned()).collect();
+                interface.paths = selected.iter().map(|candidate| candidate.path.clone()).collect();
+            }
+            Operation::Member(member) => {
+                member.path = if let [candidate] = selected.as_slice() { Some(candidate.path.clone()) } else { None };
+            }
+            _ => unreachable!(),
         }
-        if let Some(condition)=condition {result.literals["lookup"]["condition"]=serde_json::json!(condition);}
-        result.literals["path"] = if selected.len() == 1 {
-            serde_json::json!(selected[0].path)
-        } else {
-            serde_json::Value::Null
-        };
+        result.operation.set_condition(condition);
         let bindings=selected.iter().map(|candidate| {
             let index=candidate.id - 1;
             Ok((keys[index].clone(),cells[index].clone()))

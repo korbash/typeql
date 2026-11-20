@@ -26,7 +26,7 @@ impl Graph {
         let key = Self::file_scope_key(path);
         if let Some(binding) = crate::context::with(|c| c.store.cell_name(&key.namespace, &key.storage_name()))? {
             if let Some(formula) = crate::context::with(|c| c.store.cell_formula(&binding.cell))? {
-                if let Some(scope) = crate::semantic_plan::saved::Evaluator::scope_context(&formula)? {
+                if let Some(scope) = crate::semantic_plan::saved::Evaluator::scope_context(&formula) {
                     return Ok(Some((binding.cell, scope)));
                 }
             }
@@ -46,7 +46,7 @@ impl Graph {
         } else {
             crate::scope::FileScope::default()
         };
-        let cell = complete(CellFormula { operation: "scope".into(), inputs: vec![], literals: json!(scope) })?;
+        let cell = complete(CellFormula { operation: Operation::Scope(scope.clone()), inputs: vec![] })?;
         Ok((cell, scope))
     }
     pub(in crate::module_graph) fn file_scope_names(&self,scope:&crate::scope::FileScope)->Result<(std::collections::BTreeSet<(crate::storage::CellNameKey,String)>,std::collections::BTreeSet<crate::storage::CellNameKey>)> {
@@ -72,20 +72,23 @@ impl Graph {
         })
     }
     #[cfg(test)]
-    pub(in crate::module_graph) fn lookup_decision(&self, record: &Value, receiver: &CellId, method: Option<&str>) -> Result<crate::semantic_plan::saved::Selection> {
-        self.lookup_decision_for(record["name"].as_str(), &Self::display_scope(record)?, record["location"]["path"].as_str(), receiver, method)
+    pub(in crate::module_graph) fn lookup_decision(&self, record: &Value, receiver: &CellId, interface: bool) -> Result<crate::semantic_plan::saved::Selection> {
+        self.lookup_decision_for(record["name"].as_str(), &Self::display_scope(record)?, record["location"]["path"].as_str(), receiver, interface)
     }
-    pub(super) fn lookup_decision_for(&self, name: Option<&str>, context: &DisplayScope, path: Option<&str>, receiver: &CellId, method: Option<&str>) -> Result<crate::semantic_plan::saved::Selection> {
+    pub(super) fn lookup_decision_for(&self, name: Option<&str>, context: &DisplayScope, path: Option<&str>, receiver: &CellId, interface: bool) -> Result<crate::semantic_plan::saved::Selection> {
         let (scope, _) = self.file_scope_value_for(context, path)?;
         let scope_key = Self::selection_scope_key_for(context, path);
         let formula = CellFormula {
-            operation: if method.is_some() { "lookup-read" } else { "member" }.into(),
+            operation: {
+                let scope = cell_operation::AccessScope { key: scope_key.clone(), qualified: context.namespace.is_some() || context.source.is_some() };
+                if interface { Operation::Interface(cell_operation::Interface::new(scope)) }
+                else { Operation::Member(cell_operation::Member { name: name.map(str::to_owned), scope: Some(scope), ..Default::default() }) }
+            },
             inputs: vec![
                 crate::storage::CellInput::Cell(receiver.clone()),
                 crate::storage::CellInput::Cell(scope),
                 crate::storage::CellInput::Name(scope_key.clone()),
             ],
-            literals: json!({"lookup":{"name":name,"method":method,"qualified":context.namespace.is_some() || context.source.is_some(),"file_scope":scope_key}}),
         };
         let mut evaluator = cell_evaluator()?;
         evaluator.select_decision(&formula, |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),

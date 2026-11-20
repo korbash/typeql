@@ -9,8 +9,8 @@ impl Evaluator {
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
         let inputs = self.check_inputs(formula, fetch)?;
-        if formula.operation == "cube-population" {
-            let keys = self.group_keys(&inputs, Some(&formula.literals["by"]), fetch)?;
+        if let Operation::CubePopulation(by) = &formula.operation {
+            let keys = self.group_keys(&inputs, Some(by), fetch)?;
             let first = keys.first().ok_or("cube requires named axes")?;
             let Expr::Input(Argument::Cell(first_id)) = &first.expression else {
                 return Err("cube requires named scalar axes".into());
@@ -27,7 +27,7 @@ impl Evaluator {
             }, StaticType::Set(dtype));
         }
         let [input] = inputs.as_slice() else { return Err("cube builder expects one receiver".into()); };
-        if matches!(formula.operation.as_str(), "cube-axis" | "cube-level") {
+        if matches!(formula.operation, Operation::CubeAxis(_) | Operation::CubeLevel) {
             let StaticType::Set(domain @ Type::Cube(schema)) = &input.value.r#type else {
                 return Err("axis requires a cube row dimension".into());
             };
@@ -52,8 +52,7 @@ impl Evaluator {
                     default: Expr::Node(Box::new(Expression::Null { meta: Default::default() })),
                 }))
             };
-            let (expression, result, nullable) = if formula.operation == "cube-axis" {
-                let role = formula.literals.as_str().ok_or("cube axis expects a role")?;
+            let (expression, result, nullable) = if let Operation::CubeAxis(role) = &formula.operation {
                 let index = schema.roles.keys().position(|name| name == role).ok_or("unknown cube role")?;
                 let axis = &schema.roles[role];
                 let kind = axis.dtype.storage_kind()?;
@@ -85,8 +84,7 @@ impl Evaluator {
         let Type::Cube(schema) = &dtype.domain else {
             return Err("cube result requires a metric on cube rows".into());
         };
-        let present = serde_json::from_value::<std::collections::BTreeSet<String>>(formula.literals.clone())
-            .map_err(|_| crate::CoreError::Invalid("cube level expects selected roles".into()))?;
+        let Operation::CubeLevelOnKeys(present) = &formula.operation else { unreachable!() };
         if present.iter().any(|role| !schema.roles.contains_key(role)) {
             return Err("cube level contains an unknown role".into());
         }
@@ -99,7 +97,7 @@ impl Evaluator {
             }
         }
         let domain = kernel::domain(axes, &self.owned_builtins)?;
-        let source = Source::CubeLevel { metric: input.cell.clone(), present };
+        let source = Source::CubeLevel { metric: input.cell.clone(), present: present.clone() };
         let expression = Expr::Node(Box::new(Expression::Field {
             meta: Default::default(), plan: source.clone(), name: kernel::LEVEL_VALUE.into(),
         }));
@@ -115,9 +113,10 @@ impl Evaluator {
     pub(super) fn cube_key(
         &mut self,
         formula: &CellFormula,
+        arguments: &[cell_operation::Argument],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
-        if !formula.literals["arguments"].as_array().is_some_and(Vec::is_empty) {
+        if !arguments.is_empty() {
             return Err("cube expects no arguments".into());
         }
         let inputs = self.check_inputs(formula, fetch)?;
@@ -139,6 +138,8 @@ impl Evaluator {
     pub(super) fn aggregate(
         &mut self,
         formula: &CellFormula,
+        method: Method,
+        arguments: &[cell_operation::Argument],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
         let inputs = self.check_inputs(formula, fetch)?;
@@ -146,21 +147,17 @@ impl Evaluator {
             .first()
             .ok_or("aggregate requires a metric or dimension")?;
         let receiver = self.aggregate_input(first, fetch)?;
-        let arguments = formula.literals["arguments"]
-            .as_array()
-            .ok_or("missing aggregate arguments")?;
+
         if arguments.len() > 1 {
             return Err("aggregation expects one options table".into());
         }
         let options = arguments.first();
-        if options.is_some_and(|v| v["kind"] != "table" && v["kind"] != "nil") {
+        if options.is_some_and(|v| v.table().is_none() && !v.is_null()) {
             return Err("aggregation expects an options table".into());
         }
-        let keys = self.group_keys(&inputs, options.map(|v| &v["entries"]["s:by"]), fetch)?;
+        let keys = self.group_keys(&inputs, options.and_then(|value| value.option("by")), fetch)?;
         let output = kernel::apply::<_, Source, _, _>(
-                formula.literals["method"]
-                .as_str()
-                .ok_or("missing aggregate")?,
+            method,
             receiver,
             keys,
             &self.owned_builtins,
@@ -213,7 +210,7 @@ impl Evaluator {
     fn group_keys(
         &mut self,
         inputs: &[Input],
-        by: Option<&serde_json::Value>,
+        by: Option<&cell_operation::Argument>,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Vec<kernel::Key<Argument, Source, Source, super::super::values::ResolvedSourceKey>>> {
         let mut indexes = Vec::new();

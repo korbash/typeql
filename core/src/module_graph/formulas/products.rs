@@ -10,23 +10,24 @@ impl Graph {
         self.literal_cell(scalar, true)
     }
     pub(super) fn case_formula(&self, receiver:CellId, arguments:&[&crate::lua_boundary::LuaArgument])->Result<CellFormula> {
+        use cell_operation::TableKey::{Index, Name};
         use crate::storage::CellInput::Cell;
         if arguments.len()!=1 {return Err("case expects one ordered branch table".into());}
         let entries=arguments[0].entries().ok_or("case expects one ordered branch table")?;
-        let count=entries.keys().filter(|key|key.starts_with("n:")).count();
-        if entries.keys().any(|key|key!="s:default" && !key.starts_with("n:")) {return Err("case accepts ordered branches and default only".into());}
+        let count = entries.keys().filter(|key| matches!(key, Index(_))).count();
+        if entries.keys().any(|key|!matches!(key, Index(_)) && !matches!(key, Name(name) if name == "default")) {return Err("case accepts ordered branches and default only".into());}
         let null=crate::lua_boundary::LuaArgument::Scalar(crate::lua_boundary::ScalarSyntax::null());
         let mut inputs=vec![Cell(receiver)];
         for index in 1..=count {
-            let branch=entries.get(&format!("n:{index}")).ok_or("case expects a dense branch array")?;
+            let branch=entries.get(&Index(index)).ok_or("case expects a dense branch array")?;
             let pair=branch.entries().ok_or("case branches must be {condition, value} tables")?;
-            if pair.keys().any(|key|!matches!(key.as_str(),"n:1"|"n:2")) {return Err("case branches must be {condition, value} tables".into());}
-            let condition=pair.get("n:1").ok_or("case branch needs a condition")?;
+            if pair.keys().any(|key|!matches!(key, Index(1 | 2))) {return Err("case branches must be {condition, value} tables".into());}
+            let condition=pair.get(&Index(1)).ok_or("case branch needs a condition")?;
             inputs.push(Cell(self.scalar_argument(condition)?));
-            inputs.push(Cell(self.scalar_argument(pair.get("n:2").unwrap_or(&null))?));
+            inputs.push(Cell(self.scalar_argument(pair.get(&Index(2)).unwrap_or(&null))?));
         }
-        inputs.push(Cell(self.scalar_argument(entries.get("s:default").unwrap_or(&null))?));
-        Ok(CellFormula {operation:"case".into(),inputs,literals:Value::Null})
+        inputs.push(Cell(self.scalar_argument(entries.get(&Name("default".into())).unwrap_or(&null))?));
+        Ok(CellFormula {operation:Operation::Case, inputs})
     }
 }
 
@@ -37,6 +38,6 @@ impl Graph {
         if alternatives.len() < 2 { return Err("tq.one_of expects an array of at least two dimensions".into()); }
         let mut inputs = alternatives.into_iter().map(|input| self.syntax_cell(input).map(crate::storage::CellInput::Cell)).collect::<Result<Vec<_>>>()?;
         inputs.sort_by(|a,b|match (a,b) {(crate::storage::CellInput::Cell(a),crate::storage::CellInput::Cell(b))=>a.cmp(b),_=>std::cmp::Ordering::Equal});inputs.dedup();
-        self.complete_expression(site, name, CellFormula { operation: "one-of".into(), inputs, literals: Value::Null })
+        self.complete_expression(site, name, CellFormula { operation: Operation::OneOf, inputs })
     }
 }

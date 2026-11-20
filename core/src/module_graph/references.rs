@@ -34,11 +34,11 @@ impl Graph {
         }
     }
 
-    pub(super) fn method_name(&self, input: &DimensionInput) -> Result<Option<&str>> {
+    pub(super) fn method_name(&self, input: &DimensionInput) -> Result<Option<cell_operation::Method>> {
         if let DimensionInput::Address(address) = input {
             if address.starts_with("@typeql:") {
-                if let AddressValue::Method { name, .. } = self.address_value(address)? {
-                    return Ok(Some(name));
+                if let AddressValue::Method { method, .. } = self.address_value(address)? {
+                    return Ok(Some(*method));
                 }
             }
         }
@@ -72,11 +72,10 @@ impl Graph {
         });
         let structural = cells.iter().map(|cell| crate::context::with(|c| c.store.cell_formula(cell)))
             .collect::<Result<Vec<_>>>()?.into_iter()
-            .all(|formula| formula.is_some_and(|formula| formula.operation == "set"));
+            .all(|formula| formula.is_some_and(|formula| matches!(formula.operation, Operation::Set(_))));
         let formula = CellFormula {
-            operation: "set-expression".into(),
+            operation: Operation::SetExpression { operator: syntax.operator, fields: names },
             inputs: cells.into_iter().map(CellInput::Cell).collect(),
-            literals: json!({"operator":syntax.operator,"fields":names}),
         };
         // Pure type syntax has the normalized structural identity. A set
         // expression that depends on a Name keeps the lookup as an input.
@@ -93,7 +92,7 @@ impl Graph {
     /// Diagnose the current immutable result.
     pub(super) fn error_message(&self, cell: &CellId) -> Result<Option<String>> {
         Ok(match crate::context::with(|c| c.store.cell_result_required(cell))?.value {
-            crate::semantic_plan::values::Value::Error(cause) => Some(cause),
+            crate::semantic_plan::values::Value::Error(cause) => Some(cause.into_message()),
             _ => None,
         })
     }

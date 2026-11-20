@@ -9,11 +9,11 @@ impl Graph {
         self.publish_metric(field.declaration, foreign, true, |graph, key, domain| {
             let mut result = graph.syntax_cell(field.returns)?;
             if field.nullable { result = graph.nullable_type_input(result)?; }
-            let operation = if field.identity { "identity-field" } else if field.inverse_alias { "identity-representation" } else { "source-field" };
+            use cell_operation::FieldKind;
+            let kind = if field.identity { FieldKind::Identity } else if field.inverse_alias { FieldKind::IdentityRepresentation } else { FieldKind::Source };
             Ok(CellFormula {
-                operation: operation.into(),
+                operation: Operation::SourceField { key: key.clone(), kind, unique: field.unique, unused: field.unused },
                 inputs: vec![CellInput::Cell(domain), CellInput::Cell(result)],
-                literals: json!({"declaration":key,"column":key.name,"unique":field.unique,"unused":field.unused}),
             })
         })
     }
@@ -25,9 +25,7 @@ impl Graph {
             if let Some(returns) = formula.returns {
                 inputs.push(CellInput::Cell(graph.syntax_cell(returns)?));
             }
-            let mut literals = json!({"unique":formula.unique});
-            if formula.cube_measure { literals["cube_measure"] = json!(true); }
-            Ok(CellFormula { operation: "formula".into(), inputs, literals })
+            Ok(CellFormula { operation: Operation::Formula { unique: formula.unique, cube_measure: formula.cube_measure }, inputs })
         })
     }
 
@@ -53,7 +51,7 @@ impl Graph {
                 .ok_or("metric domain must be a dimension")?;
             let key = MetricDeclKey { namespace, name: name.clone(), domain: owner.key()? };
             if let Err(error) = crate::context::with(|c| c.store.cell_check_metric_declaration(&key, &domain)) {
-                if matches!(&error, CoreError::Invalid(cause) if cause.starts_with("duplicate metric domain ") || cause.starts_with("duplicate export ")) {
+                if matches!(&error, CoreError::Semantic(error) if error.kind == crate::error::SemanticErrorKind::DuplicateDeclaration) {
                     if let Some(previous) = crate::context::with(|c| c.store.cell_equal_metric_candidate(&key, &domain))? {
                         related = json!([previous.metadata["definition"],location]);
                     }
@@ -74,8 +72,8 @@ impl Graph {
         };
         let value = match publish() {
             Ok(result) => result,
-            Err(CoreError::Invalid(cause)) => {
-                AddressValue::Cell(complete_at(CellFormula { operation: "error".into(), inputs: vec![], literals: json!(cause) },
+            Err(error) if !error.invalidates_command() => {
+                AddressValue::Cell(complete_at(CellFormula { operation: Operation::Error(error.to_string()), inputs: vec![] },
                     &location, &related, None, &name)?)
             }
             Err(error) => return Err(error),

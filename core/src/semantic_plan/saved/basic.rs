@@ -1,5 +1,6 @@
 //! Saved scalar operands adapt current immutable inputs into the shared kernel.
 use super::*;
+use cell_operation::{Argument as Syntax, Datum, Scalar};
 use crate::semantic_plan::basic as kernel;
 use crate::temporal::Builtins;
 impl Evaluator {
@@ -79,15 +80,16 @@ impl Evaluator {
     }
     pub(super) fn basic_literal(
         &mut self,
-        literal: &serde_json::Value,
+        literal: &Syntax,
         expected: Option<&Type>,
     ) -> Result<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey, CellId>>
     {
-        let kind = LiteralKind::parse(literal["kind"].as_str().unwrap_or(""))?;
+        let Scalar { kind, value } = literal.scalar().ok_or("unsupported TypeQL literal type ")?;
+        let (kind, value) = (*kind, serde_json::Value::from(value.clone()));
         let plan = super::super::literal(
 
             kind,
-            &literal["value"],
+            &value,
             expected,
             &self.owned_builtins,
             false,
@@ -96,7 +98,7 @@ impl Evaluator {
         let inference_type = if matches!(kind, LiteralKind::Null) {
             carrier.clone()
         } else {
-            carrier.literal(&literal["value"])?
+            carrier.literal(&value)?
         };
         let arg = Argument::Literal(plan.plan);
         Ok(kernel::Input {
@@ -116,15 +118,17 @@ impl Evaluator {
             },
             guards: kernel::Guards::default(),
             target: None,
-            literal_value: literal["value"].clone(),
+            literal_value: value,
         })
     }
     pub(super) fn basic(
         &mut self,
         formula: &CellFormula,
+        method: Option<Method>,
+        arguments: &[Syntax],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
-        let operation_is_literal = formula.literals["method"] == "literal";
+        let operation_is_literal = method == Some(Method::Literal);
         let mut inputs = Vec::new();
         for input in &formula.inputs {
             let CellInput::Cell(cell) = input else {
@@ -133,7 +137,7 @@ impl Evaluator {
             let (formula, value) = fetch(cell)?;
             value.validate_inputs(&formula)?;
             if let Value::Error(cause) = &value.value {
-                if operation_is_literal && formula.operation == "typed-literal" && cause.starts_with("invalid literal for ") {
+                if operation_is_literal && matches!(formula.operation, Operation::TypedLiteral { .. }) && cause.kind == crate::error::SemanticErrorKind::InvalidLiteral {
                     return Err(format!("literal does not belong to the declared dimension: {cause}").into());
                 }
                 return Completed::new(Value::Error(cause.clone()), StaticType::Error);
@@ -144,18 +148,17 @@ impl Evaluator {
                 value,
             });
         }
-        if formula.operation=="call" && formula.literals["method"].as_str().is_none() && formula.literals["builtin"].as_str().is_none() {
+        if method == Some(Method::RemovedApply) {
             return Err("metric call has been removed; apply metrics through receiver.name".into());
         }
         let first = inputs.first().ok_or("scalar operation requires a metric")?;
-        if operation_is_literal || formula.literals["method"] == "as_type" {
+        if operation_is_literal || method == Some(Method::AsType) {
             return self.explicit_value(first, inputs.get(1), operation_is_literal);
         }
-        if formula.literals["method"]=="filter" {
+        if method == Some(Method::Filter) {
             if let StaticType::Set(domain)=&first.value.r#type {
-                let arguments=formula.literals["arguments"].as_array().ok_or("filter requires one predicate")?;
                 if arguments.len()!=1 {return Err("filter requires one predicate".into());}
-                let index=arguments[0]["input"].as_u64().ok_or("filter requires a symbolic predicate")? as usize;
+                let index=arguments[0].input().ok_or("filter requires a symbolic predicate")?;
                 let predicate=inputs.get(index).ok_or("filter lost its predicate")?;
                 let (_,dtype)=metric(predicate)?;
                 let key = &dtype.result;
@@ -167,44 +170,37 @@ impl Evaluator {
         }
         let mut receiver = self.basic_input(first, fetch)?;
         let kind = receiver.value.dtype.storage_kind()?;
-        let mut arguments = formula.literals["arguments"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let method = formula.literals["method"].as_str();
-        if method == Some("contains")
+        let mut arguments = arguments.to_vec();
+        if method == Some(Method::Contains)
             && matches!(kind.as_str(), "date" | "datetime" | "time")
             && super::super::values::is_parameter(&first.cell, &mut *fetch)?
         {
             return self.range_contains(first, &arguments, &inputs, fetch);
         }
-        let operation = if formula.operation == "unary" {
-            kernel::Operation::Unary(
-                serde_json::from_value(formula.literals.clone())
-                    .map_err(|_| "invalid unary operator")?,
-            )
-        } else if method.is_some_and(super::super::dates::is_method) {
-            kernel::Operation::Date(super::super::dates::decode(method.unwrap(),&kind,&mut arguments)?)
+        let operation = if let Operation::Unary(operator) = formula.operation {
+            kernel::Operation::Unary(operator)
         } else if let Some(method) = method {
-            let descriptor = kernel::method(method, &kind, arguments.len()).ok_or_else(|| {
-                crate::CoreError::Internal(format!("saved call method {method} has no evaluator"))
-            })?;
-            if descriptor.default_zero && arguments.is_empty() {
-                arguments = vec![serde_json::json!({"kind":"number","value":0})];
+            if let Some(temporal) = super::super::dates::decode(method, &kind, &mut arguments)? {
+                kernel::Operation::Date(temporal)
+            } else {
+                let descriptor = kernel::method(method, &kind, arguments.len()).ok_or_else(|| {
+                    crate::CoreError::Internal(format!("saved call method {} has no evaluator", method.name()))
+                })?;
+                if descriptor.default_zero && arguments.is_empty() {
+                    arguments.push(Syntax::Scalar(Scalar { kind: LiteralKind::Number, value: Datum::Integer(0) }));
+                }
+                descriptor.operation
             }
-            descriptor.operation
         } else {
-            return Err(crate::CoreError::Internal(
-                "saved builtin call has no evaluator".into(),
-            ));
+            unreachable!("scalar evaluator requires a unary operator or method");
         };
         // The ordinary method adapter anchors a unit receiver on its first
         // non-unit argument before performing source compatibility checks.
         for argument in &arguments {
-            if let Some(index) = argument["input"].as_u64() {
+            if let Some(index) = argument.input() {
                 let peer = self.basic_input(
                     inputs
-                        .get(index as usize)
+                        .get(index)
                         .ok_or("call lost a metric input")?,
                     fetch,
                 )?;
@@ -223,10 +219,10 @@ impl Evaluator {
                 &operation, &receiver.value.dtype, position,
                 operands.first().map(|p| &p.value.dtype), &self.owned_builtins,
             )?;
-            operands.push(if let Some(index) = argument["input"].as_u64() {
+            operands.push(if let Some(index) = argument.input() {
                 self.basic_input(
                     inputs
-                        .get(index as usize)
+                        .get(index)
                         .ok_or("call lost a metric input")?,
                     fetch,
                 )?
@@ -241,8 +237,8 @@ impl Evaluator {
             receiver,
             operands,
             &self.owned_builtins,
-            method.map(|name| kernel::Public {
-                name,
+            method.map(|method| kernel::Public {
+                method,
                 precision,
             }),
         )?;

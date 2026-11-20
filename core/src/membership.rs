@@ -126,7 +126,7 @@ pub(crate) fn typed_literal(
     let declared_node = declared.node();
     let carrier_node = carrier.node();
     let name = if declared_node.name.is_empty() { &carrier_node.name } else { &declared_node.name };
-    let invalid = || crate::CoreError::Invalid(format!("invalid literal for {name}: {value}"));
+    let invalid = || crate::CoreError::Semantic(crate::error::SemanticError::new(crate::error::SemanticErrorKind::InvalidLiteral, format!("invalid literal for {name}: {value}")));
     let value = if carrier == Type::builtin(BuiltinKind::Time) {
         let stamp = value.as_str().and_then(crate::temporal::normalize_timestamp).ok_or_else(invalid)?;
         Value::String(stamp)
@@ -182,7 +182,7 @@ pub(crate) fn symbolic(dtype:&Type,target:&Type,types:&Types,population:bool)->R
         if let (Some(target_time),Some(input_time))=(crate::temporal::info(target,types)?,crate::temporal::info(dtype,types)?) {
             if target_time.kind==input_time.kind {
                 if target_time.kind == crate::temporal::Kind::Instant && !target_time.unit.is_empty() {
-                    let round=crate::temporal::method(dtype,&format!("to_{}",target_time.unit),types)?.ok_or("missing temporal membership rounding")?;
+                    let round=crate::temporal::method(dtype, crate::semantic_plan::dates::Unit::parse(&target_time.unit)?.method(), types)?.ok_or("missing temporal membership rounding")?;
                     return Ok(Check::UtcAlignment(round.call));
                 } else if let Some(step)=target_time.step {return Ok(Check::Modulo(step));}
             }

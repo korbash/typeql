@@ -378,7 +378,7 @@ mod script_context_tests {
             assert!(!Rc::ptr_eq(&first,&second));
             for child in [&first,&second] {
                 assert_eq!(child.store.saved_name_context(),Some(("script".into(),false)));
-                let cell=child.store.cell_put(&crate::storage::CellFormula{operation:"error".into(),inputs:vec![],literals:json!("cause")}).unwrap();
+                let cell=child.store.cell_put(&crate::storage::CellFormula{operation: crate::storage::cell_operation::Operation::Error("cause".into()), inputs: vec![]}).unwrap();
                 child.store.cell_complete(&cell,&crate::semantic_plan::values::Completed::new(crate::semantic_plan::values::Value::Error("cause".into()),crate::semantic_plan::values::StaticType::Error).unwrap()).unwrap();
                 child.store.cell_bind_error("failure",crate::storage::CellName{source:None,cell,metadata:json!({"diagnostic":{"path":"different-source.lua","line":4}})}).unwrap();
                 assert_eq!(child.store.cell_members("@error/script").unwrap().len(),1);

@@ -26,14 +26,14 @@ impl Work {
         }
         for cell in added {
             let formula = store.cell_formula(&cell)?.ok_or("user without a formula cell")?;
-            let lookup = matches!(formula.operation.as_str(), "member" | "lookup-read");
+            let lookup = formula.operation.is_lookup();
             let operands = formula.inputs.iter().filter_map(|input| match input {
                 Input::Cell(input) => Some(input),
                 Input::Name(_) => None,
             });
             let mut dependencies = BTreeSet::new();
             for (position, input) in operands.enumerate() {
-                if lookup && position != 0 && !store.cell_formula(input)?.is_some_and(|formula| formula.operation == "scope") {
+                if lookup && position != 0 && !store.cell_formula(input)?.is_some_and(|formula| matches!(formula.operation, operation::Operation::Scope(_))) {
                     continue;
                 }
                 if self.pending.contains(input) {
@@ -142,16 +142,16 @@ impl Store {
         // Every valid alias continues to point directly at its selected Cell.
         let mut pending=BTreeMap::new();
         for key in &keys {for candidate in self.cell_candidates(&key.namespace,&key.storage_name())? {if let Some(source)=&candidate.source {
-            let seed=Formula{operation:"lookup-read".into(),inputs:vec![Input::Name(source.clone())],literals:serde_json::json!({"lookup":{"binding":source,"method":"value"}})};
+            let seed=Formula{operation:operation::Operation::NamedValue { key: source.clone(), condition: None },inputs:vec![Input::Name(source.clone())]};
             let formula=select(&seed,&keys)?;pending.insert(key.clone(),(candidate,formula));
         }}}
         let mut changed=BTreeSet::new();
         while !pending.is_empty() {
-            let ready=pending.iter().filter(|(_, (candidate,formula))|formula.literals["lookup"]["condition"].is_object() || candidate.source.as_ref().is_none_or(|source|!pending.contains_key(source))).map(|(key,_)|key.clone()).collect::<Vec<_>>();
+            let ready=pending.iter().filter(|(_, (candidate,formula))|formula.operation.condition().is_some() || candidate.source.as_ref().is_none_or(|source|!pending.contains_key(source))).map(|(key,_)|key.clone()).collect::<Vec<_>>();
             if ready.is_empty() {return Err("alias selection failed to reject cyclic Names".into());}
             for key in ready {
                 let (candidate,seed)=pending.remove(&key).unwrap();let formula=select(&seed,&keys)?;
-                let new=if !formula.literals["lookup"]["condition"].is_object() {formula.inputs.iter().find_map(|input|if let Input::Cell(cell)=input {Some(cell.clone())}else{None})}else{None};
+                let new=if formula.operation.condition().is_none() {formula.inputs.iter().find_map(|input|if let Input::Cell(cell)=input {Some(cell.clone())}else{None})}else{None};
                 let new=match new {Some(cell)=>cell,None=>{let (formula,result)=evaluate(&formula)?;let cell=self.cell_put(&formula)?;self.cell_complete(&cell,&result)?;cell}};
                 if candidate.cell!=new && self.cell_retarget_candidate(&key,candidate.metadata["declared_by"].as_str().unwrap_or(""),&candidate.cell,&new)? {
                     for (error_key,module) in self.cell_root_users(&candidate.cell)? {
@@ -231,7 +231,7 @@ impl Store {
             }
             let name_changed = formula.inputs.iter().any(|input| matches!(input, Input::Name(key) if updated_names.contains(key)));
             let mut late_names = BTreeSet::new();
-            if substituted || name_changed || matches!(formula.operation.as_str(), "member" | "lookup-read") {
+            if substituted || name_changed || formula.operation.is_lookup() {
                 let selected = select(&formula, &updated_names)?;
                 let dependencies = selected.inputs.iter().filter_map(|input| match input {
                     Input::Cell(cell) if work.pending.contains(cell) => Some(cell.clone()),
@@ -281,16 +281,11 @@ impl Store {
 mod tests {
     use super::*;
     use serde_json::json;
+    use operation::{Datum, Operation};
     fn put(db: &Store, operation: &str, inputs: Vec<Input>, value: i64) -> CellId {
-        let formula = Formula {
-            operation: operation.into(),
-            inputs,
-            literals: if operation == "literal" {
-                json!(value)
-            } else {
-                Value::Null
-            },
-        };
+        let operation = if operation == "literal" { Operation::Literal(Datum::Integer(value)) }
+            else { Operation::Fixture(operation.into(), Datum::Null) };
+        let formula = Formula { operation, inputs };
         let id = db.cell_put(&formula).unwrap();
         db.cell_complete(&id, &super::test_result(json!(value)))
             .unwrap();
@@ -303,7 +298,7 @@ mod tests {
         let first=put(&db,"literal",vec![],1);
         let root=put(&db,"derived",vec![Input::Cell(first.clone())],1);
         db.cell_bind("consumer","total",&Name{source:None,cell:root.clone(),metadata:json!({"declared_by":"consumer","definition":{"path":"consumer.lua","line":4}})}).unwrap();
-        let unrelated=db.cell_put(&Formula{operation:"error".into(),inputs:vec![],literals:json!("other cause")}).unwrap();
+        let unrelated=db.cell_put(&Formula{operation: crate::storage::cell_operation::Operation::Error("other cause".into()), inputs: vec![]}).unwrap();
         db.cell_complete(&unrelated,&Completed::new(OwnedValue::Error("other cause".into()),StaticType::Error).unwrap()).unwrap();
         db.cell_publish_error(&unrelated,&json!({"declared_by":"other","definition":{"path":"other.lua","line":2}}),"","other").unwrap();
         let untouched=db.cell_members("@error/other").unwrap()[0].1.cell.clone();
@@ -314,7 +309,7 @@ mod tests {
             let wave=db.cell_substitute(BTreeMap::from([(input,next.clone())]),&BTreeSet::new(),|formula,_|Ok(formula.clone()),|formula| {
                 let Input::Cell(input)=&formula.inputs[0] else{panic!("cell input")};
                 let value=super::test_value(&db.cell_result_required(input)?.value).as_i64().unwrap();
-                let result=if value<0 {Completed::new(OwnedValue::Error(format!("cause {value}")),StaticType::Error)?}else{super::test_result(json!(value))};
+                let result=if value<0 {Completed::new(OwnedValue::Error(format!("cause {value}").into()),StaticType::Error)?}else{super::test_result(json!(value))};
                 Ok((formula.clone(),result))
             }).unwrap();
             let current=wave.replacements[&previous].clone();
@@ -324,7 +319,7 @@ mod tests {
             assert_eq!(db.cell_members("@error/other").unwrap()[0].1.cell,untouched);
             db.cell_collect_garbage().unwrap();
             if previous!=current {assert!(db.cell_formula(&previous).unwrap().is_none());}
-            assert_eq!(db.cell_formula(&current).unwrap().unwrap().operation,"derived");
+            assert_eq!(db.cell_formula(&current).unwrap().unwrap().operation, Operation::Fixture("derived".into(), Datum::Null));
             input=next;previous=current;
         }
     }
@@ -363,7 +358,8 @@ mod tests {
                 &BTreeSet::new(),
                 |formula,_|Ok(formula.clone()),
                 |formula| {
-                    *calls.entry(formula.operation.clone()).or_default() += 1;
+                    let Operation::Fixture(name, _) = &formula.operation else { panic!("dependent formula") };
+                    *calls.entry(name.clone()).or_default() += 1;
                     let mut sum = 0;
                     for input in &formula.inputs {
                         if let Input::Cell(id) = input {

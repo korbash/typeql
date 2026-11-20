@@ -456,7 +456,7 @@ mod propagation_tests {
         std::fs::create_dir_all(&root).unwrap();let first=root.join("first.lua");let second=root.join("second.lua");
         std::fs::write(&first,"ns.first=one\n").unwrap();std::fs::write(&second,"ns.alias=one\nns.first=two\n").unwrap();
         let db=Store::memory().unwrap();db.file(first.to_str().unwrap()).unwrap();db.file(second.to_str().unwrap()).unwrap();
-        let cell=|name:&str| {let cell=db.cell_put(&CellFormula{operation:"namespace".into(),inputs:vec![],literals:serde_json::json!(name)}).unwrap();db.cell_complete(&cell,&Completed::new(OwnedValue::Namespace(name.into()),StaticType::Namespace).unwrap()).unwrap();cell};
+        let cell=|name:&str| {let cell=db.cell_put(&CellFormula{ operation: crate::storage::cell_operation::Operation::Namespace(name.into()), inputs:vec![] }).unwrap();db.cell_complete(&cell,&Completed::new(OwnedValue::Namespace(name.into()),StaticType::Namespace).unwrap()).unwrap();cell};
         let one=cell("one");let two=cell("two");
         let first_key=CellNameKey{domain:None,namespace:"sample".into(),name:"first".into()};let alias_key=CellNameKey{domain:None,namespace:"sample".into(),name:"alias".into()};
         let named=|cell:CellId,path:&std::path::Path,line:u64|CellName{source:None,cell,metadata:serde_json::json!({"declared_by":"caller","definition":{"path":path,"line":line},"export_definition":{"path":path,"line":line},"doc":"alias","explicit_doc":"alias"})};

@@ -148,11 +148,7 @@ mod tests {
     use serde_json::json;
     fn cell(db: &Store, value: i64, inputs: Vec<Input>) -> CellId {
         let id = db
-            .cell_put(&Formula {
-                operation: "test".into(),
-                inputs,
-                literals: json!(value),
-            })
+            .cell_put(&Formula { operation: crate::storage::cell_operation::Operation::Fixture("test".into(), crate::storage::cell_operation::Datum::from(json!(value))), inputs })
             .unwrap();
         db.cell_complete(&id, &super::test_result(json!(value)))
             .unwrap();
@@ -349,7 +345,7 @@ mod alias_candidate_tests {
     #[test]
     fn direct_alias_source_edges_replace_atomically_without_an_extra_cell_reference() {
         let db=Store::memory().unwrap();
-        let cell=db.cell_put(&Formula{operation:"literal".into(),inputs:vec![],literals:json!(1)}).unwrap();db.cell_complete(&cell,&super::super::test_result(json!(1))).unwrap();
+        let cell=db.cell_put(&Formula{ operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(1)), inputs:vec![] }).unwrap();db.cell_complete(&cell,&super::super::test_result(json!(1))).unwrap();
         let a=NameKey{domain:None,namespace:"source".into(),name:"a".into()};let b=NameKey{domain:None,namespace:"source".into(),name:"b".into()};let alias=NameKey{domain:None,namespace:"out".into(),name:"alias".into()};
         let candidate=Name{cell:cell.clone(),source:Some(a.clone()),metadata:json!({"declared_by":"consumer"})};
         db.cell_bind(&alias.namespace,&alias.name,&candidate).unwrap();db.commit().unwrap();db.begin().unwrap();

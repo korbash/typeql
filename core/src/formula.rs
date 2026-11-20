@@ -52,7 +52,7 @@ pub enum Operator {
     Divide,
     #[serde(rename = "%")]
     Modulo,
-    #[serde(rename = "||")]
+    #[serde(rename = "||", alias = "..")]
     Concat,
     #[serde(rename = "=")]
     Equal,

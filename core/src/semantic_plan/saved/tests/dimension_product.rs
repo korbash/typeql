@@ -1,8 +1,14 @@
 use super::*;
 fn product(e: &mut Evaluator, cells: &mut Cells, left: &CellId, right: &CellId, named: bool) -> CellId {
-    let formula=CellFormula{operation:"set".into(),inputs:vec![CellInput::Cell(left.clone()),CellInput::Cell(right.clone())],
-        literals:json!({"key":"","tag":"product","left":0,"right":1,"fields":if named {json!([
-            {"name":"buyer","type":0,"path":["left"]},{"name":"seller","type":1,"path":["right"]}])}else{json!([])}})};
+    let mut node = crate::sets::Node::syntax(String::new(), "product").map_payload(|_| cell_operation::SetKind::Product, cell_operation::Datum::from);
+    node.left = Some(0);
+    node.right = Some(1);
+    if named {
+        node.fields = [("buyer", "left"), ("seller", "right")].into_iter().enumerate()
+            .map(|(index, (name, path))| crate::sets::Component { name: name.into(), dtype: Some(index), path: vec![path.into()] }).collect();
+    }
+    let formula = CellFormula { operation: Operation::Set(cell_operation::SetRecipe::Node(node)),
+        inputs: vec![CellInput::Cell(left.clone()), CellInput::Cell(right.clone())] };
     let value=evaluate(e,&formula,cells);insert(cells,formula,value)
 }
 fn project(e: &mut Evaluator, cells: &mut Cells, parent: &CellId, name: &str) -> CellId {
@@ -86,7 +92,7 @@ fn dimension_product_inputs_substitute_with_separate_formula_type_and_primary_er
     let (types,item)=setup();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
     let a=domain(&mut cells,&item);
     let read=|e:&mut Evaluator,cells:&mut Cells,name:&str| {
-        let f=CellFormula{operation:"lookup-read".into(),inputs:vec![CellInput::Cell(a.clone()),CellInput::Name(crate::storage::CellNameKey{domain:None,namespace:"demo".into(),name:name.into()})],literals:json!({"lookup":{"method":"value"}})};
+        let f=CellFormula{ operation: crate::storage::cell_operation::Operation::NamedValue { key: crate::storage::CellNameKey::stored("demo", name), condition: None }, inputs:vec![CellInput::Cell(a.clone()),CellInput::Name(crate::storage::CellNameKey{domain:None,namespace:"demo".into(),name:name.into()})] };
         let value=evaluate(e,&f,cells);insert(cells,f,value)
     };
     let one=read(&mut e,&mut cells,"A");let two=read(&mut e,&mut cells,"Alias");
@@ -96,10 +102,10 @@ fn dimension_product_inputs_substitute_with_separate_formula_type_and_primary_er
         let before=project(&mut e,&mut cells,&first,side);let after=project(&mut e,&mut cells,&swapped,side);
         assert_ne!(before,after);assert_eq!(cells[&before].1.type_hash,cells[&after].1.type_hash);
     }
-    let error=insert(&mut cells,CellFormula{operation:"error".into(),inputs:vec![],literals:json!("original dimension failure")},Completed::new(Value::Error("original dimension failure".into()),StaticType::Error).unwrap());
+    let error=insert(&mut cells,CellFormula{ operation: crate::storage::cell_operation::Operation::Error("original dimension failure".into()), inputs:vec![] },Completed::new(Value::Error("original dimension failure".into()),StaticType::Error).unwrap());
     let broken=product(&mut e,&mut cells,&one,&error,false);
     let failed=project(&mut e,&mut cells,&broken,"left");
-    assert!(matches!(&cells[&failed].1.value,Value::Error(cause) if cause=="original dimension failure"));
+    assert!(matches!(&cells[&failed].1.value,Value::Error(cause) if cause.as_str()=="original dimension failure"));
     let repaired=product(&mut e,&mut cells,&one,&two,false);assert_eq!(first,repaired);
     let recovered=project(&mut e,&mut cells,&repaired,"left");
     assert!(matches!(&cells[&recovered].1.value,Value::Metric(_)));
@@ -109,9 +115,11 @@ fn null_components_remain_tuple_facts_and_false_zero_empty_are_bound_values() {
     let (types,_)=setup();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
     let mut leaves=Vec::new();
     for (dtype,value) in [("Null",Json::Null),("Bool",json!(false)),("Integer",json!(0)),("String",json!(""))] {
-        let f=CellFormula{operation:"set".into(),inputs:vec![],literals:json!({"base_identity":crate::semantic_plan::identity::BaseIdentity::Builtin(crate::semantic_plan::identity::BuiltinKind::Unit)})};
-        // Finite type cells retain the real value as part of their structural formula.
-        let f=CellFormula{literals:json!({"finite-binding":value,"type":types[dtype]}),..f};
+        // The test binding uses the literal as its row value.
+        let f = CellFormula {
+            operation: Operation::Fixture("finite binding".into(), cell_operation::Datum::from(value)),
+            inputs: vec![],
+        };
         let completed=Completed::new(Value::Set{plan:SetPlan::Static(types[dtype].clone()),source:None},StaticType::Set(types[dtype].clone())).unwrap();
         leaves.push(insert(&mut cells,f,completed));
     }
@@ -122,7 +130,8 @@ fn null_components_remain_tuple_facts_and_false_zero_empty_are_bound_values() {
     let StaticType::Metric(dtype)=&cells[&null].1.r#type else {panic!("null projection")};
     assert_eq!(dtype.result.hash().unwrap(),types["Null"].hash().unwrap());
     let graph=crate::semantic_plan::presentation::graph(&prefix,"tuple","snowflake",|id|Ok(cells[id].clone()),|owner,_| {
-        let value=cells[owner].0.literals["finite-binding"].clone();
+        let Operation::Fixture(_, value) = &cells[owner].0.operation else { panic!("finite binding") };
+        let value = Json::from(value.clone());
         Ok(serde_json::from_value(json!({"id":0,"tag":"values","identity":"value","schema":[{"name":"value","kind":if value.is_boolean(){"boolean"}else if value.is_number(){"number"}else{"string"},"nullable":value.is_null()}],"rows":[{"value":value}]})).unwrap())
     }).unwrap();
     let sql=crate::sql::compile_graph(graph).unwrap()["sql"].as_str().unwrap().to_owned();

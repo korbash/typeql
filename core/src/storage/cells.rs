@@ -4,6 +4,7 @@ use super::*;
 use serde_json::Value;
 mod names;
 mod codec;
+pub(crate) mod operation;
 pub(super) mod users;
 mod wave;
 #[cfg(test)]
@@ -33,10 +34,10 @@ impl CellId {
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct NameKey {
-    #[serde(default, skip_serializing_if="Option::is_none")]
-    pub domain: Option<String>,
     pub namespace: String,
     pub name: String,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub domain: Option<String>,
 }
 impl NameKey {
     pub(crate) fn stored(namespace:&str,name:&str)->Self {
@@ -58,17 +59,16 @@ pub(crate) enum User {
     Cell(CellId),
     Name { key: NameKey, declared_by: String },
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Formula {
-    pub operation: String,
+    pub operation: operation::Operation,
     pub inputs: Vec<Input>,
-    pub literals: Value,
 }
 impl Formula {
     pub(crate) fn id(&self) -> Result<CellId> {
         Ok(CellId(format!(
             "{:x}",
-            Sha256::digest(canonical_key(self)?)
+            Sha256::digest(canonical_key(&(&self.operation, &self.inputs))?)
         )))
     }
 }
@@ -163,7 +163,7 @@ impl Store {
         if let Some(unchanged) = previous {
             if !unchanged {
                 return Err(crate::CoreError::Internal(format!(
-                    "attempt to change immutable cell {} ({})", id.0, formula.operation
+                    "attempt to change immutable cell {} ({:?})", id.0, formula.operation
                 )));
             }
             return Ok(());
@@ -225,11 +225,7 @@ mod tests {
     fn a_name_publication_replaces_roots_without_rewriting_retained_names_or_cells() {
         let db = Store::memory().unwrap();
         let cell = db
-            .cell_put(&Formula {
-                operation: "literal".into(),
-                inputs: vec![],
-                literals: json!(3),
-            })
+            .cell_put(&Formula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(3)), inputs: vec![] })
             .unwrap();
         db.cell_complete(&cell, &test_result(json!(3))).unwrap();
         let binding = Name {source:None,
@@ -304,11 +300,7 @@ mod tests {
     fn discarded_name_publications_and_their_diagnostics_do_not_replace_saved_roots() {
         let db = Store::memory().unwrap();
         let cell = db
-            .cell_put(&Formula {
-                operation: "literal".into(),
-                inputs: vec![],
-                literals: json!(3),
-            })
+            .cell_put(&Formula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(3)), inputs: vec![] })
             .unwrap();
         db.cell_complete(&cell, &test_result(json!({"error":"failure"})))
             .unwrap();
@@ -341,11 +333,7 @@ mod tests {
     fn removing_a_name_keeps_aliases_and_historical_cell_results() {
         let db = Store::memory().unwrap();
         let cell = db
-            .cell_put(&Formula {
-                operation: "literal".into(),
-                inputs: vec![],
-                literals: json!(3),
-            })
+            .cell_put(&Formula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(3)), inputs: vec![] })
             .unwrap();
         db.cell_complete(&cell, &test_result(json!(3))).unwrap();
         let binding = Name {source:None,
@@ -371,11 +359,7 @@ mod tests {
         engine.command("begin").unwrap();
         let (old, new) = engine.with(|| {
             crate::context::with(|c| {
-                let formula = |factor| Formula {
-                    operation: "multiply".into(),
-                    inputs: vec![],
-                    literals: json!({"factor":factor}),
-                };
+                let formula = |factor| Formula { operation: crate::storage::cell_operation::Operation::Fixture("multiply".into(), crate::storage::cell_operation::Datum::from(json!({"factor":factor}))), inputs: vec![] };
                 let old = c.store.cell_put(&formula(2)).unwrap();
                 let new = c.store.cell_put(&formula(3)).unwrap();
                 assert_ne!(old, new);

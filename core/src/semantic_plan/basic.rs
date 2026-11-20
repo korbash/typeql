@@ -2,7 +2,7 @@
 //! cells. Leaves, sources and guard targets belong to the calling adapter.
 use super::{BinaryValue, Expr, Operand, SourceKey, Type};
 use crate::formula::{Expression, Metadata, Operator};
-use crate::temporal::Builtins;
+use crate::{storage::cell_operation::Method as Verb, temporal::Builtins};
 use serde_json::Value;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
@@ -15,59 +15,98 @@ pub(crate) enum Operation {
     Unary(Operator),
     Boolean(Operator),
     NullCheck(bool),
-    Call {
-        name: String,
-        returns: Option<Type>,
-    },
+    Call(ScalarFunction),
 }
+#[derive(Clone, Copy)]
+pub(crate) enum ScalarFunction {
+    Round,
+    Lower,
+    Upper,
+    Trim,
+    Floor,
+    Ceil,
+    Abs,
+    Substring,
+    RegexpLike,
+    SplitPart,
+    Contains,
+    CastString,
+    ToVarchar,
+    ToNumber,
+    Year,
+    CastNumber,
+    CastBoolean,
+}
+impl ScalarFunction {
+    fn signature(self) -> (&'static str, &'static str, usize, usize) {
+        match self {
+            Self::Round => ("round", "Number", 1, 2),
+            Self::Lower => ("lower", "String", 1, 1),
+            Self::Upper => ("upper", "String", 1, 1),
+            Self::Trim => ("trim", "String", 1, 1),
+            Self::Floor => ("floor", "Number", 1, 1),
+            Self::Ceil => ("ceil", "Number", 1, 1),
+            Self::Abs => ("abs", "Number", 1, 1),
+            Self::Substring => ("substring", "String", 2, 3),
+            Self::RegexpLike => ("regexp_like", "Bool", 2, 3),
+            Self::SplitPart => ("split_part", "String", 3, 3),
+            Self::Contains => ("contains", "Bool", 2, 2),
+            Self::CastString => ("cast_string", "String", 1, 1),
+            Self::ToVarchar => ("to_varchar", "String", 1, 2),
+            Self::ToNumber => ("to_number", "Number", 1, 2),
+            Self::Year => ("year", "Number", 1, 1),
+            Self::CastNumber => ("cast_number", "Number", 1, 1),
+            Self::CastBoolean => ("cast_boolean", "Bool", 1, 1),
+        }
+    }
+}
+
 pub(crate) struct Method {
     pub operation: Operation,
     pub default_zero: bool,
 }
 /// The existing public method dispatch, shared by both input adapters.
-pub(crate) fn method(name: &str, kind: &str, argument_count: usize) -> Option<Method> {
+pub(crate) fn method(method: Verb, kind: &str, argument_count: usize) -> Option<Method> {
     use Operation::*;
     use Operator as O;
-    let operation = match name {
-        "coalesce" => Coalesce,
-        "choose" => Choose,
-        "eq" => Compare(O::Equal),
-        "ne" => Compare(O::NotEqual),
-        "lt" => Compare(O::Less),
-        "lte" => Compare(O::LessEqual),
-        "gt" => Compare(O::Greater),
-        "gte" => Compare(O::GreaterEqual),
-        "and_" => Boolean(O::And),
-        "or_" => Boolean(O::Or),
-        "not_" => Unary(O::Not),
-        name => Call {
-            name: match name {
-                "round" | "lower" | "upper" | "floor" | "ceil" | "abs" | "substring"
-                | "regexp_like" | "split_part" => name,
-                "contains" if kind == "string" => name,
-                "strip" => "trim",
-                "to_string" => {
-                    if argument_count == 0 {
-                        "cast_string"
-                    } else {
-                        "to_varchar"
-                    }
-                }
-                "to_number" => match kind {
-                    "string" => "to_number",
-                    "year" => "year",
-                    _ => "cast_number",
-                },
-                "to_boolean" => "cast_boolean",
-                _ => return None,
-            }
-            .into(),
-            returns: None,
-        },
+    let operation = match method {
+        Verb::Coalesce => Coalesce,
+        Verb::Choose => Choose,
+        Verb::Eq => Compare(O::Equal),
+        Verb::Ne => Compare(O::NotEqual),
+        Verb::Lt => Compare(O::Less),
+        Verb::Lte => Compare(O::LessEqual),
+        Verb::Gt => Compare(O::Greater),
+        Verb::Gte => Compare(O::GreaterEqual),
+        Verb::And => Boolean(O::And),
+        Verb::Or => Boolean(O::Or),
+        Verb::Not => Unary(O::Not),
+        method => Call(match method {
+            Verb::Round => ScalarFunction::Round,
+            Verb::Lower => ScalarFunction::Lower,
+            Verb::Upper => ScalarFunction::Upper,
+            Verb::Floor => ScalarFunction::Floor,
+            Verb::Ceil => ScalarFunction::Ceil,
+            Verb::Abs => ScalarFunction::Abs,
+            Verb::Substring => ScalarFunction::Substring,
+            Verb::RegexpLike => ScalarFunction::RegexpLike,
+            Verb::SplitPart => ScalarFunction::SplitPart,
+            Verb::Contains if kind == "string" => ScalarFunction::Contains,
+            Verb::Strip => ScalarFunction::Trim,
+            Verb::ToString if argument_count == 0 => ScalarFunction::CastString,
+            Verb::ToString => ScalarFunction::ToVarchar,
+            Verb::ToNumber => match kind {
+                "string" => ScalarFunction::ToNumber,
+                "year" => ScalarFunction::Year,
+                _ => ScalarFunction::CastNumber,
+            },
+            Verb::ToBoolean => ScalarFunction::CastBoolean,
+            _ => return None,
+        }),
     };
     Some(Method {
         operation,
-        default_zero: name == "round",
+        default_zero: method == Verb::Round,
     })
 }
 #[derive(Clone)]
@@ -118,8 +157,8 @@ pub(crate) fn argument_type(
         _ => None,
     })
 }
-pub(crate) struct Public<'a> {
-    pub name: &'a str,
+pub(crate) struct Public {
+    pub method: Verb,
     pub precision: Option<f64>,
 }
 pub(crate) struct Output<I, S, P, F, G> {
@@ -140,7 +179,7 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
     receiver: Input<I, S, K, G>,
     arguments: Vec<Input<I, S, K, G>>,
     types: &crate::temporal::Types,
-    public: Option<Public<'_>>,
+    public: Option<Public>,
 ) -> Result<Output<I, S, P, F, G>> {
     use Operation::*;
     let name = match operation {
@@ -151,7 +190,7 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
         Unary(_) => "unary",
         Boolean(_) => "boolean",
         NullCheck(_) => "null_check",
-        Call { .. } => "call",
+        Call(_) => "call",
     };
     crate::metrics::require_scalar(receiver.value.shape, name)?;
     for argument in &arguments {
@@ -331,30 +370,19 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
                 }
             }
         }
-        Call {
-            name,
-            returns: declared,
-        } => {
-            let (result, min, max) = crate::operations::call_signature(name)?;
+        Call(function) => {
+            let (name, result, min, max) = function.signature();
             if !(min..=max).contains(&(arguments.len() + 1)) {
                 return Err(format!(
                     "invalid argument count for {name}: got {}, expected {min}..={max}",
                     arguments.len() + 1
-                )
-                .into());
+                ).into());
             }
-            if let Some(declared) = declared {
-                returns = declared.clone();
-            } else if let Some(result) = result {
-                returns = types.require(result)?.clone();
-            }
-            if name == "tuple" {
-                nullable = false;
-            }
+            returns = types.require(result)?.clone();
         }
     }
     if let Some(public) = public {
-        if crate::semantics::integer_operation(public.name, public.precision) {
+        if crate::semantics::integer_operation(public.method, public.precision) {
             returns = types.require("Integer")?.clone();
         }
     }
@@ -404,9 +432,9 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
                 },
                 value: a,
             },
-            Call { name, .. } => Expression::Call {
+            Call(function) => Expression::Call {
                 meta: Metadata::default(),
-                name: name.clone(),
+                name: function.signature().0.into(),
                 arguments: std::iter::once(a)
                     .chain(arguments.iter().map(leaf))
                     .collect(),

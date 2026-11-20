@@ -75,7 +75,7 @@ fn saved_type_projection_reads_its_cell_without_publication() {
     owner.command("begin").unwrap();
     append_fixture(&owner, super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
         {"kind":"project","ref":"@typeql:p","model":true},
-        {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","record_type":"record","null":"null","location":{"path":"/virtual/cold-type.lua","line":1}}
+        {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","location":{"path":"/virtual/cold-type.lua","line":1}}
     ]}))).unwrap();
     owner.command("commit").unwrap();
 
@@ -95,12 +95,8 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     append_fixture(&engine,super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
-            {"kind":"project","ref":"@typeql:p","model":true,"sets":[
-                {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-                {"key":"number","tag":"atom","name":"Number"},
-                {"key":"null","tag":"atom","name":"Null"},
-                {"key":"record","tag":"atom","name":"Record","primitive":"record"}]},
-            {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","record_type":"record","null":"null","location":{"path":"/virtual/cell-model.lua","line":1}},
+            {"kind":"project","ref":"@typeql:p","model":true},
+            {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","location":{"path":"/virtual/cell-model.lua","line":1}},
             {"kind":"field","ref":"@typeql:f","project":"@typeql:p","domain":"@typeql:d","name":"value","returns":"number","null":"null","location":{"path":"/virtual/cell-model.lua","line":2}}
         ]}))).unwrap();
     let both=engine.with(||crate::context::with(|c| {
@@ -163,8 +159,8 @@ fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
     engine.command("begin").unwrap();
     append_fixture(&engine, super::identity_tests::proven_fixture(json!({"records":[
         {"kind":"project","ref":"@typeql:p","model":true},
-        {"kind":"dimension","ref":"@typeql:a","project":"@typeql:p","name":"A","representation":"number","record_type":"record","null":"null"},
-        {"kind":"dimension","ref":"@typeql:b","project":"@typeql:p","name":"B","representation":"number","record_type":"record","null":"null"},
+        {"kind":"dimension","ref":"@typeql:a","project":"@typeql:p","name":"A","representation":"number"},
+        {"kind":"dimension","ref":"@typeql:b","project":"@typeql:p","name":"B","representation":"number"},
         {"kind":"field","ref":"@typeql:general","project":"@typeql:p","namespace":"general","name":"value",
             "domain":{"$typeql_set":"union","left":"@typeql:a","right":"@typeql:b"},"returns":"number"},
         {"kind":"field","ref":"@typeql:specific","project":"@typeql:p","namespace":"specific","name":"value",
@@ -186,7 +182,7 @@ fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
             ("visible.lua", "specific", specific, 2),
         ] {
             let selected = graph.lookup_decision(
-                &json!({"name":"value","scope":{"path":path}}), &receiver, None,
+                &json!({"name":"value","scope":{"path":path}}), &receiver, false,
             )?;
             assert_eq!(selected.candidates.len(), candidate_count);
             let [(name, cell)] = selected.names.as_slice() else { panic!("expected one winner for {path}") };
@@ -237,7 +233,7 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
     let store=crate::storage::Store::reader(&engine.published().unwrap()).unwrap();
     for (name,cell) in entries {
         assert_eq!(store.cell_name("fixtures",name).unwrap().unwrap().cell,cell);
-        assert_eq!(store.cell_formula(&cell).unwrap().unwrap().operation,name);
+        assert!(matches!(store.cell_formula(&cell).unwrap().unwrap().operation, Operation::Product { pair, .. } if pair == (name == "pair")));
         let completed = store.cell_result_required(&cell).unwrap();
         let (SavedValue::Metric(plan), StaticType::Metric(dtype)) = (completed.value, completed.r#type) else {
             panic!("expected saved metric");

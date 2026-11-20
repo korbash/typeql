@@ -10,6 +10,7 @@ use crate::{storage::Store, CoreError};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashSet}, sync::Arc};
 mod owned_metrics;
+mod cell_formula;
 use owned_metrics::owned_metric_packet;
 
 #[derive(Clone)]
@@ -41,7 +42,7 @@ impl PublishedModel {
                     return Ok(Value::Null);
                 };
                 return Ok(
-                    json!({"formula":formula,"result":store.cell_result_required(&id)?,"users":store.cell_users(&id)?,"refcount":store.cell_refcount(&id)?}),
+                    json!({"formula":cell_formula::view(&formula),"result":cell_formula::result(store.cell_result_required(&id)?),"users":store.cell_users(&id)?,"refcount":store.cell_refcount(&id)?}),
                 );
             }
             let namespace = request["namespace"]
@@ -337,7 +338,7 @@ fn open_saved(store:&Store, engine:&crate::Engine, packet:Value)->Result<Value,C
     doc.link.extra.insert("functions".into(),json!([]));
     doc.link.extra.insert("commonFunctions".into(),json!([]));
     doc.link.extra.insert("saved".into(),json!(address));
-    doc.link.extra.insert("cellFormula".into(),json!(formula));
+    doc.link.extra.insert("cellFormula".into(), cell_formula::view(&formula));
     if let OwnedValue::Metric(plan)=&completed.value {
         doc.link.extra.insert("nullable".into(),json!(plan.properties.nullable));
         doc.link.extra.insert("invertible".into(),json!(plan.unique));
@@ -521,8 +522,7 @@ fn read_expression(
         .map(|candidate| binding_descriptor(&key, &cell, &json!(key.name), &candidate.metadata, None))
         .unwrap_or(Value::Null);
     if let Some(formula) = store.cell_formula(&cell)? {
-        if formula.operation == "code-export" {
-            let callable = serde_json::from_value(formula.literals).map_err(|error| CoreError::Internal(error.to_string()))?;
+        if let crate::storage::cell_operation::Operation::CodeExport(callable) = formula.operation {
             let Some(code) = store.module_callable(&callable)? else { return Ok(missing()); };
             let descriptor = json!({"kind":"function","name":key.name,"parameters":code.parameters,
                 "variadic":code.vararg,"definition":{"path":code.path,"line":code.line},
@@ -614,10 +614,7 @@ pub(crate) fn editor_storage_kind(store: &Store, dtype: &crate::semantic_plan::T
                 return Ok(None);
             };
             let Some(formula) = store.cell_formula(&binding.cell)? else { return Ok(None) };
-            if formula.operation != "dimension"
-                || formula.literals["namespace"].as_str() != Some(&declaration.namespace)
-                || formula.literals["source"].as_str() != Some(&declaration.name)
-            {
+            if !matches!(formula.operation, crate::storage::cell_operation::Operation::Dimension { declaration: ref key, .. } if key == declaration) {
                 return Ok(None);
             }
             let Some(CellInput::Cell(input)) = formula.inputs.first() else { return Ok(None) };
@@ -646,7 +643,7 @@ mod saved_explorer_tests {
         let engine=crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(store.clone())));
         let cell=engine.with(|| {
             engine.0.command("begin").unwrap();
-            let cell=store.cell_put(&CellFormula{operation:"saved-metric-link-fixture".into(),inputs:vec![],literals:json!(7)}).unwrap();
+            let cell=store.cell_put(&CellFormula{ operation: crate::storage::cell_operation::Operation::Fixture("saved-metric-link-fixture".into(), crate::storage::cell_operation::Datum::Integer(7)), inputs:vec![] }).unwrap();
             let expr=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
             store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:number()},expression:expr.clone(),formula:expr,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:number(),result:number()})).unwrap()).unwrap();
             for domain in ["left","right"] {
@@ -695,7 +692,7 @@ mod saved_explorer_tests {
         let engine=crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(store.clone())));
         let cell=engine.with(|| {
             engine.0.command("begin").unwrap();
-            let formula=CellFormula{operation:"saved-explorer-fixture".into(),inputs:vec![],literals:json!(7)};
+            let formula=CellFormula{ operation: crate::storage::cell_operation::Operation::Fixture("saved-explorer-fixture".into(), crate::storage::cell_operation::Datum::Integer(7)), inputs:vec![] };
             let cell=store.cell_put(&formula).unwrap();
             let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
             store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:number()},expression:expression.clone(),formula:expression,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:number(),result:number()})).unwrap()).unwrap();
@@ -735,7 +732,7 @@ mod saved_explorer_tests {
         assert!(engine.published().unwrap().query(&open("first")).unwrap_err().to_string().contains("удалено или изменено"));
         engine.with(|| {
             engine.0.command("begin").unwrap();
-            let other=store.cell_put(&CellFormula{operation:"saved-other".into(),inputs:vec![],literals:json!(8)}).unwrap();
+            let other=store.cell_put(&CellFormula{ operation: crate::storage::cell_operation::Operation::Fixture("saved-other".into(), crate::storage::cell_operation::Datum::Integer(8)), inputs:vec![] }).unwrap();
             let result=store.cell_result_required(&cell).unwrap();store.cell_complete(&other,&result).unwrap();
             store.cell_bind("sample","first",&CellName{source:None,cell:other,metadata:json!({})}).unwrap();
             engine.0.command("commit").unwrap();

@@ -130,7 +130,7 @@ mod tests {
         let db = Store::memory().unwrap();
         let literal=|number| {
             use crate::semantic_plan::{Expr,identity::{BaseIdentity,BuiltinKind},values::{Completed,StaticType,Value as V}};
-            let cell=db.cell_put(&CellFormula{operation:"literal".into(),inputs:vec![],literals:json!(number)}).unwrap();
+            let cell=db.cell_put(&CellFormula{ operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::from(json!(number))), inputs:vec![] }).unwrap();
             let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(number)}));
             db.cell_complete(&cell,&Completed::new(V::Literal{expression},StaticType::Literal(crate::semantic_plan::Type::Base(BaseIdentity::Builtin(BuiltinKind::Number)))).unwrap()).unwrap();cell
         };

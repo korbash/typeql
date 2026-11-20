@@ -18,11 +18,7 @@ fn subset(parent: &Type, name: &str) -> Type {
 fn set(cells: &mut Cells, dtype: &Type) -> CellId {
     insert(
         cells,
-        CellFormula {
-            operation: "fixture-set".into(),
-            inputs: vec![],
-            literals: json!(dtype),
-        },
+        CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("fixture-set".into(), crate::storage::cell_operation::Datum::from(json!(dtype))), inputs: vec![] },
         Completed::new(
             Value::Set {
                 plan: SetPlan::Static(dtype.clone()),
@@ -60,13 +56,14 @@ fn field(
         cells,
         CellFormula {
             operation: if identity {
-                "identity-field"
+                Operation::SourceField {
+                    key: crate::semantic_plan::identity::MetricDeclKey { namespace: "demo".into(), name: name.into(), domain: String::new() },
+                    kind: cell_operation::FieldKind::Identity, unique: false, unused: false,
+                }
             } else {
-                "fixture-field"
-            }
-            .into(),
+                Operation::Fixture("fixture-field".into(), cell_operation::Datum::from(json!({"column":name,"result":result})))
+            },
             inputs: vec![CellInput::Cell(source.clone())],
-            literals: json!({"column":name,"result":result}),
         },
         Completed::new(
             Value::Metric(MetricPlan {
@@ -90,14 +87,10 @@ fn field(
     )
 }
 fn member(receiver: &CellId, function: &CellId) -> CellFormula {
-    CellFormula {
-        operation: "member".into(),
-        inputs: vec![
+    CellFormula { operation: crate::storage::cell_operation::Operation::Member(crate::storage::cell_operation::Member::default()), inputs: vec![
             CellInput::Cell(receiver.clone()),
             CellInput::Cell(function.clone()),
-        ],
-        literals: Json::Null,
-    }
+        ] }
 }
 fn metric_plan(value: &Completed) -> &MetricPlan {
     let Value::Metric(plan) = &value.value else {
@@ -307,7 +300,7 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
         })),
     }));
     let (mut f, mut value) = cells[&amount].clone();
-    f.operation = "filtered-amount".into();
+    f.operation = Operation::Fixture("filtered-amount".into(), cell_operation::Datum::Null);
     let Value::Metric(plan) = &mut value.value else {
         panic!("amount")
     };
@@ -319,29 +312,21 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
     let filtered = insert(&mut cells, f, value);
     // Group keys use the exact same filtered source, not just the same type.
     let (mut f, mut value) = cells[&buyer].clone();
-    f.operation = "filtered-buyer".into();
+    f.operation = Operation::Fixture("filtered-buyer".into(), cell_operation::Datum::Null);
     let Value::Metric(plan) = &mut value.value else {
         panic!("buyer")
     };
     plan.source = metric_plan(&cells[&filtered].1).source.clone();
     f.inputs.push(CellInput::Cell(amount));
     let key = insert(&mut cells, f, value);
-    let f = CellFormula {
-        operation: "call".into(),
-        inputs: vec![CellInput::Cell(filtered), CellInput::Cell(key)],
-        literals: json!({"method":"sum","arguments":[{"kind":"table","entries":{"s:by":{"input":1}}}]}),
-    };
+    let f = CellFormula { operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::Sum, arguments: vec![crate::storage::cell_operation::Argument::Table([(crate::storage::cell_operation::TableKey::Name("by".into()), crate::storage::cell_operation::Argument::Input(1))].into())] }, inputs: vec![CellInput::Cell(filtered), CellInput::Cell(key)] };
     let result = evaluate(&mut e, &f, &cells);
     let group = insert(&mut cells, f, result);
     let direct = member(&users, &group);
     let result = evaluate(&mut e, &direct, &cells);
     assert!(metric_plan(&result).properties.nullable,"an empty aggregate remains null inside its full key domain");
     let direct = insert(&mut cells, direct, result);
-    let at = CellFormula {
-        operation: "call".into(),
-        inputs: vec![CellInput::Cell(group), CellInput::Cell(users)],
-        literals: json!({"method":"at","arguments":[{"input":1}]}),
-    };
+    let at = CellFormula { operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::At, arguments: vec![crate::storage::cell_operation::Argument::Input(1)] }, inputs: vec![CellInput::Cell(group), CellInput::Cell(users)] };
     let result = evaluate(&mut e, &at, &cells);
     let at = insert(&mut cells, at, result);
     let member_graph = graph(&cells, &direct);
@@ -401,7 +386,7 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
         })),
     };
     let (mut f, mut completed) = cells[&label].clone();
-    f.operation = "filtered-label".into();
+    f.operation = Operation::Fixture("filtered-label".into(), cell_operation::Datum::Null);
     f.inputs.push(CellInput::Cell(amount.clone()));
     let Value::Metric(plan) = &mut completed.value else {
         panic!("label")
@@ -452,11 +437,7 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
     // nullability or population query, and retains the original predicate.
     let filtered_set = insert(
         &mut cells,
-        CellFormula {
-            operation: "filtered-set".into(),
-            inputs: vec![CellInput::Cell(users), CellInput::Cell(amount)],
-            literals: Json::Null,
-        },
+        CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("filtered-set".into(), crate::storage::cell_operation::Datum::Null), inputs: vec![CellInput::Cell(users), CellInput::Cell(amount)] },
         Completed::new(
             Value::Set {
                 plan: SetPlan::Static(user.clone()),
@@ -502,21 +483,13 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
         false,
         false,
     );
-    let sum = CellFormula {
-        operation: "call".into(),
-        inputs: vec![CellInput::Cell(amount.clone()), CellInput::Cell(manager)],
-        literals: json!({"method":"sum","arguments":[{"kind":"table","entries":{"s:by":{"input":1}}}]}),
-    };
+    let sum = CellFormula { operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::Sum, arguments: vec![crate::storage::cell_operation::Argument::Table([(crate::storage::cell_operation::TableKey::Name("by".into()), crate::storage::cell_operation::Argument::Input(1))].into())] }, inputs: vec![CellInput::Cell(amount.clone()), CellInput::Cell(manager)] };
     let result = evaluate(&mut e, &sum, &cells);
     let group = insert(&mut cells, sum, result);
-    let declaration = CellFormula {
-        operation: "formula".into(),
-        inputs: vec![
+    let declaration = CellFormula { operation: crate::storage::cell_operation::Operation::Formula { unique: false, cube_measure: false }, inputs: vec![
             CellInput::Cell(users.clone()),
             CellInput::Cell(group.clone()),
-        ],
-        literals: Json::Null,
-    };
+        ] };
     let result = evaluate(&mut e, &declaration, &cells);
     result.validate_inputs(&declaration).unwrap();
     assert!(
@@ -550,7 +523,7 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     // An exact Filter body is itself composed at the declared argument. Its
     // population predicate/candidate remain on User inside the outer Deal query.
     let (mut f, mut result) = cells[&amount].clone();
-    f.operation = "filtered-formula-body".into();
+    f.operation = Operation::Fixture("filtered-formula-body".into(), cell_operation::Datum::Null);
     f.inputs.push(CellInput::Cell(amount.clone()));
     let Value::Metric(plan) = &mut result.value else {
         panic!("amount")
@@ -568,11 +541,7 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
         })),
     };
     let filtered = insert(&mut cells, f, result);
-    let declaration = CellFormula {
-        operation: "formula".into(),
-        inputs: vec![CellInput::Cell(users), CellInput::Cell(filtered)],
-        literals: Json::Null,
-    };
+    let declaration = CellFormula { operation: crate::storage::cell_operation::Operation::Formula { unique: false, cube_measure: false }, inputs: vec![CellInput::Cell(users), CellInput::Cell(filtered)] };
     let result = evaluate(&mut e, &declaration, &cells);
     assert!(metric_plan(&result).properties.nullable);
     let declared = insert(&mut cells, declaration, result);
@@ -623,7 +592,7 @@ fn defined_union_function_domain_keeps_predicates_when_its_static_type_matches_u
     let flag_type=nullable(&mut e,&types["Bool"]);let number_type=nullable(&mut e,&types["Integer"]);
     let flag=field(&mut cells,&rows,&user,&flag_type,"flag",false,true);
     let amount=field(&mut cells,&rows,&user,&number_type,"amount",false,true);
-    let defined=CellFormula{operation:"one-of".into(),inputs:vec![CellInput::Cell(flag),CellInput::Cell(amount)],literals:Json::Null};
+    let defined=CellFormula{ operation: crate::storage::cell_operation::Operation::OneOf, inputs:vec![CellInput::Cell(flag),CellInput::Cell(amount)] };
     let population=evaluate(&mut e,&defined,&cells);
     let StaticType::Set(dtype)=&population.r#type else {panic!("dimension")};
     assert_eq!(dtype.hash().unwrap(),user.hash().unwrap(),"Defined union conservatively retains User type");

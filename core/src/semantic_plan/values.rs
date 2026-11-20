@@ -67,7 +67,7 @@ pub(crate) enum Value {
     Callable(crate::lua_boundary::CallableKey),
     Scope(crate::scope::FileScope),
     Composition { members: Vec<(String, CellId)>, constraints: Vec<CellId> },
-    Error(String),
+    Error(crate::error::SemanticError),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum StaticType {
@@ -329,12 +329,11 @@ mod tests {
     }
     fn formula(operation: &str, inputs: &[&str]) -> CellFormula {
         CellFormula {
-            operation: operation.into(),
+            operation: crate::storage::cell_operation::Operation::Fixture(operation.into(), Default::default()),
             inputs: inputs
                 .iter()
                 .map(|id| CellInput::Cell(CellId((*id).into())))
                 .collect(),
-            literals: serde_json::Value::Null,
         }
     }
     fn metric(source: Source, expression: ExpressionPlan) -> Value {

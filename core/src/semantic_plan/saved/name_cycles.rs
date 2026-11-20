@@ -13,8 +13,7 @@ impl Evaluator {
         let domain=if let Some(domain)=key.domain.as_ref().filter(|domain|*domain!="*") {Some(domain.clone())}
             else if let Some(dtype)=Self::metric_shape(cell,&mut *fetch)? {Some(dtype.domain.hash()?)}
             else if let StaticType::Set(dtype)=value.r#type {Some(dtype.hash()?)}
-            else if let Some(condition)=formula.literals["lookup"].get("condition") {
-                let condition:SelectionCondition=serde_json::from_value(condition.clone()).map_err(|e|crate::CoreError::Internal(e.to_string()))?;
+            else if let Some(condition)=formula.operation.condition() {
                 condition.metrics().into_iter().find(|metric|metric.namespace==key.namespace && metric.name==key.name).map(|metric|metric.domain)
             }else{None};
         Ok(domain.map(|domain|Node::Metric{key:MetricKey{namespace:key.namespace.clone(),name:key.name.clone(),domain},binding:key.clone(),cell:cell.clone()}))
@@ -31,8 +30,8 @@ impl Evaluator {
             },
             Node::Cell(cell)=>{
                 let (mut formula,_)=fetch(cell)?;
-                if matches!(formula.operation.as_str(),"member"|"lookup-read") {
-                    if let Some(lookup)=formula.literals.get_mut("lookup").and_then(serde_json::Value::as_object_mut) {lookup.remove("condition");}
+                if formula.operation.is_lookup() {
+                    formula.operation.set_condition(None);
                     if let Some(CellInput::Cell(receiver))=formula.inputs.first() {out.insert(Node::Cell(receiver.clone()));}
                     let selected=self.select_candidates(&formula,&mut *name,&mut *fetch)?;
                     for (key,cell) in selected.names {if let Some(node)=Self::cycle_metric(&key,&cell,fetch)? {out.insert(node);}}

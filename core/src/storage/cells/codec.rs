@@ -76,10 +76,10 @@ pub(super) fn formula(value: &Formula) -> Result<Vec<u8>> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    compact(&(&value.operation, inputs, &value.literals))
+    compact(& (&value.operation, inputs))
 }
 pub(super) fn read_formula(bytes: &[u8]) -> Result<Formula> {
-    let (operation, inputs, literals): (String, Vec<StoredInput>, Value) = decode(bytes)?;
+    let (operation, inputs): (operation::Operation, Vec<StoredInput>) = decode(bytes)?;
     Ok(Formula {
         operation,
         inputs: inputs
@@ -89,7 +89,6 @@ pub(super) fn read_formula(bytes: &[u8]) -> Result<Formula> {
                 StoredInput::Name(key) => Input::Name(name(key)),
             })
             .collect(),
-        literals,
     })
 }
 pub(super) fn candidate(value: &Name) -> Result<Vec<u8>> {

@@ -5,10 +5,10 @@ use serde_json::Value;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-pub(crate) struct Node<T = String> {
+pub(crate) struct Node<T = String, V = Value, K = String> {
     #[serde(default)]
     pub(crate) key: String,
-    pub(crate) tag: String,
+    pub(crate) tag: K,
     #[serde(default)]
     pub(crate) name: String,
     #[serde(default)]
@@ -28,9 +28,9 @@ pub(crate) struct Node<T = String> {
     #[serde(default)]
     pub(crate) storage: String,
     #[serde(default)]
-    pub(crate) value: Value,
+    pub(crate) value: V,
     #[serde(default)]
-    pub(crate) singleton: Value,
+    pub(crate) singleton: V,
     #[serde(default)]
     pub(crate) temporal: String,
     #[serde(default)]
@@ -51,11 +51,11 @@ pub(crate) struct Component<T = String> {
     #[serde(default)]
     pub path: Vec<String>,
 }
-impl<T> Node<T> {
+impl<T, V, K> Node<T, V, K> {
     pub(crate) fn try_map_refs<U>(
         self,
         mut map: impl FnMut(T, &str) -> Result<U>,
-    ) -> Result<Node<U>> {
+    ) -> Result<Node<U, V, K>> {
         Ok(Node {
             key: self.key,
             tag: self.tag,
@@ -91,6 +91,30 @@ impl<T> Node<T> {
                 .collect::<Result<Vec<_>>>()?,
             base_union: self.base_union,
         })
+    }
+
+    pub(crate) fn map_payload<U, L>(self, map_tag: impl FnOnce(K) -> L, mut map: impl FnMut(V) -> U) -> Node<T, U, L> {
+        Node {
+            key: self.key,
+            tag: map_tag(self.tag),
+            name: self.name,
+            namespace: self.namespace,
+            parts: self.parts,
+            parent: self.parent,
+            left: self.left,
+            right: self.right,
+            primitive: self.primitive,
+            schema: self.schema,
+            storage: self.storage,
+            value: map(self.value),
+            singleton: map(self.singleton),
+            temporal: self.temporal,
+            unit: self.unit,
+            step: self.step,
+            predicate: self.predicate,
+            fields: self.fields,
+            base_union: self.base_union,
+        }
     }
 }
 impl<T: Default> Node<T> {

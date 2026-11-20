@@ -1,7 +1,8 @@
 //! Symbolic calls are lowered once, with explicit method and receiver inputs.
 use super::*;
-use crate::lua_boundary::{CallConstruction, CompoundArgument, LuaArgument};
+use crate::lua_boundary::{BuiltinCall, CallConstruction, CompoundArgument, LuaArgument};
 use crate::storage::CellInput;
+use cell_operation::{Argument, Datum, Method, Scalar};
 
 impl Graph {
     pub(in crate::module_graph) fn call(&mut self, syntax: CallConstruction, foreign: bool) -> Result<()> {
@@ -19,14 +20,14 @@ impl Graph {
         let outcome = self.call_recipe(&syntax, receiver, method, &arguments);
         match outcome {
             Ok(recipe) => self.complete_expression(&syntax.site, "", recipe),
-            Err(CoreError::Invalid(cause)) => self.constructor_error(&syntax.site, "", cause),
+            Err(error) if !error.invalidates_command() => self.constructor_error(&syntax.site, "", error.to_string()),
             Err(error) => Err(error),
         }
     }
 
-    fn call_recipe(&self, syntax: &CallConstruction, receiver: CellId, method: Option<&str>, arguments: &[&LuaArgument]) -> Result<CellFormula> {
-        if method == Some("case") { return self.case_formula(receiver, arguments); }
-        if method == Some("literal") {
+    fn call_recipe(&self, syntax: &CallConstruction, receiver: CellId, method: Option<Method>, arguments: &[&LuaArgument]) -> Result<CellFormula> {
+        if method == Some(Method::Case) { return self.case_formula(receiver, arguments); }
+        if method == Some(Method::Literal) {
             use crate::lua_boundary::{ScalarKind, ScalarSyntax};
             let mut value = arguments.first().and_then(|argument| argument.scalar()).cloned().unwrap_or_else(ScalarSyntax::null);
             if let Some(dtype) = arguments.get(1).and_then(|argument| argument.dimension()) {
@@ -35,66 +36,58 @@ impl Graph {
             let literal = if let Some(dtype) = value.dtype.as_ref().filter(|_| value.kind == ScalarKind::Nil) {
                 let dtype = self.nullable_type_input(self.syntax_cell(dtype.clone())?)?;
                 complete(CellFormula {
-                    operation: "literal".into(),
+                    operation: Operation::Literal(Datum::Null),
                     inputs: vec![CellInput::Cell(dtype)],
-                    literals: Value::Null,
                 })?
             } else {
                 self.literal_cell(&value, value.dtype.is_none())?
             };
             return Ok(CellFormula {
-                operation: "call".into(),
+                operation: Operation::Call { method: Method::Literal, arguments: vec![] },
                 inputs: vec![CellInput::Cell(receiver), CellInput::Cell(literal)],
-                literals: json!({"method":"literal"}),
             });
         }
         let mut inputs = vec![receiver];
         let mut values = Vec::new();
         for (index, argument) in arguments.iter().enumerate() {
-            if index == 0 && matches!(method, Some("asof" | "inverse")) {
+            if index == 0 && matches!(method, Some(Method::Asof | Method::Inverse)) {
                 inputs.push(self.scalar_argument(argument)?);
-                values.push(json!({"input":1}));
+                values.push(Argument::Input(1));
             } else {
                 values.push(self.argument_recipe(argument, &mut inputs)?);
             }
         }
-        let literals = match syntax.builtin.as_deref() {
-            Some("filter") => json!({"method":"filter","arguments":values}),
-            Some(builtin) => json!({"builtin":builtin,"arguments":values}),
-            None => json!({"method":method,"arguments":values}),
+        let method = match syntax.builtin {
+            Some(BuiltinCall::Filter) => Method::Filter,
+            None => method.unwrap_or(Method::RemovedApply),
         };
-        Ok(CellFormula { operation: "call".into(), inputs: inputs.into_iter().map(CellInput::Cell).collect(), literals })
+        Ok(CellFormula {
+            operation: Operation::Call { method, arguments: values },
+            inputs: inputs.into_iter().map(CellInput::Cell).collect(),
+        })
     }
 
-    /// Serializes literal syntax for a saved recipe and puts references in its input list.
-    pub(super) fn argument_recipe(&self, argument: &LuaArgument, inputs: &mut Vec<CellId>) -> Result<Value> {
+    /// Resolve child addresses in the stable order of the argument packet.
+    pub(super) fn argument_recipe(&self, argument: &LuaArgument, inputs: &mut Vec<CellId>) -> Result<Argument> {
         Ok(match argument {
             LuaArgument::Reference(value) => {
                 inputs.push(self.syntax_cell(value.reference.clone())?);
-                json!({"input":inputs.len()-1})
+                Argument::Input(inputs.len() - 1)
             }
             LuaArgument::Dimension(value) => {
                 inputs.push(self.syntax_cell(value.dimension.clone())?);
-                json!({"dimension":inputs.len()-1})
+                Argument::Dimension(inputs.len() - 1)
             }
             LuaArgument::Scalar(value) if value.dtype.is_some() || value.duration_unit.is_some() => {
                 inputs.push(self.literal_cell(value, false)?);
-                json!({"input":inputs.len()-1})
+                Argument::Input(inputs.len() - 1)
             }
-            LuaArgument::Scalar(value) => json!({"kind":value.kind,"value":value.value}),
-            LuaArgument::Compound(CompoundArgument::Declaration { dtype, unused, unique, .. }) => {
-                inputs.push(self.syntax_cell(dtype.clone())?);
-                json!({"kind":"declaration","dtype":{"input":inputs.len()-1},"unused":unused,"unique":unique})
-            }
+            LuaArgument::Scalar(value) => Argument::Scalar(Scalar::from(value)),
             LuaArgument::Compound(CompoundArgument::Table { entries }) => {
-                let entries = entries.iter().map(|(key, value)| Ok((key.clone(), self.argument_recipe(value, inputs)?)))
-                    .collect::<Result<serde_json::Map<_, _>>>()?;
-                json!({"kind":"table","entries":entries})
-            }
-            LuaArgument::Compound(CompoundArgument::Fields { entries }) => {
-                let entries = entries.iter().map(|entry| Ok(json!({"name":entry.name,"value":self.argument_recipe(&entry.value, inputs)?})))
-                    .collect::<Result<Vec<_>>>()?;
-                json!({"kind":"fields","entries":entries})
+                let entries = entries.iter().map(|(key, value)| {
+                    Ok((key.clone(), self.argument_recipe(value, inputs)?))
+                }).collect::<Result<BTreeMap<_, _>>>()?;
+                Argument::Table(entries)
             }
         })
     }

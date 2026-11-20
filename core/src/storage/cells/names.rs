@@ -50,12 +50,12 @@ impl Store {
         let Some(candidate)=self.cell_name(namespace,name)? else {return Ok(None)};
         if self.saved_name_context().is_some_and(|(module,_)|owner(&candidate)==module && self.cell_declaration_retiring(&module,&key)) {return Ok(None);}
         if reference.is_string() && candidate.metadata["declaration_ref"]==*reference {return Ok(Some(candidate));}
-        Err(format!("duplicate export {namespace}.{name}").into())
+        Err(crate::error::SemanticError::new(crate::error::SemanticErrorKind::DuplicateDeclaration, format!("duplicate export {namespace}.{name}")).into())
     }
     pub(crate) fn cell_check_metric_declaration(&self,key:&crate::semantic_plan::identity::MetricDeclKey,domain:&CellId)->Result<()> {
         self.cell_check_export(&key.namespace,&key.storage_name(),None,&Value::Null)?;
         if self.cell_equal_metric_candidate(key,domain)?.is_some() {
-            return Err(format!("duplicate metric domain {}.{}",key.namespace,key.name).into());
+            return Err(crate::error::SemanticError::new(crate::error::SemanticErrorKind::DuplicateDeclaration, format!("duplicate metric domain {}.{}", key.namespace, key.name)).into());
         }
         Ok(())
     }
@@ -664,9 +664,8 @@ impl Store {
         while let Some(input)=pending.pop() {
             if !seen.insert(input.clone()) {continue;}
             let formula=self.cell_formula(&input)?.ok_or("diagnostic without original formula")?;
-            if let Some(condition)=formula.literals["lookup"].get("condition") {
-                let condition:crate::semantic_plan::saved::SelectionCondition=serde_json::from_value(condition.clone()).map_err(|error|crate::CoreError::Internal(error.to_string()))?;
-                if condition.message()==cause {cycle_metrics.extend(condition.metrics());}
+            if let Some(condition)=formula.operation.condition() {
+                if condition.message()==cause.as_str() {cycle_metrics.extend(condition.metrics());}
             }
             for input in formula.inputs {if let Input::Cell(input)=input {
                 if matches!(self.cell_result_required(&input)?.value,crate::semantic_plan::values::Value::Error(ref input_cause) if input_cause==&cause) {pending.push(input);}
@@ -674,9 +673,9 @@ impl Store {
         }
         let mut conflicts=Vec::new();
         let formula=self.cell_formula(cell)?.ok_or("error without a formula")?;
-        if let Some(condition)=formula.literals["lookup"].get("condition") {
-            if let crate::semantic_plan::saved::SelectionCondition::RejectedNameConflict{conflicts:groups}=serde_json::from_value(condition.clone()).map_err(|e|crate::CoreError::Internal(e.to_string()))? {
-                for group in groups {for key in group.bindings {
+        if let Some(condition)=formula.operation.condition() {
+            if let crate::semantic_plan::saved::SelectionCondition::RejectedNameConflict{conflicts:groups}=condition {
+                for group in groups {for key in &group.bindings {
                     if let Some(binding)=self.cell_name(&key.namespace,&key.storage_name())? {
                         if binding.metadata["definition"].is_object() {let mut place=binding.metadata["definition"].clone();place["name"]=json!(format!("{}.{}",key.namespace,key.name));conflicts.push(place);}
                     }
@@ -695,7 +694,7 @@ impl Store {
                         None=>crate::semantic_plan::saved::Evaluator::metric_shape(&candidate.cell,|id|Ok((self.cell_formula(id)?.ok_or("missing diagnostic candidate")?,self.cell_result_required(id)?)))?
                             .map(|shape|shape.domain.hash()).transpose()?,
                     };
-                    let rejected=self.cell_formula(&candidate.cell)?.and_then(|formula|formula.literals["lookup"].get("condition").cloned()).map(serde_json::from_value::<crate::semantic_plan::saved::SelectionCondition>).transpose().map_err(|e|crate::CoreError::Internal(e.to_string()))?.is_some_and(|condition|condition.metrics().contains(key));
+                    let rejected=self.cell_formula(&candidate.cell)?.and_then(|formula|formula.operation.condition().cloned()).is_some_and(|condition|condition.metrics().contains(key));
                     if !rejected && domain.as_ref()!=Some(&key.domain) {continue;}
                     if candidate.metadata["definition"].is_object() {let mut place=candidate.metadata["definition"].clone();place["name"]=json!(format!("{}.{}",key.namespace,key.name));places.push(place);}
                 }
@@ -703,20 +702,14 @@ impl Store {
             }
             diagnostic["related"]=json!(places);
         }
-        if formula.operation=="metric-family" {
-            let key:NameKey=serde_json::from_value(formula.literals.clone()).map_err(|e|crate::CoreError::Invalid(e.to_string()))?;
-            let origins = if let Some(groups) = formula.literals["groups"].as_object() {
-                let mut origins = Vec::new();
-                for (name, members) in groups {
-                    let family = format!("{}.{}", key.namespace, name);
-                    if cause == format!("duplicate metric domain {family}") || cause.starts_with(&format!("incompatible metric domains {family}:")) {
-                        origins = serde_json::from_value(members.clone()).map_err(|error| crate::CoreError::Internal(error.to_string()))?;
-                        break;
-                    }
+        if let operation::Operation::MetricFamily { key, groups } = &formula.operation {
+            let origins = if let Some(groups) = groups {
+                match &cause.kind {
+                    crate::error::SemanticErrorKind::MetricFamily(name) => groups.get(name).cloned().unwrap_or_default(),
+                    _ => Vec::new(),
                 }
-                origins
             } else {
-                self.cell_selector_bindings(&key)?.iter().map(|binding|NameKey::stored(&key.namespace,&binding.name)).collect()
+                self.cell_selector_bindings(key)?.iter().map(|binding|NameKey::stored(&key.namespace,&binding.name)).collect()
             };
             for origin in origins {
                 if let Some(candidate)=self.cell_name(&origin.namespace,&origin.storage_name())? {
@@ -750,7 +743,7 @@ impl Store {
     }
     pub(crate) fn cell_error_message(&self, binding: &Name) -> Result<String> {
         match self.cell_result_required(&binding.cell)?.value {
-            crate::semantic_plan::values::Value::Error(cause) => Ok(cause),
+            crate::semantic_plan::values::Value::Error(cause) => Ok(cause.into_message()),
             _ => Err("error name without an error result".into()),
         }
     }
@@ -898,7 +891,7 @@ mod saved_wave_tests {
     #[test]
     fn errors_outside_execution_use_the_matching_candidate_owner_never_a_filepath() {
         let store=Store::memory().unwrap();
-        let cell=store.cell_put(&Formula{operation:"error".into(),inputs:vec![],literals:json!("cause")}).unwrap();
+        let cell=store.cell_put(&Formula{operation: crate::storage::cell_operation::Operation::Error("cause".into()), inputs: vec![]}).unwrap();
         store.cell_complete(&cell,&super::test_result(json!({"error":"cause"}))).unwrap();
         for (module,path) in [("owner","/owner.lua"),("unrelated","/other.lua")] {
             store.cell_bind("shared",module,&Name{source:None,cell:cell.clone(),metadata:json!({"declared_by":module,"definition":{"path":path,"line":3}})}).unwrap();
@@ -937,9 +930,7 @@ mod saved_wave_tests {
         let store = Store::memory().unwrap();
         let cell = store
             .cell_put(&Formula {
-                operation: "error".into(),
-                inputs: vec![],
-                literals: json!("original cause"),
+                operation: crate::storage::cell_operation::Operation::Error("original cause".into()), inputs: vec![],
             })
             .unwrap();
         store
@@ -990,11 +981,7 @@ mod saved_wave_tests {
     fn saved_wave_ownership_preserves_other_modules_and_new_top_level_names() {
         let store = Store::memory().unwrap();
         let cell = store
-            .cell_put(&Formula {
-                operation: "literal".into(),
-                inputs: vec![],
-                literals: json!(1),
-            })
+            .cell_put(&Formula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(1)), inputs: vec![] })
             .unwrap();
         let value = Name {source:None,
             cell: cell.clone(),
@@ -1074,11 +1061,7 @@ mod side_effect_exports_tests {
             })
         .unwrap();
         let cell = db
-            .cell_put(&Formula {
-                operation: "literal".into(),
-                inputs: vec![],
-                literals: json!(1),
-            })
+            .cell_put(&Formula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(1)), inputs: vec![] })
             .unwrap();
         db.cell_complete(&cell, &super::test_result(json!(1)))
             .unwrap();

@@ -97,7 +97,7 @@ impl Graph {
     pub(super) fn reject_module(&mut self, reference: Option<&str>, location: crate::lua_boundary::DeclarationLocation,
         code: Option<&str>, owner: Option<&str>, message: &str,
     ) -> Result<()> {
-        let formula = CellFormula { operation: "error".into(), inputs: vec![], literals: json!(module_failure_message(message)) };
+        let formula = CellFormula { operation: Operation::Error(module_failure_message(message)), inputs: vec![] };
         let cell = complete_at(formula, &json!({"path":location.path,"line":location.line,"code":code}), &Value::Null, owner, "failure")?;
         if let Some(reference) = reference {
             self.values.insert(reference.into(), AddressValue::Cell(cell));

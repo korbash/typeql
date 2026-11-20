@@ -118,7 +118,7 @@ function M.export(namespace,name,value,where)
   local doc=state and rawget(state,'doc') or D.sets.is(value) and rawget(D.sets.state(value),'description') or nil
   local source=state and rawget(state,'name_reference') or D.sets.is(value) and rawget(D.sets.state(value),'name_reference') or nil
   append{kind='export',source=source,doc=doc,ref=token(),project=assert(symbols[ns.project]),namespace=assert(symbols[namespace]),
-    name=type(name)=='string' and name or nil,invalid_name=not valid_name,invalid=not valid,
+    name=type(name)=='string' and name or nil,invalid=not valid,
     callable=valid_name and type(value)=='function' and require('typeql.runtime.definitions').declare_namespace_function(ns.name,name,value) or nil,
     value=valid_name and valid and type(value)~='function' and M.reference(value) or nil,location=location(where)}
   return valid_name and valid
@@ -180,7 +180,7 @@ function M.publish_metric(domain,name,value,namespace,path,cube_measure)
   local p=require('typeql.project').implicit()
   local expression=D.expression(value,p)
   local ref=token()
-  append{kind='formula',declaration=true,ref=ref,project=M.reference(p),namespace=publication_namespace(namespace),cube_measure=cube_measure,
+  append{kind='formula',ref=ref,project=M.reference(p),namespace=publication_namespace(namespace),cube_measure=cube_measure,
     access_path=path,domain=M.reference(domain),name=name,formula={reference=M.reference(expression)},location=location()}
 end
 function M.metric(project,domain,name,returns,options,schema_field)
@@ -200,7 +200,7 @@ function M.metric(project,domain,name,returns,options,schema_field)
     returns=M.reference(returns,'type'),returns_project=D.stored_owner(returns) and M.reference(D.stored_owner(returns).project),
     location=location(loc),doc=options.doc,unique=options.inverse==true or options.unique==true,
     nullable=options.nullable==true,unused=options.unused==true,identity=schema_field and options.identity==true,
-    inverse_alias=schema_field and name=='id' and options.inverse==true,schema_field=schema_field==true}
+    inverse_alias=schema_field and name=='id' and options.inverse==true}
   return value
 end
 local function file_scope_context(project,context)
@@ -211,9 +211,9 @@ end
 function M.default_namespace(path,namespace)
   append{kind="default_namespace",path=path,namespace=namespace,location=location()}
 end
-function M.file_scope(path,imports,reset_default)
+function M.file_scope(path,imports)
   local project=require('typeql.project').implicit()
-  append{kind='file_scope',project=assert(symbols[project]),path=path,scope={imports=imports},reset_default=reset_default}
+  append{kind='file_scope',project=assert(symbols[project]),path=path,scope={imports=imports}}
 end
 local function node(kind,project,fields)
   local ref=token()
@@ -227,6 +227,7 @@ local function node(kind,project,fields)
     value=D.sets.symbol(fields.label or 'Result',fields.location)
     D.symbol_dimension(value,{project=project,type=value})
   else value=require('typeql.dimensions.core').symbol_expression(project) end
+  fields.label=nil;fields.dimension_result=nil
   remember(value,ref);append(fields)
   return value
 end
@@ -247,14 +248,6 @@ local function argument(value)
   local kind=type(value)
   if kind=='string' or kind=='number' or kind=='boolean' then
     return {kind=kind,value=N.scalar(value)}
-  end
-  if require('typeql.contract').is_field(value) then
-    return {kind='declaration',dtype=M.reference(value.returns,'type'),unused=value.unused,unique=value.unique}
-  end
-  if fields.is_fields(value) then
-    local entries=J.array()
-    for i,entry in ipairs(value:entries()) do entries[i]={name=entry.name,value=argument(entry.value)} end
-    return {kind='fields',entries=entries}
   end
   if require('typeql.util').is_plain(value) then
     local entries=J.object()
@@ -375,7 +368,7 @@ function M.reverse(target,physical,builder,options)
     local source=named and physical[name] or physical
     local reference=M.reference(source)
     sources[i]={name=name or 'source',value=reference}
-    input[name or 1]=node('sdk',project,{name='binding_read',source=reference,dimension_result=true,row_fields=false,scope=file_scope_context(project)})
+    input[name or 1]=node('sdk',project,{name='binding_read',source=reference,dimension_result=true,scope=file_scope_context(project)})
   end
   local decoded=builder(named and input or input[1])
   assert(D.sets.is(decoded) and D.qualified_namespace(decoded),'from builder must return a dimension qualified with its decoded namespace/view')
@@ -415,7 +408,7 @@ function M.union(values,options)
   options=options or {}
   local first=values[1]
   return node('sdk',D.state(first).project,{name='one_of',alternatives=references,
-    label=options.name or 'Union',description=options.doc,dimension_result=true,scope=file_scope_context()})
+    label=options.name or 'Union',dimension_result=true,scope=file_scope_context()})
 end
 function M.member(receiver,name,access,namespace)
   assert(type(name)=='string','metric application uses receiver.name; receiver[metric] has been removed')
@@ -456,6 +449,6 @@ function M.builtin(value,name,values)
   local state=D.state(value)
   local arguments=J.array();for i=1,values.n or #values do arguments[i]=argument(values[i]) end
   local dimension_result=name=='filter' and D.sets.is(value)
-  return node('call',state.project,{callee=M.reference(value),builtin=name,arguments=arguments,dimension_result=dimension_result,row_fields=false})
+  return node('call',state.project,{callee=M.reference(value),builtin=name,arguments=arguments,dimension_result=dimension_result})
 end
 return M

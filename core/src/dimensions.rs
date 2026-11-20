@@ -59,20 +59,12 @@ fn selected_candidates(
     if best.is_empty() {best=applicable.iter().map(|(d,_)|candidate(d)).collect();}
     Ok((best,full))
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RankMode {
     Resolve,
     Interface,
 }
 
-impl RankMode {
-    pub(crate) fn from_method(method: &str) -> Self {
-        match method {
-            "interface" => Self::Interface,
-            _ => Self::Resolve,
-        }
-    }
-}
 
 pub(crate) struct RankRequest<'a> {
     pub(crate) mode: RankMode,

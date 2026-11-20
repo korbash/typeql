@@ -14,6 +14,7 @@ mod calls;
 pub(crate) mod bindings;
 mod cells;
 pub use cells::{CellId, Input as CellInput, NameKey as CellNameKey};
+pub(crate) use cells::operation as cell_operation;
 pub(crate) use cells::{Formula as CellFormula, Name as CellName, Wave as CellWave};
 #[cfg(test)]
 pub(crate) use cells::User as CellUser;
@@ -79,7 +80,7 @@ pub(crate) fn read_revision(&self) -> u64 {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 49; // Native object tables removed.
+const SCHEMA_VERSION: u32 = 50; // Typed formula operation rows.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 24; // Prove registration on exact metric domains.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -1565,14 +1566,14 @@ mod tests {
     #[test]
     fn ready_cells_use_read_transactions_and_writes_upgrade_only_when_needed() {
         let store = Store::memory().unwrap();
-        let ready = CellFormula { operation: "literal".into(), inputs: vec![], literals: json!(false) };
+        let ready = CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Boolean(false)), inputs: vec![] };
         let id = store.cell_put(&ready).unwrap();
         store.commit().unwrap();
         store.begin().unwrap();
         assert_eq!(store.cell_formula(&id).unwrap().unwrap(), ready);
         assert!(store.transaction.borrow().is_none());
         assert!(store.read_transaction.borrow().is_some());
-        store.cell_put(&CellFormula { literals: json!(true), ..ready }).unwrap();
+        store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Boolean(true)), ..ready }).unwrap();
         assert!(store.transaction.borrow().is_some());
         assert!(store.read_transaction.borrow().is_none());
         store.commit().unwrap();
@@ -1593,7 +1594,7 @@ mod tests {
             store
                 .prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
                 .unwrap();
-            id = store.cell_put(&CellFormula { operation: "literal".into(), inputs: vec![], literals: json!(1) }).unwrap();
+            id = store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(1)), inputs: vec![] }).unwrap();
             store.commit().unwrap();
         }
         std::fs::write(root.join("lua/new_module.lua"), "return 2").unwrap();
@@ -1677,7 +1678,7 @@ mod tests {
                 .constructor
                 .is_none());
             assert!(policy(&store).conservative.is_empty());
-            id = store.cell_put(&CellFormula { operation: "literal".into(), inputs: vec![], literals: json!("previous model") }).unwrap();
+            id = store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::String("previous model".into())), inputs: vec![] }).unwrap();
             store.commit().unwrap();
         }
         std::fs::write(
@@ -1695,7 +1696,7 @@ mod tests {
                 .constructor
                 .is_none());
             assert!(!policy(&store).conservative.is_empty());
-            let next = store.cell_put(&CellFormula { operation: "literal".into(), inputs: vec![], literals: json!("new model") }).unwrap();
+            let next = store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::String("new model".into())), inputs: vec![] }).unwrap();
             store.commit().unwrap();
             store.begin().unwrap();
             let mut file = store
@@ -1732,8 +1733,8 @@ mod tests {
             assert!(!policy(&store).conservative.is_empty());
             assert!(!policy(&store).module_conservative.unwrap().is_empty());
             assert_eq!(
-                store.cell_formula(&next).unwrap().unwrap().literals,
-                json!("new model")
+                store.cell_formula(&next).unwrap().unwrap().operation,
+                cell_operation::Operation::Literal(cell_operation::Datum::String("new model".into()))
             );
             assert!(store.prepare("another-root", "engine-2").is_err());
             store.commit().unwrap();
@@ -1846,9 +1847,9 @@ mod tests {
         let store = Store::memory().unwrap();
         store.commit().unwrap();
         store.begin().unwrap();
-        let input = store.cell_put(&CellFormula { operation: "input".into(), inputs: vec![], literals: json!(1) }).unwrap();
+        let input = store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("input".into(), crate::storage::cell_operation::Datum::Integer(1)), inputs: vec![] }).unwrap();
         let name = CellNameKey {domain:None, namespace: "test".into(), name: "value".into() };
-        let output = store.cell_put(&CellFormula { operation: "output".into(), inputs: vec![CellInput::Cell(input.clone()), CellInput::Name(name.clone())], literals: json!(null) }).unwrap();
+        let output = store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("output".into(), crate::storage::cell_operation::Datum::Null), inputs: vec![CellInput::Cell(input.clone()), CellInput::Name(name.clone())] }).unwrap();
         store.cell_bind("test", "value", &CellName {source:None, cell: output.clone(), metadata: json!({"declared_by":"test"}) }).unwrap();
         assert_eq!(store.cell_refcount(&input).unwrap(), 1);
         assert_eq!(store.cell_refcount(&output).unwrap(), 1);

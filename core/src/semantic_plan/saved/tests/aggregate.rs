@@ -1,4 +1,5 @@
 use super::*;
+use cell_operation::{Argument as Syntax, Datum, TableKey};
 
 #[test]
 fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
@@ -13,32 +14,25 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
     let seller = constant(&mut cells, &deals, &user, &user, 2);
     let amount = constant(&mut cells, &deals, &user, &types["Integer"], 4);
     let roll = |cells: &mut Cells, evaluator: &mut Evaluator, key| {
-        let formula = CellFormula {
-            operation: "call".into(), inputs: vec![CellInput::Cell(key)],
-            literals: json!({"method":"cube","arguments":[]}),
-        };
+        let formula = CellFormula { operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::Cube, arguments: vec![] }, inputs: vec![CellInput::Cell(key)] };
         let result = evaluate(evaluator, &formula, cells);
         insert(cells, formula, result)
     };
     let buyer_rolled = roll(&mut cells, &mut evaluator, buyer.clone());
     let seller_rolled = roll(&mut cells, &mut evaluator, seller.clone());
-    let alias_formula = CellFormula {
-        operation: "lookup-read".into(), inputs: vec![CellInput::Cell(buyer_rolled.clone())],
-        literals: json!({"lookup":{"method":"value"}}),
-    };
+    let alias_formula = CellFormula { operation: crate::storage::cell_operation::Operation::NamedValue { key: crate::storage::CellNameKey::stored("demo", "alias"), condition: None }, inputs: vec![CellInput::Cell(buyer_rolled.clone())] };
     let alias_value = evaluate(&mut evaluator, &alias_formula, &cells);
     let alias = insert(&mut cells, alias_formula, alias_value);
     let aggregate = |cells: &mut Cells, evaluator: &mut Evaluator, method, first, second, named| {
-        let entries = if named {
-            json!({"s:buyer":{"input":1},"s:seller":{"input":2}})
+        let roles = if named {
+            [TableKey::Name("buyer".into()), TableKey::Name("seller".into())]
         } else {
-            json!({"n:1":{"input":1},"n:2":{"input":2}})
+            [TableKey::Index(1), TableKey::Index(2)]
         };
+        let keys = roles.into_iter().enumerate().map(|(index, role)| (role, Syntax::Input(index + 1))).collect();
         let formula = CellFormula {
-            operation: "call".into(),
+            operation: Operation::Call { method: Method::from_name(method).unwrap(), arguments: vec![Syntax::Table([(TableKey::Name("by".into()), Syntax::Table(keys))].into())] },
             inputs: vec![amount.clone(), first, second].into_iter().map(CellInput::Cell).collect(),
-            literals: json!({"method":method,"arguments":[{"kind":"table","entries":
-                {"s:by":{"kind":"table","entries":entries}}}]}),
         };
         let result = evaluate(evaluator, &formula, cells);
         result.validate_inputs(&formula).unwrap();
@@ -80,23 +74,19 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
         assert!(cube_key.disjoint(&key).unwrap());
     }
 
-    let project = |cells: &mut Cells, evaluator: &mut Evaluator, operation: &str, input: &CellId, literals| {
-        let formula = CellFormula { operation: operation.into(), inputs: vec![CellInput::Cell(input.clone())], literals };
+    let project = |cells: &mut Cells, evaluator: &mut Evaluator, operation, input: &CellId| {
+        let formula = CellFormula { operation, inputs: vec![CellInput::Cell(input.clone())] };
         let result = evaluate(evaluator, &formula, cells);
         result.validate_inputs(&formula).unwrap();
         insert(cells, formula, result)
     };
-    let population = CellFormula {
-        operation: "cube-population".into(),
-        inputs: vec![CellInput::Cell(buyer_rolled), CellInput::Cell(seller_rolled)],
-        literals: json!({"by":{"kind":"table","entries":{"s:seller":{"input":1},"s:buyer":{"input":0}}}}),
-    };
+    let population = CellFormula { operation: crate::storage::cell_operation::Operation::CubePopulation(crate::storage::cell_operation::Argument::Table([(crate::storage::cell_operation::TableKey::Name("seller".into()), crate::storage::cell_operation::Argument::Input(1)), (crate::storage::cell_operation::TableKey::Name("buyer".into()), crate::storage::cell_operation::Argument::Input(0))].into())), inputs: vec![CellInput::Cell(buyer_rolled), CellInput::Cell(seller_rolled)] };
     let population_value = evaluate(&mut evaluator, &population, &cells);
     population_value.validate_inputs(&population).unwrap();
     let rows = insert(&mut cells, population, population_value);
-    let buyer_axis = project(&mut cells, &mut evaluator, "cube-axis", &rows, json!("buyer"));
-    let seller_axis = project(&mut cells, &mut evaluator, "cube-axis", &rows, json!("seller"));
-    let row_level = project(&mut cells, &mut evaluator, "cube-level", &rows, json!(null));
+    let buyer_axis = project(&mut cells, &mut evaluator, Operation::CubeAxis("buyer".into()), &rows);
+    let seller_axis = project(&mut cells, &mut evaluator, Operation::CubeAxis("seller".into()), &rows);
+    let row_level = project(&mut cells, &mut evaluator, Operation::CubeLevel, &rows);
     assert_ne!(buyer_axis, seller_axis);
     let (Value::Metric(plan), StaticType::Metric(dtype)) = (&cells[&buyer_axis].1.value, &cells[&buyer_axis].1.r#type) else {
         panic!("{:?}", cells[&buyer_axis]);
@@ -107,15 +97,11 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
     assert!(!row_level_plan.properties.nullable);
     assert!(matches!(&cells[&row_level].1.r#type, StaticType::Metric(dtype)
         if matches!(&dtype.result, Type::CubeLevel(Some(roles)) if roles.len()==2 && roles.values().all(|rolled| *rolled))));
-    let level_member = CellFormula {
-        operation: "member".into(),
-        inputs: vec![CellInput::Cell(rows.clone()), CellInput::Cell(row_level)],
-        literals: json!({}),
-    };
+    let level_member = CellFormula { operation: crate::storage::cell_operation::Operation::Member(crate::storage::cell_operation::Member::default()), inputs: vec![CellInput::Cell(rows.clone()), CellInput::Cell(row_level)] };
     let level_value = evaluate(&mut evaluator, &level_member, &cells);
     let level_member = insert(&mut cells, level_member, level_value);
-    let buyer_level = project(&mut cells, &mut evaluator, "cube-level-on-keys", &total, json!(["buyer"]));
-    let total_level = project(&mut cells, &mut evaluator, "cube-level-on-keys", &total, json!([]));
+    let buyer_level = project(&mut cells, &mut evaluator, Operation::CubeLevelOnKeys(["buyer".into()].into()), &total);
+    let total_level = project(&mut cells, &mut evaluator, Operation::CubeLevelOnKeys(Default::default()), &total);
     assert_eq!(cube_domain(&cells, &buyer_level).hash().unwrap(), user.hash().unwrap());
     assert_eq!(cube_domain(&cells, &total_level).hash().unwrap(), types["Unit"].hash().unwrap());
     let compile = |id: &CellId| {
@@ -151,7 +137,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
     let key = constant(&mut cells, &domain, &item, &item, 0);
     let nullable_key = {
         let (mut formula, mut completed) = cells[&key].clone();
-        formula.literals = json!({"nullable-key":true});
+        formula.operation = Operation::Fixture("aggregate test".into(), Datum::from(json!({"nullable-key":true})));
         let StaticType::Metric(dtype) = &mut completed.r#type else {
             panic!("metric")
         };
@@ -167,12 +153,11 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
         insert(&mut cells, formula, completed)
     };
     let call = |receiver: &CellId, keys: &[CellId], method: &str| CellFormula {
-        operation: "call".into(),
-        inputs: std::iter::once(receiver.clone())
-            .chain(keys.iter().cloned())
-            .map(CellInput::Cell)
-            .collect(),
-        literals: json!({"method":method,"arguments":[{"kind":"table","entries":{"s:by":{"kind":"table","entries":keys.iter().enumerate().map(|(i,_)|(format!("n:{}",i+1),json!({"input":i+1}))).collect::<serde_json::Map<_,_>>()}}}]}),
+        operation: Operation::Call {
+            method: Method::from_name(method).unwrap(),
+            arguments: vec![Syntax::Table([(TableKey::Name("by".into()), Syntax::Table((1..=keys.len()).map(|i| (TableKey::Index(i), Syntax::Input(i))).collect()))].into())],
+        },
+        inputs: std::iter::once(receiver.clone()).chain(keys.iter().cloned()).map(CellInput::Cell).collect(),
     };
     let formula = call(&amount, std::slice::from_ref(&nullable_key), "sum");
     let result = evaluate(&mut evaluator, &formula, &cells);
@@ -212,14 +197,10 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
     let right = node.right.clone();
     assert_eq!(left.hash().unwrap(), item.hash().unwrap());
     assert_eq!(right.hash().unwrap(), types["String"].hash().unwrap());
-    let pair = CellFormula {
-        operation: "pair".into(),
-        inputs: vec![
+    let pair = CellFormula { operation: crate::storage::cell_operation::Operation::Product { pair: true, named: false, fields: vec![crate::storage::cell_operation::Component { name: None, value: crate::storage::cell_operation::Argument::Input(0) }, crate::storage::cell_operation::Component { name: None, value: crate::storage::cell_operation::Argument::Input(1) }] }, inputs: vec![
             CellInput::Cell(nullable_key.clone()),
             CellInput::Cell(other.clone()),
-        ],
-        literals: json!({"values":[{"value":{"input":0}},{"value":{"input":1}}],"named":false}),
-    };
+        ] };
     let pair_result = evaluate(&mut evaluator, &pair, &cells);
     let pair = insert(&mut cells, pair, pair_result);
     let paired = call(&amount, std::slice::from_ref(&pair), "sum");
@@ -242,7 +223,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
     // while the aggregate's static key/result types remain identical.
     let filtered = {
         let (mut f, mut c) = cells[&amount].clone();
-        f.literals = json!({"filtered":true});
+        f.operation = Operation::Fixture("aggregate test".into(), Datum::from(json!({"filtered":true})));
         let Value::Metric(plan) = &mut c.value else {
             panic!("metric")
         };
@@ -259,7 +240,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
     let filtered_key = {
         let (mut f, mut c) = cells[&nullable_key].clone();
         f.inputs = vec![CellInput::Cell(filtered.clone())];
-        f.literals = json!({"filtered-key":true});
+        f.operation = Operation::Fixture("aggregate test".into(), Datum::from(json!({"filtered-key":true})));
         let Value::Metric(plan) = &mut c.value else {
             panic!("metric")
         };
@@ -330,10 +311,9 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
         json!(""),
         false,
     );
-    let call = |receiver: &CellId, method: &str, args: Json| CellFormula {
-        operation: "call".into(),
+    let call = |receiver: &CellId, method: &str, arguments: Vec<Syntax>| CellFormula {
+        operation: Operation::Call { method: Method::from_name(method).unwrap(), arguments },
         inputs: vec![CellInput::Cell(receiver.clone())],
-        literals: json!({"method":method,"arguments":args}),
     };
     for (receiver, method, expected) in [
         (&integer, "sum", "Integer"),
@@ -347,9 +327,9 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
         (&domain, "count", "Integer"),
     ] {
         for args in [
-            json!([]),
-            json!([{"kind":"nil","value":null}]),
-            json!([{"kind":"table","entries":{}}]),
+            vec![],
+            vec![Syntax::NULL],
+            vec![Syntax::Table(Default::default())],
         ] {
             let formula = call(receiver, method, args);
             let completed = evaluate(&mut evaluator, &formula, &cells);
@@ -394,11 +374,11 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
             }
         }
     }
-    let wrong = call(&string, "sum", json!([]));
+    let wrong = call(&string, "sum", vec![]);
     let error = evaluate(&mut evaluator, &wrong, &cells);
-    assert!(matches!(&error.value,Value::Error(cause) if cause=="sum requires a numeric metric"));
+    assert!(matches!(&error.value,Value::Error(cause) if cause.as_str()=="sum requires a numeric metric"));
     let primary = insert(&mut cells, wrong.clone(), error.clone());
-    let dependent = call(&primary, "avg", json!([]));
+    let dependent = call(&primary, "avg", vec![]);
     let failed = evaluate(&mut evaluator, &dependent, &cells);
     assert_eq!(
         crate::storage::canonical_key(&failed.value).unwrap(),
@@ -413,9 +393,9 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
         Value::Metric(_)
     ));
     for bad in [
-        json!([{"kind":"number","value":1}]),
-        json!([{"kind":"table","entries":{"s:by":{"kind":"number","value":0}}}]),
-        json!([{"kind":"table","entries":{"s:by":{"kind":"table","entries":{"s:bad":{"input":0}}}}}]),
+        vec![cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Number, value: cell_operation::Datum::Integer(1) })],
+        vec![cell_operation::Argument::Table([(cell_operation::TableKey::Name("by".into()), cell_operation::Argument::Scalar(cell_operation::Scalar { kind: crate::semantic_plan::LiteralKind::Number, value: cell_operation::Datum::Integer(0) }))].into())],
+        vec![cell_operation::Argument::Table([(cell_operation::TableKey::Name("by".into()), cell_operation::Argument::Table([(cell_operation::TableKey::Name("bad".into()), cell_operation::Argument::Input(0))].into()))].into())],
     ] {
         assert!(matches!(
             evaluate(&mut evaluator, &call(&integer, "count", bad), &cells).value,
@@ -424,11 +404,7 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
     }
     let foreign = insert(
         &mut cells,
-        CellFormula {
-            operation: "test-other-domain".into(),
-            inputs: vec![],
-            literals: json!(null),
-        },
+        CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("test-other-domain".into(), crate::storage::cell_operation::Datum::Null), inputs: vec![] },
         Completed::new(
             Value::Set {
                 plan: SetPlan::Static(types["String"].clone()),
@@ -443,11 +419,10 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
     let key = constant(&mut cells, &foreign, &types["String"], &types["String"], 0);
     let mismatch = CellFormula {
         inputs: vec![CellInput::Cell(integer), CellInput::Cell(key)],
-        literals: json!({"method":"sum","arguments":[{"kind":"table","entries":{"s:by":{"input":1}}}]}),
-        operation: "call".into(),
+        operation: Operation::Call { method: Method::Sum, arguments: vec![Syntax::Table([(TableKey::Name("by".into()), Syntax::Input(1))].into())] },
     };
     assert!(
-        matches!(evaluate(&mut evaluator,&mismatch,&cells).value,Value::Error(cause) if cause=="aggregation dimension must be derived from the metric source")
+        matches!(evaluate(&mut evaluator,&mismatch,&cells).value,Value::Error(cause) if cause.as_str()=="aggregation dimension must be derived from the metric source")
     );
 }
 
@@ -471,11 +446,7 @@ fn value(
     }));
     insert(
         cells,
-        CellFormula {
-            operation: "typed-value".into(),
-            inputs: vec![CellInput::Cell(domain.clone())],
-            literals: json!({"value":literal,"type":returns}),
-        },
+        CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("typed-value".into(), crate::storage::cell_operation::Datum::from(json!({"value":literal,"type":returns}))), inputs: vec![CellInput::Cell(domain.clone())] },
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
@@ -516,12 +487,11 @@ fn saved_aggregate_nullable_values_empty_key_domain_and_nonnull_false_zero_empty
     let nullable = nullable.clone();
     let amount = value(&mut cells, &domain, &item, &nullable, json!(null), true);
     let call = |method: &str, key: Option<&CellId>| CellFormula {
-        operation: "call".into(),
+        operation: Operation::Call { method: Method::from_name(method).unwrap(), arguments: if key.is_some() { vec![Syntax::Table([(TableKey::Name("by".into()), Syntax::Input(1))].into())] } else { vec![] } },
         inputs: std::iter::once(amount.clone())
             .chain(key.cloned())
             .map(CellInput::Cell)
             .collect(),
-        literals: json!({"method":method,"arguments":if key.is_some(){json!([{"kind":"table","entries":{"s:by":{"input":1}}}])}else{json!([])}}),
     };
     for (method, expected) in [
         ("sum", "Integer"),
@@ -629,11 +599,7 @@ fn saved_aggregate_duration_rules_reuse_temporal_typing() {
         ("Months", "avg", "Number"),
     ] {
         let amount = value(&mut cells, &domain, &item, &types[input], json!(2), false);
-        let formula = CellFormula {
-            operation: "call".into(),
-            inputs: vec![CellInput::Cell(amount)],
-            literals: json!({"method":method,"arguments":[]}),
-        };
+        let formula = CellFormula { operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::from_name(method).unwrap(), arguments: vec![] }, inputs: vec![CellInput::Cell(amount)] };
         let result = evaluate(&mut evaluator, &formula, &cells);
         let StaticType::Metric(dtype) = result.r#type else {
             panic!("{input}:{method} {result:?}")
@@ -669,11 +635,7 @@ fn owned_aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_c
         }));
         insert(
             cells,
-            CellFormula {
-                operation: "field-fixture".into(),
-                inputs: vec![CellInput::Cell(domain.clone())],
-                literals: json!({"field":name,"type":dtype}),
-            },
+            CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("field-fixture".into(), crate::storage::cell_operation::Datum::from(json!({"field":name,"type":dtype}))), inputs: vec![CellInput::Cell(domain.clone())] },
             Completed::new(
                 Value::Metric(MetricPlan {
                     shape: crate::model::MetricShape::Scalar,
@@ -698,11 +660,7 @@ fn owned_aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_c
     let amount = field(&mut cells, "amount", &types["Integer"], false);
     let key = field(&mut cells, "buyer", &nullable, true);
     let flag = field(&mut cells, "flag", &types["Bool"], false);
-    let pair = CellFormula {
-        operation: "pair".into(),
-        inputs: vec![CellInput::Cell(key.clone()), CellInput::Cell(flag)],
-        literals: json!({"values":[{"value":{"input":0}},{"value":{"input":1}}],"named":false}),
-    };
+    let pair = CellFormula { operation: crate::storage::cell_operation::Operation::Product { pair: true, named: false, fields: vec![crate::storage::cell_operation::Component { name: None, value: crate::storage::cell_operation::Argument::Input(0) }, crate::storage::cell_operation::Component { name: None, value: crate::storage::cell_operation::Argument::Input(1) }] }, inputs: vec![CellInput::Cell(key.clone()), CellInput::Cell(flag)] };
     let pair_result = evaluate(&mut evaluator, &pair, &cells);
     let pair = insert(&mut cells, pair, pair_result);
     let compile = |cells: &Cells, id: &CellId| {
@@ -718,14 +676,10 @@ fn owned_aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_c
         (&amount, "uniq", "COUNT(DISTINCT "),
         (&domain, "count", "COUNT(1)"),
     ] {
-        let formula = CellFormula {
-            operation: "call".into(),
-            inputs: vec![
+        let formula = CellFormula { operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::from_name(method).unwrap(), arguments: vec![crate::storage::cell_operation::Argument::Table([(crate::storage::cell_operation::TableKey::Name("by".into()), crate::storage::cell_operation::Argument::Input(1))].into())] }, inputs: vec![
                 CellInput::Cell(receiver.clone()),
                 CellInput::Cell(pair.clone()),
-            ],
-            literals: json!({"method":method,"arguments":[{"kind":"table","entries":{"s:by":{"input":1}}}]}),
-        };
+            ] };
         let completed = evaluate(&mut evaluator, &formula, &cells);
         let cell = insert(&mut cells, formula, completed);
         let sql = compile(&cells, &cell);
@@ -745,7 +699,7 @@ fn owned_aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_c
     }
     let filtered = {
         let (mut formula, mut completed) = cells[&amount].clone();
-        formula.literals = json!({"filtered":"amount"});
+        formula.operation = Operation::Fixture("aggregate test".into(), Datum::from(json!({"filtered":"amount"})));
         let Value::Metric(plan) = &mut completed.value else {
             panic!("metric")
         };
@@ -761,18 +715,14 @@ fn owned_aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_c
     let filtered_key = {
         let (mut formula, mut completed) = cells[&key].clone();
         formula.inputs.push(CellInput::Cell(filtered.clone()));
-        formula.literals = json!({"filtered":"buyer"});
+        formula.operation = Operation::Fixture("aggregate test".into(), Datum::from(json!({"filtered":"buyer"})));
         let Value::Metric(plan) = &mut completed.value else {
             panic!("metric")
         };
         plan.source = Source::Input(filtered.clone());
         insert(&mut cells, formula, completed)
     };
-    let formula = CellFormula {
-        operation: "call".into(),
-        inputs: vec![CellInput::Cell(filtered), CellInput::Cell(filtered_key)],
-        literals: json!({"method":"sum","arguments":[{"kind":"table","entries":{"s:by":{"input":1}}}]}),
-    };
+    let formula = CellFormula { operation: crate::storage::cell_operation::Operation::Call { method: crate::storage::cell_operation::Method::Sum, arguments: vec![crate::storage::cell_operation::Argument::Table([(crate::storage::cell_operation::TableKey::Name("by".into()), crate::storage::cell_operation::Argument::Input(1))].into())] }, inputs: vec![CellInput::Cell(filtered), CellInput::Cell(filtered_key)] };
     let completed = evaluate(&mut evaluator, &formula, &cells);
     let cell = insert(&mut cells, formula, completed);
     let sql = compile(&cells, &cell);

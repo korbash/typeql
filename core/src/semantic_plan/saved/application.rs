@@ -1,5 +1,6 @@
 //! Project direct immutable member/call inputs into the composition kernel.
 use super::*;
+use cell_operation::{Argument as Syntax, Datum, TableKey};
 use crate::{
     formula::Metadata,
     semantic_plan::{application as kernel, domains::Domain, membership::Population, Lookup},
@@ -9,18 +10,19 @@ impl Evaluator {
     pub(super) fn lookup_call(
         &mut self,
         formula: &CellFormula,
+        method: Method,
+        arguments: &[Syntax],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
-        let method = formula.literals["method"].as_str().ok_or("lookup has no method")?;
+        let name = method.name();
         let mut inputs = formula.inputs.iter().filter_map(|input| match input {
             CellInput::Cell(id) => Some(id),
             _ => None,
         });
         let function = inputs.next().ok_or("lookup needs a metric")?;
         let receiver = inputs.next().ok_or("lookup needs a receiver")?;
-        let arguments = formula.literals["arguments"].as_array().ok_or("lookup needs a receiver")?;
-        if inputs.next().is_some() || arguments.first().and_then(|arg| arg["input"].as_u64()) != Some(1) {
-            return Err(format!("{method} needs a scalar receiver").into());
+        if inputs.next().is_some() || arguments.first().and_then(Syntax::input) != Some(1) {
+            return Err(format!("{name} needs a scalar receiver").into());
         }
         let (function_formula, target) = fetch(function)?;
         target.validate_inputs(&function_formula)?;
@@ -29,7 +31,7 @@ impl Evaluator {
         let (plan, dtype) = match (&target.value, &target.r#type) {
             (Value::Metric(plan), StaticType::Metric(dtype)) if plan.shape == crate::model::MetricShape::Scalar => (plan, dtype),
             (Value::Error(cause), _) => return Err(cause.clone().into()),
-            _ => return Err(format!("{method} requires a scalar metric").into()),
+            _ => return Err(format!("{name} requires a scalar metric").into()),
         };
         let (receiver_type, domain, source) = match (&input.value, &input.r#type) {
             (Value::Metric(plan), StaticType::Metric(dtype)) if plan.shape == crate::model::MetricShape::Scalar =>
@@ -39,18 +41,18 @@ impl Evaluator {
             (Value::Literal { .. }, StaticType::Literal(dtype)) =>
                 (dtype, self.owned_builtins.require("Unit")?.clone(), Source::Unit),
             (Value::Error(cause), _) => return Err(cause.clone().into()),
-            _ => return Err(format!("{method} needs a scalar receiver").into()),
+            _ => return Err(format!("{name} needs a scalar receiver").into()),
         };
-        let (lookup, key, result) = if method == "asof" {
-            let next = match arguments.as_slice() {
+        let (lookup, key, result) = if method == Method::Asof {
+            let next = match arguments {
                 [_] => false,
-                [_, options] if options["kind"] == "nil" => false,
-                [_, options] if options["kind"] == "table" => {
-                    let options = options["entries"].as_object().ok_or("asof expects an options table")?;
-                    match options.get("s:fallback") {
+                [_, options] if options.is_null() => false,
+                [_, options] if options.table().is_some() => {
+                    let options = options.table().unwrap();
+                    match options.get(&TableKey::Name("fallback".into())).and_then(Syntax::value).and_then(Datum::as_str) {
                         None if options.is_empty() => false,
-                        Some(value) if options.len() == 1 && value["value"] == "next" => true,
-                        Some(value) if options.len() == 1 && value["value"] == "none" => false,
+                        Some("next") if options.len() == 1 => true,
+                        Some("none") if options.len() == 1 => false,
                         _ => return Err("asof fallback must be 'next' or 'none'".into()),
                     }
                 }
@@ -83,7 +85,7 @@ impl Evaluator {
         let null = self.owned_builtins.require("Null")?;
         let nonnull = receiver_type.without_null(null)?;
         if !nonnull.subtype(key)? {
-            return Err(format!("{method} receiver is incompatible with the lookup key").into());
+            return Err(format!("{name} receiver is incompatible with the lookup key").into());
         }
         let empty = nonnull.is_empty()?;
         let (expression, result) = if empty {
@@ -110,6 +112,7 @@ impl Evaluator {
     pub(super) fn application_call(
         &mut self,
         formula: &CellFormula,
+        arguments: &[Syntax],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
         let mut inputs = Vec::new();
@@ -123,10 +126,8 @@ impl Evaluator {
                 inputs.push((id.clone(), value));
             }
         }
-        let arguments = formula.literals["arguments"]
-            .as_array()
-            .ok_or("at needs one receiver")?;
-        if arguments.len() != 1 || arguments[0]["input"].as_u64() != Some(1) || inputs.len() != 2 {
+
+        if arguments.len() != 1 || arguments[0].input() != Some(1) || inputs.len() != 2 {
             return Err("at needs one receiver".into());
         }
         self.application(

@@ -6,7 +6,7 @@ use crate::semantic_plan::{
 };
 use crate::{
     lua_boundary::DisplayScope,
-    storage::{CellFormula, CellId, CellInput, CellNameKey, Store},
+    storage::{cell_operation::{AccessScope, Interface, Member, Operation}, CellFormula, CellId, CellInput, CellNameKey, Store},
     CoreError, Engine,
 };
 use serde::Serialize;
@@ -171,12 +171,11 @@ pub(crate) fn project(
             .get(index)
             .ok_or("missing selected display metric")?;
         let application = CellFormula {
-            operation: "member".into(),
+            operation: Operation::Member(Member::default()),
             inputs: vec![
                 CellInput::Cell(cell.clone()),
                 CellInput::Cell(metric.clone()),
             ],
-            literals: json!({}),
         };
         let selected = evaluator.evaluate(
             &application,
@@ -259,9 +258,7 @@ pub(crate) fn select(
                 }],
             };
             let formula = CellFormula {
-                operation: "scope".into(),
-                inputs: vec![],
-                literals: json!(scope),
+                operation: Operation::Scope(scope.clone()), inputs: vec![],
             };
             Ok((
                 formula.id()?,
@@ -275,9 +272,8 @@ pub(crate) fn select(
         inputs.push(CellInput::Cell(id.clone()));
     }
     let formula = CellFormula {
-        operation: "lookup-read".into(),
+        operation: Operation::Interface(Interface::new(AccessScope { key, qualified: qualified.is_some() })),
         inputs,
-        literals: json!({"lookup":{"method":"interface","file_scope":key,"qualified":qualified.is_some()}}),
     };
     crate::module_graph::cell_evaluator()?.select_decision(
         &formula,

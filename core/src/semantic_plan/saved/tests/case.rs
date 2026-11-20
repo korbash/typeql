@@ -18,11 +18,7 @@ fn literal(e: &mut Evaluator, cells: &mut Cells, value: Json) -> CellId {
     };
     let set = insert(
         cells,
-        CellFormula {
-            operation: "fixture-type".into(),
-            inputs: vec![],
-            literals: json!(dtype),
-        },
+        CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("fixture-type".into(), crate::storage::cell_operation::Datum::from(json!(dtype))), inputs: vec![] },
         Completed::new(
             Value::Set {
                 plan: SetPlan::Static(dtype.clone()),
@@ -32,24 +28,16 @@ fn literal(e: &mut Evaluator, cells: &mut Cells, value: Json) -> CellId {
         )
         .unwrap(),
     );
-    let formula = CellFormula {
-        operation: "literal".into(),
-        inputs: vec![CellInput::Cell(set)],
-        literals: value,
-    };
+    let formula = CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::from(value)), inputs: vec![CellInput::Cell(set)] };
     let result = evaluate(e, &formula, cells);
     insert(cells, formula, result)
 }
 fn case(receiver: &CellId, pairs: &[(CellId, CellId)], default: &CellId) -> CellFormula {
-    CellFormula {
-        operation: "case".into(),
-        inputs: std::iter::once(receiver.clone())
+    CellFormula { operation: crate::storage::cell_operation::Operation::Case, inputs: std::iter::once(receiver.clone())
             .chain(pairs.iter().flat_map(|(c, v)| [c.clone(), v.clone()]))
             .chain(std::iter::once(default.clone()))
             .map(CellInput::Cell)
-            .collect(),
-        literals: Json::Null,
-    }
+            .collect() }
 }
 fn result_type(value: &Completed) -> &Type {
     let StaticType::Metric(dtype) = &value.r#type else {

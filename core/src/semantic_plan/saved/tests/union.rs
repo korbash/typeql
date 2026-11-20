@@ -1,10 +1,10 @@
 use super::*;
 fn dimension(cells:&mut Cells,dtype:&Type)->CellId {
- let f=CellFormula{operation:"fixture-union-dimension".into(),inputs:vec![],literals:json!(dtype)};
+ let f=CellFormula{ operation: crate::storage::cell_operation::Operation::Fixture("fixture-union-dimension".into(), crate::storage::cell_operation::Datum::from(json!(dtype))), inputs:vec![] };
  insert(cells,f,Completed::new(Value::Set{plan:SetPlan::Static(dtype.clone()),source:Some(Source::Nominal{domain:dtype.clone()})},StaticType::Set(dtype.clone())).unwrap())
 }
 fn union(e:&mut Evaluator,cells:&mut Cells,parts:&[CellId])->CellId {
-    let f=CellFormula{operation:"one-of".into(),inputs:parts.iter().cloned().map(CellInput::Cell).collect(),literals:Json::Null};
+    let f=CellFormula{ operation: crate::storage::cell_operation::Operation::OneOf, inputs:parts.iter().cloned().map(CellInput::Cell).collect() };
     let value=evaluate(e,&f,cells);insert(cells,f,value)
 }
 #[test]

@@ -2,11 +2,7 @@ use super::*;
 use serde_json::json;
 
 fn literal(db: &Store, value: u64) -> CellId {
-    let formula = Formula {
-        operation: "storage-fixture".into(),
-        inputs: vec![],
-        literals: json!(value),
-    };
+    let formula = Formula { operation: crate::storage::cell_operation::Operation::Fixture("storage-fixture".into(), crate::storage::cell_operation::Datum::from(json!(value))), inputs: vec![] };
     let cell = db.cell_put(&formula).unwrap();
     db.cell_complete(&cell, &super::test_result(json!(value)))
         .unwrap();
@@ -55,8 +51,8 @@ fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
         let bytes = formulas.get(&cell.bytes().unwrap()).unwrap().unwrap();
         assert_eq!(
             bytes.value()[0],
-            0x93,
-            "formula envelope has three positional fields"
+            0x92,
+            "formula envelope has the typed operation and positional inputs"
         );
         assert!(formulas.get(&cell.bytes().unwrap()).unwrap().is_some());
         assert!(matches!(
@@ -284,10 +280,10 @@ fn file_scope_is_one_canonical_row_and_keeps_name_subscriptions_on_reopen() {
     {
         let db=Store::open(&path).unwrap();
         let value=crate::scope::FileScope::default();
-        scope=db.cell_put(&Formula{operation:"scope".into(),inputs:vec![],literals:json!(value)}).unwrap();
+        scope=db.cell_put(&Formula{ operation: crate::storage::cell_operation::Operation::Scope(value.clone()), inputs:vec![] }).unwrap();
         db.cell_complete(&scope,&crate::semantic_plan::values::Completed::new(crate::semantic_plan::values::Value::Scope(value),crate::semantic_plan::values::StaticType::Scope).unwrap()).unwrap();
         db.cell_bind(crate::scope::FILE_SCOPES,file,&candidate(&scope)).unwrap();
-        let reader=db.cell_put(&Formula{operation:"test".into(),inputs:vec![Input::Name(scope_name.clone())],literals:json!(0)}).unwrap();
+        let reader=db.cell_put(&Formula{ operation: crate::storage::cell_operation::Operation::Fixture("test".into(), crate::storage::cell_operation::Datum::Integer(0)), inputs:vec![Input::Name(scope_name.clone())] }).unwrap();
         db.cell_complete(&reader,&super::test_result(json!(0))).unwrap();db.cell_bind("fixture","reader",&candidate(&reader)).unwrap();
         db.commit().unwrap();
         let database=db.database.borrow();let tx=database.as_ref().unwrap().begin_read().unwrap();

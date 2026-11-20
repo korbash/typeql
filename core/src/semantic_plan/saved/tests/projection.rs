@@ -2,7 +2,7 @@ use super::*;
 fn value(cells: &mut Cells, domain: &CellId, domain_type: &Type, returns: &Type, value: Json, nullable: bool) -> CellId {
     let id=constant(cells,domain,domain_type,returns,0);
     let (mut formula,mut completed)=cells[&id].clone();
-    formula.literals=json!({"nullable-projection-value":value,"type":returns});
+    formula.operation = Operation::Fixture("nullable projection".into(), cell_operation::Datum::from(json!({"value":value,"type":returns})));
     let Value::Metric(plan)=&mut completed.value else {panic!("metric")};
     plan.properties.nullable=nullable;
     plan.expression=Expr::Node(Box::new(if value.is_null() {Expression::Null{meta:Default::default()}} else {Expression::Literal{meta:Default::default(),value}}));
@@ -11,9 +11,13 @@ fn value(cells: &mut Cells, domain: &CellId, domain_type: &Type, returns: &Type,
 }
 fn product(e: &mut Evaluator, cells: &mut Cells, parts: &[CellId], names: Option<&[&str]>, pair: bool) -> CellId {
     let formula = CellFormula {
-        operation: if pair { "pair" } else { "tuple" }.into(),
+        operation: Operation::Product {
+            pair, named: names.is_some(),
+            fields: parts.iter().enumerate().map(|(index, _)| cell_operation::Component {
+                name: names.map(|names| names[index].to_owned()), value: cell_operation::Argument::Input(index),
+            }).collect(),
+        },
         inputs: parts.iter().cloned().map(CellInput::Cell).collect(),
-        literals: json!({"named":names.is_some(),"values":parts.iter().enumerate().map(|(i,_)|json!({"name":names.map(|n|n[i]),"value":{"input":i}})).collect::<Vec<_>>()}),
     };
     let completed = evaluate(e, &formula, cells);
     insert(cells, formula, completed)
@@ -78,7 +82,7 @@ fn selected_nullable_pair_projection_preserves_whole_parent_guard_original_error
     let optional = key.union(&null).unwrap();
     let optional = optional.clone();
     let receiver = value(&mut cells,&domain,&item,&optional,json!(1),true);
-    let f = CellFormula {operation:"member".into(),inputs:vec![CellInput::Cell(receiver),CellInput::Cell(pair)],literals:Json::Null};
+    let f = CellFormula { operation: crate::storage::cell_operation::Operation::Member(crate::storage::cell_operation::Member::default()), inputs:vec![CellInput::Cell(receiver),CellInput::Cell(pair)] };
     let applied = evaluate(&mut e,&f,&cells);
     let applied = insert(&mut cells,f,applied);
     let (f,left) = projection(&mut e,&mut cells,&applied,"left");
@@ -89,7 +93,7 @@ fn selected_nullable_pair_projection_preserves_whole_parent_guard_original_error
     let sql=crate::sql::compile_graph(graph).unwrap()["sql"].as_str().unwrap().to_owned();
     assert!(sql.contains("GET(CASE WHEN") && sql.contains("ARRAY_CONSTRUCT") && sql.contains("IS NOT NULL"),"{sql}");
     let (f,_) = projection(&mut e,&mut cells,&left,"right");
-    let parent_error = insert(&mut cells,CellFormula{operation:"error".into(),inputs:vec![],literals:json!("original product failure")},Completed::new(Value::Error("original product failure".into()),StaticType::Error).unwrap());
+    let parent_error = insert(&mut cells,CellFormula{ operation: crate::storage::cell_operation::Operation::Error("original product failure".into()), inputs:vec![] },Completed::new(Value::Error("original product failure".into()),StaticType::Error).unwrap());
     let failed=CellFormula{inputs:vec![CellInput::Cell(parent_error)],..f.clone()};
     let result=evaluate(&mut e,&failed,&cells);
     assert!(matches!(result.value,Value::Error(cause) if cause=="original product failure"));

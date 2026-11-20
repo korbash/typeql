@@ -8,12 +8,12 @@ impl Graph {
         let name = declaration.name.clone();
         let namespace = declaration.namespace.clone();
         match self.install_dimension(declaration, foreign, &location) {
-            Err(CoreError::Invalid(cause)) => {
-                let previous = if cause.starts_with("duplicate export ") {
+            Err(error) if !error.invalidates_command() => {
+                let previous = if matches!(&error, CoreError::Semantic(error) if error.kind == crate::error::SemanticErrorKind::DuplicateDeclaration) {
                     crate::context::with(|c| c.store.cell_name(&namespace, &name))?
                 } else { None };
                 let related = previous.map(|previous| json!([previous.metadata["definition"],location])).unwrap_or(Value::Null);
-                let cell = complete_at(CellFormula {operation:"error".into(),inputs:vec![],literals:json!(cause)},
+                let cell = complete_at(CellFormula {operation: crate::storage::cell_operation::Operation::Error(error.to_string()), inputs: vec![]},
                     &location,&related,None,&name)?;
                 self.values.insert(token, AddressValue::Cell(cell));
                 Ok(())
@@ -51,9 +51,8 @@ impl Graph {
         let cell = match view_cell {
             Some(cell) => cell,
             None => complete_at(CellFormula {
-                operation: "dimension".into(),
+                operation: Operation::Dimension { declaration: crate::semantic_plan::identity::NominalDeclKey { namespace: namespace.clone(), name: name.clone() }, identity },
                 inputs: std::iter::once(representation_type).chain(parent_cell).map(CellInput::Cell).collect(),
-                literals: json!({"namespace":namespace,"source":name,"identity":identity}),
             },location,&Value::Null,None,&name)?,
         };
 

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     formula::Expression,
-    storage::{CellFormula, CellId, CellInput},
+    storage::{cell_operation::{Member, Operation}, CellFormula, CellId, CellInput},
 };
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::BTreeMap};
@@ -69,8 +69,8 @@ impl Domain {
         // Declaration domains are authoritative even when the metric body
         // failed, or when a literal body uses the Unit execution source.
         if matches!(
-            formula.operation.as_str(),
-            "formula" | "source-field" | "identity-field" | "identity-representation"
+            formula.operation,
+            Operation::Formula { .. } | Operation::LiftLiteral | Operation::SourceField { .. }
         ) {
             if let Some(CellInput::Cell(input)) = formula.inputs.first() {
                 let (formula, value) = fetch(input)?;
@@ -363,21 +363,20 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
         if let Some(key) = self.memo.get(&id) {
             return Ok(key.clone());
         }
-        let (mut formula, value) = (self.fetch)(&id)?;
+        let (formula, value) = (self.fetch)(&id)?;
         let mut inputs = Vec::new();
         for input in formula.inputs {
             let CellInput::Cell(input) = input else {
                 continue;
             };
-            if matches!(formula.operation.as_str(), "member" | "lookup-read")
-                && (self.fetch)(&input)?.0.operation == "scope"
+            if formula.operation.is_lookup()
+                && matches!((self.fetch)(&input)?.0.operation, Operation::Scope(_))
             {
                 continue;
             }
             inputs.push(self.cell(input)?);
         }
-        let key = if formula.operation == "lookup-read"
-            && formula.literals["lookup"]["method"] == "value"
+        let key = if matches!(formula.operation, Operation::NamedValue { .. })
             && inputs.len() == 1
         {
             inputs.pop().unwrap()
@@ -391,25 +390,28 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
         {
             CellId(Domain::typed(dtype.clone()).key()?)
         } else {
-            if matches!(formula.operation.as_str(), "member" | "lookup-read")
-                && formula.literals["lookup"].is_object()
-            {
-                let projection_name = formula.literals["projection"]
-                    .as_bool()
-                    .unwrap_or_default()
-                    .then(|| formula.literals["lookup"]["name"].clone());
-                formula.literals.as_object_mut().unwrap().remove("lookup");
-                if let Some(name) = projection_name {
-                    formula.literals["component"] = name;
+            // Lexical resolution inputs are preconditions, not population identity.
+            let operation = match formula.operation {
+                Operation::Member(member) => Operation::Member(Member {
+                    name: if member.projection { member.name } else { None },
+                    projection: member.projection,
+                    path: member.path,
+                    ..Default::default()
+                }),
+                Operation::Interface(mut interface) => {
+                    interface.name = None;
+                    interface.scope = crate::storage::cell_operation::AccessScope {
+                        key: crate::storage::CellNameKey::stored("", ""),
+                        qualified: false,
+                    };
+                    interface.condition = None;
+                    Operation::Interface(interface)
                 }
-            }
+                operation => operation,
+            };
             CellId(format!(
                 "{:x}",
-                Sha256::digest(crate::storage::canonical_key(&(
-                    &formula.operation,
-                    inputs,
-                    &formula.literals
-                ))?)
+                Sha256::digest(crate::storage::canonical_key(&(operation, inputs))?)
             ))
         };
         self.memo.insert(id, key.clone());

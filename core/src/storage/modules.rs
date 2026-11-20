@@ -427,7 +427,7 @@ impl Store {
     fn syntax_error_cell(&self, cause: &str) -> Result<CellId> {
         use crate::semantic_plan::values::{Completed, StaticType, Value as CellValue};
         let cell = self.cell_put(&CellFormula {
-            operation: "error".into(), inputs: vec![], literals: json!(cause),
+            operation: crate::storage::cell_operation::Operation::Error(cause.into()), inputs: vec![],
         })?;
         self.cell_complete(&cell, &Completed::new(CellValue::Error(cause.into()), StaticType::Error)?)?;
         Ok(cell)
@@ -491,9 +491,7 @@ impl Store {
     pub(crate) fn namespace_callable(&self, namespace: &str, name: &str) -> Result<Option<CallableKey>> {
         let Some(binding) = self.cell_name(namespace, name)? else { return Ok(None); };
         let Some(formula) = self.cell_formula(&binding.cell)? else { return Ok(None); };
-        if formula.operation != "code-export" { return Ok(None); }
-        let key = serde_json::from_value(formula.literals)
-            .map_err(|error| CoreError::Internal(error.to_string()))?;
+        let crate::storage::cell_operation::Operation::CodeExport(key) = formula.operation else { return Ok(None) };
         self.observe_namespace_callable(&key)?;
         Ok(Some(key))
     }
@@ -761,7 +759,7 @@ mod returned_dimension_tests {
         std::fs::create_dir_all(&root).unwrap();let path=root.join("model.lua");std::fs::write(&path,"return true\n").unwrap();
         let db=Store::memory().unwrap();db.prepare(root.to_str().unwrap(),"engine").unwrap();db.file(path.to_str().unwrap()).unwrap();
         let dtype=Type::Base(BaseIdentity::Builtin(BuiltinKind::Number));
-        let cell=db.cell_put(&CellFormula{operation:"anonymous-return-fixture".into(),inputs:vec![],literals:json!(1)}).unwrap();
+        let cell=db.cell_put(&CellFormula{ operation: crate::storage::cell_operation::Operation::Fixture("anonymous-return-fixture".into(), crate::storage::cell_operation::Datum::Integer(1)), inputs:vec![] }).unwrap();
         db.cell_complete(&cell,&Completed::new(OwnedValue::Set{plan:SetPlan::Static(dtype.clone()),source:None},StaticType::Set(dtype)).unwrap()).unwrap();
         db.saved_names_begin("model").unwrap();db.saved_name_scope("model",false,true).unwrap();
         db.save_module_return(ModuleSave { name:"model".into(),path:path.to_string_lossy().into(),

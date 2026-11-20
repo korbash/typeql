@@ -27,13 +27,12 @@ impl Graph {
         let (scope_cell, context) = self.file_scope_value_for(scope, None)?;
         let file_scope = Self::selection_scope_key_for(scope, None);
         let formula = CellFormula {
-            operation: "lookup-read".into(),
+            operation: Operation::Interface(cell_operation::Interface::new(cell_operation::AccessScope { key: file_scope.clone(), qualified: scope.namespace.is_some() || scope.source.is_some() })),
             inputs: vec![
                 CellInput::Cell(domain.clone()),
                 CellInput::Cell(scope_cell),
                 CellInput::Name(file_scope.clone()),
             ],
-            literals: json!({"lookup":{"method":"interface","qualified":scope.namespace.is_some() || scope.source.is_some(),"file_scope":file_scope}}),
         };
         let selected = cell_evaluator()?.select_decision(
             &formula,
@@ -168,21 +167,19 @@ impl Graph {
         };
         let domain = crate::context::with(|c| source.domain.cell(&c.store))?;
         let cell = complete(CellFormula {
-            operation: "implementation-read".into(),
+            operation: Operation::ImplementationRead(key.to_owned()),
             inputs: vec![CellInput::Cell(domain)],
-            literals: json!({"binding":key}),
         })?;
         let columns =
             crate::context::with(|c| columns(&c.store, &source.selection.cell(&c.store)?))?;
         let namespace = format!("@project/source-columns/{key}");
         for (name, _) in columns {
             let field = complete(CellFormula {
-                operation: "implementation-column".into(),
+                operation: Operation::ImplementationColumn(name.clone()),
                 inputs: vec![
                     CellInput::Cell(cell.clone()),
                     CellInput::Cell(crate::context::with(|c| source.selection.cell(&c.store))?),
                 ],
-                literals: json!({"column":name}),
             })?;
             let key = crate::storage::CellNameKey {
                 domain: Some(cell.0.clone()),
@@ -211,9 +208,8 @@ impl Graph {
             return Err("from read requires a representation handle".into());
         };
         self.complete_expression(site, "binding_read", CellFormula {
-            operation: "implementation-read".into(),
+            operation: Operation::ImplementationRead(key.clone()),
             inputs: vec![CellInput::Cell(crate::context::with(|c| source.domain.cell(&c.store))?)],
-            literals: json!({"binding":key}),
         })
     }
     pub(super) fn binding_from(
@@ -280,26 +276,25 @@ impl Graph {
             }
             let formula = crate::context::with(|c| c.store.cell_formula(&cell))?
                 .ok_or("missing decoder formula")?;
-            if formula.operation == "implementation-read" {
-                let key = text(&formula.literals["binding"])?;
+            if let Operation::ImplementationRead(key) = &formula.operation {
                 if !recovery.sources.values().any(|source| source == key) {
                     return Err("decoder reads an unselected physical source".into());
                 }
                 continue;
             }
-            if formula.operation == "implementation-column" {
+            if matches!(formula.operation, Operation::ImplementationColumn(_)) {
                 if let Some(CellInput::Cell(read)) = formula.inputs.first() {
                     pending.push(read.clone());
                 }
                 continue;
             }
             if matches!(
-                formula.operation.as_str(),
-                "source-field" | "identity-field" | "identity-representation"
+                formula.operation,
+                Operation::SourceField { .. }
             ) {
                 return Err("decoder needs an explicitly selected physical read; logical properties are not physical inputs".into());
             }
-            if matches!(formula.operation.as_str(), "dimension" | "set" | "scope") {
+            if matches!(formula.operation, Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_)) {
                 continue;
             }
             pending.extend(formula.inputs.into_iter().filter_map(|input| {

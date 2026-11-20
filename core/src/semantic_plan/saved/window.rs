@@ -1,50 +1,43 @@
 //! Window formulas retain the receiver population and reference their explicit keys.
 use super::*;
 use crate::{formula::Metadata, metric_properties, metrics::require_scalar, temporal::Builtins};
-use serde_json::Value as Syntax;
+use cell_operation::{Argument as Syntax, TableKey};
 
 impl Evaluator {
     pub(super) fn window(
         &mut self,
         formula: &CellFormula,
+        method: Method,
+        arguments: &[Syntax],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
-        let name = formula.literals["method"]
-            .as_str()
-            .ok_or("missing window method")?;
+        let name = method.name();
         let inputs = self.check_inputs(formula, fetch)?;
         let receiver = inputs.first().ok_or("window requires a metric")?;
         let (plan, dtype) = metric(receiver)?;
         require_scalar(plan.shape, name)?;
-        let arguments = formula.literals["arguments"]
-            .as_array()
-            .ok_or("missing window arguments")?;
-        let options = match arguments.as_slice() {
-            [] => &Syntax::Null,
-            [options] if matches!(options["kind"].as_str(), Some("table" | "nil")) => {
-                &options["entries"]
-            }
+        let options = match arguments {
+            [] => &Syntax::NULL,
+            [options] if options.table().is_some() || options.is_null() => options,
             _ => return Err(format!("{name} expects an options table").into()),
         };
-        let partition = window_keys(&options["s:partition_by"])?;
-        let ordering = window_keys(&options["s:order_by"])?;
+        let partition = window_keys(options.option("partition_by"))?;
+        let ordering = window_keys(options.option("order_by"))?;
         if ordering.is_empty() {
             return Err(format!("{name} requires order_by").into());
         }
-        let nullable = name == "lag";
-        let offset = &options["s:offset"];
+        let nullable = method == Method::Lag;
+        let offset = options.option("offset").filter(|offset| !offset.is_null());
         let arguments = if nullable {
-            let offset = if offset.is_null() || offset["kind"] == "nil" {
-                1
-            } else {
-                positive_integer(&offset["value"]).ok_or("lag offset must be a positive integer")?
-            };
+            let offset = offset.map_or(Ok(1), |offset| {
+                offset.value().and_then(cell_operation::Datum::positive_integer).ok_or("lag offset must be a positive integer")
+            })?;
             vec![Expr::Node(Box::new(Expression::Literal {
                 meta: Metadata::default(),
                 value: offset.into(),
             }))]
         } else {
-            if !offset.is_null() && offset["kind"] != "nil" {
+            if offset.is_some() {
                 return Err("row_number does not accept offset".into());
             }
             Vec::new()
@@ -148,26 +141,19 @@ fn window_source(
     })
 }
 
-fn window_keys(syntax: &Syntax) -> Result<Vec<usize>> {
-    if syntax.is_null() || syntax["kind"] == "nil" {
-        return Ok(Vec::new());
-    }
-    let index = |value: &Syntax| {
-        value["input"]
-            .as_u64()
-            .map(|index| index as usize)
-            .ok_or_else(|| "ordering requires a metric".into())
-    };
-    if let Some(entries) = syntax["entries"].as_object() {
-        let mut entries = entries.iter().collect::<Vec<_>>();
-        let position = |key: &str| {
-            key.strip_prefix("n:")
-                .and_then(|key| key.parse::<u64>().ok())
-        };
-        if entries.iter().all(|(key, _)| position(key).is_some()) {
-            entries.sort_by_key(|(key, _)| position(key));
+fn window_keys(syntax: Option<&Syntax>) -> Result<Vec<usize>> {
+    let Some(syntax) = syntax.filter(|value| !value.is_null()) else { return Ok(Vec::new()); };
+    let index = |value: &Syntax| value.input().ok_or_else(|| "ordering requires a metric".into());
+    if let Some(entries) = syntax.table() {
+        let mut ordered = entries.iter().collect::<Vec<_>>();
+        if ordered.iter().any(|(key, _)| !matches!(key, TableKey::Index(_))) {
+            ordered.sort_by_cached_key(|(key, _)| match key {
+                TableKey::Index(index) => format!("n:{index}"),
+                TableKey::Name(name) => format!("s:{name}"),
+                TableKey::Other(key) => key.clone(),
+            });
         }
-        return entries.into_iter().map(|(_, value)| index(value)).collect();
+        return ordered.into_iter().map(|(_, value)| index(value)).collect();
     }
     Ok(vec![index(syntax)?])
 }

@@ -18,21 +18,18 @@ pub(super) fn proven_fixture(mut value:Value) -> Value {
     keys.insert("integer", json!({"$typeql_refinement":{"$typeql_builtin":"Number"},"predicate":"integer"}));
     fn walk(value:&mut Value,keys:&BTreeMap<&str,Value>) {
         if let Some(object)=value.as_object_mut() {
-            if let Some(input) = object.get("key").and_then(Value::as_str).and_then(|key| keys.get(key)) {
-                object.insert("input".into(),input.clone());
-            }
-            if matches!(object.get("kind").and_then(Value::as_str),Some("field"|"dimension"|"formula")) {object.entry("declared_by").or_insert(json!("fixture"));
+            if matches!(object.get("kind").and_then(Value::as_str),Some("field"|"dimension"|"formula")) {
                 let location=object.entry("location").or_insert(json!({}));
                 let location=location.as_object_mut().unwrap();
                 location.entry("path").or_insert(json!("fixture.lua"));location.entry("line").or_insert(json!(1));
-                let namespace=object.get("declared_by").cloned().unwrap_or(json!("fixture"));
+                let namespace=object.remove("declared_by").unwrap_or(json!("fixture"));
                 object.entry("namespace").or_insert(namespace);
-                if object.get("kind").and_then(Value::as_str)==Some("formula") {object.insert("declaration".into(),json!(true));}}
+            }
         }
         match value {
             Value::Array(values)=>for value in values {walk(value,keys)},
             Value::Object(values)=>for (name,value) in values {
-                if matches!(name.as_str(),"key"|"parent"|"left"|"right"|"returns"|"representation"|"record_type"|"null") {
+                if matches!(name.as_str(),"input"|"parent"|"left"|"right"|"returns"|"representation") {
                     if let Some(key)=value.as_str().and_then(|key|keys.get(key)) {*value=key.clone();continue;}
                 }
                 walk(value,keys);
@@ -49,37 +46,31 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
     let boolean="boolean";
     let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
     append_fixture(&engine,proven_fixture(json!({"operation":"module_graph","method":"append","records":[
-        {"kind":"project","ref":"@typeql:p","model":true,"sets":[
-            {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-            {"key":"number","tag":"atom","name":"Number","primitive":"number"},
-            {"key":"string","tag":"atom","name":"String","primitive":"string"},
-            {"key":"null","tag":"atom","name":"Null","primitive":"null"},
-            {"key":"record","tag":"atom","name":"Record","primitive":"record"},
-            {"key":boolean,"tag":"atom","name":"Bool","primitive":"boolean"}],
-            "builtins":[{"key":"number","name":"Number"},{"key":"string","name":"String"},{"key":"null","name":"Null"},{"key":"record","name":"Record"},{"key":boolean,"name":"Bool"}]},
-        {"kind":"dimension","ref":"@typeql:row","project":"@typeql:p","name":"ConditionalRow","representation":"number","record_type":"record","null":"null"},
-        {"kind":"field","ref":"@typeql:amount","project":"@typeql:p","domain":"@typeql:row","name":"amount","returns":"number","nullable":true,"null":"null","lowered":true},
-        {"kind":"field","ref":"@typeql:flag","project":"@typeql:p","domain":"@typeql:row","name":"flag","returns":boolean,"nullable":true,"null":"null","lowered":true},
-        {"kind":"field","ref":"@typeql:text","project":"@typeql:p","domain":"@typeql:row","name":"text","returns":"string","nullable":true,"null":"null","lowered":true},
-        {"kind":"field","ref":"@typeql:missing","project":"@typeql:p","domain":"@typeql:row","name":"missing","returns":"null","null":"null","lowered":true}
+        {"kind":"project","ref":"@typeql:p","model":true,
+            "builtins":[{"input":"number","name":"Number"},{"input":"string","name":"String"},{"input":"null","name":"Null"},{"input":"record","name":"Record"},{"input":boolean,"name":"Bool"}]},
+        {"kind":"dimension","ref":"@typeql:row","project":"@typeql:p","name":"ConditionalRow","representation":"number"},
+        {"kind":"field","ref":"@typeql:amount","project":"@typeql:p","domain":"@typeql:row","name":"amount","returns":"number","nullable":true},
+        {"kind":"field","ref":"@typeql:flag","project":"@typeql:p","domain":"@typeql:row","name":"flag","returns":boolean,"nullable":true},
+        {"kind":"field","ref":"@typeql:text","project":"@typeql:p","domain":"@typeql:row","name":"text","returns":"string","nullable":true},
+        {"kind":"field","ref":"@typeql:missing","project":"@typeql:p","domain":"@typeql:row","name":"missing","returns":"null"}
     ]}))).unwrap();
     engine.with(||crate::context::with(|c|->Result<()> {
         let mut graph=c.module_graph.borrow_mut();
         graph.sdk(serde_json::from_value(json!({"name":"literal","ref":"@typeql:nil-export","value":{"kind":"nil","value":null}}))
             .map_err(|error| CoreError::Invalid(error.to_string()))?, false)?;
         let exported=reference(&graph, &json!("@typeql:nil-export"))?;
-        let formula=c.store.cell_formula(&exported)?.unwrap();assert_eq!(formula.operation,"formula");
+        let formula=c.store.cell_formula(&exported)?.unwrap();assert!(matches!(formula.operation, Operation::LiftLiteral));
         let crate::storage::CellInput::Cell(body)=&formula.inputs[1] else{panic!("literal body")};
-        assert_eq!(c.store.cell_formula(body)?.unwrap().operation,"literal");
+        assert!(matches!(c.store.cell_formula(body)?.unwrap().operation, Operation::Literal(_)));
         let crate::storage::CellInput::Cell(body)=&formula.inputs[1] else{panic!("literal body")};
-        assert_eq!(c.store.cell_formula(body)?.unwrap().operation,"literal");
+        assert!(matches!(c.store.cell_formula(body)?.unwrap().operation, Operation::Literal(_)));
         assert!(matches!(c.store.cell_result_required(&exported)?.value,OwnedValue::Metric(plan) if matches!(plan.source,crate::semantic_plan::values::Source::Unit)));
         let domain=reference(&graph, &json!("@typeql:row"))?;
         for name in ["amount","flag","text","missing"] {
             let selected=reference(&graph, &json!(format!("@typeql:{name}")))?;
             let value = c.store.cell_result_required(&selected)?;
             assert!(matches!(value.value, OwnedValue::Metric(plan) if matches!(&plan.expression, crate::semantic_plan::Expr::Node(field) if matches!(field.as_ref(), crate::formula::Expression::Field { name: column, .. } if column == name))));
-            let cell=complete(CellFormula {operation:"member".into(),inputs:vec![crate::storage::CellInput::Cell(domain.clone()),crate::storage::CellInput::Cell(selected)],literals:Value::Null})?;
+            let cell=complete(CellFormula { operation: crate::storage::cell_operation::Operation::Member(crate::storage::cell_operation::Member::default()), inputs:vec![crate::storage::CellInput::Cell(domain.clone()),crate::storage::CellInput::Cell(selected)] })?;
             graph.values.insert(format!("@typeql:input-{name}"),AddressValue::Cell(cell));
         }
         Ok(())
@@ -89,7 +80,7 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
         let call=|graph:&mut Graph,input:&Value,name:&str,arguments:Value,result:&str|->Result<()> {
             let receiver=reference(graph,input)?;
             let callee=format!("{result}:method");
-            graph.values.insert(callee.clone(), AddressValue::Method { receiver, name: name.into() });
+            graph.values.insert(callee.clone(), AddressValue::Method { receiver, method: cell_operation::Method::from_name(name).unwrap() });
             graph.call(serde_json::from_value(json!({"ref":result,"callee":callee,"arguments":arguments}))
                 .map_err(|error| CoreError::Invalid(error.to_string()))?, false)
         };
@@ -121,22 +112,18 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
 
 fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<Value> {
     let mut records = vec![
-        json!({"kind":"project","ref":"@typeql:p","model":true,"sets":[
-        {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-        {"key":"number","tag":"atom","name":"Number"},
-        {"key":"null","tag":"atom","name":"Null"},
-        {"key":"record","tag":"atom","name":"Record","primitive":"record"}]}),
+        json!({"kind":"project","ref":"@typeql:p","model":true}),
     ];
     let modules = if reversed { ["b", "a"] } else { ["a", "b"] };
     for module in modules {
         records.push(
             json!({"kind":"dimension","ref":format!("@typeql:{module}"),"project":"@typeql:p",
-            "name":"Status","representation":"number","record_type":"record","null":"null",
+            "name":"Status","representation":"number",
             "declared_by":format!("models.{module}"),"location":{"path":format!("models/{module}.lua"),"line":line}}),
         );
         records.push(
             json!({"kind":"field","ref":format!("@typeql:{module}:field"),"project":"@typeql:p",
-            "domain":format!("@typeql:{module}"),"name":"value","returns":"number","null":"null",
+            "domain":format!("@typeql:{module}"),"name":"value","returns":"number",
             "declared_by":format!("models.{module}"),"location":{"path":format!("models/{module}.lua"),"line":line+1}}),
         );
     }
@@ -184,7 +171,7 @@ fn independent_runs_and_positions_preserve_cell_identity() {
             assert_eq!(actual.cell.0,before[index]["cell"]);
             let graph=c.module_graph.borrow();let input=reference(&graph,&name_reference).unwrap();
             assert_ne!(input.0,before[index]["cell"].as_str().unwrap());
-            assert_eq!(c.store.cell_formula(&input).unwrap().unwrap().operation,"lookup-read");
+            assert!(matches!(c.store.cell_formula(&input).unwrap().unwrap().operation, Operation::NamedValue { .. }));
         }));
     }
 }
@@ -221,23 +208,15 @@ fn inference_shape_reuses_input_types_after_formula_changes() {
         let number=type_cell_for(&dtype,&mut complete).unwrap();
         let literal = |value| {
             complete(
-                CellFormula {
-                    operation: "literal".into(),
-                    inputs: vec![crate::storage::CellInput::Cell(number.clone())],
-                    literals: json!(value),
-                })
+                CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::from(json!(value))), inputs: vec![crate::storage::CellInput::Cell(number.clone())] })
             .unwrap()
         };
         let two = literal(2);
         let three = literal(3);
-        let shape = |input| CellFormula {
-            operation: "result-domain".into(),
-            inputs: (vec![input])
+        let shape = |input| CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("result-domain".into(), crate::storage::cell_operation::Datum::from(json!(["amount"]))), inputs: (vec![input])
                 .into_iter()
                 .map(crate::storage::CellInput::Cell)
-                .collect(),
-            literals: json!(["amount"]),
-        };
+                .collect() };
         let old = shape(two);
         let new = shape(three);
         assert_ne!(old.id().unwrap(), new.id().unwrap());
@@ -320,20 +299,12 @@ fn changed_binary_formulas_keep_the_descendants_type_hash() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     append_fixture(&engine,proven_fixture(json!({"operation":"module_graph","method":"append","records":[
-        {"kind":"project","ref":"@typeql:p","model":true,"sets":[
-            {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-            {"key":"number","tag":"atom","name":"Number","primitive":"number"},
-            {"key":"integer","tag":"refinement","parent":"number","predicate":"integer"},
-            {"key":"time","tag":"atom","name":"Time","primitive":"datetime"},
-            {"key":"duration","tag":"atom","name":"Duration","primitive":"number"},
-            {"key":"calendar","tag":"atom","name":"CalendarDuration","primitive":"number"},
-            {"key":"null","tag":"atom","name":"Null","primitive":"null"},
-            {"key":"record","tag":"atom","name":"Record","primitive":"record"}],
-            "builtins":[{"key":"number","name":"Number"},{"key":"integer","name":"Integer"},
-                {"key":"null","name":"Null"},{"key":"record","name":"Record"},
-                {"key":"time","name":"Time"},{"key":"duration","name":"Duration"},{"key":"calendar","name":"CalendarDuration"}]},
-        {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","record_type":"record","null":"null"},
-        {"kind":"field","ref":"@typeql:field","project":"@typeql:p","domain":"@typeql:d","name":"amount","returns":"number","null":"null"},
+        {"kind":"project","ref":"@typeql:p","model":true,
+            "builtins":[{"input":"number","name":"Number"},{"input":"integer","name":"Integer"},
+                {"input":"null","name":"Null"},{"input":"record","name":"Record"},
+                {"input":"time","name":"Time"},{"input":"duration","name":"Duration"},{"input":"calendar","name":"CalendarDuration"}]},
+        {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number"},
+        {"kind":"field","ref":"@typeql:field","project":"@typeql:p","domain":"@typeql:d","name":"amount","returns":"number"},
         {"kind":"binary","ref":"@typeql:old","left":{"reference":"@typeql:field"},"right":{"kind":"number","value":2},"operator":"*"},
         {"kind":"binary","ref":"@typeql:old-child","left":{"reference":"@typeql:old"},"right":{"reference":"@typeql:field"},"operator":"+"}
     ] }))).unwrap();
@@ -365,7 +336,7 @@ fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
     declarations(&mut engine,1,false);
     engine.saved_name_scope("two",false,true).unwrap();
     append_fixture(&engine,proven_fixture(json!({"operation":"module_graph","method":"append","records":[
-        {"kind":"field","ref":"@typeql:extra","project":"@typeql:p","domain":"@typeql:a","namespace":"models.a","name":"extra","returns":"number","null":"null","location":{"path":"models/extra.lua","line":1}}
+        {"kind":"field","ref":"@typeql:extra","project":"@typeql:p","domain":"@typeql:a","namespace":"models.a","name":"extra","returns":"number","location":{"path":"models/extra.lua","line":1}}
     ]}))).unwrap();
     engine.with(||crate::context::with(|c| {
         use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};

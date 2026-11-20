@@ -356,7 +356,7 @@ mod binary_tests {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum LiteralKind {
     Null,
     Boolean,

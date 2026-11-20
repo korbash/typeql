@@ -155,11 +155,7 @@ mod tests {
             Expr,
         };
         let cell = db
-            .cell_put(&CellFormula {
-                operation: "literal".into(),
-                inputs: vec![],
-                literals: json!(7),
-            })
+            .cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(7)), inputs: vec![] })
             .unwrap();
         let value = V::Literal {
             expression: Expr::Node(Box::new(crate::formula::Expression::Literal {

@@ -1,5 +1,5 @@
 //! UTC validation and temporal operator typing.
-use crate::semantic_plan::Type;
+use crate::{semantic_plan::{dates::Unit, Type}, storage::cell_operation::Method};
 use serde_json::Value;
 
 const INSTANTS: &[&str] = &[
@@ -239,54 +239,36 @@ pub(crate) struct MethodPlan {
 /// UTC precision and duration-unit rules shared with owned scalar calls.
 pub(crate) fn method(
     input: &Type,
-    key: &str,
+    method: Method,
     types: &Types,
 ) -> Result<Option<MethodPlan>, crate::CoreError> {
     let Some(i) = info(input, types)? else {
         return Ok(None);
     };
-    let target = key
-        .strip_prefix("to_")
-        .map(|v| if v == "date" { "day" } else { v });
-    if let Some(unit) = target {
-        let mut chars = unit.chars();
-        let name = chars
-            .next()
-            .map(|v| v.to_uppercase().to_string() + chars.as_str())
-            .unwrap_or_default();
-        if i.kind == Kind::Instant && INSTANTS[..INSTANTS.len() - 1].contains(&name.as_str()) {
-            let target = types.require(&name)?;
-            let current = clean(input, types)?;
-            return Ok(Some(if current.subtype(target)? {
-                MethodPlan {
-                    call: None,
-                    returns: input.clone(),
-                }
-            } else {
-                MethodPlan {
-                    call: Some(if unit == "week" {
-                        "utc_week".into()
-                    } else {
-                        format!("utc_period_{unit}")
-                    }),
-                    returns: nullable(target, input, None, types)?,
-                }
-            }));
-        }
+    if let Some(unit) = Unit::rounding(method).filter(|_| i.kind == Kind::Instant) {
+        let target = types.require(unit.dimension())?;
+        let current = clean(input, types)?;
+        return Ok(Some(if current.subtype(target)? {
+            MethodPlan { call: None, returns: input.clone() }
+        } else {
+            let call = if matches!(unit, Unit::Week) { "utc_week".into() }
+                else { format!("utc_period_{}", unit.name()) };
+            MethodPlan { call: Some(call), returns: nullable(target, input, None, types)? }
+        }));
     }
-    if i.kind == Kind::Instant && key == "to_datetime" {
+    if i.kind == Kind::Instant && method == Method::ToDatetime {
         return Ok(Some(MethodPlan {
             call: None,
             returns: input.clone(),
         }));
     }
-    let result = match (key, i.kind) {
-        ("in_seconds", Kind::Duration) => Some(if i.step.is_some() {
+    let result = match (method, i.kind) {
+        (Method::InSeconds, Kind::Duration) => Some(if i.step.is_some() {
             "Integer"
         } else {
             "Number"
         }),
-        ("in_months", Kind::Calendar) => Some("Integer"),
+        (Method::InMonths, Kind::Calendar) => Some("Integer"),
         _ => None,
     };
     result
@@ -342,7 +324,7 @@ pub(crate) fn accepts_literal(
 
 /// Existing temporal operation typing shared by the transport and owned kernels.
 pub(crate) fn operation(
-    name: &str,
+    method: Method,
     input: &Type,
     raw: &Type,
     types: &Types,
@@ -350,13 +332,13 @@ pub(crate) fn operation(
     let Some(i) = info(input, types)? else {
         return Ok(None);
     };
-    if name == "sum" && i.kind != Kind::Instant {
+    if method == Method::Sum && i.kind != Kind::Instant {
         return Ok(Some(input.clone()));
     }
-    if name == "avg" && i.kind == Kind::Duration {
+    if method == Method::Avg && i.kind == Kind::Duration {
         return Ok(Some(types.require("Duration")?.clone()));
     }
-    if matches!(name, "min" | "max") {
+    if matches!(method, Method::Min | Method::Max) {
         let null = raw.intersection(types.require("Null")?)?;
         let value = clean(input, types)?;
         return Ok(Some(value.union(&null)?));

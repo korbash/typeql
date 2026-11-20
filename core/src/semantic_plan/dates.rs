@@ -5,7 +5,7 @@ use crate::{
     formula::{Expression, Metadata, Operator},
     temporal::Builtins,
 };
-use serde_json::Value;
+use crate::storage::cell_operation::{Argument, Datum, Method};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
 #[derive(Clone, Copy, Debug)]
@@ -20,7 +20,7 @@ pub(crate) enum Unit {
     Year,
 }
 impl Unit {
-    fn parse(unit: &str) -> Result<Self> {
+    pub(crate) fn parse(unit: &str) -> Result<Self> {
         Ok(match unit {
             "second" => Self::Second,
             "minute" => Self::Minute,
@@ -33,7 +33,7 @@ impl Unit {
             _ => return Err(format!("unsupported date difference unit {unit}").into()),
         })
     }
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Second => "second",
             Self::Minute => "minute",
@@ -45,76 +45,70 @@ impl Unit {
             Self::Year => "year",
         }
     }
+    pub(crate) fn rounding(method: Method) -> Option<Self> {
+        Some(match method {
+            Method::ToSecond => Self::Second,
+            Method::ToMinute => Self::Minute,
+            Method::ToHour => Self::Hour,
+            Method::ToDay | Method::ToDate => Self::Day,
+            Method::ToWeek => Self::Week,
+            Method::ToMonth => Self::Month,
+            Method::ToQuarter => Self::Quarter,
+            Method::ToYear => Self::Year,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn method(self) -> Method {
+        match self {
+            Self::Second => Method::ToSecond, Self::Minute => Method::ToMinute,
+            Self::Hour => Method::ToHour, Self::Day => Method::ToDay,
+            Self::Week => Method::ToWeek, Self::Month => Method::ToMonth,
+            Self::Quarter => Method::ToQuarter, Self::Year => Method::ToYear,
+        }
+    }
+
+    pub(crate) fn dimension(self) -> &'static str {
+        match self {
+            Self::Second => "Second", Self::Minute => "Minute",
+            Self::Hour => "Hour", Self::Day => "Day",
+            Self::Week => "Week", Self::Month => "Month",
+            Self::Quarter => "Quarter", Self::Year => "Year",
+        }
+    }
+
 }
 #[derive(Clone, Debug)]
 pub(crate) enum Operation {
-    Convert { method: String, formatted: bool },
+    Convert { method: Method, formatted: bool },
     Epoch { milliseconds: bool },
     Round(Unit),
     Timezone,
     Diff(Unit),
     Count { calendar: bool },
 }
-pub(crate) fn is_method(name: &str) -> bool {
-    matches!(
-        name,
-        "to_datetime"
-            | "to_date"
-            | "to_time"
-            | "to_second"
-            | "to_minute"
-            | "to_hour"
-            | "to_day"
-            | "to_week"
-            | "to_month"
-            | "to_quarter"
-            | "to_year"
-            | "to_timezone"
-            | "diff"
-            | "in_seconds"
-            | "in_months"
-    )
-}
-/// Decode method options once, retaining only expression operands. Options stay
-/// in the containing CellFormula, so every literal and cell remains in CellId.
-pub(crate) fn decode(name: &str, kind: &str, args: &mut Vec<Value>) -> Result<Operation> {
+/// Lower validated temporal options while retaining only expression operands.
+pub(crate) fn decode(method: Method, kind: &str, args: &mut Vec<Argument>) -> Result<Option<Operation>> {
     let arity = |count: usize, min: usize, max: usize| -> Result<()> {
-        if (min..=max).contains(&count) {
-            Ok(())
-        } else {
-            Err(format!("{name} expects {min}..={max} arguments, got {count}").into())
+        if (min..=max).contains(&count) { Ok(()) } else {
+            Err(format!("{} expects {min}..={max} arguments, got {count}", method.name()).into())
         }
     };
-    Ok(match name {
-        "to_datetime" | "to_date" | "to_time" => {
+    let operation = match method {
+        Method::ToDatetime | Method::ToDate | Method::ToTime => {
             arity(args.len(), 0, 1)?;
             if kind == "null" {
                 args.clear();
-                Operation::Convert {
-                    method: name.into(),
-                    formatted: false,
-                }
+                Operation::Convert { method, formatted: false }
             } else if kind == "string" {
-                let format = args
-                    .first()
-                    .and_then(|a| a["entries"].get("s:format"))
-                    .filter(|v| v["kind"] != "nil")
-                    .cloned();
+                let format = args.first().and_then(|arg| arg.option("format"))
+                    .filter(|value| !value.is_null()).cloned();
                 *args = format.into_iter().collect();
-                Operation::Convert {
-                    method: name.into(),
-                    formatted: !args.is_empty(),
-                }
-            } else if name == "to_datetime" && kind == "number" {
-                let option = args
-                    .first()
-                    .ok_or("to_datetime requires unit = 'second' or 'millisecond'")?;
-                let unit = if option["kind"] == "table" {
-                    &option["entries"]["s:unit"]["value"]
-                } else {
-                    &option["value"]
-                };
-                let milliseconds = match unit.as_str() {
+                Operation::Convert { method, formatted: !args.is_empty() }
+            } else if method == Method::ToDatetime && kind == "number" {
+                let option = args.first().ok_or("to_datetime requires unit = 'second' or 'millisecond'")?;
+                let unit = if option.table().is_some() { option.option("unit").and_then(Argument::value) } else { option.value() };
+                let milliseconds = match unit.and_then(Datum::as_str) {
                     Some("second") => false,
                     Some("millisecond") => true,
                     _ => return Err("to_datetime unit must be 'second' or 'millisecond'".into()),
@@ -123,45 +117,38 @@ pub(crate) fn decode(name: &str, kind: &str, args: &mut Vec<Value>) -> Result<Op
                 Operation::Epoch { milliseconds }
             } else {
                 arity(args.len(), 0, 0)?;
-                Operation::Convert {
-                    method: name.into(),
-                    formatted: false,
-                }
+                Operation::Convert { method, formatted: false }
             }
         }
-        "diff" => {
+        Method::Diff => {
             arity(args.len(), 1, 2)?;
             let unit = match args.get(1) {
                 None => "day",
-                Some(v) if v["kind"] == "string" => {
-                    v["value"].as_str().ok_or("diff unit must be a string")?
-                }
-                Some(v) if v["kind"] == "table" => {
-                    v["entries"]["s:unit"]["value"].as_str().unwrap_or("day")
-                }
+                Some(value) if value.scalar().is_some_and(|scalar| scalar.kind == super::LiteralKind::String) =>
+                    value.value().and_then(Datum::as_str).ok_or("diff unit must be a string")?,
+                Some(value) if value.table().is_some() =>
+                    value.option("unit").and_then(Argument::value).and_then(Datum::as_str).unwrap_or("day"),
                 _ => return Err("diff options must be a unit string or table".into()),
             };
             let unit = Unit::parse(unit)?;
             args.truncate(1);
             Operation::Diff(unit)
         }
-        "to_timezone" => {
+        Method::ToTimezone => {
             arity(args.len(), 1, 1)?;
             Operation::Timezone
         }
-        "in_seconds" | "in_months" => {
+        Method::InSeconds | Method::InMonths => {
             arity(args.len(), 0, 0)?;
-            Operation::Count {
-                calendar: name == "in_months",
-            }
+            Operation::Count { calendar: method == Method::InMonths }
         }
-        _ => {
+        method => {
+            let Some(unit) = Unit::rounding(method) else { return Ok(None) };
             arity(args.len(), 0, 0)?;
-            Operation::Round(Unit::parse(
-                name.strip_prefix("to_").ok_or("unknown temporal method")?,
-            )?)
+            Operation::Round(unit)
         }
-    })
+    };
+    Ok(Some(operation))
 }
 pub(crate) struct Plan {
     pub call: Option<String>,
@@ -231,18 +218,19 @@ pub(crate) fn plan<I, S, K: SourceKey, G>(
             if matches!(unit, Unit::Hour) && kind == "time" {
                 (Some("hour".into()), types.require("Number")?.clone())
             } else {
-                let method = format!("to_{}", unit.name());
+                let method = unit.method();
                 let p =
-                    crate::temporal::method(&receiver.value.temporal_type, &method, types)?
+                    crate::temporal::method(&receiver.value.temporal_type, method, types)?
                         .ok_or_else(|| {
-                        crate::CoreError::Invalid(format!("{method} requires a temporal metric"))
+                        crate::CoreError::Invalid(format!("{} requires a temporal metric", method.name()))
                     })?;
                 (p.call, p.returns)
             }
         }
         Operation::Count { calendar } => {
-            let name = if *calendar { "in_months" } else { "in_seconds" };
-            let p = crate::temporal::method(&receiver.value.temporal_type, name, types)?
+            let method = if *calendar { Method::InMonths } else { Method::InSeconds };
+            let name = method.name();
+            let p = crate::temporal::method(&receiver.value.temporal_type, method, types)?
                 .ok_or_else(|| {
                     crate::CoreError::Invalid(format!(
                         "{name} requires a {} duration",
@@ -289,20 +277,20 @@ pub(crate) fn plan<I, S, K: SourceKey, G>(
         }
         Operation::Convert { method, formatted } => {
             if let Some(p) =
-                crate::temporal::method(&receiver.value.temporal_type, method, types)?
+                crate::temporal::method(&receiver.value.temporal_type, *method, types)?
             {
                 (p.call, p.returns)
             } else {
-                let (call, result) = match (method.as_str(), kind.as_str()) {
-                    ("to_datetime", "string") => ("to_timestamp", "Time"),
-                    ("to_date", "string") => ("to_date", "Date"),
-                    ("to_time", "string") => ("to_time", "TimeOfDay"),
-                    ("to_datetime", "null") => ("cast_timestamp", "Time"),
-                    ("to_date", "null") => ("cast_date", "Date"),
-                    ("to_time", kind) if instant(kind) || kind == "time" || kind == "null" => {
+                let (call, result) = match (method, kind.as_str()) {
+                    (Method::ToDatetime, "string") => ("to_timestamp", "Time"),
+                    (Method::ToDate, "string") => ("to_date", "Date"),
+                    (Method::ToTime, "string") => ("to_time", "TimeOfDay"),
+                    (Method::ToDatetime, "null") => ("cast_timestamp", "Time"),
+                    (Method::ToDate, "null") => ("cast_date", "Date"),
+                    (Method::ToTime, kind) if instant(kind) || kind == "time" || kind == "null" => {
                         ("cast_time", "TimeOfDay")
                     }
-                    _ => return Err(format!("{method} does not accept {kind}").into()),
+                    _ => return Err(format!("{} does not accept {kind}", method.name()).into()),
                 };
                 if *formatted {
                     let arg = args.first().ok_or("format is missing")?;

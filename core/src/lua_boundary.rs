@@ -1,4 +1,5 @@
 //! Symbolic messages shared with the Lua executor. The app owns wire encoding.
+use crate::storage::cell_operation::TableKey;
 use serde::{Deserialize, Serialize};
 
 pub use crate::scope::{Import as NamespaceView, View as ViewOptions};
@@ -30,6 +31,7 @@ pub enum DimensionInput {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SetSyntax {
     #[serde(rename = "$typeql_set")]
     pub(crate) operator: SetOperator,
@@ -45,6 +47,7 @@ pub use crate::semantic_plan::identity::BuiltinKind as BuiltinName;
 pub enum SetBound { Empty, Any }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RefinementSyntax {
     #[serde(rename = "$typeql_refinement")]
     pub(crate) parent: DimensionInput,
@@ -55,13 +58,14 @@ pub struct RefinementSyntax {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SetField {
     pub name: String,
     #[serde(rename = "type")]
     pub dimension: DimensionInput,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SetOperator {
     Union,
@@ -82,6 +86,7 @@ pub enum LuaScalar {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct DeclarationLocation {
     pub(crate) path: String,
     pub(crate) line: u64,
@@ -95,6 +100,7 @@ pub(crate) struct ImportFact {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ExecutedScope {
     pub(crate) imports: Vec<ImportFact>,
 }
@@ -135,6 +141,7 @@ pub(crate) enum NameFact {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SdkSeed {
     #[serde(default)]
     pub(crate) builtins: Vec<BuiltinDeclaration>,
@@ -164,10 +171,14 @@ pub(crate) struct CallConstruction {
     pub(crate) site: ExpressionSite,
     pub(crate) callee: DimensionInput,
     pub(crate) arguments: Vec<LuaArgument>,
-    pub(crate) builtin: Option<String>,
+    pub(crate) builtin: Option<BuiltinCall>,
     #[serde(default)]
     pub(crate) receiver_argument_normalized: bool,
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BuiltinCall { Filter }
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
@@ -179,34 +190,42 @@ pub(crate) enum LuaArgument {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ArgumentReference {
     pub(crate) reference: DimensionInput,
     pub(crate) dimension: Option<DimensionInput>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ArgumentDimension {
     pub(crate) dimension: DimensionInput,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum CompoundArgument {
-    Declaration {
-        dtype: DimensionInput,
-        #[serde(default)]
-        unused: bool,
-        #[serde(default)]
-        unique: bool,
+    Table {
+        #[serde(deserialize_with = "argument_entries")]
+        entries: std::collections::BTreeMap<TableKey, LuaArgument>,
     },
-    Table { entries: std::collections::BTreeMap<String, LuaArgument> },
-    Fields { entries: Vec<FieldArgument> },
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct FieldArgument {
-    pub(crate) name: String,
-    pub(crate) value: LuaArgument,
+fn argument_entries<'de, D: serde::Deserializer<'de>>(deserializer: D)
+    -> Result<std::collections::BTreeMap<TableKey, LuaArgument>, D::Error>
+{
+    use std::collections::BTreeMap;
+    let entries = BTreeMap::<String, LuaArgument>::deserialize(deserializer)?;
+    Ok(entries.into_iter().map(|(key, value)| {
+        let key = if let Some(name) = key.strip_prefix("s:") {
+            TableKey::Name(name.into())
+        } else if let Some(index) = key.strip_prefix("n:").and_then(|index| index.parse().ok()) {
+            TableKey::Index(index)
+        } else {
+            TableKey::Other(key)
+        };
+        (key, value)
+    }).collect())
 }
 
 impl LuaArgument {
@@ -220,7 +239,7 @@ impl LuaArgument {
             _ => None,
         }
     }
-    pub(crate) fn entries(&self) -> Option<&std::collections::BTreeMap<String, LuaArgument>> {
+    pub(crate) fn entries(&self) -> Option<&std::collections::BTreeMap<TableKey, LuaArgument>> {
         match self { Self::Compound(CompoundArgument::Table { entries }) => Some(entries), _ => None }
     }
     pub(crate) fn scalar(&self) -> Option<&ScalarSyntax> {
@@ -234,10 +253,6 @@ impl LuaArgument {
             }
             Self::Dimension(dimension) => visit(&dimension.dimension),
             Self::Scalar(scalar) => { if let Some(dtype) = &scalar.dtype { visit(dtype); } }
-            Self::Compound(CompoundArgument::Declaration { dtype, .. }) => visit(dtype),
-            Self::Compound(CompoundArgument::Fields { entries }) => {
-                for field in entries { field.value.inputs(visit); }
-            }
             Self::Compound(CompoundArgument::Table { entries }) => {
                 for entry in entries.values() { entry.inputs(visit); }
             }
@@ -256,7 +271,7 @@ pub(crate) struct SdkConstruction {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "name", rename_all = "snake_case")]
+#[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SdkOperator {
     Literal { value: ScalarSyntax },
     Duration { value: ScalarSyntax },
@@ -293,6 +308,7 @@ pub(crate) enum SdkOperator {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ProductComponent {
     pub(crate) name: Option<String>,
     pub(crate) value: LuaArgument,
@@ -321,12 +337,14 @@ impl SdkOperator {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct TableBinding {
     pub(crate) database: String,
     pub(crate) table: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct NamedSource {
     pub(crate) name: String,
     pub(crate) value: PhysicalInput,
@@ -367,7 +385,7 @@ pub(crate) struct BinaryConstruction {
     pub(crate) site: ExpressionSite,
     pub(crate) left: ArithmeticOperand,
     pub(crate) right: ArithmeticOperand,
-    pub(crate) operator: String,
+    pub(crate) operator: crate::formula::Operator,
 }
 
 #[derive(Debug, Deserialize)]
@@ -375,7 +393,7 @@ pub(crate) struct UnaryConstruction {
     #[serde(flatten)]
     pub(crate) site: ExpressionSite,
     pub(crate) value: DimensionInput,
-    pub(crate) operator: String,
+    pub(crate) operator: crate::formula::Operator,
 }
 
 #[derive(Debug, Deserialize)]
@@ -402,6 +420,7 @@ impl ScalarKind {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScalarSyntax {
     pub(crate) kind: ScalarKind,
     pub(crate) value: Option<LuaDatum>,
@@ -419,6 +438,7 @@ impl ScalarSyntax {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ProjectDeclaration {
     #[serde(rename = "ref")]
     pub(crate) reference: String,
@@ -429,6 +449,7 @@ pub(crate) struct ProjectDeclaration {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct DimensionDeclaration {
     #[serde(rename = "ref")]
     pub(crate) reference: String,
@@ -448,6 +469,7 @@ pub(crate) struct DimensionDeclaration {
 fn true_flag() -> bool { true }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct BuiltinDeclaration {
     pub(crate) input: DimensionInput,
     pub(crate) name: String,
@@ -500,11 +522,13 @@ pub(crate) struct FormulaPublication {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct BodyReference {
     pub(crate) reference: DimensionInput,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct NamespaceDeclaration {
     #[serde(rename = "ref")]
     pub(crate) reference: String,
@@ -515,6 +539,7 @@ pub(crate) struct NamespaceDeclaration {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ExportDeclaration {
     #[serde(rename = "ref")]
     pub(crate) reference: String,
@@ -530,6 +555,7 @@ pub(crate) struct ExportDeclaration {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CallableDeclaration {
     pub(crate) key: CallableKey,
     pub(crate) code: Option<CallableCode>,
@@ -761,4 +787,29 @@ pub enum ModuleOutput {
     Fact { dtype: CellInput, literal: LuaDatum, unit: bool, #[serde(default)] annotated: bool },
     Container { id: u64, entries: Vec<(OutputKey, ModuleOutput)> },
     Alias(u64),
+}
+
+#[cfg(test)]
+mod declaration_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn consumed_declaration_packets_reject_unknown_fields() {
+        let packet = json!({
+            "records": [{
+                "kind": "sdk", "ref": "@typeql:pair", "project": "@typeql:project",
+                "location": {"path": "example.lua", "line": 1}, "name": "pair",
+                "values": [{"value": {"kind": "number", "value": 0}}],
+            }]
+        });
+        assert!(serde_json::from_value::<DeclarationBatch>(packet.clone()).is_ok());
+        let mut extra = packet.clone();
+        extra["records"][0]["label"] = json!("stale Lua facade label");
+        assert!(serde_json::from_value::<DeclarationBatch>(extra).is_err());
+
+        let mut extra = packet;
+        extra["records"][0]["values"][0]["value"]["other"] = json!(true);
+        assert!(serde_json::from_value::<DeclarationBatch>(extra).is_err());
+    }
 }

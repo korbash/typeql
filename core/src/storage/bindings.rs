@@ -49,11 +49,7 @@ mod tests {
         )
         .unwrap();
         let logical = store
-            .cell_put(&CellFormula {
-                operation: "logical-fixture".into(),
-                inputs: vec![],
-                literals: json!(null),
-            })
+            .cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("logical-fixture".into(), crate::storage::cell_operation::Datum::Null), inputs: vec![] })
             .unwrap();
         store.cell_complete(&logical, &completed).unwrap();
         store
@@ -85,11 +81,7 @@ mod tests {
             let current = if version < 2 {
                 let key = format!("source-{version}");
                 let implementation = store
-                    .cell_put(&CellFormula {
-                        operation: "implementation-read".into(),
-                        inputs: vec![CellInput::Cell(logical.clone())],
-                        literals: json!({"binding":key}),
-                    })
+                    .cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::ImplementationRead(key.clone()), inputs: vec![CellInput::Cell(logical.clone())] })
                     .unwrap();
                 store.cell_complete(&implementation, &completed).unwrap();
                 let domain = store
@@ -151,11 +143,7 @@ mod tests {
     #[test]
     fn changing_physical_storage_creates_zero_logical_cells_and_ordinary_names_own_gc() {
         let store = Store::memory().unwrap();
-        let formula = CellFormula {
-            operation: "binding-fixture".into(),
-            inputs: vec![],
-            literals: json!("same logical dimension"),
-        };
+        let formula = CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("binding-fixture".into(), crate::storage::cell_operation::Datum::String("same logical dimension".into())), inputs: vec![] };
         let cell = store.cell_put(&formula).unwrap();
         let dtype = Type::Base(BaseIdentity::Builtin(BuiltinKind::Number));
         store

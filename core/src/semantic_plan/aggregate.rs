@@ -1,12 +1,9 @@
 //! Aggregate semantics over owned typed operands.
 use super::{Expr, Operand, SourceKey};
-use crate::formula::{Expression, Metadata, Operator};
+use crate::{formula::{Expression, Metadata, Operator}, storage::cell_operation::{Argument, Method, TableKey}};
 use crate::temporal::Builtins;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
-pub(crate) fn is_method(name: &str) -> bool {
-    matches!(name, "sum" | "avg" | "min" | "max" | "count" | "uniq")
-}
 pub(super) fn axis_column(index: usize) -> String {
     format!("__typeql_axis_{}", index + 1)
 }
@@ -38,32 +35,30 @@ pub(crate) struct Output<I, P, S> {
     pub nullable: bool,
 }
 pub(crate) fn apply<I: Clone, P: Clone, S: Clone, K: SourceKey>(
-    name: &str,
+    method: Method,
     receiver: Operand<I, S, K>,
     dimensions: Vec<Key<I, P, S, K>>,
     types: &crate::temporal::Types,
 ) -> Result<Output<I, P, S>> {
-    if !is_method(name) {
-        return Err(format!("unknown aggregate {name}").into());
-    }
-    let count_facts = name == "count" && receiver.shape == crate::model::MetricShape::Row;
+    let name = method.name();
+    let count_facts = method == Method::Count && receiver.shape == crate::model::MetricShape::Row;
     if !count_facts {
         crate::metrics::require_scalar(receiver.shape, name)?;
     }
     let kind = receiver.dtype.storage_kind()?;
-    if matches!(name, "sum" | "avg") && kind != "number" && !(name == "sum" && kind == "boolean") {
+    if matches!(method, Method::Sum | Method::Avg) && kind != "number" && !(method == Method::Sum && kind == "boolean") {
         return Err(format!("{name} requires a numeric metric").into());
     }
     // A non-nullable metric says nothing about the number of source facts.
     // An ungrouped, unfiltered Unit source is known to contain its one fact.
     let nullable = !dimensions.is_empty() || !receiver.source_key.is_unit() || receiver.nullable;
-    let temporal = if matches!(name, "sum" | "avg") {
-        crate::temporal::operation(name, &receiver.temporal_type, &receiver.dtype, types)?
+    let temporal = if matches!(method, Method::Sum | Method::Avg) {
+        crate::temporal::operation(method, &receiver.temporal_type, &receiver.dtype, types)?
     } else {
         None
     };
     let returns = result_type(
-        name,
+        method,
         &receiver.dtype,
         temporal.as_ref(),
         types.require("Integer")?,
@@ -172,45 +167,32 @@ pub(super) fn domain(
 
 /// The by syntax has one deterministic decoding rule for original and saved
 /// calls. Named tables retain semantic roles, arrays retain positional keys.
-pub(crate) fn arguments(value: Option<&serde_json::Value>, out: &mut Vec<(Option<String>, usize)>) -> Result<()> {
-    let Some(value) = value else { return Ok(()) };
-    if value.is_null() || value["kind"] == "nil" {
-        return Ok(());
-    }
-    if let Some(index) = value["input"].as_u64() {
-        out.push((None, index as usize));
-        return Ok(());
-    }
-    if value["kind"] == "table" {
-        let entries = value["entries"]
-            .as_object()
-            .ok_or("invalid aggregation dimensions")?;
-        if entries.keys().any(|role| role.starts_with("s:")) {
+pub(super) fn arguments(value: Option<&Argument>, out: &mut Vec<(Option<String>, usize)>) -> Result<()> {
+    match value {
+        None => {}
+        Some(value) if value.is_null() => {}
+        Some(Argument::Input(index)) => out.push((None, *index)),
+        Some(Argument::Table(entries)) if entries.keys().any(|key| matches!(key, TableKey::Name(_))) => {
             for (role, axis) in entries {
-                let role = role.strip_prefix("s:").filter(|role| !role.is_empty() && !role.contains('\0'))
-                    .ok_or("cube axes require nonempty role names")?;
-                let input = axis["input"].as_u64().ok_or("a cube role requires one key metric")?;
-                out.push((Some(role.into()), input as usize));
+                let TableKey::Name(role) = role else { return Err("cube axes require nonempty role names".into()) };
+                if role.is_empty() || role.contains('\0') { return Err("cube axes require nonempty role names".into()); }
+                let input = axis.input().ok_or("a cube role requires one key metric")?;
+                out.push((Some(role.clone()), input));
             }
-            return Ok(());
         }
-        for index in 1..=entries.len() {
-            arguments(
-                Some(
-                    entries
-                        .get(&format!("n:{index}"))
-                        .ok_or("aggregation dimensions must be an array")?,
-                ),
-                out,
-            )?;
+        Some(Argument::Table(entries)) => {
+            for index in 1..=entries.len() {
+                let value = entries.get(&TableKey::Index(index)).ok_or("aggregation dimensions must be an array")?;
+                arguments(Some(value), out)?;
+            }
         }
-        return Ok(());
+        Some(_) => return Err("aggregation dimension must be a metric, pair, or array".into()),
     }
-    Err("aggregation dimension must be a metric, pair, or array".into())
+    Ok(())
 }
 
 fn result_type(
-    name: &str,
+    method: Method,
     input: &super::Type,
     temporal: Option<&super::Type>,
     integer: &super::Type,
@@ -218,10 +200,10 @@ fn result_type(
     null: &super::Type,
 ) -> Result<super::Type> {
     let input = input.without_null(null)?;
-    if matches!(name, "count" | "uniq") {
+    if matches!(method, Method::Count | Method::Uniq) {
         return Ok(integer.clone());
     }
-    if matches!(name, "min" | "max") || name == "sum" && input.subtype(integer)? {
+    if matches!(method, Method::Min | Method::Max) || method == Method::Sum && input.subtype(integer)? {
         return Ok(input);
     }
     temporal.unwrap_or(number).without_null(null)

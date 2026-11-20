@@ -23,7 +23,7 @@ pub(super) fn compose_current_names(scope: &str, constraints: impl IntoIterator<
         }
     }
     inputs.extend(constraints.into_iter().map(crate::storage::CellInput::Cell));
-    complete(CellFormula{operation:"composition".into(),inputs,literals:json!(names)})
+    complete(CellFormula{operation:Operation::Composition(names),inputs})
 }
 pub(super) fn complete(formula: CellFormula) -> Result<CellId> {
     let id = crate::context::with(|c| c.store.cell_put(&formula))?;
@@ -41,12 +41,12 @@ pub(super) fn complete(formula: CellFormula) -> Result<CellId> {
 pub(super) fn complete_at(
     formula: CellFormula, location: &Value, related: &Value, owner: Option<&str>, name: &str,
 ) -> Result<CellId> {
-    let scope=if formula.operation=="formula" {formula.inputs.first().and_then(|input|if let crate::storage::CellInput::Cell(cell)=input {Some(cell.0.clone())}else{None}).unwrap_or_default()}else{String::new()};
-    let selection=matches!(formula.operation.as_str(),"member"|"lookup-read").then(||formula.clone());
+    let scope=if matches!(formula.operation, Operation::Formula { .. } | Operation::LiftLiteral) {formula.inputs.first().and_then(|input|if let crate::storage::CellInput::Cell(cell)=input {Some(cell.0.clone())}else{None}).unwrap_or_default()}else{String::new()};
+    let selection=formula.operation.is_lookup().then(||formula.clone());
     let cell=complete(formula)?;
     let mut metadata=json!({"diagnostic":location,"related":related});
     if let Some(formula)=selection {
-        if matches!(crate::context::with(|c|c.store.cell_result_required(&cell))?.value,crate::semantic_plan::values::Value::Error(ref cause) if cause.starts_with("ambiguous metric")) {
+        if matches!(formula.operation.condition(), Some(crate::semantic_plan::saved::SelectionCondition::RejectedNameConflict { .. })) {
             let mut evaluator=cell_evaluator()?;
             let (_,chosen)=evaluator.select_with_names(&formula,
                 |key|crate::context::with(|c|c.store.cell_selector_bindings(key)),
@@ -93,7 +93,7 @@ pub(super) fn shape_type_hash(formula: &CellFormula) -> Result<String> {
         })
         .map(cell_type_hash)
         .collect::<Result<Vec<_>>>()?;
-    hash(&(&formula.operation, inputs, &formula.literals))
+    hash(&(&formula.operation, inputs))
 }
 pub(super) fn type_cell_for(
     dtype: &crate::semantic_plan::Type,
@@ -102,11 +102,12 @@ pub(super) fn type_cell_for(
     use crate::{semantic_plan::Type, storage::CellInput};
 
     let mut inputs = Vec::new();
-    let literals = match dtype {
-        Type::Base(identity) => json!({"base_identity":identity}),
+    use cell_operation::SetRecipe;
+    let recipe = match dtype {
+        Type::Base(identity) => SetRecipe::Base(identity.clone()),
         Type::OpaqueSubset { declaration, parent } => {
             inputs.push(CellInput::Cell(type_cell_for(parent, finish)?));
-            json!({"declaration":declaration})
+            SetRecipe::Subset(declaration.clone())
         }
         Type::Set(node) => {
             let syntax = node.as_ref().clone().try_map_refs(|child, _| match child {
@@ -116,11 +117,12 @@ pub(super) fn type_cell_for(
                     Ok(Some(inputs.len() - 1))
                 }
             })?;
-            json!(syntax)
+            let kind = cell_operation::SetKind::from_tag(&syntax.tag).ok_or("unknown structural set type")?;
+            SetRecipe::Node(syntax.map_payload(|_| kind, cell_operation::Datum::from))
         }
-        Type::Cube(_) | Type::CubeLevel(_) => json!({"structural":dtype}),
+        Type::Cube(_) | Type::CubeLevel(_) => SetRecipe::Structural(dtype.clone()),
         _ => return Err("missing structural set type".into()),
     };
-    finish(CellFormula { operation: "set".into(), inputs, literals })
+    finish(CellFormula { operation: Operation::Set(recipe), inputs })
 }
 

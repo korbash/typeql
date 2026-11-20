@@ -7,6 +7,7 @@ impl Evaluator {
     pub(super) fn projection(
         &mut self,
         formula: &CellFormula,
+        member: &cell_operation::Member,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
         let cell = formula.inputs.iter().find_map(|input| match input {
@@ -30,7 +31,7 @@ impl Evaluator {
             _ => return Err("projection requires a product dimension or metric value".into()),
         };
         let null = self.owned_builtins.require("Null")?.to_owned();
-        let name = formula.literals["lookup"]["name"].as_str().ok_or("projection has no name")?;
+        let name = member.name.as_deref().ok_or("projection has no name")?;
         let path = super::super::product::projection_path(&result, name, &null)?
             .ok_or_else(|| crate::CoreError::Invalid(format!("no metric {name} in scope")))?;
         let expression = Expr::Input(cell.clone());
@@ -50,6 +51,9 @@ impl Evaluator {
     pub(super) fn product(
         &mut self,
         formula: &CellFormula,
+        pair: bool,
+        named: bool,
+        fields: &[cell_operation::Component],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
         let mut inputs = Vec::new();
@@ -68,24 +72,13 @@ impl Evaluator {
                 value,
             });
         }
-        let fields = formula.literals["values"]
-            .as_array()
-            .ok_or("product expects components")?;
         let mut values = Vec::new();
         let mut names = Vec::new();
         let mut parents = Vec::new();
         for field in fields {
-            if formula.literals["named"] == true {
-                names.push(
-                    field["name"]
-                        .as_str()
-                        .ok_or("missing field name")?
-                        .to_owned(),
-                );
-            }
-            let literal = &field["value"];
-            let value = if let Some(index) = literal["input"].as_u64() {
-                let input = inputs.get(index as usize).ok_or("product lost an input")?;
+            if named { names.push(field.name.clone().ok_or("missing field name")?); }
+            let value = if let Some(index) = field.value.input() {
+                let input = inputs.get(index).ok_or("product lost an input")?;
                 match (&input.value.value, &input.value.r#type) {
                     (Value::Metric(plan), StaticType::Metric(_)) => {
                         parents.push(ParentProperties {
@@ -100,14 +93,13 @@ impl Evaluator {
                     _ => return Err("product requires scalar metrics".into()),
                 }
             } else {
-                self.basic_literal(literal, None)?.value
+                self.basic_literal(&field.value, None)?.value
             };
             values.push(value);
         }
-        let pair = formula.operation == "pair";
         let result = super::super::product::apply(
             pair,
-            (formula.literals["named"] == true).then_some(names.as_slice()),
+            named.then_some(names.as_slice()),
             values,
         )?;
         let domain = match &result.source {

@@ -14,7 +14,7 @@ impl Graph {
             self.member_at(&mut record)
         };
         match result {
-            Err(CoreError::Invalid(cause)) => self.constructor_error(&record.site, &record.name, cause),
+            Err(error) if !error.invalidates_command() => self.constructor_error(&record.site, &record.name, error.to_string()),
             result => result,
         }
     }
@@ -33,9 +33,8 @@ impl Graph {
         let name = &record.name;
         if matches!(completed.value, CellValue::Error(_)) {
             let formula = CellFormula {
-                operation: "member".into(),
+                operation: Operation::Member(cell_operation::Member { name: Some(name.clone()), ..Default::default() }),
                 inputs: vec![CellInput::Cell(receiver)],
-                literals: json!({"lookup":{"name":name,"candidates":[]}}),
             };
             return self.complete_expression(&record.site, name, formula);
         }
@@ -44,20 +43,22 @@ impl Graph {
             return Ok(());
         }
         let invertible = matches!(&completed.value, CellValue::Metric(plan) if plan.unique);
-        let parameter_contains = name == "contains" && is_parameter(&receiver, fetch)?;
-        let forced_method = name == "inverse" && invertible || parameter_contains || record.access.as_deref() == Some("ops");
+        let method = cell_operation::Method::from_name(name);
+        let parameter_contains = method == Some(cell_operation::Method::Contains) && is_parameter(&receiver, fetch)?;
+        let forced_method = method == Some(cell_operation::Method::Inverse) && invertible || parameter_contains || record.access.as_deref() == Some("ops");
         let selection = if forced_method { None } else { Some(self.lookup_decision_for(
-            Some(name), &record.scope, record.site.location.as_ref().map(|location| location.path.as_str()), &receiver, None,
+            Some(name), &record.scope, record.site.location.as_ref().map(|location| location.path.as_str()), &receiver, false,
         )?) };
         if let Some(decision) = selection.as_ref() {
-            if decision.formula.literals["projection"] == true || decision.formula.literals["lookup"]["condition"].is_object()
+            if decision.formula.operation.is_projection() || decision.formula.operation.condition().is_some()
                 || matches!(&decision.response, crate::dimensions::Ranking::Lookup(candidates) if !candidates.is_empty())
             {
                 return self.complete_expression(&record.site, name, decision.formula.clone());
             }
         }
         if record.access.as_deref() != Some("fields") && (parameter_contains || self.has_method(name, &completed)?) {
-            self.values.insert(record.site.reference.clone(), AddressValue::Method { receiver, name: name.clone() });
+            let method = method.ok_or_else(|| CoreError::Internal(format!("public method {name} has no saved operation")))?;
+            self.values.insert(record.site.reference.clone(), AddressValue::Method { receiver, method });
             return Ok(());
         }
         match selection {

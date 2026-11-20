@@ -13,7 +13,7 @@ local function project() return require('typeql.project').implicit() end
 local function copy(t) local out={};for k,v in pairs(t or {}) do out[k]=v end;return out end
 function M.begin_request() file_imports={};projects=setmetatable({}, {__mode='k'}) end
 function M.begin_file(path)
-  path=require('typeql.paths').absolute(path);file_imports[path]=J.array();declarations.file_scope(path,file_imports[path],true)
+  path=require('typeql.paths').absolute(path);file_imports[path]=J.array();declarations.file_scope(path,file_imports[path])
 end
 function M.project(value)
   value=value or project();projects[value]=projects[value] or {project=value,spaces={}}

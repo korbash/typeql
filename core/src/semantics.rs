@@ -132,8 +132,9 @@ mod storage_tests {
 }
 
 /// Public integer result rule shared by declaration and owned operation adapters.
-pub(crate) fn integer_operation(name:&str, precision:Option<f64>)->bool {
-    matches!(name,"floor"|"ceil") || name=="round" && precision.unwrap_or(0.)<=0.
+pub(crate) fn integer_operation(method: crate::storage::cell_operation::Method, precision:Option<f64>)->bool {
+    use crate::storage::cell_operation::Method::*;
+    matches!(method,Floor|Ceil) || method==Round && precision.unwrap_or(0.)<=0.
 }
 
 /// The named product rule used by set requests and owned value construction.

@@ -7,15 +7,18 @@ impl Graph {
         Ok(())
     }
     pub(in crate::module_graph) fn constructor_error(&mut self, site: &crate::lua_boundary::ExpressionSite, name: &str, cause: String) -> Result<()> {
-        self.complete_expression(site, name, CellFormula { operation: "error".into(), inputs: vec![], literals: json!(cause) })
+        self.complete_expression(site, name, CellFormula { operation: Operation::Error(cause), inputs: vec![] })
     }
     pub(in crate::module_graph) fn named_input(&self,key:crate::storage::CellNameKey)->Result<CellId> {
-        let formula=CellFormula{operation:"lookup-read".into(),inputs:vec![crate::storage::CellInput::Name(key.clone())],literals:json!({"lookup":{"binding":key,"method":"value"}})};
+        let formula=CellFormula{operation:Operation::NamedValue { key: key.clone(), condition: None },inputs:vec![crate::storage::CellInput::Name(key)]};
         let formula=cell_evaluator()?.select(&formula,|key|crate::context::with(|c|c.store.cell_selector_bindings(key)),|id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing namespace type formula")?,c.store.cell_result_required(id)?))))?;
         complete(formula)
     }
     pub(in crate::module_graph) fn nullable_type_input(&self,input:CellId)->Result<CellId> {
         let null=type_cell_for(&self.builtin_type("Null")?,&mut complete)?;
-        complete(CellFormula{operation:"set".into(),inputs:vec![crate::storage::CellInput::Cell(input),crate::storage::CellInput::Cell(null)],literals:json!({"key":"","tag":"union","parts":[0,1],"base_union":true})})
+        let mut node = crate::sets::Node::syntax(String::new(), "union").map_payload(|_| cell_operation::SetKind::Union, cell_operation::Datum::from);
+        node.parts = vec![Some(0), Some(1)];
+        node.base_union = true;
+        complete(CellFormula { operation: Operation::Set(cell_operation::SetRecipe::Node(node)), inputs: vec![crate::storage::CellInput::Cell(input), crate::storage::CellInput::Cell(null)] })
     }
 }

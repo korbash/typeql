@@ -1,6 +1,6 @@
 //! Ordered symbolic declarations and the saved graph views used by inspection.
 use crate::{
-    storage::{CellFormula, CellId, CellName},
+    storage::{cell_operation::{self, Operation}, CellFormula, CellId, CellName},
     CoreError,
 };
 use serde_json::{json, Value};
@@ -23,7 +23,7 @@ pub(crate) struct Graph {
 enum AddressValue {
     Cell(CellId),
     Published { cell: CellId, key: crate::storage::CellNameKey },
-    Method { receiver: CellId, name: String },
+    Method { receiver: CellId, method: cell_operation::Method },
     Access { receiver: CellId, name: String },
     Namespace(String),
     Physical(String),

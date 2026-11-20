@@ -11,7 +11,7 @@ impl Graph {
         let name = operation.name();
         if foreign { return self.constructor_error(&site, name, "value belongs to another project".into()); }
         match self.sdk_operation(&site, &scope, operation, name) {
-            Err(CoreError::Invalid(cause)) => self.constructor_error(&site, name, cause),
+            Err(error) if !error.invalidates_command() => self.constructor_error(&site, name, error.to_string()),
             result => result,
         }
     }
@@ -26,46 +26,48 @@ impl Graph {
                 self.binding_from(target, &target_scope, decoded, &decoded_scope, sources, identity),
             Literal { value } | Duration { value } => self.sdk_literal(site, name, value),
             OneOf { alternatives } => self.logical_union(site, name, alternatives),
-            Pair { values, named } | Tuple { values, named } => self.sdk_product(site, name, values, named),
+            Pair { values, named } => self.sdk_product(site, name, values, true, named),
+            Tuple { values, named } => self.sdk_product(site, name, values, false, named),
             CubePopulation { by } => {
                 let mut inputs = Vec::new();
                 let by = self.argument_recipe(&by, &mut inputs)?;
                 self.complete_expression(site, name, CellFormula {
-                    operation: "cube-population".into(), inputs: inputs.into_iter().map(CellInput::Cell).collect(),
-                    literals: json!({"by":by}),
+                    operation: Operation::CubePopulation(by), inputs: inputs.into_iter().map(CellInput::Cell).collect(),
                 })
             }
-            CubeAxis { value, role } => self.sdk_source(site, name, "cube-axis", value, json!(role)),
-            CubeLevel { value } => self.sdk_source(site, name, "cube-level", value, Value::Null),
-            Defined { value } | Fact { value } | Witness { value } => self.sdk_source(site, name, name, value, Value::Null),
+            CubeAxis { value, role } => self.sdk_source(site, name, Operation::CubeAxis(role), value),
+            CubeLevel { value } => self.sdk_source(site, name, Operation::CubeLevel, value),
+            Defined { value } => self.sdk_source(site, name, Operation::Defined, value),
+            Fact { value } => self.sdk_source(site, name, Operation::Fact, value),
+            Witness { value } => self.sdk_source(site, name, Operation::Witness, value),
         }
     }
 
-    fn sdk_source(&mut self, site: &ExpressionSite, name: &str, operation: &str, input: DimensionInput, literals: Value) -> Result<()> {
+    fn sdk_source(&mut self, site: &ExpressionSite, name: &str, operation: Operation, input: DimensionInput) -> Result<()> {
         self.complete_expression(site, name, CellFormula {
-            operation: operation.into(), inputs: vec![CellInput::Cell(self.syntax_cell(input)?)], literals,
+            operation, inputs: vec![CellInput::Cell(self.syntax_cell(input)?)],
         })
     }
 
-    fn sdk_product(&mut self, site: &ExpressionSite, name: &str, mut values: Vec<ProductComponent>, named: bool) -> Result<()> {
+    fn sdk_product(&mut self, site: &ExpressionSite, name: &str, mut values: Vec<ProductComponent>, pair: bool, named: bool) -> Result<()> {
         if named { values.sort_by(|left, right| left.name.cmp(&right.name)); }
         let mut inputs = Vec::new();
         let mut components = Vec::new();
         for value in values {
-            let mut component = json!({"value":self.argument_recipe(&value.value, &mut inputs)?});
-            if let Some(name) = value.name { component["name"] = json!(name); }
-            components.push(component);
+            components.push(cell_operation::Component {
+                name: value.name, value: self.argument_recipe(&value.value, &mut inputs)?,
+            });
         }
         self.complete_expression(site, name, CellFormula {
-            operation: name.into(), inputs: inputs.into_iter().map(CellInput::Cell).collect(),
-            literals: json!({"named":named,"values":components}),
+            operation: Operation::Product { pair, named, fields: components },
+            inputs: inputs.into_iter().map(CellInput::Cell).collect(),
         })
     }
 
     fn sdk_literal(&mut self, site: &ExpressionSite, name: &str, value: ScalarSyntax) -> Result<()> {
         let literal = self.literal_cell(&value, false)?;
         self.complete_expression(site, name, CellFormula {
-            operation: "formula".into(), inputs: vec![CellInput::Cell(type_cell_for(&crate::semantic_plan::Type::any(), &mut complete)?), CellInput::Cell(literal)], literals: Value::Null,
+            operation: Operation::LiftLiteral, inputs: vec![CellInput::Cell(type_cell_for(&crate::semantic_plan::Type::any(), &mut complete)?), CellInput::Cell(literal)],
         })
     }
 

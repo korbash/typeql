@@ -10,11 +10,10 @@ impl Evaluator {
     pub(super) fn select_metric_family(
         &mut self,
         formula: &CellFormula,
+        key: &CellNameKey,
         mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
         mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Selection> {
-        let key: CellNameKey = serde_json::from_value(formula.literals.clone())
-            .map_err(|error| crate::CoreError::Invalid(error.to_string()))?;
         let mut selected = formula.clone();
         if key.name == "*" {
             let scope = FileScope {
@@ -50,20 +49,20 @@ impl Evaluator {
                 groups.insert(visible, origins);
                 cells.extend(inputs.into_iter().map(CellInput::Cell));
             }
-            selected.literals["groups"] = serde_json::json!(groups);
+            selected.operation = Operation::MetricFamily { key: key.clone(), groups: Some(groups) };
             selected.inputs = cells
                 .into_iter()
                 .chain(checked.into_iter().map(CellInput::Name))
                 .collect();
         } else {
-            let mut cells = name(&key)?
+            let mut cells = name(key)?
                 .into_iter()
                 .map(|binding| CellInput::Cell(binding.cell))
                 .collect::<Vec<_>>();
             // Two declaration keys can point to the same structural formula
             // after an edit. Both participate in the family check.
             cells.sort();
-            selected.inputs = cells.into_iter().chain([CellInput::Name(key)]).collect();
+            selected.inputs = cells.into_iter().chain([CellInput::Name(key.clone())]).collect();
         }
         Ok(Selection::empty(selected))
     }
@@ -71,11 +70,11 @@ impl Evaluator {
     pub(super) fn metric_family(
         &mut self,
         formula: &CellFormula,
+        key: &CellNameKey,
+        groups: Option<&BTreeMap<String, Vec<CellNameKey>>>,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
-        let namespace = formula.literals["namespace"]
-            .as_str()
-            .ok_or("family has no namespace")?;
+        let namespace = &key.namespace;
         let mut cells = formula.inputs.iter().filter_map(|input| {
             if let CellInput::Cell(cell) = input {
                 Some(cell)
@@ -83,19 +82,13 @@ impl Evaluator {
                 None
             }
         });
-        if let Some(groups) = formula.literals["groups"].as_object() {
+        if let Some(groups) = groups {
             for (name, origins) in groups {
-                let count = origins
-                    .as_array()
-                    .ok_or("family group has no origins")?
-                    .len();
+                let count = origins.len();
                 self.check_metric_domains(namespace, name, cells.by_ref().take(count), fetch)?;
             }
         } else {
-            let name = formula.literals["name"]
-                .as_str()
-                .ok_or("family has no name")?;
-            self.check_metric_domains(namespace, name, cells, fetch)?;
+            self.check_metric_domains(namespace, &key.name, cells, fetch)?;
         }
         Completed::new(Value::Scope(FileScope::default()), StaticType::Scope)
     }
@@ -119,13 +112,13 @@ impl Evaluator {
                 let reason = match a.compatibility(b)? {
                     Compatibility::Compatible => continue,
                     Compatibility::Equal => {
-                        return Err(format!("duplicate metric domain {namespace}.{name}").into())
+                        return Err(crate::error::SemanticError::new(crate::error::SemanticErrorKind::MetricFamily(name.into()), format!("duplicate metric domain {namespace}.{name}")).into())
                     }
                     Compatibility::Overlap => "overlap without nesting",
                     Compatibility::Unknown => "compatibility is not proved",
                 };
                 return Err(
-                    format!("incompatible metric domains {namespace}.{name}: {reason}").into(),
+                    crate::error::SemanticError::new(crate::error::SemanticErrorKind::MetricFamily(name.into()), format!("incompatible metric domains {namespace}.{name}: {reason}")).into(),
                 );
             }
         }
