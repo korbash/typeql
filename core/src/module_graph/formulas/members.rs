@@ -4,7 +4,6 @@ use super::*;
 use crate::lua_boundary::MemberConstruction;
 use crate::model::MetricShape;
 use crate::semantic_plan::values::{is_parameter, StaticType, Value as CellValue};
-use crate::storage::CellInput;
 
 impl Graph {
     pub(in crate::module_graph) fn member(&mut self, mut record: MemberConstruction) -> Result<()> {
@@ -35,14 +34,22 @@ impl Graph {
         };
         let (_, completed) = fetch(&receiver)?;
         let name = &record.name;
+        let lookup = || {
+            self.lookup_decision_for(
+                Some(name),
+                &record.scope,
+                record
+                    .site
+                    .location
+                    .as_ref()
+                    .map(|location| location.path.as_str()),
+                &receiver,
+                false,
+            )
+        };
         if matches!(completed.value, CellValue::Error(_)) {
-            let formula = CellFormula {
-                operation: Operation::Member(cell_operation::Member {
-                    name: Some(name.clone()),
-                    ..Default::default()
-                }),
-                inputs: vec![CellInput::Cell(receiver)],
-            };
+            // Repair can reselect this member after the receiver recovers.
+            let formula = lookup()?.formula;
             return self.complete_expression(&record.site, name, formula);
         }
         if record.access.is_none() && matches!(name.as_str(), "fields" | "ops") {
@@ -62,23 +69,7 @@ impl Graph {
         let forced_method = method == Some(cell_operation::Method::Inverse) && invertible
             || parameter_contains
             || record.access.as_deref() == Some("ops");
-        let selection = if forced_method {
-            None
-        } else {
-            Some(
-                self.lookup_decision_for(
-                    Some(name),
-                    &record.scope,
-                    record
-                        .site
-                        .location
-                        .as_ref()
-                        .map(|location| location.path.as_str()),
-                    &receiver,
-                    false,
-                )?,
-            )
-        };
+        let selection = if forced_method { None } else { Some(lookup()?) };
         if let Some(decision) = selection.as_ref() {
             if decision.formula.operation.is_projection()
                 || decision.formula.operation.condition().is_some()
