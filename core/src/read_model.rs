@@ -422,7 +422,7 @@ fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreError> {
             fields.push(SchemaField {
                 column: name.to_uppercase(),
                 name,
-                kind: dtype.result.storage_kind()?,
+                kind: dtype.result.storage_kind()?.as_str().into(),
                 r#type: type_presentation::owned(&data_type, &[])?.name.clone(),
                 returns: type_presentation::owned(&dtype.result, &[])?.name.clone(),
                 nullable: plan.properties.nullable,
@@ -1034,7 +1034,7 @@ impl TypePresentation {
 pub(crate) fn editor_storage_kind(
     store: &Store,
     dtype: &crate::semantic_plan::Type,
-) -> Result<String, CoreError> {
+) -> Result<crate::storage_kind::StorageKind, CoreError> {
     use crate::{
         semantic_plan::{values::StaticType, Type},
         storage::{CellId, CellInput},
@@ -1043,7 +1043,7 @@ pub(crate) fn editor_storage_kind(
         store: &Store,
         dtype: &Type,
         active: &mut HashSet<CellId>,
-    ) -> Result<String, CoreError> {
+    ) -> Result<crate::storage_kind::StorageKind, CoreError> {
         dtype.storage_kind_with(&mut |declaration| {
             let Some(binding) = store.cell_get_name(&Key::object(&declaration.namespace, &declaration.name))? else {
                 return Ok(None);
@@ -1100,7 +1100,7 @@ mod saved_explorer_tests {
                 .unwrap();
             let expr = Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
-                kind: ExpressionKind::Literal { value: json!(7) },
+                kind: ExpressionKind::Literal { value: 7.into() },
             }));
             store
                 .cell_complete(
@@ -1249,7 +1249,7 @@ mod saved_explorer_tests {
             let cell = store.cell_put(&formula).unwrap();
             let expression = Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
-                kind: ExpressionKind::Literal { value: json!(7) },
+                kind: ExpressionKind::Literal { value: 7.into() },
             }));
             store
                 .cell_complete(

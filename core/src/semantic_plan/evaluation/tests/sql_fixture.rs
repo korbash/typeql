@@ -267,12 +267,15 @@ fn bind(
             .map(|(index, row)| {
                 let mut output = BTreeMap::new();
                 for (name, value) in row {
+                    use crate::datum::Datum;
                     use crate::storage::bindings::PhysicalLiteral as L;
                     let value = match value {
-                        Json::Null => L::Null,
-                        Json::String(value) => L::String(value),
-                        Json::Bool(value) => L::Bool(value),
-                        Json::Number(value) => L::Number(value.as_f64().unwrap()),
+                        Datum::Null => L::Null,
+                        Datum::String(value) => L::String(value),
+                        Datum::Boolean(value) => L::Bool(value),
+                        Datum::Integer(_) | Datum::Unsigned(_) | Datum::Number(_) => {
+                            L::Number(value.as_f64().unwrap())
+                        }
                         other => panic!("unsupported test fixture cell {other}"),
                     };
                     output.insert(name, value);

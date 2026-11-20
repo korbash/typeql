@@ -1,4 +1,5 @@
 //! Canonical typed formula nodes. JSON is a transport representation only.
+use crate::datum::Datum;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::json;
@@ -275,7 +276,7 @@ pub enum ExpressionKind<E = Id, P = Id, S = FormulaSource> {
     #[serde(rename = "literal")]
     Literal {
         #[serde(default)]
-        value: Value,
+        value: Datum,
     },
     #[serde(rename = "null")]
     Null {},

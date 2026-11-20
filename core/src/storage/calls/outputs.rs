@@ -185,7 +185,7 @@ mod tests {
         let value = V::Literal {
             expression: Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
-                kind: ExpressionKind::Literal { value: json!(7) },
+                kind: ExpressionKind::Literal { value: 7.into() },
             })),
         };
         db.cell_complete(

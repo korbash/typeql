@@ -1,9 +1,9 @@
 //! Infer scalar formula types using the conditions of reachable branches.
 //! Unknown facts retain their declared types; only reachable values contribute.
+use crate::datum::Datum;
 use crate::formula::ExpressionKind;
 use crate::formula::{Expression as E, Operator as O};
 use crate::semantic_plan::Type;
-use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 /// Indices are local to this analysis. They never identify stored cells.
@@ -107,13 +107,14 @@ impl Analysis<'_> {
                 if self.builtins.values().any(|v| v == dtype) {
                     return Ok(dtype.clone());
                 }
-                let carrier = match dtype.storage_kind()?.as_str() {
-                    "string" => "String",
-                    "number" => "Number",
-                    "boolean" => "Bool",
-                    "datetime" => "Time",
-                    "date" => "Day",
-                    "null" => "Null",
+                use crate::storage_kind::StorageKind as Kind;
+                let carrier = match dtype.storage_kind()? {
+                    Kind::String => "String",
+                    Kind::Number => "Number",
+                    Kind::Boolean => "Bool",
+                    Kind::DateTime => "Time",
+                    Kind::Date => "Day",
+                    Kind::Null => "Null",
                     _ => return Ok(Type::any()),
                 };
                 Ok(self.builtin(carrier)?.clone())
@@ -121,12 +122,12 @@ impl Analysis<'_> {
             _ => Ok(dtype.clone()),
         }
     }
-    fn literal(&mut self, value: &Value) -> Result<Type> {
+    fn literal(&mut self, value: &Datum) -> Result<Type> {
         let carrier = match value {
-            Value::Null => return Ok(self.null.clone()),
-            Value::Bool(_) => "Bool",
-            Value::Number(_) => "Number",
-            Value::String(_) => "String",
+            Datum::Null => return Ok(self.null.clone()),
+            Datum::Boolean(_) => "Bool",
+            Datum::Integer(_) | Datum::Unsigned(_) | Datum::Number(_) => "Number",
+            Datum::String(_) => "String",
             _ => return Ok(Type::any()),
         };
         self.builtin(carrier)?.literal(value)
@@ -209,7 +210,7 @@ impl Analysis<'_> {
         Ok(())
     }
     fn truth(&mut self, t: &Type, value: bool) -> Result<bool> {
-        let literal = self.literal(&json!(value))?;
+        let literal = self.literal(&Datum::Boolean(value))?;
         Ok(!t.disjoint(&literal)?)
     }
     fn eval(&mut self, id: usize, w: &Assumptions, depth: usize) -> Result<Type> {
@@ -273,7 +274,7 @@ impl Analysis<'_> {
                     (no, meta.negated.unwrap_or(false)),
                 ] {
                     if possible {
-                        let v = self.literal(&json!(value))?;
+                        let v = self.literal(&Datum::Boolean(value))?;
                         out = self.union(&out, &v)?;
                     }
                 }
@@ -305,11 +306,11 @@ impl Analysis<'_> {
                     out = if (*operator == O::Equal && disjoint)
                         || (*operator == O::NotEqual && same)
                     {
-                        self.literal(&json!(false))?
+                        self.literal(&Datum::Boolean(false))?
                     } else if (*operator == O::Equal && same)
                         || (*operator == O::NotEqual && disjoint)
                     {
-                        self.literal(&json!(true))?
+                        self.literal(&Datum::Boolean(true))?
                     } else {
                         self.builtin("Bool")?.clone()
                     };
@@ -334,8 +335,8 @@ impl Analysis<'_> {
                 let mut out = Type::empty();
                 for av in [Some(false), Some(true), None] {
                     for bv in [Some(false), Some(true), None] {
-                        let at = self.literal(&json!(av))?;
-                        let bt = self.literal(&json!(bv))?;
+                        let at = self.literal(&av.into())?;
+                        let bt = self.literal(&bv.into())?;
                         if a.disjoint(&at)? || b.disjoint(&bt)? {
                             continue;
                         }
@@ -352,7 +353,7 @@ impl Analysis<'_> {
                                 _ => None,
                             }
                         };
-                        let t = self.literal(&json!(v))?;
+                        let t = self.literal(&v.into())?;
                         out = self.union(&out, &t)?;
                     }
                 }
@@ -371,7 +372,7 @@ impl Analysis<'_> {
                 let mut out = Type::empty();
                 for v in [false, true] {
                     if self.truth(&input, v)? {
-                        let t = self.literal(&json!(!v))?;
+                        let t = self.literal(&Datum::Boolean(!v))?;
                         out = self.union(&out, &t)?;
                     }
                 }
@@ -535,6 +536,7 @@ pub(super) fn result(
 mod tests {
     use super::*;
     use crate::formula::Metadata;
+    use serde_json::{json, Value};
     fn setup() -> BTreeMap<String, Type> {
         use crate::semantic_plan::identity::BuiltinKind::*;
         [Number, String, Bool, Null]
@@ -545,7 +547,9 @@ mod tests {
     fn literal(value: Value) -> Node {
         E {
             meta: Metadata::default(),
-            kind: ExpressionKind::Literal { value },
+            kind: ExpressionKind::Literal {
+                value: value.into(),
+            },
         }
     }
     fn coalesce(arguments: Vec<usize>) -> Node {
@@ -585,7 +589,7 @@ mod tests {
                         "String"
                     })
                     .unwrap();
-                let expected = carrier.literal(&value).unwrap();
+                let expected = carrier.literal(&value.clone().into()).unwrap();
                 equivalent(&actual, &expected);
             }
         }

@@ -1,5 +1,6 @@
 //! Immutable, typed recipes for the cell graph. References remain in Formula.inputs.
 use super::NameKey;
+pub(crate) use crate::datum::Datum;
 use crate::{
     formula::Operator,
     lua_boundary::{CallableKey, SetOperator},
@@ -88,7 +89,7 @@ pub(crate) enum Operation {
 pub(crate) enum SetRecipe {
     Base(BaseIdentity),
     Subset(NominalDeclKey),
-    Node(crate::sets::Node<usize, Datum>),
+    Node(crate::sets::Node<usize>),
     Structural(Type),
 }
 
@@ -172,116 +173,6 @@ impl Operation {
     }
 }
 
-/// A value literal retains numeric representation and ordered record keys.
-/// The existing semantic expression and type kernels consume JSON literal leaves.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) enum Datum {
-    #[default]
-    Null,
-    Boolean(bool),
-    Integer(i64),
-    Unsigned(u64),
-    Number(f64),
-    String(String),
-    List(Vec<Datum>),
-    Record(BTreeMap<String, Datum>),
-}
-impl From<serde_json::Value> for Datum {
-    fn from(value: serde_json::Value) -> Self {
-        use serde_json::Value;
-        match value {
-            Value::Null => Self::Null,
-            Value::Bool(value) => Self::Boolean(value),
-            Value::Number(value) => {
-                if let Some(value) = value.as_i64() {
-                    Self::Integer(value)
-                } else if let Some(value) = value.as_u64() {
-                    Self::Unsigned(value)
-                } else {
-                    Self::Number(value.as_f64().expect("JSON number"))
-                }
-            }
-            Value::String(value) => Self::String(value),
-            Value::Array(values) => Self::List(values.into_iter().map(Into::into).collect()),
-            Value::Object(values) => Self::Record(
-                values
-                    .into_iter()
-                    .map(|(key, value)| (key, value.into()))
-                    .collect(),
-            ),
-        }
-    }
-}
-impl From<crate::lua_boundary::LuaDatum> for Datum {
-    fn from(value: crate::lua_boundary::LuaDatum) -> Self {
-        use crate::lua_boundary::{LuaDatum, LuaScalar};
-        match value {
-            LuaDatum::Null => Self::Null,
-            LuaDatum::Scalar(LuaScalar::Boolean(value)) => Self::Boolean(value),
-            LuaDatum::Scalar(LuaScalar::Integer(value)) => Self::Integer(value),
-            LuaDatum::Scalar(LuaScalar::Number(value)) => Self::Number(value),
-            LuaDatum::Scalar(LuaScalar::String(value)) => Self::String(value),
-            LuaDatum::List(values) => Self::List(values.into_iter().map(Into::into).collect()),
-            LuaDatum::Record(values) => Self::Record(
-                values
-                    .into_iter()
-                    .map(|(key, value)| (key, value.into()))
-                    .collect(),
-            ),
-        }
-    }
-}
-impl From<Datum> for serde_json::Value {
-    fn from(value: Datum) -> Self {
-        match value {
-            Datum::Null => Self::Null,
-            Datum::Boolean(value) => value.into(),
-            Datum::Integer(value) => value.into(),
-            Datum::Unsigned(value) => value.into(),
-            Datum::Number(value) => value.into(),
-            Datum::String(value) => value.into(),
-            Datum::List(values) => Self::Array(values.into_iter().map(Into::into).collect()),
-            Datum::Record(values) => Self::Object(
-                values
-                    .into_iter()
-                    .map(|(key, value)| (key, value.into()))
-                    .collect(),
-            ),
-        }
-    }
-}
-impl Datum {
-    pub(crate) fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::String(value) => Some(value),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn as_f64(&self) -> Option<f64> {
-        match self {
-            Self::Integer(value) => Some(*value as f64),
-            Self::Unsigned(value) => Some(*value as f64),
-            Self::Number(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn positive_integer(&self) -> Option<u64> {
-        match self {
-            Self::Integer(value) => u64::try_from(*value).ok(),
-            Self::Unsigned(value) => Some(*value),
-            Self::Number(value)
-                if *value >= 1. && *value < u64::MAX as f64 && value.fract() == 0. =>
-            {
-                Some(*value as u64)
-            }
-            _ => None,
-        }
-        .filter(|value| *value > 0)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Scalar {
     pub kind: LiteralKind,
@@ -289,15 +180,8 @@ pub(crate) struct Scalar {
 }
 impl From<&crate::lua_boundary::ScalarSyntax> for Scalar {
     fn from(syntax: &crate::lua_boundary::ScalarSyntax) -> Self {
-        use crate::lua_boundary::ScalarKind;
-        let kind = match syntax.kind {
-            ScalarKind::Nil => LiteralKind::Null,
-            ScalarKind::Boolean => LiteralKind::Boolean,
-            ScalarKind::Number => LiteralKind::Number,
-            ScalarKind::String => LiteralKind::String,
-        };
         Self {
-            kind,
+            kind: syntax.kind,
             value: syntax.value.clone().map(Datum::from).unwrap_or_default(),
         }
     }

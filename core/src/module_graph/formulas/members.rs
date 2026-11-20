@@ -110,11 +110,11 @@ impl Graph {
         };
         let kind =
             crate::context::with(|c| crate::read_model::editor_storage_kind(&c.store, dtype))?;
-        let mut groups = crate::semantics::storage_capabilities(dtype, &kind);
+        let mut groups = crate::semantics::storage_capabilities(dtype, kind);
         if invertible {
             groups.push("typeql.invertible".into());
         }
-        let shape = if kind == "record" && dimension {
+        let shape = if kind == crate::storage_kind::StorageKind::Record && dimension {
             MetricShape::Row
         } else {
             shape
@@ -136,7 +136,7 @@ impl Graph {
         Ok(crate::operations::Methods {
             groups: &groups,
             shape,
-            storage: &kind,
+            storage: kind,
             dimension,
             temporal,
         }

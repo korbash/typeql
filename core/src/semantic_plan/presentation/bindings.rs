@@ -57,7 +57,7 @@ impl View<'_> {
         let kind = dtype.result.storage_kind()?;
         Ok(model::Column {
             name: name.clone(),
-            kind,
+            kind: kind.as_str().into(),
             nullable: plan.properties.nullable,
             unique: plan.unique,
             physical: table.map(|table| model::Physical {
@@ -121,7 +121,7 @@ impl View<'_> {
                 .into_iter()
                 .map(|row| {
                     row.into_iter()
-                        .map(|(name, value)| (name, value.json()))
+                        .map(|(name, value)| (name, crate::datum::Datum::from(&value)))
                         .collect()
                 })
                 .collect(),

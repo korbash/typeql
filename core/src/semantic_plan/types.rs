@@ -6,7 +6,6 @@ use crate::{
     storage::cell_operation::Datum,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,7 +43,7 @@ enum SetInspection<'a> {
     },
     Literal {
         primitive: &'a Type,
-        value: &'a Value,
+        value: &'a Datum,
     },
     Refinement {
         parent: &'a Type,
@@ -151,27 +150,34 @@ pub(crate) struct CubeAxis {
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
 impl Type {
-    pub(crate) fn storage_kind(&self) -> Result<String> {
+    pub(crate) fn storage_kind(&self) -> Result<crate::storage_kind::StorageKind> {
         self.storage_kind_with(&mut |_| Ok(None))
     }
 
     pub(crate) fn storage_kind_with(
         &self,
-        declared: &mut impl FnMut(&NominalDeclKey) -> Result<Option<String>>,
-    ) -> Result<String> {
+        declared: &mut impl FnMut(&NominalDeclKey) -> Result<Option<crate::storage_kind::StorageKind>>,
+    ) -> Result<crate::storage_kind::StorageKind> {
+        use crate::storage_kind::StorageKind as Kind;
         match self {
             Self::Base(BaseIdentity::Declared(identity)) => {
-                Ok(declared(identity)?.unwrap_or_else(|| "any".into()))
+                Ok(declared(identity)?.unwrap_or(Kind::Any))
             }
-            Self::Base(BaseIdentity::Builtin(kind)) => Ok(match kind.primitive() {
-                "unit" => "string",
-                "duration" | "calendar_duration" => "number",
-                kind => kind,
-            }
-            .into()),
+            Self::Base(BaseIdentity::Builtin(kind)) => Ok(match kind {
+                BuiltinKind::String | BuiltinKind::Unit => Kind::String,
+                BuiltinKind::Number | BuiltinKind::Duration | BuiltinKind::CalendarDuration => {
+                    Kind::Number
+                }
+                BuiltinKind::Bool => Kind::Boolean,
+                BuiltinKind::Null => Kind::Null,
+                BuiltinKind::Time => Kind::DateTime,
+                BuiltinKind::TimeOfDay => Kind::Time,
+                BuiltinKind::Record => Kind::Record,
+                BuiltinKind::Pair => Kind::Pair,
+            }),
             Self::OpaqueSubset { parent, .. } => parent.storage_kind_with(declared),
-            Self::Cube(_) | Self::CubeLevel(_) => Ok("any".into()),
-            Self::Absent => Ok("string".into()),
+            Self::Cube(_) | Self::CubeLevel(_) => Ok(Kind::Any),
+            Self::Absent => Ok(Kind::String),
             Self::Set(node) => match node.as_ref() {
                 Node::Literal { primitive, .. } => primitive.storage_kind_with(declared),
                 Node::Refinement { parent, .. } => parent.storage_kind_with(declared),
@@ -179,18 +185,18 @@ impl Type {
                     let mut kinds = BTreeSet::new();
                     for part in parts {
                         let kind = part.storage_kind_with(declared)?;
-                        if kind != "null" && kind != "any" {
+                        if !matches!(kind, Kind::Null | Kind::Any) {
                             kinds.insert(kind);
                         }
                     }
                     Ok(if kinds.len() == 1 {
                         kinds.pop_first().unwrap()
                     } else {
-                        "any".into()
+                        Kind::Any
                     })
                 }
                 Node::Empty | Node::Any | Node::Product { .. } | Node::Negate { .. } => {
-                    Ok("any".into())
+                    Ok(Kind::Any)
                 }
             },
         }
@@ -245,7 +251,7 @@ impl Type {
         }
     }
 
-    pub(crate) fn singleton(&self) -> Option<Value> {
+    pub(crate) fn singleton(&self) -> Option<Datum> {
         matches!(self, Self::Base(BaseIdentity::Builtin(BuiltinKind::Unit))).then(|| "unit".into())
     }
 
@@ -297,11 +303,7 @@ impl Type {
         .into()
     }
 
-    pub(crate) fn literal(&self, value: &Value) -> Result<Self> {
-        self.datum_literal(&Datum::from(value.clone()))
-    }
-
-    pub(crate) fn datum_literal(&self, value: &Datum) -> Result<Self> {
+    pub(crate) fn literal(&self, value: &Datum) -> Result<Self> {
         let value = match value {
             Datum::Number(v) if !v.is_finite() => {
                 return Err("literal values must be finite".into());
@@ -324,7 +326,7 @@ impl Type {
         };
         Ok(Node::Literal {
             primitive: self.clone(),
-            value: value.into(),
+            value,
         }
         .into())
     }
@@ -666,7 +668,7 @@ fn possible(term: Term<'_>) -> Result<bool> {
         own.push(dtype);
     }
     let mut atom = None;
-    let mut literal: Option<(&Type, &Value)> = None;
+    let mut literal: Option<(&Type, &Datum)> = None;
     let mut product: Option<&[Component<Type>]> = None;
     let (mut left, mut right) = (Type::any(), Type::any());
     for dtype in positive.iter().copied() {

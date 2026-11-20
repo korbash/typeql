@@ -176,13 +176,13 @@ impl Evaluator {
             };
             {
                 let kind = literal.kind;
-                let value = literal.value.clone().into();
-                let plan = super::binary_literal(kind, &value, &expected, &self.builtins)?;
+                let value = &literal.value;
+                let plan = super::binary_literal(kind, value, &expected, &self.builtins)?;
                 let carrier = self.builtins.require(kind.builtin())?;
                 let dtype = if matches!(kind, LiteralKind::Null) {
                     carrier.to_owned()
                 } else {
-                    carrier.literal(&value)?
+                    carrier.literal(value)?
                 };
                 let arg = plan.plan;
                 operands.push(Operand {
@@ -419,7 +419,7 @@ mod tests {
         let expression = Expr::Node(Box::new(Expression {
             meta: Metadata::default(),
             kind: ExpressionKind::Literal {
-                value: json!(value),
+                value: value.into(),
             },
         }));
         insert(
@@ -798,7 +798,9 @@ mod tests {
                 crate::storage::canonical_key(&dtype).unwrap()
             );
             let actual = t.result.clone();
-            let expected = evaluator.builtins[carrier].literal(&value).unwrap();
+            let expected = evaluator.builtins[carrier]
+                .literal(&value.clone().into())
+                .unwrap();
             assert!(actual.subtype(&expected).unwrap() && expected.subtype(&actual).unwrap());
             let Value::Metric(plan) = &result.value else {
                 panic!("metric")
@@ -912,7 +914,7 @@ mod tests {
                     Expression {
                         meta: Metadata::default(),
                         kind: ExpressionKind::Literal {
-                            value: condition.clone(),
+                            value: condition.clone().into(),
                         },
                     }
                 }));
@@ -948,7 +950,7 @@ mod tests {
                 let expression = Expr::Node(Box::new(Expression {
                     meta: Metadata::default(),
                     kind: ExpressionKind::Literal {
-                        value: value.clone(),
+                        value: value.clone().into(),
                     },
                 }));
                 let data = insert(
@@ -1231,7 +1233,7 @@ mod tests {
             panic!("literal stays owned")
         };
         assert!(
-            matches!(*node,Expression { kind: ExpressionKind::Literal {value,..}, .. } if value==json!(1))
+            matches!(*node,Expression { kind: ExpressionKind::Literal {value,..}, .. } if value==1.into())
         );
     }
     #[test]
@@ -1959,7 +1961,7 @@ mod tests {
             let expression = Expr::Node(Box::new(Expression {
                 meta: Metadata::default(),
                 kind: ExpressionKind::Literal {
-                    value: value.clone(),
+                    value: value.clone().into(),
                 },
             }));
             let cell = insert(

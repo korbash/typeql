@@ -20,6 +20,7 @@ pub use read_model::PublishedModel;
 pub const SEMANTICS_VERSION: u32 = storage::SEMANTICS_VERSION;
 pub const ENGINE_HASH: &str = concat!(env!("TYPEQL_SEMANTIC_HASH"), ":", env!("CARGO_PKG_VERSION"));
 pub use formula::{Expression, ExpressionKind, Operator};
+pub mod datum;
 pub mod lua_boundary;
 use std::collections::BTreeMap;
 /// Inputs owned by an embedding process. No process-global environment changes
@@ -44,6 +45,7 @@ mod formula;
 mod metric_properties;
 mod module_graph;
 mod semantic_plan;
+mod storage_kind;
 mod type_presentation;
 
 /// Lifecycle of one semantic write transaction.

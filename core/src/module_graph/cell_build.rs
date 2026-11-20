@@ -199,7 +199,7 @@ pub(super) fn type_cell_for(
                 inputs.push(CellInput::Cell(type_cell_for(&child, finish)?));
                 Ok(inputs.len() - 1)
             })?;
-            SetRecipe::Node(syntax.map_literal(cell_operation::Datum::from))
+            SetRecipe::Node(syntax)
         }
         Type::Cube(_) | Type::CubeLevel(_) => SetRecipe::Structural(dtype.clone()),
         _ => return Err("missing structural set type".into()),

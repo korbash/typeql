@@ -128,7 +128,11 @@ impl Evaluator {
                 (Value::Metric(_), StaticType::Metric(dtype)) => {
                     let declared = dtype.result.clone();
                     let kind = declared.storage_kind()?;
-                    if !matches!(kind.as_str(), "boolean" | "null") {
+                    if !matches!(
+                        kind,
+                        crate::storage_kind::StorageKind::Boolean
+                            | crate::storage_kind::StorageKind::Null
+                    ) {
                         return Err("case condition must be a set or Bool metric".into());
                     }
                     let (when, key) = self.case_value(receiver, condition, None, None, fetch)?;
@@ -141,7 +145,7 @@ impl Evaluator {
                 }
                 (Value::Literal { .. }, StaticType::Literal(dtype)) => {
                     let key = dtype.clone();
-                    if key.storage_kind()? == "boolean" {
+                    if key.storage_kind()? == crate::storage_kind::StorageKind::Boolean {
                         let true_type = self.builtins.require("Bool")?.literal(&true.into())?;
                         possible &= !key.disjoint(&true_type)?;
                         if key.subtype(&true_type)? {

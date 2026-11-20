@@ -361,14 +361,14 @@ impl Evaluator {
             None => match &scalar.dtype {
                 Type::Base(super::super::identity::BaseIdentity::Declared(declaration))
                 | Type::OpaqueSubset { declaration, .. } => declaration.name.clone(),
-                _ => match scalar.dtype.storage_kind()?.as_str() {
-                    "number" => "Number",
-                    "boolean" => "Bool",
-                    "string" => "String",
-                    "datetime" => "Time",
-                    "date" => "Date",
-                    "time" => "TimeOfDay",
-                    "null" => "Null",
+                _ => match scalar.dtype.storage_kind()? {
+                    crate::storage_kind::StorageKind::Number => "Number",
+                    crate::storage_kind::StorageKind::Boolean => "Bool",
+                    crate::storage_kind::StorageKind::String => "String",
+                    crate::storage_kind::StorageKind::DateTime => "Time",
+                    crate::storage_kind::StorageKind::Date => "Date",
+                    crate::storage_kind::StorageKind::Time => "TimeOfDay",
+                    crate::storage_kind::StorageKind::Null => "Null",
                     _ => return Err("parameter requires a scalar type".into()),
                 }
                 .into(),

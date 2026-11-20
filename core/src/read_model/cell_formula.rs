@@ -189,7 +189,7 @@ pub(super) fn view(formula: &CellFormula) -> Value {
     json!({"operation":operation,"inputs":formula.inputs,"literals":literals})
 }
 
-fn set_recipe(node: &crate::sets::Node<usize, cell_operation::Datum>) -> Value {
+fn set_recipe(node: &crate::sets::Node<usize>) -> Value {
     use crate::sets::{Node, Predicate};
     let mut recipe = match node {
         Node::Empty | Node::Any => json!({}),
@@ -200,7 +200,7 @@ fn set_recipe(node: &crate::sets::Node<usize, cell_operation::Datum>) -> Value {
             fields,
         } => json!({"left":left,"right":right,"fields":fields}),
         Node::Literal { primitive, value } => {
-            json!({"primitive":primitive,"value":Value::from(value.clone())})
+            json!({"primitive":primitive,"value":value})
         }
         Node::Negate { parent } => json!({"parent":parent}),
         Node::Refinement {

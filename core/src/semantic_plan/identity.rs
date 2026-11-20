@@ -31,21 +31,6 @@ impl BuiltinKind {
             Self::Pair => "Pair",
         }
     }
-    pub(crate) fn primitive(&self) -> &'static str {
-        match self {
-            Self::String => "string",
-            Self::Number => "number",
-            Self::Bool => "boolean",
-            Self::Null => "null",
-            Self::Unit => "unit",
-            Self::Time => "datetime",
-            Self::TimeOfDay => "time",
-            Self::Duration => "duration",
-            Self::CalendarDuration => "calendar_duration",
-            Self::Record => "record",
-            Self::Pair => "pair",
-        }
-    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct NominalDeclKey {

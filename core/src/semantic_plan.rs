@@ -230,14 +230,14 @@ pub(crate) fn binary(
     }
     if temporal.is_none() {
         let accepted = if operator == Operator::Concat {
-            "string"
+            crate::storage_kind::StorageKind::String
         } else {
-            "number"
+            crate::storage_kind::StorageKind::Number
         };
         for operand in [&left, &right] {
             crate::metrics::require_scalar(operand.shape, name)?;
             let kind = operand.dtype.storage_kind()?;
-            crate::metrics::require_kind(&kind, &[accepted], "", name)?;
+            crate::metrics::require_kind(kind, &[accepted], "", name)?;
         }
     }
     let nullable = left.nullable || right.nullable;
@@ -263,8 +263,8 @@ pub(crate) fn binary(
     };
     let date_input = |dtype: &Type| -> Result<bool, crate::CoreError> {
         Ok(matches!(
-            dtype.storage_kind()?.as_str(),
-            "date" | "month" | "year"
+            dtype.storage_kind()?,
+            crate::storage_kind::StorageKind::Date
         ))
     };
     let lowering = match temporal.as_ref().map(|p| p.action) {
@@ -351,7 +351,9 @@ mod binary_tests {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum LiteralKind {
+    #[serde(rename = "nil")]
     Null,
     Boolean,
     Number,
@@ -377,7 +379,7 @@ pub(crate) struct LiteralValue {
 /// Other anchoring (including nominal comparisons) stays with its caller.
 pub(crate) fn binary_literal(
     kind: LiteralKind,
-    value: &serde_json::Value,
+    value: &crate::datum::Datum,
     expected: &Type,
     types: &crate::temporal::Types,
 ) -> Result<LiteralValue, crate::CoreError> {
@@ -390,7 +392,7 @@ pub(crate) fn binary_literal(
 }
 pub(crate) fn literal(
     kind: LiteralKind,
-    value: &serde_json::Value,
+    value: &crate::datum::Datum,
     expected: Option<&Type>,
     types: &crate::temporal::Types,
     display_names: bool,
@@ -400,20 +402,17 @@ pub(crate) fn literal(
     let is_null = matches!(kind, LiteralKind::Null);
     let actual_kind = carrier.storage_kind()?;
     let expected_kind = dtype.storage_kind()?;
-    crate::metrics::require_literal(
-        is_null,
-        &actual_kind,
-        Some(&expected_kind),
-        if display_names { &actual_kind } else { "" },
-        if display_names { &expected_kind } else { "" },
-    )?;
+    crate::metrics::require_literal(is_null, actual_kind, expected_kind, display_names)?;
     let plan = if is_null {
         Expr::Node(Box::new(Expression {
             meta: Metadata::default(),
             kind: ExpressionKind::Null {},
         }))
     } else {
-        let nonfinite = value["nonfinite"] == true;
+        let nonfinite = value
+            .get("nonfinite")
+            .and_then(crate::datum::Datum::as_bool)
+            == Some(true);
         Expr::Node(Box::new(Expression {
             meta: Metadata {
                 nonfinite: nonfinite.then_some(true),
@@ -421,7 +420,7 @@ pub(crate) fn literal(
             },
             kind: ExpressionKind::Literal {
                 value: if nonfinite {
-                    serde_json::Value::Null
+                    crate::datum::Datum::Null
                 } else {
                     value.clone()
                 },

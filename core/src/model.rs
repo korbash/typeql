@@ -1,4 +1,5 @@
 //! Closed expression and plan inputs to the Rust SQL compiler.
+use crate::datum::Datum;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -122,7 +123,7 @@ pub struct Plan<T = String, S = Source> {
     #[serde(default)]
     pub conditions: Vec<Id>,
     #[serde(default)]
-    pub rows: Vec<BTreeMap<String, Value>>,
+    pub rows: Vec<BTreeMap<String, Datum>>,
     pub result_source: Option<S>,
     #[serde(default)]
     pub projections: BTreeMap<String, BTreeMap<String, String>>,
@@ -163,14 +164,15 @@ pub enum CubeCast {
 }
 
 impl CubeCast {
-    pub(crate) fn from_storage(storage: &str) -> Self {
+    pub(crate) fn from_storage(storage: crate::storage_kind::StorageKind) -> Self {
+        use crate::storage_kind::StorageKind as Kind;
         match storage {
-            "string" => Self::String,
-            "number" => Self::Number,
-            "boolean" => Self::Boolean,
-            "datetime" => Self::DateTime,
-            "date" => Self::Date,
-            "time" => Self::Time,
+            Kind::String => Self::String,
+            Kind::Number => Self::Number,
+            Kind::Boolean => Self::Boolean,
+            Kind::DateTime => Self::DateTime,
+            Kind::Date => Self::Date,
+            Kind::Time => Self::Time,
             _ => Self::Variant,
         }
     }

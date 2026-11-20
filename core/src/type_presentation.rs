@@ -1,6 +1,6 @@
 //! Exact type presentation over an explicit inventory of visible aliases.
 use crate::semantic_plan::{identity::BuiltinKind, Type};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -218,8 +218,8 @@ fn render_uncached(
             name.into()
         } else if let Some(Node::Literal { value, .. }) = dtype.set_node() {
             match value {
-                Value::String(s) => json!(s).to_string(),
-                Value::Null => "nil".into(),
+                crate::datum::Datum::String(s) => json!(s).to_string(),
+                crate::datum::Datum::Null => "nil".into(),
                 v => v.to_string(),
             }
         } else {

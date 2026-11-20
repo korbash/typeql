@@ -1,10 +1,10 @@
 //! Set recipes and semantic predicates.
+use crate::datum::Datum;
 use crate::{semantic_plan::dates::Unit, temporal::Kind};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Hash, Deserialize, Serialize)]
-pub(crate) enum Node<T, V = Value> {
+pub(crate) enum Node<T> {
     Empty,
     Any,
     Union {
@@ -20,7 +20,7 @@ pub(crate) enum Node<T, V = Value> {
     },
     Literal {
         primitive: T,
-        value: V,
+        value: Datum,
     },
     Refinement {
         parent: T,
@@ -94,7 +94,7 @@ impl Predicate {
     }
 }
 
-impl<T, V> Node<T, V> {
+impl<T> Node<T> {
     pub(crate) fn tag(&self) -> &'static str {
         match self {
             Self::Empty => "empty",
@@ -108,7 +108,7 @@ impl<T, V> Node<T, V> {
         }
     }
 
-    pub(crate) fn try_map_refs<U>(self, mut map: impl FnMut(T) -> Result<U>) -> Result<Node<U, V>> {
+    pub(crate) fn try_map_refs<U>(self, mut map: impl FnMut(T) -> Result<U>) -> Result<Node<U>> {
         Ok(match self {
             Self::Empty => Node::Empty,
             Self::Any => Node::Any,
@@ -148,30 +148,6 @@ impl<T, V> Node<T, V> {
                 parent: map(parent)?,
             },
         })
-    }
-
-    pub(crate) fn map_literal<U>(self, map: impl FnOnce(V) -> U) -> Node<T, U> {
-        match self {
-            Self::Empty => Node::Empty,
-            Self::Any => Node::Any,
-            Self::Union { parts } => Node::Union { parts },
-            Self::Intersection { parts } => Node::Intersection { parts },
-            Self::Product {
-                left,
-                right,
-                fields,
-            } => Node::Product {
-                left,
-                right,
-                fields,
-            },
-            Self::Literal { primitive, value } => Node::Literal {
-                primitive,
-                value: map(value),
-            },
-            Self::Refinement { parent, predicate } => Node::Refinement { parent, predicate },
-            Self::Negate { parent } => Node::Negate { parent },
-        }
     }
 }
 
@@ -279,8 +255,8 @@ mod tests {
         ));
         assert!(a.intersection(&a.negate()).unwrap().is_empty().unwrap());
         let boolean = Type::builtin(BuiltinKind::Bool);
-        let true_type = boolean.literal(&serde_json::json!(true)).unwrap();
-        let false_type = boolean.literal(&serde_json::json!(false)).unwrap();
+        let true_type = boolean.literal(&true.into()).unwrap();
+        let false_type = boolean.literal(&false.into()).unwrap();
         assert!(equal(&true_type.union(&false_type).unwrap(), &boolean));
         assert!(equal(
             &boolean.intersection(&true_type.negate()).unwrap(),

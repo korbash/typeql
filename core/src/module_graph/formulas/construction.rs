@@ -34,7 +34,7 @@ impl Graph {
             });
         }
         let dtype = if singleton && carrier != "Null" {
-            dtype.datum_literal(&value)?
+            dtype.literal(&value)?
         } else {
             dtype
         };

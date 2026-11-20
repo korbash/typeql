@@ -58,7 +58,7 @@ impl Graph {
             return self.case_formula(receiver, arguments);
         }
         if method == Method::Literal {
-            use crate::lua_boundary::{ScalarKind, ScalarSyntax};
+            use crate::{lua_boundary::ScalarSyntax, semantic_plan::LiteralKind};
             let mut value = arguments
                 .first()
                 .and_then(|argument| argument.scalar())
@@ -70,7 +70,7 @@ impl Graph {
             let literal = if let Some(dtype) = value
                 .dtype
                 .as_ref()
-                .filter(|_| value.kind == ScalarKind::Nil)
+                .filter(|_| value.kind == LiteralKind::Null)
             {
                 let dtype = self.nullable_type_input(self.syntax_cell(dtype.clone())?)?;
                 complete(CellFormula {

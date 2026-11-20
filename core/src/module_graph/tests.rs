@@ -249,7 +249,7 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
         Expr,
     };
 
-    fn literal(expression: &ExpressionPlan) -> &Value {
+    fn literal(expression: &ExpressionPlan) -> &crate::datum::Datum {
         let Expr::Node(node) = expression else {
             panic!("missing literal node")
         };
@@ -353,7 +353,10 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
                 ));
                 assert_eq!(
                     values.iter().map(literal).collect::<Vec<_>>(),
-                    [&json!(0), &json!(false)]
+                    [
+                        &crate::datum::Datum::Integer(0),
+                        &crate::datum::Datum::Boolean(false)
+                    ]
                 );
             }
             (
@@ -385,7 +388,11 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
                 };
                 assert_eq!(
                     [literal(amount), literal(flag), literal(note)],
-                    [&json!(0), &json!(false), &json!("")]
+                    [
+                        &crate::datum::Datum::Integer(0),
+                        &crate::datum::Datum::Boolean(false),
+                        &crate::datum::Datum::String(String::new())
+                    ]
                 );
 
                 let fields = meta
@@ -399,9 +406,9 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
                 assert_eq!(
                     named_values,
                     [
-                        ("amount", &json!(0)),
-                        ("flag", &json!(false)),
-                        ("note", &json!(""))
+                        ("amount", &crate::datum::Datum::Integer(0)),
+                        ("flag", &crate::datum::Datum::Boolean(false)),
+                        ("note", &crate::datum::Datum::String(String::new()))
                     ]
                 );
                 let null = crate::semantic_plan::Type::builtin(

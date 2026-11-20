@@ -13,7 +13,7 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 /// conservative type alone never identifies its population.
 pub(crate) struct Population {
     pub target: Type,
-    pub kind: String,
+    pub kind: crate::storage_kind::StorageKind,
     pub candidate: Expr,
     pub source: Source,
     pub dynamic: bool,
@@ -22,7 +22,7 @@ pub(crate) struct Population {
 fn node(value: Expression<Expr, Source, Source>) -> Expr {
     Expr::Node(Box::new(value))
 }
-fn literal(value: serde_json::Value) -> Expr {
+fn literal(value: crate::datum::Datum) -> Expr {
     node(Expression {
         meta: Metadata::default(),
         kind: ExpressionKind::Literal { value },
@@ -109,7 +109,7 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
                 .find(|p| &p.target == target)
                 .ok_or("membership target has no logical population")?;
             let meta = Metadata {
-                value_kind: Some(population.kind.clone()),
+                value_kind: Some(population.kind.as_str().into()),
                 ..Default::default()
             };
             let value = raw.clone();

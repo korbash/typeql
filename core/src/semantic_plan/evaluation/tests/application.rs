@@ -349,7 +349,7 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
             left: Expr::Input(amount.clone()),
             right: Expr::Node(Box::new(Expression {
                 meta: Metadata::default(),
-                kind: ExpressionKind::Literal { value: json!(0) },
+                kind: ExpressionKind::Literal { value: 0.into() },
             })),
         },
     }));
@@ -456,7 +456,7 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
                 left: Expr::Input(amount.clone()),
                 right: Expr::Node(Box::new(Expression {
                     meta: Metadata::default(),
-                    kind: ExpressionKind::Literal { value: json!(0) },
+                    kind: ExpressionKind::Literal { value: 0.into() },
                 })),
             },
         })),
@@ -671,14 +671,8 @@ fn compound_function_domain_guards_its_whole_population_on_a_wider_receiver() {
     let (types, a) = setup();
     let mut e = Evaluator::new(&types).unwrap();
     let mut cells = Cells::new();
-    let union = |e: &mut Evaluator, left: &Type, right: &Type| {
-        let left = left.clone();
-        let right = right.clone();
-        let key = left.union(&right).unwrap();
-        key.clone()
-    };
-    let domain = union(&mut e, &a, &nominal("Archive"));
-    let wider = union(&mut e, &domain, &nominal("Other"));
+    let domain = a.union(&nominal("Archive")).unwrap();
+    let wider = domain.union(&nominal("Other")).unwrap();
     let domain_cell = set(&mut cells, &domain);
     let receiver = set(&mut cells, &wider);
     let function = field(

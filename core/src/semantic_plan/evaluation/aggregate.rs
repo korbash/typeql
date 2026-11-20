@@ -53,7 +53,7 @@ impl Evaluator {
                 .position(|name| name == role)
                 .ok_or("unknown cube role")?;
             let axis = &schema.roles[role];
-            let cast = crate::model::CubeCast::from_storage(&axis.dtype.storage_kind()?);
+            let cast = crate::model::CubeCast::from_storage(axis.dtype.storage_kind()?);
             let projection = crate::model::CubeProjection::Value {
                 cast,
                 rolled: axis.rolled,

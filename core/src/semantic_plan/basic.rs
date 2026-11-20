@@ -1,12 +1,13 @@
 //! Scalar operation typing and expression construction.
 use super::{BinaryValue, Expr, Operand, Type};
+use crate::datum::Datum;
 use crate::formula::ExpressionKind;
 use crate::formula::{Expression, Metadata, Operator};
+use crate::storage_kind::StorageKind as Kind;
 use crate::{
     operations::{BasicMethod, Evaluation, Method as Verb, ScalarCall},
     temporal::Builtins,
 };
-use serde_json::Value;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
 #[derive(Clone)]
@@ -24,18 +25,17 @@ pub(crate) struct Method {
     pub default_zero: bool,
 }
 
-pub(crate) fn method(method: Verb, kind: &str, argument_count: usize) -> Option<Method> {
+pub(crate) fn method(method: Verb, kind: Kind, argument_count: usize) -> Option<Method> {
     let Evaluation::Basic(method) = method.evaluator() else {
         return None;
     };
     let operation = match method {
         BasicMethod::Operation(operation) => operation,
-        BasicMethod::Contains if kind == "string" => Operation::Call(ScalarCall::Contains),
+        BasicMethod::Contains if kind == Kind::String => Operation::Call(ScalarCall::Contains),
         BasicMethod::ToString if argument_count == 0 => Operation::Call(ScalarCall::CastString),
         BasicMethod::ToString => Operation::Call(ScalarCall::ToVarchar),
         BasicMethod::ToNumber => Operation::Call(match kind {
-            "string" => ScalarCall::ToNumber,
-            "year" => ScalarCall::Year,
+            Kind::String => ScalarCall::ToNumber,
             _ => ScalarCall::CastNumber,
         }),
         BasicMethod::Contains | BasicMethod::Special => return None,
@@ -48,7 +48,7 @@ pub(crate) fn method(method: Verb, kind: &str, argument_count: usize) -> Option<
 }
 pub(crate) struct Input {
     pub value: Operand,
-    pub literal_value: Value,
+    pub literal_value: Datum,
 }
 /// Literal anchoring belongs to the same typed operation as its validation.
 pub(crate) fn argument_type(
@@ -63,11 +63,11 @@ pub(crate) fn argument_type(
         Operation::Choose => {
             let dtype = previous;
             match dtype {
-                Some(dtype) if dtype.storage_kind()? != "null" => Some(dtype.clone()),
+                Some(dtype) if dtype.storage_kind()? != Kind::Null => Some(dtype.clone()),
                 _ => None,
             }
         }
-        Operation::Coalesce if receiver.storage_kind()? == "null" => None,
+        Operation::Coalesce if receiver.storage_kind()? == Kind::Null => None,
         Operation::Coalesce | Operation::Compare(_) => Some(receiver.clone()),
         Operation::Boolean(_) => Some(types.require("Bool")?.clone()),
         _ => None,
@@ -77,10 +77,10 @@ pub(crate) struct Public {
     pub method: Verb,
     pub precision: Option<f64>,
 }
-fn kind(m: &Input, accepted: &str, name: &str) -> Result<()> {
+fn kind(m: &Input, accepted: Kind, name: &str) -> Result<()> {
     crate::metrics::require_scalar(m.value.shape, name)?;
     let actual = m.value.dtype.storage_kind()?;
-    crate::metrics::require_kind(&actual, &[accepted], &actual, name)
+    crate::metrics::require_kind(actual, &[accepted], actual.as_str(), name)
 }
 pub(crate) fn apply(
     operation: &Operation,
@@ -132,9 +132,9 @@ pub(crate) fn apply(
             crate::metrics::require_scalar(condition.value.shape, name)?;
             let condition_kind = condition.value.dtype.storage_kind()?;
             crate::metrics::require_kind(
-                &condition_kind,
-                &["boolean", "null"],
-                &condition_kind,
+                condition_kind,
+                &[Kind::Boolean, Kind::Null],
+                condition_kind.as_str(),
                 name,
             )?;
             for branch in [yes, no] {
@@ -142,7 +142,7 @@ pub(crate) fn apply(
             }
             let yes_kind = yes.value.dtype.storage_kind()?;
             let no_kind = no.value.dtype.storage_kind()?;
-            crate::metrics::require_compatible(&yes_kind, &no_kind, &yes_kind, &no_kind, name)?;
+            crate::metrics::require_compatible(yes_kind, no_kind, name)?;
             returns = yes.value.dtype.clone();
             nullable = yes.value.nullable || no.value.nullable;
         }
@@ -151,7 +151,7 @@ pub(crate) fn apply(
                 crate::metrics::require_scalar(argument.value.shape, name)?;
                 let a = receiver.value.dtype.storage_kind()?;
                 let b = argument.value.dtype.storage_kind()?;
-                crate::metrics::require_compatible(&a, &b, &a, &b, name)?;
+                crate::metrics::require_compatible(a, b, name)?;
             }
             nullable = receiver.value.nullable && arguments.iter().all(|a| a.value.nullable);
         }
@@ -172,15 +172,9 @@ pub(crate) fn apply(
             crate::metrics::require_scalar(b.value.shape, name)?;
             let a_kind = receiver.value.dtype.storage_kind()?;
             let b_kind = b.value.dtype.storage_kind()?;
-            crate::metrics::require_compatible(
-                &a_kind,
-                &b_kind,
-                &a_kind,
-                &b_kind,
-                operator.as_str(),
-            )?;
-            if matches!(a_kind.as_str(), "datetime" | "date")
-                && matches!(b_kind.as_str(), "datetime" | "date")
+            crate::metrics::require_compatible(a_kind, b_kind, operator.as_str())?;
+            if matches!(a_kind, Kind::DateTime | Kind::Date)
+                && matches!(b_kind, Kind::DateTime | Kind::Date)
             {
                 let day = types.require("Day")?;
                 let left_date = receiver.value.dtype.subtype(day)?;
@@ -191,7 +185,7 @@ pub(crate) fn apply(
         }
         Unary(operator) => match operator {
             Operator::Subtract => {
-                kind(&receiver, "number", "unary -")?;
+                kind(&receiver, Kind::Number, "unary -")?;
                 returns = if crate::temporal::is_temporal(&receiver.value.value_type, types)? {
                     receiver.value.value_type.clone()
                 } else {
@@ -199,15 +193,15 @@ pub(crate) fn apply(
                 };
             }
             Operator::Not => {
-                kind(&receiver, "boolean", "not")?;
+                kind(&receiver, Kind::Boolean, "not")?;
                 returns = types.require("Bool")?.clone();
             }
             _ => return Err("invalid unary operator".into()),
         },
         Boolean(operator) => {
-            kind(&receiver, "boolean", name)?;
+            kind(&receiver, Kind::Boolean, name)?;
             let b = arguments.first().ok_or("missing boolean operand")?;
-            kind(b, "boolean", name)?;
+            kind(b, Kind::Boolean, name)?;
             if !matches!(operator, Operator::And | Operator::Or) {
                 return Err("invalid boolean operator".into());
             }
@@ -327,7 +321,7 @@ mod tests {
                 literal: false,
                 literal_integral: None,
             },
-            literal_value: Value::Null,
+            literal_value: Datum::Null,
         }
     }
     #[test]

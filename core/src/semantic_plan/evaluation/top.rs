@@ -51,8 +51,8 @@ impl Evaluator {
         };
         let by = operand(by, "top by")?;
         require_kind(
-            &by.dtype.storage_kind()?,
-            &["number"],
+            by.dtype.storage_kind()?,
+            &[crate::storage_kind::StorageKind::Number],
             by.dtype.tag(),
             "top by",
         )?;

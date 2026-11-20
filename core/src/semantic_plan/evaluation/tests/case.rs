@@ -14,7 +14,7 @@ fn literal(e: &mut Evaluator, cells: &mut Cells, value: Json) -> CellId {
     let dtype = if value.is_null() {
         carrier
     } else {
-        carrier.literal(&value).unwrap()
+        carrier.literal(&value.clone().into()).unwrap()
     };
     let set = insert(
         cells,

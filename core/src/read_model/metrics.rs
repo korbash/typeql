@@ -96,14 +96,14 @@ fn metric_view(
         .map(|domain| types.owned(engine, store, domain))
         .transpose()?;
     let storage = editor_storage_kind(store, result_type)?;
-    if dimension && storage == "record" {
+    if dimension && storage == crate::storage_kind::StorageKind::Record {
         shape = crate::model::MetricShape::Row;
     }
-    let groups = crate::semantics::storage_capabilities(result_type, &storage);
+    let groups = crate::semantics::storage_capabilities(result_type, storage);
     let (functions, common_functions) = crate::operations::Methods {
         groups: &groups,
         shape,
-        storage: &storage,
+        storage,
         dimension,
         temporal: None,
     }
@@ -632,7 +632,7 @@ mod tests {
                 .unwrap();
             let expression = Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
-                kind: ExpressionKind::Literal { value: json!(7) },
+                kind: ExpressionKind::Literal { value: 7.into() },
             }));
             owner
                 .0

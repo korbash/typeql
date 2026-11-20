@@ -83,8 +83,12 @@ impl Evaluator {
             }
             let key = &dtype.domain;
             if !matches!(
-                key.storage_kind()?.as_str(),
-                "number" | "string" | "date" | "datetime" | "time"
+                key.storage_kind()?,
+                crate::storage_kind::StorageKind::Number
+                    | crate::storage_kind::StorageKind::String
+                    | crate::storage_kind::StorageKind::Date
+                    | crate::storage_kind::StorageKind::DateTime
+                    | crate::storage_kind::StorageKind::Time
             ) {
                 return Err("asof requires an ordered grouping key".into());
             }

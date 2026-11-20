@@ -258,7 +258,9 @@ fn test_result(value: Value) -> CellResult {
         V::Literal {
             expression: Expr::Node(Box::new(Expression {
                 meta: Metadata::default(),
-                kind: ExpressionKind::Literal { value },
+                kind: ExpressionKind::Literal {
+                    value: value.into(),
+                },
             })),
         },
         StaticType::Literal(Type::Base(BaseIdentity::Builtin(BuiltinKind::Number))),
@@ -275,7 +277,7 @@ fn test_value(value: &crate::semantic_plan::values::Value) -> Value {
             crate::formula::Expression {
                 kind: ExpressionKind::Literal { value, .. },
                 ..
-            } => value.clone(),
+            } => value.clone().into(),
             _ => panic!("not a test literal"),
         },
         _ => panic!("not a test literal"),

@@ -4300,3 +4300,9 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 | `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls` | Проверяет синтаксис Lua и точную диагностику отклонённого вызова в отчёте Rust. |
 | `shares registration with export and reports the first binding on every replacement` | Lua проверяет сохранение первого значения, Rust сверяет исходное место объявления. |
 | `requires explicit reexports and resolves equal-domain conflicts by renamed file imports` | Lua проверяет выдачу ошибки, Rust сверяет имена и места обоих участников. |
+
+- cold_product_construction_retains_owned_cells_across_commit compare saved typed Datum values for zero, false and the empty string.
+- named_argument_keeps_its_exact_name_across_rebind_without_merging_aliases builds the saved fixture with a typed integer.
+- storage_representation_does_not_create_semantic_inheritance checks the typed Number carrier and the same disjointness.
+- ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filtering_rows uses the shared Datum for its literal type fixtures.
+- compound_function_domain_guards_its_whole_population_on_a_wider_receiver builds its type union directly.

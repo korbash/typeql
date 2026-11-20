@@ -26,7 +26,9 @@ fn value(
     } else {
         Expression {
             meta: Default::default(),
-            kind: ExpressionKind::Literal { value },
+            kind: ExpressionKind::Literal {
+                value: value.into(),
+            },
         }
     }));
     insert(

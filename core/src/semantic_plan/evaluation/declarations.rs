@@ -146,16 +146,14 @@ impl Evaluator {
                             .clone()
                             .try_map_refs(|index| set_type(&input(index)?.1))?;
                         match node {
-                            Node::Literal { primitive, value } => {
-                                primitive.datum_literal(&value)?
-                            }
+                            Node::Literal { primitive, value } => primitive.literal(&value)?,
                             Node::Union { parts } => {
                                 parts.iter().try_fold(Type::empty(), |a, b| a.union(b))?
                             }
                             Node::Intersection { parts } => parts
                                 .iter()
                                 .try_fold(Type::any(), |a, b| a.intersection(b))?,
-                            node => Type::from(node.map_literal(serde_json::Value::from)),
+                            node => Type::from(node),
                         }
                     }
                 };
@@ -281,7 +279,7 @@ impl Evaluator {
                     Expr::Node(Box::new(Expression {
                         meta: Metadata::default(),
                         kind: ExpressionKind::Literal {
-                            value: value.clone().into(),
+                            value: value.clone(),
                         },
                     }))
                 };
@@ -323,12 +321,12 @@ impl Evaluator {
                                 .as_str()
                                 .and_then(|value| value.get(..10))
                                 .ok_or("invalid UTC date")?;
-                            Expr::call("cast_date", vec![literal(serde_json::json!(date))])
+                            Expr::call("cast_date", vec![literal(date.into())])
                         } else {
-                            Expr::call("to_timestamp", vec![literal(value.into())])
+                            Expr::call("to_timestamp", vec![literal(value)])
                         }
                     } else {
-                        literal(value.into())
+                        literal(value)
                     }
                 };
                 let dtype = if exact.tag() != "literal" || *singleton {

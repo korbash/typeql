@@ -403,7 +403,7 @@ impl Compiler {
                 })
                 .unwrap_or_else(|| format!("plan:{}", p.id));
             let domain = self.fact_domain_label(domain);
-            let mut identity = vec![literal(&json!(domain))?];
+            let mut identity = vec![literal(&domain.into())?];
             identity.extend(
                 keys.iter()
                     .map(|c| format!("{}.{}", quote(&alias), quote(&c.name))),

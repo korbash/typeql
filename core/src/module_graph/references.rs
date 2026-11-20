@@ -163,7 +163,7 @@ impl Graph {
             DimensionInput::Literal { literal } => {
                 let carrier =
                     self.declared_type(literal.dtype.clone().ok_or("literal has no carrier")?)?;
-                carrier.datum_literal(
+                carrier.literal(
                     &literal
                         .value
                         .map(cell_operation::Datum::from)

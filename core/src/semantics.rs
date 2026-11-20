@@ -77,7 +77,11 @@ fn identifier(value: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-pub(crate) fn storage_capabilities(dtype: &Type, kind: &str) -> Vec<String> {
+pub(crate) fn storage_capabilities(
+    dtype: &Type,
+    kind: crate::storage_kind::StorageKind,
+) -> Vec<String> {
+    use crate::storage_kind::StorageKind as Kind;
     let mut result = vec![
         "symbol",
         "comparable",
@@ -87,14 +91,14 @@ pub(crate) fn storage_capabilities(dtype: &Type, kind: &str) -> Vec<String> {
         "window",
     ];
     match kind {
-        "boolean" => result.extend(["boolean", "aggregate_boolean"]),
-        "number" => result.extend(["ordered", "number", "aggregate_number"]),
-        "string" => result.extend(["ordered", "string"]),
-        "datetime" => result.extend(["ordered", "datetime"]),
-        "date" => result.extend(["ordered", "date"]),
-        "time" => result.extend(["ordered", "time"]),
-        "record" => result.extend(["record", "row_transform"]),
-        "pair" => result.push("pair"),
+        Kind::Boolean => result.extend(["boolean", "aggregate_boolean"]),
+        Kind::Number => result.extend(["ordered", "number", "aggregate_number"]),
+        Kind::String => result.extend(["ordered", "string"]),
+        Kind::DateTime => result.extend(["ordered", "datetime"]),
+        Kind::Date => result.extend(["ordered", "date"]),
+        Kind::Time => result.extend(["ordered", "time"]),
+        Kind::Record => result.extend(["record", "row_transform"]),
+        Kind::Pair => result.push("pair"),
         _ => {}
     }
     let mut names = Vec::new();
@@ -137,9 +141,9 @@ mod storage_tests {
         let number = Type::builtin(BuiltinKind::Number);
         assert_eq!(
             dtype
-                .storage_kind_with(&mut |_| Ok(Some("number".into())))
+                .storage_kind_with(&mut |_| Ok(Some(crate::storage_kind::StorageKind::Number)))
                 .unwrap(),
-            "number"
+            crate::storage_kind::StorageKind::Number
         );
         assert!(dtype.disjoint(&number).unwrap());
     }
@@ -149,7 +153,10 @@ mod storage_tests {
         let number = Type::builtin(BuiltinKind::Number);
         let null = Type::builtin(BuiltinKind::Null);
         let result = scalar(&number.union(&null).unwrap(), &null, false).unwrap();
-        assert_eq!(result.dtype.storage_kind().unwrap(), "number");
+        assert_eq!(
+            result.dtype.storage_kind().unwrap(),
+            crate::storage_kind::StorageKind::Number
+        );
         assert!(result.nullable);
     }
 }
@@ -204,7 +211,7 @@ mod typed_algebra_tests {
         let number = Type::builtin(Number);
         let null = Type::builtin(Null);
         let literal = |value| number.literal(&value).unwrap();
-        assert_eq!(literal(2.into()), literal(serde_json::json!(2.0)));
+        assert_eq!(literal(2.into()), literal(2.0.into()));
         assert_ne!(
             literal(9007199254740992_i64.into()),
             literal(9007199254740993_i64.into())

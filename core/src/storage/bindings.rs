@@ -271,6 +271,7 @@ pub(crate) enum PhysicalLiteral {
     Number(f64),
     String(String),
 }
+#[cfg(test)]
 impl PhysicalLiteral {
     pub(crate) fn json(&self) -> serde_json::Value {
         super::cell_operation::Datum::from(self).into()

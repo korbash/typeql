@@ -82,12 +82,15 @@ fn label(value: &str) -> String {
         })
         .collect()
 }
-fn literal(value: &Value) -> Result<String> {
+fn literal(value: &crate::datum::Datum) -> Result<String> {
+    use crate::datum::Datum;
     Ok(match value {
-        Value::Null => "NULL".into(),
-        Value::Bool(v) => if *v { "TRUE" } else { "FALSE" }.into(),
-        Value::Number(v) => v.to_string(),
-        Value::String(v) => format!("'{}'", v.replace('\\', "\\\\").replace('\'', "''")),
+        Datum::Null => "NULL".into(),
+        Datum::Boolean(v) => if *v { "TRUE" } else { "FALSE" }.into(),
+        Datum::Integer(v) => v.to_string(),
+        Datum::Unsigned(v) => v.to_string(),
+        Datum::Number(v) if v.is_finite() => format!("{v:?}"),
+        Datum::String(v) => format!("'{}'", v.replace('\\', "\\\\").replace('\'', "''")),
         _ => return Err("unsupported SQL literal type".into()),
     })
 }
@@ -830,7 +833,7 @@ impl Compiler {
                 let row = self.render(*row, r)?;
                 let mut arguments = Vec::with_capacity(roles.len());
                 for (index, role) in roles.iter().enumerate() {
-                    let value = literal(&Value::String(role.name.clone()))?;
+                    let value = literal(&role.name.as_str().into())?;
                     arguments.push(if role.rolled {
                         let bit = cube_projection(&row, index, CubeProjection::Grouping);
                         format!("CASE WHEN ({bit} = 0) THEN {value} ELSE NULL END")
@@ -932,7 +935,8 @@ impl Compiler {
                     ("1".into(), name.strip_prefix("tuple_right_").unwrap())
                 };
                 let value = format!("GET({}, {index})", arg(0));
-                let target = CubeCast::from_storage(kind).sql();
+                let target = crate::storage_kind::StorageKind::from_name(kind)
+                    .and_then(|kind| CubeCast::from_storage(kind).sql());
                 target
                     .map(|t| format!("CAST({value} AS {t})"))
                     .unwrap_or(value)
@@ -943,7 +947,7 @@ impl Compiler {
                 } else {
                     (&name[7..], arg(0))
                 };
-                let truncated = format!("DATE_TRUNC({}, {value})", literal(&json!(unit))?);
+                let truncated = format!("DATE_TRUNC({}, {value})", literal(&unit.into())?);
                 if matches!(unit, "year" | "quarter" | "month" | "week" | "day") {
                     format!("CAST({truncated} AS DATE)")
                 } else {
@@ -952,7 +956,7 @@ impl Compiler {
             }
             _ if name.starts_with("datediff_") => format!(
                 "DATEDIFF({}, {}, {})",
-                literal(&json!(&name[9..]))?,
+                literal(&name[9..].into())?,
                 arg(1),
                 arg(0)
             ),
@@ -1338,13 +1342,13 @@ impl Compiler {
                             if c.name == crate::model::READ_IDENTITY && c.physical.is_none() {
                                 columns.push(format!(
                                     "ARRAY_CONSTRUCT({}, {}) AS {}",
-                                    literal(&json!(p.fact_domain))?,
+                                    literal(&p.fact_domain.as_deref().into())?,
                                     index + 1,
                                     quote(&c.name)
                                 ));
                                 continue;
                             }
-                            let value = row.get(&c.name).unwrap_or(&Value::Null);
+                            let value = row.get(&c.name).unwrap_or(&crate::datum::Datum::Null);
                             let value = if value.is_null()
                                 || matches!(c.kind.as_str(), "date" | "datetime" | "time")
                             {
@@ -1382,7 +1386,7 @@ impl Compiler {
                         if c.name == crate::model::READ_IDENTITY && c.physical.is_none() {
                             columns.push(format!(
                                 "ARRAY_CONSTRUCT({}, ROW_NUMBER() OVER (ORDER BY NULL)) AS {}",
-                                literal(&json!(p.fact_domain))?,
+                                literal(&p.fact_domain.as_deref().into())?,
                                 quote(&c.name)
                             ));
                             continue;

@@ -2,6 +2,7 @@
 use super::*;
 use crate::formula::ExpressionKind;
 use crate::semantic_plan::{basic as kernel, BinaryValue};
+use crate::storage_kind::StorageKind as Kind;
 use crate::temporal::Builtins;
 use cell_operation::{Argument as Syntax, Datum, Scalar};
 impl Evaluator {
@@ -35,9 +36,9 @@ impl Evaluator {
                             kind: ExpressionKind::Literal { value, .. },
                             ..
                         } => value.clone(),
-                        _ => serde_json::Value::Null,
+                        _ => Datum::Null,
                     },
-                    _ => serde_json::Value::Null,
+                    _ => Datum::Null,
                 },
             });
         }
@@ -66,9 +67,9 @@ impl Evaluator {
                         kind: ExpressionKind::Literal { value, .. },
                         ..
                     } => value.clone(),
-                    _ => serde_json::Value::Null,
+                    _ => Datum::Null,
                 },
-                _ => serde_json::Value::Null,
+                _ => Datum::Null,
             },
         })
     }
@@ -78,13 +79,13 @@ impl Evaluator {
         expected: Option<&Type>,
     ) -> Result<kernel::Input> {
         let Scalar { kind, value } = literal.scalar().ok_or("unsupported TypeQL literal type ")?;
-        let (kind, json) = (*kind, serde_json::Value::from(value.clone()));
-        let plan = super::super::literal(kind, &json, expected, &self.builtins, false)?;
+        let kind = *kind;
+        let plan = super::super::literal(kind, value, expected, &self.builtins, false)?;
         let carrier = self.builtins.require(kind.builtin())?;
         let value_type = if matches!(kind, LiteralKind::Null) {
             carrier.clone()
         } else {
-            carrier.datum_literal(value)?
+            carrier.literal(value)?
         };
         let arg = plan.plan;
         Ok(kernel::Input {
@@ -101,7 +102,7 @@ impl Evaluator {
                 literal: true,
                 literal_integral: None,
             },
-            literal_value: json,
+            literal_value: value.clone(),
         })
     }
     pub(super) fn basic(
@@ -175,7 +176,7 @@ impl Evaluator {
         let kind = receiver.value.dtype.storage_kind()?;
         let mut arguments = arguments.to_vec();
         if method == Some(Method::Contains)
-            && matches!(kind.as_str(), "date" | "datetime" | "time")
+            && matches!(kind, Kind::Date | Kind::DateTime | Kind::Time)
             && super::super::values::is_parameter(&first.cell, &mut *fetch)?
         {
             return self.range_contains(first, &arguments, &inputs, fetch);
@@ -183,11 +184,11 @@ impl Evaluator {
         let operation = if let Operation::Unary(operator) = formula.operation {
             kernel::Operation::Unary(operator)
         } else if let Some(method) = method {
-            if let Some(temporal) = super::super::dates::decode(method, &kind, &mut arguments)? {
+            if let Some(temporal) = super::super::dates::decode(method, kind, &mut arguments)? {
                 kernel::Operation::Date(temporal)
             } else {
                 let descriptor =
-                    kernel::method(method, &kind, arguments.len()).ok_or_else(|| {
+                    kernel::method(method, kind, arguments.len()).ok_or_else(|| {
                         crate::CoreError::Internal(format!(
                             "saved call method {} has no evaluator",
                             method.name()

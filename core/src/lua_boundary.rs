@@ -1,4 +1,6 @@
 //! Symbolic messages shared with the Lua executor. The app owns wire encoding.
+use crate::datum::Datum;
+use crate::semantic_plan::LiteralKind;
 use crate::storage::cell_operation::TableKey;
 use serde::{Deserialize, Serialize};
 
@@ -455,30 +457,10 @@ pub(crate) enum ArithmeticOperand {
     },
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum ScalarKind {
-    Nil,
-    Boolean,
-    Number,
-    String,
-}
-
-impl ScalarKind {
-    pub(crate) fn builtin(self) -> &'static str {
-        match self {
-            Self::Nil => "Null",
-            Self::Boolean => "Bool",
-            Self::Number => "Number",
-            Self::String => "String",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScalarSyntax {
-    pub(crate) kind: ScalarKind,
+    pub(crate) kind: LiteralKind,
     pub(crate) value: Option<LuaDatum>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) dtype: Option<DimensionInput>,
@@ -489,7 +471,7 @@ pub struct ScalarSyntax {
 impl ScalarSyntax {
     pub(crate) fn null() -> Self {
         Self {
-            kind: ScalarKind::Nil,
+            kind: LiteralKind::Null,
             value: None,
             dtype: None,
             duration_unit: None,
@@ -757,6 +739,71 @@ pub enum LuaDatum {
     List(Vec<LuaDatum>),
     Record(std::collections::BTreeMap<String, LuaDatum>),
     Null,
+}
+
+impl From<serde_json::Value> for Datum {
+    fn from(value: serde_json::Value) -> Self {
+        use serde_json::Value;
+        match value {
+            Value::Null => Self::Null,
+            Value::Bool(value) => Self::Boolean(value),
+            Value::Number(value) => {
+                if let Some(value) = value.as_i64() {
+                    Self::Integer(value)
+                } else if let Some(value) = value.as_u64() {
+                    Self::Unsigned(value)
+                } else {
+                    Self::Number(value.as_f64().expect("JSON number"))
+                }
+            }
+            Value::String(value) => Self::String(value),
+            Value::Array(values) => Self::List(values.into_iter().map(Into::into).collect()),
+            Value::Object(values) => Self::Record(
+                values
+                    .into_iter()
+                    .map(|(key, value)| (key, value.into()))
+                    .collect(),
+            ),
+        }
+    }
+}
+impl From<crate::lua_boundary::LuaDatum> for Datum {
+    fn from(value: crate::lua_boundary::LuaDatum) -> Self {
+        use crate::lua_boundary::{LuaDatum, LuaScalar};
+        match value {
+            LuaDatum::Null => Self::Null,
+            LuaDatum::Scalar(LuaScalar::Boolean(value)) => Self::Boolean(value),
+            LuaDatum::Scalar(LuaScalar::Integer(value)) => Self::Integer(value),
+            LuaDatum::Scalar(LuaScalar::Number(value)) => Self::Number(value),
+            LuaDatum::Scalar(LuaScalar::String(value)) => Self::String(value),
+            LuaDatum::List(values) => Self::List(values.into_iter().map(Into::into).collect()),
+            LuaDatum::Record(values) => Self::Record(
+                values
+                    .into_iter()
+                    .map(|(key, value)| (key, value.into()))
+                    .collect(),
+            ),
+        }
+    }
+}
+impl From<Datum> for serde_json::Value {
+    fn from(value: Datum) -> Self {
+        match value {
+            Datum::Null => Self::Null,
+            Datum::Boolean(value) => value.into(),
+            Datum::Integer(value) => value.into(),
+            Datum::Unsigned(value) => value.into(),
+            Datum::Number(value) => value.into(),
+            Datum::String(value) => value.into(),
+            Datum::List(values) => Self::Array(values.into_iter().map(Into::into).collect()),
+            Datum::Record(values) => Self::Object(
+                values
+                    .into_iter()
+                    .map(|(key, value)| (key, value.into()))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

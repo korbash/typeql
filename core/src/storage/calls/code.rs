@@ -157,11 +157,10 @@ pub(super) fn signature(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     #[test]
     fn named_argument_keeps_its_exact_name_across_rebind_without_merging_aliases() {
         let db = Store::memory().unwrap();
-        let literal = |number| {
+        let literal = |number: i64| {
             use crate::semantic_plan::{
                 identity::{BaseIdentity, BuiltinKind},
                 values::{Completed, StaticType, Value as V},
@@ -169,16 +168,14 @@ mod tests {
             };
             let cell = db
                 .cell_put(&CellFormula {
-                    operation: crate::storage::cell_operation::Operation::Literal(
-                        crate::storage::cell_operation::Datum::from(json!(number)),
-                    ),
+                    operation: crate::storage::cell_operation::Operation::Literal(number.into()),
                     inputs: vec![],
                 })
                 .unwrap();
             let expression = Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
                 kind: ExpressionKind::Literal {
-                    value: json!(number),
+                    value: number.into(),
                 },
             }));
             db.cell_complete(

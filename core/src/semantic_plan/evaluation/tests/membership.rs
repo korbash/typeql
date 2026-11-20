@@ -83,7 +83,7 @@ fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_fac
         },
     ));
     assert!(item.disjoint(&other).unwrap());
-    let fact = item.datum_literal(&zero).unwrap();
+    let fact = item.literal(&zero).unwrap();
     assert!(fact.subtype(&item).unwrap());
     assert!(!fact.subtype(&other).unwrap());
     assert!(!contains(&item, &zero));
@@ -123,7 +123,7 @@ fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_fac
     assert!(!contains(&types["Integer"], &Datum::Number(0.5)));
     let fraction = Datum::Number(0.1);
     assert!(contains(
-        &types["Number"].datum_literal(&fraction).unwrap(),
+        &types["Number"].literal(&fraction).unwrap(),
         &fraction
     ));
     let unit = &types["Unit"];
@@ -190,7 +190,7 @@ fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_
                 matches!(n.as_ref(),Expression { meta, kind: ExpressionKind::NullCheck {..} } if meta.negated==Some(want=="nonnull"))
             ),
             (Expr::Node(n), _) => assert!(
-                matches!(n.as_ref(),Expression { kind: ExpressionKind::Literal {value,..}, .. } if *value==json!(want=="true"))
+                matches!(n.as_ref(),Expression { kind: ExpressionKind::Literal {value,..}, .. } if value.as_bool()==Some(want=="true"))
             ),
             _ => panic!("{p:?}"),
         }
@@ -319,7 +319,7 @@ fn metric_as_dimension_uses_nonnullness_and_preserves_target_and_filtered_groupe
         predicate: Expr::Node(Box::new(Expression {
             meta: Metadata::default(),
             kind: ExpressionKind::Literal {
-                value: json!(false),
+                value: false.into(),
             },
         })),
     };
@@ -336,7 +336,7 @@ fn fixed_finite_set_check_and_its_not_complement_lower_to_total_sql_with_an_expl
     let mut cells = Cells::new();
     let dtype = nullable(&mut e, &types["Number"]);
     let number = e.builtins.get("Number").unwrap().to_owned();
-    let exact = &number.literal(&json!(0)).unwrap();
+    let exact = &number.literal(&0.into()).unwrap();
     let exact = exact.clone();
     let target = set(&mut cells, &exact);
     let domain = domain(&mut cells, &item);
@@ -429,7 +429,7 @@ fn value_of(plan: &ExpressionPlan, cells: &Cells) -> Json {
             Expression {
                 kind: ExpressionKind::Literal { value, .. },
                 ..
-            } => value.clone(),
+            } => value.clone().into(),
             Expression {
                 kind: ExpressionKind::Null { .. },
                 ..

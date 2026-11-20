@@ -437,7 +437,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
             predicate: Expr::Node(Box::new(Expression {
                 meta: Default::default(),
                 kind: ExpressionKind::Literal {
-                    value: json!(false),
+                    value: false.into(),
                 },
             })),
         };
@@ -581,7 +581,7 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
             assert!(dimensions.is_empty());
             if receiver == &domain {
                 assert!(
-                    matches!(metric,Expr::Node(node) if matches!(node.as_ref(),Expression { kind: ExpressionKind::Literal {value,..}, .. } if value==&json!(1)))
+                    matches!(metric,Expr::Node(node) if matches!(node.as_ref(),Expression { kind: ExpressionKind::Literal {value,..}, .. } if value==&1.into()))
                 );
             } else {
                 assert!(
@@ -697,7 +697,7 @@ fn value(
         Expression {
             meta: Default::default(),
             kind: ExpressionKind::Literal {
-                value: literal.clone(),
+                value: literal.clone().into(),
             },
         }
     }));
@@ -1025,7 +1025,7 @@ fn aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_counts(
             predicate: Expr::Node(Box::new(Expression {
                 meta: Default::default(),
                 kind: ExpressionKind::Literal {
-                    value: json!(false),
+                    value: false.into(),
                 },
             })),
         };

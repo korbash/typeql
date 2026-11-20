@@ -59,7 +59,7 @@ fn calendar_inclusion_preserves_coarser_precision_and_overlap() {
     assert!(!subtype("Week", "Month"));
     assert!(!subtype("Month", "Week"));
     assert!(!types["Week"].disjoint(&types["Month"]).unwrap());
-    let truth = types["Bool"].literal(&json!(true)).unwrap();
+    let truth = types["Bool"].literal(&true.into()).unwrap();
     assert!(types["Day"]
         .product(&truth)
         .subtype(&types["Hour"].product(&types["Bool"]))
@@ -75,7 +75,9 @@ pub(super) fn scalar(
 ) -> CellId {
     let expr = Expr::Node(Box::new(Expression {
         meta: Metadata::default(),
-        kind: ExpressionKind::Literal { value: v.clone() },
+        kind: ExpressionKind::Literal {
+            value: v.clone().into(),
+        },
     }));
     insert(
         cells,
@@ -183,9 +185,13 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
                 .basic_input(&input, &mut |id| Ok(cells[id].clone()))
                 .unwrap();
             let operation = kernel::Operation::Date(
-                dates::decode(Method::from_name(method).unwrap(), "datetime", &mut vec![])
-                    .unwrap()
-                    .unwrap(),
+                dates::decode(
+                    Method::from_name(method).unwrap(),
+                    crate::storage_kind::StorageKind::DateTime,
+                    &mut vec![],
+                )
+                .unwrap()
+                .unwrap(),
             );
             let direct: crate::semantic_plan::BinaryValue =
                 kernel::apply(&operation, receiver, vec![], &e.builtins, None).unwrap();
@@ -565,7 +571,7 @@ fn saved_date_after_filtered_temporal_max_preserves_owned_group_source_and_arith
             input: Box::new(Source::Input(d.clone())),
             predicate: Expr::Node(Box::new(Expression {
                 meta: Metadata::default(),
-                kind: ExpressionKind::Literal { value: json!(true) },
+                kind: ExpressionKind::Literal { value: true.into() },
             })),
         };
         insert(&mut cells, f, c)

@@ -3,6 +3,7 @@
 use super::{basic::Input, Expr};
 use crate::formula::ExpressionKind;
 use crate::storage::cell_operation::{Argument, Datum, Method};
+use crate::storage_kind::StorageKind as Kind;
 use crate::{
     formula::{Expression, Metadata, Operator},
     temporal::Builtins,
@@ -99,7 +100,7 @@ pub(crate) enum Operation {
 /// Lower validated temporal options while retaining only expression operands.
 pub(crate) fn decode(
     method: Method,
-    kind: &str,
+    kind: Kind,
     args: &mut Vec<Argument>,
 ) -> Result<Option<Operation>> {
     let arity = |count: usize, min: usize, max: usize| -> Result<()> {
@@ -116,13 +117,13 @@ pub(crate) fn decode(
     let operation = match method {
         Method::ToDatetime | Method::ToDate | Method::ToTime => {
             arity(args.len(), 0, 1)?;
-            if kind == "null" {
+            if kind == Kind::Null {
                 args.clear();
                 Operation::Convert {
                     method,
                     formatted: false,
                 }
-            } else if kind == "string" {
+            } else if kind == Kind::String {
                 let format = args
                     .first()
                     .and_then(|arg| arg.option("format"))
@@ -133,7 +134,7 @@ pub(crate) fn decode(
                     method,
                     formatted: !args.is_empty(),
                 }
-            } else if method == Method::ToDatetime && kind == "number" {
+            } else if method == Method::ToDatetime && kind == Kind::Number {
                 let option = args
                     .first()
                     .ok_or("to_datetime requires unit = 'second' or 'millisecond'")?;
@@ -219,9 +220,7 @@ impl Plan {
                     left: a,
                     right: Expr::Node(Box::new(Expression {
                         meta: Metadata::default(),
-                        kind: ExpressionKind::Literal {
-                            value: serde_json::json!(1000),
-                        },
+                        kind: ExpressionKind::Literal { value: 1000.into() },
                     })),
                 },
             }));
@@ -238,8 +237,8 @@ impl Plan {
         }
     }
 }
-fn instant(kind: &str) -> bool {
-    matches!(kind, "datetime" | "date" | "month" | "year")
+fn instant(kind: Kind) -> bool {
+    matches!(kind, Kind::DateTime | Kind::Date)
 }
 pub(crate) fn plan(
     operation: &Operation,
@@ -251,7 +250,7 @@ pub(crate) fn plan(
     for arg in args {
         crate::metrics::require_scalar(arg.value.shape, "temporal argument")?;
     }
-    if kind == "null" {
+    if kind == Kind::Null {
         return Ok(Plan {
             call: None,
             returns: types.require("Null")?.clone(),
@@ -262,7 +261,7 @@ pub(crate) fn plan(
     let (call, returns) = match operation {
         Operation::Round(unit) => {
             // TimeOfDay has a numeric hour extractor; moments round to Hour.
-            if matches!(unit, Unit::Hour) && kind == "time" {
+            if matches!(unit, Unit::Hour) && kind == Kind::Time {
                 (Some("hour".into()), types.require("Number")?.clone())
             } else {
                 let method = unit.method();
@@ -295,7 +294,7 @@ pub(crate) fn plan(
         Operation::Epoch {
             milliseconds: scale,
         } => {
-            if kind != "number" {
+            if kind != Kind::Number {
                 return Err("to_datetime epoch requires a numeric metric".into());
             }
             milliseconds = *scale;
@@ -305,12 +304,12 @@ pub(crate) fn plan(
             )
         }
         Operation::Timezone => {
-            if !instant(&kind) && kind != "null" {
+            if !instant(kind) && kind != Kind::Null {
                 return Err("to_timezone expects a temporal metric".into());
             }
             let zone = args.first().ok_or("to_timezone expects a timezone name")?;
             let zone_kind = zone.value.dtype.storage_kind()?;
-            if !matches!(zone_kind.as_str(), "string" | "null")
+            if !matches!(zone_kind, Kind::String | Kind::Null)
                 || zone.literal_value.as_str().is_some_and(str::is_empty)
             {
                 return Err("to_timezone expects a non-empty timezone name".into());
@@ -321,12 +320,12 @@ pub(crate) fn plan(
             )
         }
         Operation::Diff(unit) => {
-            if !instant(&kind) && kind != "time" && kind != "null" {
+            if !instant(kind) && kind != Kind::Time && kind != Kind::Null {
                 return Err("diff receiver expects a temporal metric".into());
             }
             let arg = args.first().ok_or("diff start is missing")?;
             let kind = arg.value.dtype.storage_kind()?;
-            if !instant(&kind) && kind != "time" && kind != "null" {
+            if !instant(kind) && kind != Kind::Time && kind != Kind::Null {
                 return Err("diff start expects a temporal metric".into());
             }
             (
@@ -338,20 +337,22 @@ pub(crate) fn plan(
             if let Some(p) = crate::temporal::method(&receiver.value.value_type, *method, types)? {
                 (p.call, p.returns)
             } else {
-                let (call, result) = match (method, kind.as_str()) {
-                    (Method::ToDatetime, "string") => ("to_timestamp", "Time"),
-                    (Method::ToDate, "string") => ("to_date", "Date"),
-                    (Method::ToTime, "string") => ("to_time", "TimeOfDay"),
-                    (Method::ToDatetime, "null") => ("cast_timestamp", "Time"),
-                    (Method::ToDate, "null") => ("cast_date", "Date"),
-                    (Method::ToTime, kind) if instant(kind) || kind == "time" || kind == "null" => {
+                let (call, result) = match (method, kind) {
+                    (Method::ToDatetime, Kind::String) => ("to_timestamp", "Time"),
+                    (Method::ToDate, Kind::String) => ("to_date", "Date"),
+                    (Method::ToTime, Kind::String) => ("to_time", "TimeOfDay"),
+                    (Method::ToDatetime, Kind::Null) => ("cast_timestamp", "Time"),
+                    (Method::ToDate, Kind::Null) => ("cast_date", "Date"),
+                    (Method::ToTime, kind)
+                        if instant(kind) || kind == Kind::Time || kind == Kind::Null =>
+                    {
                         ("cast_time", "TimeOfDay")
                     }
                     _ => return Err(format!("{} does not accept {kind}", method.name()).into()),
                 };
                 if *formatted {
                     let arg = args.first().ok_or("format is missing")?;
-                    if !matches!(arg.value.dtype.storage_kind()?.as_str(), "string" | "null") {
+                    if !matches!(arg.value.dtype.storage_kind()?, Kind::String | Kind::Null) {
                         return Err("temporal format must be a string".into());
                     }
                 }
@@ -359,11 +360,13 @@ pub(crate) fn plan(
             }
         }
     };
-    let returns = if kind == "null"
-        || args
-            .iter()
-            .any(|a| a.value.dtype.storage_kind().is_ok_and(|v| v == "null"))
-    {
+    let returns = if kind == Kind::Null
+        || args.iter().any(|a| {
+            a.value
+                .dtype
+                .storage_kind()
+                .is_ok_and(|value| value == Kind::Null)
+        }) {
         types.require("Null")?.clone()
     } else {
         returns

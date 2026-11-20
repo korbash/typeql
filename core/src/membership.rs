@@ -5,7 +5,6 @@ use crate::{
     storage::cell_operation::Datum,
     temporal::{Builtins, Types},
 };
-use serde_json::Value;
 
 pub(crate) fn contains(
     target: &Type,
@@ -75,7 +74,7 @@ pub(crate) fn contains(
                 Datum::Boolean(_) => "Bool",
                 _ => return Ok(false),
             };
-            types.require(name)?.datum_literal(value)?.subtype(target)
+            types.require(name)?.literal(value)?.subtype(target)
         }
     }
 }
@@ -131,7 +130,7 @@ pub(crate) fn typed_literal(
     let invalid = || {
         crate::CoreError::Semantic(crate::error::SemanticError::new(
             crate::error::SemanticErrorKind::InvalidLiteral,
-            format!("invalid literal for {name}: {}", Value::from(value.clone())),
+            format!("invalid literal for {name}: {value}"),
         ))
     };
     let value = if *carrier == Type::builtin(BuiltinKind::Time) {
@@ -149,7 +148,7 @@ pub(crate) fn typed_literal(
     let exact = if matches!(value, Datum::Null) {
         types.require("Null")?.clone()
     } else {
-        carrier.datum_literal(&value)?
+        carrier.literal(&value)?
     };
     Ok((exact, value))
 }
@@ -158,8 +157,8 @@ pub(crate) fn typed_literal(
 pub(crate) enum Check {
     Constant(bool),
     Null { negated: bool },
-    Equal(Value),
-    EqualInstant { value: Value, input_date: bool },
+    Equal(Datum),
+    EqualInstant { value: Datum, input_date: bool },
     Not(Box<Check>),
     Union(Vec<Check>),
     Intersection(Vec<Check>),

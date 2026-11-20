@@ -50,8 +50,8 @@ pub(crate) fn apply(
     }
     let kind = receiver.dtype.storage_kind()?;
     if matches!(method, Method::Sum | Method::Avg)
-        && kind != "number"
-        && !(method == Method::Sum && kind == "boolean")
+        && kind != crate::storage_kind::StorageKind::Number
+        && !(method == Method::Sum && kind == crate::storage_kind::StorageKind::Boolean)
     {
         return Err(format!("{name} requires a numeric metric").into());
     }
@@ -76,7 +76,7 @@ pub(crate) fn apply(
     let plan = |value| {
         Expr::Node(Box::new(Expression {
             meta: Metadata {
-                metric_type: Some(kind.clone()),
+                metric_type: Some(kind.as_str().into()),
                 dimension_filter: group.filter.clone(),
                 ..Default::default()
             },
@@ -85,9 +85,7 @@ pub(crate) fn apply(
                 metric: if count_facts {
                     Expr::Node(Box::new(Expression {
                         meta: Metadata::default(),
-                        kind: ExpressionKind::Literal {
-                            value: serde_json::json!(1),
-                        },
+                        kind: ExpressionKind::Literal { value: 1.into() },
                     }))
                 } else {
                     value

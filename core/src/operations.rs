@@ -172,7 +172,7 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
 pub(crate) struct Methods<'a> {
     pub(crate) groups: &'a [String],
     pub(crate) shape: crate::model::MetricShape,
-    pub(crate) storage: &'a str,
+    pub(crate) storage: crate::storage_kind::StorageKind,
     pub(crate) dimension: bool,
     pub(crate) temporal: Option<crate::temporal::Kind>,
 }
@@ -257,7 +257,8 @@ impl Methods<'_> {
     }
 
     fn null_choice(&self) -> bool {
-        self.shape == crate::model::MetricShape::Scalar && self.storage == "null"
+        self.shape == crate::model::MetricShape::Scalar
+            && self.storage == crate::storage_kind::StorageKind::Null
     }
 
     pub(crate) fn includes(&self, name: &str) -> bool {
@@ -314,8 +315,8 @@ impl Methods<'_> {
         }
         if self.shape == crate::model::MetricShape::Scalar {
             let names: &[&str] = match self.storage {
-                "number" => &["+", "-", "*", "/", "unary -"],
-                "string" => &[".."],
+                crate::storage_kind::StorageKind::Number => &["+", "-", "*", "/", "unary -"],
+                crate::storage_kind::StorageKind::String => &[".."],
                 _ => &[],
             };
             for &name in names {
