@@ -136,7 +136,7 @@ mod tests {
         };
         let old=literal(1);let new=literal(2);
         let key=CellNameKey{domain:None,namespace:"core".into(),name:"a".into()};
-        for name in ["a","b"] {db.cell_bind("core",name,&CellName{source:None,cell:old.clone(),metadata:json!({})}).unwrap();}
+        for name in ["a","b"] {db.cell_bind("core",name,&CellName{source:None,cell:old.clone(),metadata: Default::default()}).unwrap();}
         let bind = |input: DimensionInput| {
             let value = CallArgument::Object { input, view: None };
             let mut handles = Vec::new();

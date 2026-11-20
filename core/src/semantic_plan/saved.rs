@@ -780,17 +780,17 @@ mod tests {
             assert_eq!(db.cell_put(&cells[id].0).unwrap(),*id);db.cell_complete(id,&cells[id].1).unwrap();
         }
         for id in cells.keys(){save(&db,&cells,id);}
-        db.cell_bind(&scope_key.namespace,&scope_key.storage_name(),&crate::storage::CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
-        db.cell_bind(&broad_key.namespace,&broad_key.storage_name(),&crate::storage::CellName{source:None,cell:broad,metadata:json!({})}).unwrap();
+        db.cell_bind(&scope_key.namespace,&scope_key.storage_name(),&crate::storage::CellName{source:None,cell:scope_cell,metadata: Default::default()}).unwrap();
+        db.cell_bind(&broad_key.namespace,&broad_key.storage_name(),&crate::storage::CellName{source:None,cell:broad,metadata: Default::default()}).unwrap();
         let read=db.cell_put(&first).unwrap();
         let value=evaluate(&mut evaluator,&first,&cells);
         db.cell_complete(&read,&value).unwrap();
-        db.cell_bind("fixture", "lookup", &crate::storage::CellName { source: None, cell: read, metadata: json!({}) }).unwrap();
+        db.cell_bind("fixture", "lookup", &crate::storage::CellName { source: None, cell: read, metadata: Default::default() }).unwrap();
         let wave=|evaluator:&mut Evaluator|db.cell_substitute(BTreeMap::new(),&std::collections::BTreeSet::from([later_key.clone()]),|formula,_|Ok(formula.clone()),|formula| {
             let formula=evaluator.select(formula,|key|db.cell_selector_bindings(key),|id|Ok((db.cell_formula(id)?.ok_or("missing selection formula")?,db.cell_result_required(id)?)))?;
             let value=evaluator.evaluate(&formula,|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)))?;Ok((formula,value))
         }).unwrap();
-        db.cell_bind(&later_key.namespace,&later_key.storage_name(),&crate::storage::CellName{source:None,cell:other1.clone(),metadata:json!({})}).unwrap();
+        db.cell_bind(&later_key.namespace,&later_key.storage_name(),&crate::storage::CellName{source:None,cell:other1.clone(),metadata: Default::default()}).unwrap();
         let changed=wave(&mut evaluator);
         assert!(changed.replacements.is_empty(),"an unchanged selection does not create a replacement");
 

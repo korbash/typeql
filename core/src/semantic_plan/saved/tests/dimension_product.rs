@@ -70,8 +70,8 @@ fn saved_product_results_and_names_survive_store_reopen() {
     }
     {
         let db=Store::shared(&path).unwrap();save(&db,&cells,&buyer);
-        db.cell_bind("demo","Product",&CellName{source:None,cell:aa.clone(),metadata:json!({})}).unwrap();
-        db.cell_bind("demo","buyer",&CellName{source:None,cell:buyer.clone(),metadata:json!({})}).unwrap();
+        db.cell_bind("demo","Product",&CellName{source:None,cell:aa.clone(),metadata: Default::default()}).unwrap();
+        db.cell_bind("demo","buyer",&CellName{source:None,cell:buyer.clone(),metadata: Default::default()}).unwrap();
         db.commit().unwrap();
     }
     {

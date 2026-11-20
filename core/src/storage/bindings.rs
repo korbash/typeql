@@ -35,7 +35,6 @@ mod tests {
         values::{Completed, SetPlan},
         Type,
     };
-    use serde_json::json;
     #[test]
     fn module_replacement_and_removal_release_owned_implementation_inputs() {
         let store = Store::memory().unwrap();
@@ -59,7 +58,7 @@ mod tests {
                 &CellName {
                     source: None,
                     cell: logical.clone(),
-                    metadata: json!({"declared_by":"schema"}),
+                    metadata: NameMetadata { declared_by: Some("schema".into()), ..Default::default() },
                 },
             )
             .unwrap();
@@ -115,7 +114,7 @@ mod tests {
                         &CellName {
                             source: None,
                             cell: logical.clone(),
-                            metadata: json!({}),
+                            metadata: Default::default(),
                         },
                     )
                     .unwrap();
@@ -361,7 +360,7 @@ impl Store {
             &CellName {
                 source: None,
                 cell,
-                metadata: serde_json::json!({"kind":"implementation-input"}),
+                metadata: NameMetadata { kind: Some(NameKind::ImplementationInput), ..Default::default() },
             },
         )?;
         Ok(name)

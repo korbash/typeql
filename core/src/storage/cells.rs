@@ -1,6 +1,7 @@
 //! Immutable formula cells. Names and declaration metadata are separate roots;
 //! a namespace edit never changes the meaning of an already stored cell.
 use super::*;
+#[cfg(test)]
 use serde_json::Value;
 mod names;
 mod codec;
@@ -78,7 +79,7 @@ pub struct Name {
     pub cell: CellId,
     /// A direct namespace value reference, distinct from sharing its CellId.
     pub source: Option<NameKey>,
-    pub metadata: Value,
+    pub metadata: NameMetadata,
 }
 impl Store {
     pub(crate) fn cell_put(&self, formula: &Formula) -> Result<CellId> {
@@ -230,7 +231,7 @@ mod tests {
         db.cell_complete(&cell, &test_result(json!(3))).unwrap();
         let binding = Name {source:None,
             cell: cell.clone(),
-            metadata: json!({"declared_by":"model","declaration_phase":"module"}),
+            metadata: NameMetadata { declared_by: Some("model".into()), declaration_phase: Some(DeclarationPhase::Module), ..Default::default() },
         };
         for (scope, name) in [
             ("model", "removed"),
@@ -309,7 +310,7 @@ mod tests {
             "saved",
             &Name {source:None,
                 cell: cell.clone(),
-                metadata: json!({}),
+                metadata: Default::default(),
             },
         )
         .unwrap();
@@ -318,7 +319,7 @@ mod tests {
             "broken",
             Name {source:None,
                 cell,
-                metadata: json!({"declared_by":"model","diagnostic":{"path":"test.lua"}}),
+                metadata: crate::storage::NameMetadata { declared_by: Some("model".into()), diagnostic: Some(crate::storage::DiagnosticSite::from(crate::storage::DeclarationLocation { path: "test.lua".into(), line: 1 })), ..Default::default() },
             },
         )
         .unwrap();
@@ -338,7 +339,7 @@ mod tests {
         db.cell_complete(&cell, &test_result(json!(3))).unwrap();
         let binding = Name {source:None,
             cell: cell.clone(),
-            metadata: json!({}),
+            metadata: Default::default(),
         };
         db.cell_bind("model", "old", &binding).unwrap();
         db.cell_bind("model", "alias", &binding).unwrap();
@@ -373,7 +374,7 @@ mod tests {
                         "amount",
                         &Name {source:None,
                             cell: old.clone(),
-                            metadata: json!({"line":10}),
+                            metadata: Default::default(),
                         },
                     )
                     .unwrap();
@@ -394,7 +395,7 @@ mod tests {
                         "amount",
                         &Name {source:None,
                             cell: new.clone(),
-                            metadata: json!({"line":20}),
+                            metadata: Default::default(),
                         },
                     )
                     .unwrap();

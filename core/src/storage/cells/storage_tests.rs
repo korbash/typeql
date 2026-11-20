@@ -12,7 +12,7 @@ fn candidate(cell: &CellId) -> Name {
     Name {
         cell: cell.clone(),
         source: None,
-        metadata: json!({"declared_by":"fixture"}),
+        metadata: NameMetadata { declared_by: Some("fixture".into()), ..Default::default() },
     }
 }
 fn path() -> std::path::PathBuf {
@@ -42,7 +42,7 @@ fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
             .unwrap();
         let mut alias = candidate(&cell);
         alias.source = Some(key.clone());
-        alias.metadata["declared_by"] = json!("alias-owner");
+        alias.metadata.declared_by = Some("alias-owner".into());
         db.cell_bind("aliases", "x", &alias).unwrap();
         db.commit().unwrap();
         let database = db.database.borrow();

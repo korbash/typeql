@@ -58,7 +58,7 @@ impl Graph {
     fn physical_publish(&self, key: &str, domain: &CellId, contract: Contract) -> Result<()> {
         crate::context::with(|c| {
             c.store
-                .cell_check_export(BINDING_NAMES, key, None, &Value::Null)?;
+                .cell_check_export(BINDING_NAMES, key, None)?;
             let (owner, factory) = c.store.saved_name_context().unwrap_or_default();
             c.store.physical_put(
                 key,
@@ -74,7 +74,7 @@ impl Graph {
                 &CellName {
                     source: None,
                     cell: domain.clone(),
-                    metadata: json!({"kind":"physical-binding"}),
+                    metadata: NameMetadata { kind: Some(NameKind::PhysicalBinding), ..Default::default() },
                 },
             )
         })
@@ -193,7 +193,7 @@ impl Graph {
                     &CellName {
                         source: None,
                         cell: field,
-                        metadata: json!({"kind":"implementation-column"}),
+                        metadata: NameMetadata { kind: Some(NameKind::ImplementationColumn), ..Default::default() },
                     },
                 )
             })?;

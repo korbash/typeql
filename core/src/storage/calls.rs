@@ -2,7 +2,6 @@
 use super::*;
 use crate::CoreError;
 use crate::lua_boundary::{CallMemo, CallStart, DimensionInput};
-use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 mod code;
 mod outputs;
@@ -25,7 +24,7 @@ pub(super) struct Frame {
 impl Store {
     pub(super) fn capture_name(&self, scope: &str, name: &str, value: &CellName) {
         if scope.starts_with(CACHE_PREFIX) || name=="*" { return; }
-        let owner = value.metadata["declared_by"].as_str().unwrap_or("");
+        let owner = value.metadata.owner();
         for frame in self.call_frames.borrow_mut().iter_mut() {
             if owner == frame.caller {
                 frame.names.insert((CellNameKey {domain:None,
@@ -81,13 +80,13 @@ impl Store {
         };
         self.cell_result_required(&value.cell)?;
         if cache || key.name != "*" {
-            value.metadata["declared_by"] = json!(caller);
+            value.metadata.declared_by = Some(caller.into());
             let factory = self
                 .saved_name_owner
                 .borrow()
                 .as_ref()
                 .is_some_and(|(_, factory)| *factory);
-            value.metadata["declaration_phase"] = json!(if factory { "factory" } else { "module" });
+            value.metadata.declaration_phase = Some(DeclarationPhase::from_factory(factory));
         }
         Ok(Some(value))
     }
@@ -143,14 +142,14 @@ impl Store {
                         // never in the immutable memo entry.
                         let current=db.cell_candidates(&public.namespace,&public.storage_name())?;
                         let current=if current.is_empty(){db.cell_previous_candidates(&public.namespace,&public.storage_name())?}else{current};
-                        if let Some(current)=current.iter().find(|value|value.metadata["declared_by"]==caller).or_else(||current.first()) {
-                            for key in ["definition","doc","bindings","facade","order"] {
-                                if matches!(key,"facade"|"order") {continue;}
-                                if let Some(value)=current.metadata.get(key){public_value.metadata[key]=value.clone();cache_value.metadata[key]=value.clone();}
-                            }
+                        if let Some(current)=current.iter().find(|value|value.metadata.owner() == caller).or_else(||current.first()) {
+                            public_value.metadata.definition.clone_from(&current.metadata.definition);
+                            public_value.metadata.doc.clone_from(&current.metadata.doc);
+                            cache_value.metadata.definition.clone_from(&public_value.metadata.definition);
+                            cache_value.metadata.doc.clone_from(&public_value.metadata.doc);
                         }
                         bindings.push((cache.clone(),cache_value));
-                        if !public.namespace.starts_with('@') {db.cell_check_export(&public.namespace,&public.storage_name(),None,&Value::Null)?;}
+                        if !public.namespace.starts_with('@') {db.cell_check_export(&public.namespace,&public.storage_name(),None)?;}
                         bindings.push((public.clone(),public_value));
                     }
                     None=>available=false,
@@ -198,16 +197,11 @@ impl Store {
         let frame = self.call_cancel(&key)?;
         let outputs = outputs::capture(self, &key, &frame.caller, request.results, resolve)?;
         let mut names=Vec::new();
-        for ((public,initial),mut value) in frame.names {
+        for ((public,initial),value) in frame.names {
             // A produced declaration is rooted independently of its mutable public
             // binding. Borrowed Name outputs do not enter this map.
             let name=format!("declaration/{:x}",Sha256::digest(canonical_key(&(&public,initial))?));
             let cache=CellNameKey {domain:None,namespace:format!("{CACHE_PREFIX}{key}"),name};
-            if let Some(metadata)=value.metadata.as_object_mut() {
-                for key in ["facade", "declaration", "returns", "type"] { metadata.remove(key); }
-                // Preserve real declaration flags; the cache namespace/key already
-                // identifies this call root and aliases must not invent nominality.
-            }
             self.cell_bind(&cache.namespace,&cache.name,&value)?;
             names.push((public,cache));
         }

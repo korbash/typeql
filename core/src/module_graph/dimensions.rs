@@ -3,7 +3,7 @@ use super::*;
 
 impl Graph {
     pub(super) fn dimension(&mut self, declaration: crate::lua_boundary::DimensionDeclaration, foreign: bool) -> Result<()> {
-        let location = json!(declaration.location);
+        let location = declaration.location.clone();
         let token = declaration.reference.clone();
         let name = declaration.name.clone();
         let namespace = declaration.namespace.clone();
@@ -12,9 +12,9 @@ impl Graph {
                 let previous = if matches!(&error, CoreError::Semantic(error) if error.kind == crate::error::SemanticErrorKind::DuplicateDeclaration) {
                     crate::context::with(|c| c.store.cell_name(&namespace, &name))?
                 } else { None };
-                let related = previous.map(|previous| json!([previous.metadata["definition"],location])).unwrap_or(Value::Null);
+                let related = previous.map(|previous| vec![previous.metadata.related(None), Some(location.clone().into())]);
                 let cell = complete_at(CellFormula {operation: crate::storage::cell_operation::Operation::Error(error.to_string()), inputs: vec![]},
-                    &location,&related,None,&name)?;
+                    &location,related,&name)?;
                 self.values.insert(token, AddressValue::Cell(cell));
                 Ok(())
             }
@@ -22,7 +22,7 @@ impl Graph {
         }
     }
 
-    fn install_dimension(&mut self, declaration: crate::lua_boundary::DimensionDeclaration, foreign: bool, location: &Value) -> Result<()> {
+    fn install_dimension(&mut self, declaration: crate::lua_boundary::DimensionDeclaration, foreign: bool, location: &DeclarationLocation) -> Result<()> {
         use crate::storage::CellInput;
 
         if foreign { return Err("value belongs to another project".into()); }
@@ -30,7 +30,7 @@ impl Graph {
             reference: token, name, namespace, representation, representation_project: _, parent, view,
             location: _, identity_name, has_identity, doc,
         } = declaration;
-        crate::context::with(|c| c.store.cell_check_dimension_declaration(&namespace,&name,&json!(token)))?;
+        crate::context::with(|c| c.store.cell_check_dimension_declaration(&namespace,&name,&token))?;
 
         let representation_type = self.syntax_cell(representation)?;
         let view_cell = view.map(|input| self.syntax_cell(input)).transpose()?;
@@ -53,23 +53,20 @@ impl Graph {
             None => complete_at(CellFormula {
                 operation: Operation::Dimension { declaration: crate::semantic_plan::identity::NominalDeclKey { namespace: namespace.clone(), name: name.clone() }, identity },
                 inputs: std::iter::once(representation_type).chain(parent_cell).map(CellInput::Cell).collect(),
-            },location,&Value::Null,None,&name)?,
+            },location,None,&name)?,
         };
 
-        let doc = json!(doc);
         crate::context::with(|c| c.store.cell_bind(
             &namespace, &name, &CellName {
-                source:None,cell:cell.clone(),metadata:json!({
-                    "kind":"dimension-declaration","declaration_ref":token,
-                    "definition":location,"explicit_doc":doc,"doc":c.store.name_documentation(location,&doc)?,
-                }),
+                source: None, cell: cell.clone(), metadata: NameMetadata {
+                    kind: Some(NameKind::DimensionDeclaration), declaration_ref: Some(token.clone()),
+                    definition: Some(location.clone()), doc: c.store.name_documentation(location, doc.as_deref())?,
+                    explicit_doc: doc, ..Default::default()
+                },
             },
         ))?;
         self.values.insert(token, AddressValue::Cell(cell.clone()));
         let composition = compose_current_names(&cell.0, std::iter::empty())?;
-        crate::context::with(|c| c.store.cell_bind_composition(
-            &cell.0,
-            &CellName { source: None, cell: composition, metadata: json!({}) },
-        ))
+        crate::context::with(|c| c.store.cell_bind_composition(&cell.0, composition))
     }
 }

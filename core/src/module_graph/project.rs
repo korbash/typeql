@@ -2,12 +2,12 @@
 use super::*;
 
 impl Graph {
-    pub(super) fn validate_family_at(&self, location: &Value, related: &Value, owner: Option<&str>, diagnostic_name: &str, namespace: &str, name: &str) -> Result<()> {
+    pub(super) fn validate_family_at(&self, location: &DeclarationLocation, namespace: &str, name: &str) -> Result<()> {
         let family=crate::storage::CellNameKey{domain:Some("*".into()),namespace:namespace.into(),name:name.into()};
         let recipe=CellFormula{operation:Operation::MetricFamily { key: family, groups: None },inputs:vec![]};
         let formula=cell_evaluator()?.select(&recipe,|key|crate::context::with(|c|c.store.cell_selector_bindings(key)),|id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing family candidate")?,c.store.cell_result_required(id)?))))?;
-        let cell=complete_at(formula,location,related,owner,diagnostic_name)?;
-        crate::context::with(|c|c.store.cell_bind(&format!("@metric-validation/{}",c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default()),&format!("{namespace}.{name}"),&CellName{source:None,cell,metadata:json!({"definition":location,"name":name})}))
+        let cell=complete_at(formula, location, None, if name == "*" { "" } else { name })?;
+        crate::context::with(|c|c.store.cell_bind(&format!("@metric-validation/{}",c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default()),&format!("{namespace}.{name}"),&CellName{source:None,cell,metadata: NameMetadata { definition: Some(location.clone()), subject: crate::storage::DiagnosticSubject { name: Some(name.into()), scope: None }, ..Default::default() }}))
     }
 
     pub(crate) fn name_fact(&mut self, fact: crate::lua_boundary::NameFact, foreign: bool) -> Result<()> {
@@ -29,34 +29,33 @@ impl Graph {
                 let path = crate::context::with(|c| c.store.canonical_file_path(&path));
                 crate::context::with(|c| {
                     let scope = "@project/default-namespaces";
-                    let cell = match c.store.cell_check_export(scope, &path, None, &Value::Null) {
+                    let cell = match c.store.cell_check_export(scope, &path, None) {
                         Ok(_) => complete(CellFormula { operation: Operation::Namespace(namespace.clone()), inputs: vec![] })?,
                         Err(error) if !error.invalidates_command() => {
                             complete_at(CellFormula { operation: Operation::Error(error.to_string()), inputs: vec![] },
-                                &json!(location), &Value::Null, None, "")?;
+                                &location, None, "")?;
                             return Ok(());
                         }
                         Err(error) => return Err(error),
                     };
                     c.store.cell_bind(scope, &path, &CellName {
-                        source: None, cell, metadata: json!({"namespace":namespace,"definition":location}),
+                        source: None, cell, metadata: NameMetadata { definition: Some(location), ..Default::default() },
                     })
                 })
             }
             NameFact::NamespaceInclude { namespace, view, location } => {
                 let scope = crate::scope::FileScope { imports: vec![view] };
                 let cell = complete(CellFormula { operation: Operation::Scope(scope), inputs: vec![] })?;
-                let location = json!(location);
                 crate::context::with(|c| c.store.cell_bind(&namespace, &format!("@include/{}", cell.0), &CellName {
-                    source: None, cell, metadata: json!({"definition":location}),
+                    source: None, cell, metadata: NameMetadata { definition: Some(location.clone()), ..Default::default() },
                 }))?;
-                self.validate_family_at(&location, &Value::Null, None, "", &namespace, "*")
+                self.validate_family_at(&location, &namespace, "*")
             }
         }
     }
     fn file_scope(&self, path: String, scope: crate::lua_boundary::ExecutedScope) -> Result<()> {
         let import_locations = scope.imports.iter().map(|import| {
-            json!({"namespace":import.view.namespace,"definition":import.definition})
+            ImportLocation { namespace: import.view.namespace.clone(), definition: import.definition.clone() }
         }).collect::<Vec<_>>();
         let mut scope = crate::scope::FileScope { imports: scope.imports.into_iter().map(|import| import.view).collect() };
         scope.canonicalize();
@@ -65,20 +64,20 @@ impl Graph {
             |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
             |id| crate::context::with(|c| Ok((c.store.cell_formula(id)?.ok_or("missing scope input")?, c.store.cell_result_required(id)?))),
         )?;
-        let location = json!({"path":path,"line":1});
-        let cell = complete_at(formula, &location, &Value::Null, None, "")?;
+        let location = DeclarationLocation { path: path.clone(), line: 1 };
+        let cell = complete_at(formula, &location, None, "")?;
         crate::context::with(|c| {
             let key = crate::storage::CellNameKey {
                 domain: None, namespace: crate::scope::FILE_SCOPES.into(), name: c.store.canonical_file_path(&path),
             };
             let owner = c.store.saved_name_context().map(|(module, _)| module).unwrap_or_default();
             for old in c.store.cell_candidates(&key.namespace, &key.storage_name())?.into_iter()
-                .filter(|old| old.metadata["declared_by"].as_str().unwrap_or("") == owner)
+                .filter(|old| old.metadata.owner() == owner)
             {
                 c.store.cell_retarget_candidate(&key, &owner, &old.cell, &cell)?;
             }
             c.store.cell_bind(&key.namespace, &key.storage_name(), &CellName {
-                source: None, cell, metadata: json!({"definition":location,"import_locations":import_locations}),
+                source: None, cell, metadata: NameMetadata { definition: Some(location), import_locations, ..Default::default() },
             })
         })
     }
@@ -89,17 +88,17 @@ impl Graph {
         let name = declaration.name;
         self.values.insert(declaration.reference, AddressValue::Namespace(name.clone()));
         if declaration.borrowed { return Ok(()); }
-        let location = json!(declaration.location);
+        let location = declaration.location;
         let cell = complete_at(CellFormula { operation: Operation::Namespace(name.clone()), inputs: vec![] },
-            &location, &Value::Null, None, &name)?;
+            &location, None, &name)?;
         crate::context::with(|c| c.store.cell_bind(
             crate::storage::PROJECT_NAMESPACES, &name, &CellName {
-                source: None, cell, metadata: json!({"definition":location}),
+                source: None, cell, metadata: NameMetadata { definition: Some(location.clone()), ..Default::default() },
             },
         ))?;
         Ok(())
     }
-    pub(crate) fn visible_types(&self, path: &str) -> Result<Vec<(String, crate::semantic_plan::Type, Value)>> {
+    pub(crate) fn visible_types(&self, path: &str) -> Result<Vec<(String, crate::semantic_plan::Type, Option<DeclarationLocation>)>> {
         use crate::semantic_plan::values::StaticType;
         let scope = self.existing_scope_at(path)?.map(|(_, scope)| scope).unwrap_or_default();
         let (names, _) = self.object_scope_names(&scope)?;
@@ -118,7 +117,7 @@ impl Graph {
             }
             let result = crate::context::with(|c| c.store.cell_result_required(&binding.cell))?;
             if let StaticType::Set(dtype) = result.r#type {
-                entries.push((name, dtype, binding.metadata["definition"].clone()));
+                entries.push((name, dtype, binding.metadata.definition.clone()));
             }
         }
         Ok(entries)
@@ -130,7 +129,7 @@ impl Graph {
     }
     fn export(&mut self, declaration: crate::lua_boundary::ExportDeclaration, foreign: bool) -> Result<()> {
         let reference = declaration.reference.clone();
-        let location = json!(declaration.location);
+        let location = declaration.location.clone();
         let name = declaration.name.clone().unwrap_or_default();
         let namespace = match self.values.get(&declaration.namespace) {
             Some(AddressValue::Namespace(name)) => Some(name.clone()),
@@ -141,9 +140,9 @@ impl Graph {
                 let previous = if let Some(namespace) = namespace.filter(|_| matches!(&error, CoreError::Semantic(error) if error.kind == crate::error::SemanticErrorKind::DuplicateDeclaration)) {
                     crate::context::with(|c| c.store.cell_name(&namespace, &name))?
                 } else { None };
-                let related = previous.map(|binding| json!([binding.metadata["definition"], location])).unwrap_or(Value::Null);
+                let related = previous.map(|binding| vec![binding.metadata.related(None), Some(location.clone().into())]);
                 let cell = complete_at(CellFormula { operation: Operation::Error(error.to_string()), inputs: vec![] },
-                    &location, &related, None, &name)?;
+                    &location, related, &name)?;
                 self.values.insert(reference, AddressValue::Cell(cell));
                 Ok(())
             }
@@ -151,7 +150,7 @@ impl Graph {
         }
     }
     fn bind_export(
-        &mut self, declaration: crate::lua_boundary::ExportDeclaration, foreign: bool, location: &Value,
+        &mut self, declaration: crate::lua_boundary::ExportDeclaration, foreign: bool, location: &DeclarationLocation,
     ) -> Result<()> {
         use crate::lua_boundary::DimensionInput;
         use crate::storage::{CellInput, CellNameKey};
@@ -166,25 +165,25 @@ impl Graph {
             chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
         }).ok_or("export name must be an identifier")?;
         if declaration.invalid {
-            crate::context::with(|c| c.store.cell_check_export(&namespace, name, None, &Value::Null))?;
+            crate::context::with(|c| c.store.cell_check_export(&namespace, name, None))?;
             return Err("namespace exports must be dimensions, metrics or functions".into());
         }
         let key = CellNameKey { domain: None, namespace: namespace.clone(), name: name.into() };
         if let Some(previous) = crate::context::with(|c| c.store.cell_name(&namespace, name))? {
             let retiring = crate::context::with(|c| c.store.saved_name_context().is_some_and(|(module, _)| {
-                previous.metadata["declared_by"] == module && c.store.cell_declaration_retiring(&module, &key)
+                previous.metadata.owner() == module && c.store.cell_declaration_retiring(&module, &key)
             }));
-            let initial_declaration = matches!(&declaration.value, Some(DimensionInput::Address(reference)) if previous.metadata["declaration_ref"] == *reference);
-            if !retiring && (previous.metadata.get("export_definition").is_some() || !initial_declaration) {
+            let initial_declaration = matches!(&declaration.value, Some(DimensionInput::Address(reference)) if previous.metadata.declaration_ref.as_ref() == Some(reference));
+            if !retiring && (previous.metadata.export_definition.is_some() || !initial_declaration) {
                 return Err(crate::error::SemanticError::new(crate::error::SemanticErrorKind::DuplicateDeclaration, format!("duplicate export {namespace}.{name}")).into());
             }
         }
         if let Some(callable) = declaration.callable {
             crate::context::with(|c| c.store.define_namespace_callable(&callable.key, callable.code))?;
             let cell = complete_at(CellFormula { operation: Operation::CodeExport(callable.key.clone()), inputs: vec![] },
-                location, &Value::Null, None, name)?;
+                location, None, name)?;
             return crate::context::with(|c| c.store.cell_bind(&namespace, name, &CellName {
-                source: None, cell, metadata: json!({"kind":"function","definition":location,"export_definition":location}),
+                source: None, cell, metadata: NameMetadata { kind: Some(NameKind::Function), definition: Some(location.clone()), export_definition: Some(location.clone()), ..Default::default() },
             }));
         }
         let input = self.returned_reference(declaration.value.ok_or("namespace object has no logical declaration")?)?;
@@ -201,16 +200,16 @@ impl Graph {
         if matches!(crate::context::with(|c| c.store.cell_result_required(&cell))?.r#type, crate::semantic_plan::values::StaticType::Metric(_)) {
             return Err("publish metrics through Receiver.name".into());
         }
-        let doc = json!(declaration.doc);
+        let doc = declaration.doc;
         crate::context::with(|c| {
             let module = c.store.saved_name_context().map(|(module, _)| module).unwrap_or_default();
             let mut metadata = c.store.cell_candidates(&namespace, name)?.into_iter()
-                .find(|candidate| candidate.cell == cell && candidate.metadata["declared_by"].as_str().unwrap_or("") == module)
-                .map(|candidate| candidate.metadata).unwrap_or_else(|| json!({"kind":"export"}));
-            metadata["export_definition"] = location.clone();
-            metadata["definition"] = location.clone();
-            metadata["explicit_doc"] = doc.clone();
-            metadata["doc"] = c.store.name_documentation(location, &doc)?;
+                .find(|candidate| candidate.cell == cell && candidate.metadata.owner() == module)
+                .map(|candidate| candidate.metadata).unwrap_or(NameMetadata { kind: Some(NameKind::Export), ..Default::default() });
+            metadata.export_definition = Some(location.clone());
+            metadata.definition = Some(location.clone());
+            metadata.doc = c.store.name_documentation(location, doc.as_deref())?;
+            metadata.explicit_doc = doc;
             c.store.cell_bind(&namespace, name, &CellName { source, cell, metadata })
         })?;
         Ok(())

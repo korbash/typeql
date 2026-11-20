@@ -2,7 +2,6 @@
 use super::*;
 use crate::CoreError;
 use crate::lua_boundary::{CallableCode, CallableKey, DimensionInput, LogicalShape, ModuleInfo, ModuleInput, ModuleOutput, ModuleSave, ModuleWork, ModuleWorkRequest, OutputKey, PhysicalInput};
-use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) const MODULES: TableDefinition<&str, &[u8]> = TableDefinition::new("modules");
 
@@ -297,12 +296,12 @@ impl Store {
     pub(crate) fn module_unavailable(&self, path: &str) -> Result<bool> {
         let scope = format!("@error/{}", self.module_namespace(path));
         for (_, candidate) in self.cell_members(&scope)? {
-            let diagnostic = &candidate.metadata["diagnostic"];
-            if diagnostic["path"] != path { continue; }
-            match diagnostic["code"].as_str() {
-                Some("lua_syntax" | "lua_syntax_dependency") => return Ok(true),
-                Some("module_failure") => return Err(self.cell_error_message(&candidate)?.into()),
-                _ => {}
+            let Some(diagnostic) = &candidate.metadata.diagnostic else { continue };
+            if diagnostic.location.path != path { continue; }
+            match diagnostic.code {
+                Some(DiagnosticCode::LuaSyntax | DiagnosticCode::LuaSyntaxDependency) => return Ok(true),
+                Some(DiagnosticCode::ModuleFailure) => return Err(self.cell_error_message(&candidate)?.into()),
+                None => {}
             }
         }
         Ok(false)
@@ -380,9 +379,10 @@ impl Store {
         let observed = self.module_inputs.borrow().get(name).cloned();
         let (origin, cause, diagnostics) = if let Some(first) = file.syntax.first() {
             let diagnostics = file.syntax.iter().map(|error| {
-                (syntax_cause(name, &error.message), json!({
-                    "path":path,"line":error.line,"range":error.range,"code":"lua_syntax"
-                }))
+                let mut site = DiagnosticSite::from(DeclarationLocation { path: path.into(), line: error.line as u64 });
+                site.range = Some(error.range.clone());
+                site.code = Some(DiagnosticCode::LuaSyntax);
+                (syntax_cause(name, &error.message), site)
             }).collect::<Vec<_>>();
             (name.to_owned(), syntax_cause(name, &first.message), diagnostics)
         } else {
@@ -399,7 +399,8 @@ impl Store {
                 }
             }
             let Some((origin, cause)) = blocked else { return Ok(false) };
-            let diagnostic = json!({"path":path,"line":1,"code":"lua_syntax_dependency"});
+            let mut diagnostic = DiagnosticSite::from(DeclarationLocation { path: path.into(), line: 1 });
+            diagnostic.code = Some(DiagnosticCode::LuaSyntaxDependency);
             (origin, cause.clone(), vec![(cause, diagnostic)])
         };
         for (key, _) in self.cell_members(&scope)? {
@@ -407,7 +408,7 @@ impl Store {
         }
         for (message, diagnostic) in diagnostics {
             let cell = self.syntax_error_cell(&message)?;
-            self.cell_publish_error(&cell, &json!({"declared_by":name,"diagnostic":diagnostic}), "", "syntax")?;
+            self.cell_publish_error(&cell, &NameMetadata { declared_by: Some(name.into()), diagnostic: Some(diagnostic), ..Default::default() }, "", "syntax")?;
         }
         let root = self.syntax_error_cell(&cause)?;
         self.cell_invalidate_syntax_names(name, path, &root)?;
@@ -445,7 +446,10 @@ impl Store {
             self.cell_bind(&key.namespace, &key.name, &CellName {
                 source: None,
                 cell,
-                metadata: json!({"declared_by":result.name,"declaration_phase":"module","definition":{"path":result.path,"line":1}}),
+                metadata: NameMetadata {
+                    declared_by: Some(result.name.clone()), declaration_phase: Some(DeclarationPhase::Module),
+                    definition: Some(DeclarationLocation { path: result.path.clone(), line: 1 }), ..Default::default()
+                },
             })?;
         }
         let code = code_version(self, &result.path, &mut HashSet::new())?;
@@ -618,8 +622,8 @@ impl Store {
         let mut names=std::collections::BTreeSet::new();
         for owner in owners {
             let source::RegionOwner::Name{key,declared_by}=owner;
-            if self.cell_candidates(&key.namespace,&key.storage_name())?.iter().any(|candidate|candidate.metadata["declared_by"].as_str().unwrap_or("")==declared_by
-                && candidate.metadata["definition"]["path"].as_str().is_some_and(|definition|self.canonical_file_path(definition)==self.canonical_file_path(path))) {names.insert(key);}
+            if self.cell_candidates(&key.namespace,&key.storage_name())?.iter().any(|candidate|candidate.metadata.owner()==declared_by
+                && candidate.metadata.definition.as_ref().is_some_and(|definition|self.canonical_file_path(&definition.path)==self.canonical_file_path(path))) {names.insert(key);}
         }
         Ok(names.into_iter().collect())
     }

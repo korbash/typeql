@@ -9,6 +9,8 @@ use std::{
     rc::Rc,
 };
 use typeql_protocol::protocol::SavedSource;
+use typeql_protocol::lua::SyntaxRange;
+pub use crate::lua_boundary::DeclarationLocation;
 #[macro_use]
 mod tables;
 mod calls;
@@ -20,6 +22,9 @@ pub(crate) use cells::PROJECT_NAMESPACES;
 pub(crate) use cells::{Formula as CellFormula, Wave as CellWave};
 pub use cells::{Name as CellName, User as CellUser};
 mod modules;
+mod name_metadata;
+pub use name_metadata::{CellDiagnostic, NameMetadata};
+pub(crate) use name_metadata::{DeclarationPhase, DiagnosticCode, DiagnosticSite, DiagnosticSubject, ImportLocation, NameKind, RelatedLocation};
 mod ordered;
 mod source;
 mod staging;
@@ -38,30 +43,6 @@ pub struct StorageStats {
     pub commits: u64,
     pub write_transactions: u64,
     pub durable_commit_ns: u64,
-}
-
-/// A cell error with its typed location and additional public source metadata.
-#[derive(Debug, Serialize)]
-pub struct CellDiagnostic {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub line: Option<u64>,
-    pub message: String,
-    #[serde(flatten)]
-    details: serde_json::Map<String, serde_json::Value>,
-}
-
-impl CellDiagnostic {
-    pub(crate) fn range(&self) -> Option<typeql_protocol::lua::SyntaxRange> {
-        serde_json::from_value(self.details.get("range")?.clone()).ok()
-    }
-}
-
-impl std::fmt::Display for CellDiagnostic {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}: {}", self.path.as_deref().unwrap_or("<model>"), self.line.unwrap_or(1), self.message)
-    }
 }
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
@@ -114,7 +95,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 50; // Typed formula operation rows.
+const SCHEMA_VERSION: u32 = 51; // Typed Name metadata.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 24; // Prove registration on exact metric domains.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -1736,7 +1717,7 @@ mod tests {
         let cell = engine.with(|| {
             engine.0.module_graph.borrow().syntax_cell(DimensionInput::Builtin { builtin: kind })
         }).unwrap();
-        CellName { source: None, cell, metadata: json!({}) }
+        CellName { source: None, cell, metadata: Default::default() }
     }
 
     fn set_test_imports(engine: &crate::Engine, path: &str, namespaces: &[&str]) {
@@ -1831,7 +1812,7 @@ mod tests {
         let input = store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("input".into(), crate::storage::cell_operation::Datum::Integer(1)), inputs: vec![] }).unwrap();
         let name = CellNameKey {domain:None, namespace: "test".into(), name: "value".into() };
         let output = store.cell_put(&CellFormula { operation: crate::storage::cell_operation::Operation::Fixture("output".into(), crate::storage::cell_operation::Datum::Null), inputs: vec![CellInput::Cell(input.clone()), CellInput::Name(name.clone())] }).unwrap();
-        store.cell_bind("test", "value", &CellName {source:None, cell: output.clone(), metadata: json!({"declared_by":"test"}) }).unwrap();
+        store.cell_bind("test", "value", &CellName {source:None, cell: output.clone(), metadata: NameMetadata { declared_by: Some("test".into()), ..Default::default() } }).unwrap();
         assert_eq!(store.cell_refcount(&input).unwrap(), 1);
         assert_eq!(store.cell_refcount(&output).unwrap(), 1);
         assert_eq!(store.name_users(&name).unwrap(), vec![CellUser::Cell(output.clone())]);

@@ -211,7 +211,7 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
         let graph=c.module_graph.borrow();
         ["tuple", "pair"].into_iter().map(|name| {
             let cell=reference(&graph,&json!(format!("@typeql:{name}")))?;
-            c.store.cell_bind("fixtures",name,&CellName { source: None, cell: cell.clone(), metadata: json!({}) })?;
+            c.store.cell_bind("fixtures",name,&CellName { source: None, cell: cell.clone(), metadata: Default::default() })?;
             Ok((name,cell))
         }).collect::<Result<Vec<_>>>()
     })).unwrap();

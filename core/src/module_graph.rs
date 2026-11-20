@@ -1,8 +1,9 @@
 //! Ordered symbolic declarations and the saved graph views used by inspection.
 use crate::{
-    storage::{cell_operation::{self, Operation}, CellFormula, CellId, CellName},
+    storage::{cell_operation::{self, Operation}, CellFormula, CellId, CellName, DeclarationLocation, DiagnosticSite, ImportLocation, NameKind, NameMetadata, RelatedLocation},
     CoreError,
 };
+#[cfg(test)]
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;

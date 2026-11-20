@@ -173,7 +173,7 @@ mod tests {
             name,
             &Name {source:None,
                 cell: id.clone(),
-                metadata: json!({}),
+                metadata: Default::default(),
             },
         )
         .unwrap();
@@ -193,10 +193,10 @@ mod tests {
     #[test]
     fn one_name_keeps_one_owner_and_reference_on_idempotent_assignment() {
         let db=Store::memory().unwrap();let value=cell(&db,1,vec![]);
-        for module in ["one","one","two"] {db.cell_bind("shared","value",&Name{source:None,cell:value.clone(),metadata:json!({"declared_by":module,"declaration_phase":"module"})}).unwrap();}
+        for module in ["one","one","two"] {db.cell_bind("shared","value",&Name{source:None,cell:value.clone(),metadata: NameMetadata { declared_by: Some(module.into()), declaration_phase: Some(DeclarationPhase::Module), ..Default::default() }}).unwrap();}
         assert_eq!(db.cell_refcount(&value).unwrap(),1);
         assert_eq!(db.cell_members("shared").unwrap().len(),1);
-        assert_eq!(db.cell_name("shared","value").unwrap().unwrap().metadata["declared_by"],"one");
+        assert_eq!(db.cell_name("shared","value").unwrap().unwrap().metadata.owner(),"one");
         module(&db,"one",vec![NameKey{domain:None,namespace:"shared".into(),name:"value".into()}]);
         db.saved_names_begin("entry").unwrap();db.saved_name_scope("one",false,true).unwrap();db.cell_names_finish().unwrap();db.saved_names_end();
         assert!(db.cell_name("shared","value").unwrap().is_none());
@@ -206,8 +206,8 @@ mod tests {
     fn rejected_replacement_preserves_users_and_retarget_releases_old_cell() {
         let db=Store::memory().unwrap();let a=cell(&db,1,vec![]);let b=cell(&db,2,vec![]);
         let key=NameKey{domain:None,namespace:"shared".into(),name:"value".into()};
-        db.cell_bind(&key.namespace,&key.storage_name(),&Name{source:None,cell:a.clone(),metadata:json!({"declared_by":"one"})}).unwrap();
-        let error=db.cell_bind(&key.namespace,&key.storage_name(),&Name{source:None,cell:b.clone(),metadata:json!({"declared_by":"two"})}).unwrap_err();
+        db.cell_bind(&key.namespace,&key.storage_name(),&Name{source:None,cell:a.clone(),metadata: NameMetadata { declared_by: Some("one".into()), ..Default::default() }}).unwrap();
+        let error=db.cell_bind(&key.namespace,&key.storage_name(),&Name{source:None,cell:b.clone(),metadata: NameMetadata { declared_by: Some("two".into()), ..Default::default() }}).unwrap_err();
         assert!(error.to_string().contains("duplicate export shared.value"));
         assert_eq!(db.cell_name("shared","value").unwrap().unwrap().cell,a);
         assert_eq!(db.cell_refcount(&a).unwrap(),1);assert_eq!(db.cell_refcount(&b).unwrap(),0);
@@ -231,7 +231,7 @@ mod tests {
                 name,
                 &Name {source:None,
                     cell: a.clone(),
-                    metadata: json!({"declared_by":"one"}),
+                    metadata: NameMetadata { declared_by: Some("one".into()), ..Default::default() },
                 },
             )
             .unwrap();
@@ -347,7 +347,7 @@ mod alias_candidate_tests {
         let db=Store::memory().unwrap();
         let cell=db.cell_put(&Formula{ operation: crate::storage::cell_operation::Operation::Literal(crate::storage::cell_operation::Datum::Integer(1)), inputs:vec![] }).unwrap();db.cell_complete(&cell,&super::super::test_result(json!(1))).unwrap();
         let a=NameKey{domain:None,namespace:"source".into(),name:"a".into()};let b=NameKey{domain:None,namespace:"source".into(),name:"b".into()};let alias=NameKey{domain:None,namespace:"out".into(),name:"alias".into()};
-        let candidate=Name{cell:cell.clone(),source:Some(a.clone()),metadata:json!({"declared_by":"consumer"})};
+        let candidate=Name{cell:cell.clone(),source:Some(a.clone()),metadata: NameMetadata { declared_by: Some("consumer".into()), ..Default::default() }};
         db.cell_bind(&alias.namespace,&alias.name,&candidate).unwrap();db.commit().unwrap();db.begin().unwrap();
         let user=User::Name{key:alias.clone(),declared_by:"consumer".into()};assert_eq!(db.cell_refcount(&cell).unwrap(),1);assert_eq!(db.name_users(&a).unwrap(),vec![user.clone()]);
         let mut next=candidate.clone();next.source=Some(b.clone());db.cell_update_name_metadata(&alias,vec![next]).unwrap();assert!(db.name_users(&a).unwrap().is_empty());assert_eq!(db.name_users(&b).unwrap(),vec![user.clone()]);assert_eq!(db.cell_refcount(&cell).unwrap(),1);

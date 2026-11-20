@@ -154,7 +154,7 @@ fn independent_runs_and_positions_preserve_cell_identity() {
             for (namespace, index) in [("models.a", 0), ("models.b", 2)] {
                 let binding = c.store.cell_name(namespace, "Status").unwrap().unwrap();
                 assert_eq!(binding.cell.0, before[index].0.0);
-                assert_eq!(binding.metadata["definition"]["line"], 1,"the original publication retains its diagnostic position");
+                assert_eq!(binding.metadata.definition.unwrap().line, 1,"the original publication retains its diagnostic position");
             }
         })
     });
@@ -347,7 +347,7 @@ fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
         let extra_key=crate::storage::CellNameKey{name:"extra".into(),..value_key.clone()};
         for (key,owner) in [(&value_key,"one"),(&extra_key,"two")] {
             let candidates=c.store.cell_candidates(&key.namespace,&key.storage_name())?;
-            assert_eq!(candidates.len(),1);assert_eq!(candidates[0].metadata["declared_by"],owner);
+            assert_eq!(candidates.len(),1);assert_eq!(candidates[0].metadata.owner(),owner);
             assert!(c.store.cell_candidates(&key.namespace,&key.name)?.is_empty(),"an object key cannot address a metric");
         }
         assert!(c.store.cell_candidates("models.a","*")?.is_empty());

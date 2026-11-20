@@ -1235,17 +1235,17 @@ return true
             lookup("calculated").cell.0,
             lookup("calculated_alias").cell.0
         );
-        assert_eq!(lookup("calculated").metadata["doc"], "Calculated export");
+        assert_eq!(lookup("calculated").metadata.doc.as_deref(), Some("Calculated export"));
         assert_eq!(
-            lookup("calculated_alias").metadata["doc"],
-            "Calculation alias"
+            lookup("calculated_alias").metadata.doc.as_deref(),
+            Some("Calculation alias")
         );
-        assert_eq!(lookup("explicit").metadata["doc"], "Explicit parameter");
-        assert_eq!(lookup("multiline").metadata["doc"], "Multiline export");
+        assert_eq!(lookup("explicit").metadata.doc.as_deref(), Some("Explicit parameter"));
+        assert_eq!(lookup("multiline").metadata.doc.as_deref(), Some("Multiline export"));
         for i in 1..=2 {
             assert_eq!(
-                lookup(&format!("dynamic_{i}")).metadata["doc"],
-                format!("Dynamic {i}")
+                lookup(&format!("dynamic_{i}")).metadata.doc.as_deref(),
+                Some(format!("Dynamic {i}").as_str())
             );
         }
         for (saved, expected) in [
@@ -1287,14 +1287,14 @@ return true
             assert_eq!(report["new_cells"], 0, "{report}");
             assert_eq!(report["factory_calls"], 0, "{report}");
             assert_eq!(report["constructor_calls"], 0, "{report}");
-            assert_eq!(lookup("first").metadata["doc"], expected, "{saved}");
-            assert_eq!(lookup("second").metadata["doc"], "Second export");
-            assert_eq!(lookup("explicit").metadata["doc"], "Explicit parameter");
-            assert_eq!(lookup("multiline").metadata["doc"], "Multiline export");
+            assert_eq!(lookup("first").metadata.doc.as_deref(), expected.as_str(), "{saved}");
+            assert_eq!(lookup("second").metadata.doc.as_deref(), Some("Second export"));
+            assert_eq!(lookup("explicit").metadata.doc.as_deref(), Some("Explicit parameter"));
+            assert_eq!(lookup("multiline").metadata.doc.as_deref(), Some("Multiline export"));
             for i in 1..=2 {
                 assert_eq!(
-                    lookup(&format!("dynamic_{i}")).metadata["doc"],
-                    format!("Dynamic {i}")
+                    lookup(&format!("dynamic_{i}")).metadata.doc.as_deref(),
+                    Some(format!("Dynamic {i}").as_str())
                 );
             }
             let before_reads = host.stats().unwrap()["calls"].clone();
@@ -1363,8 +1363,8 @@ return true
         publish_saved_change(&worker, &path).unwrap();
         fixture.hover_at(&mut worker, file, "explicit\nreturn");
         assert_eq!(
-            lookup("explicit").metadata["doc"],
-            "Changed explicit parameter"
+            lookup("explicit").metadata.doc.as_deref(),
+            Some("Changed explicit parameter")
         );
         assert_eq!(lookup("explicit").cell.0, explicit_cell);
         assert_eq!(cell_result(&host, &explicit_cell), explicit_result);
@@ -1381,8 +1381,8 @@ return true
             "{hover}"
         );
         assert_eq!(
-            lookup("explicit").metadata["doc"],
-            "Changed explicit parameter"
+            lookup("explicit").metadata.doc.as_deref(),
+            Some("Changed explicit parameter")
         );
     }
 

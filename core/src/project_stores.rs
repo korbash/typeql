@@ -4,8 +4,6 @@ use crate::{
     context::{self, CoreContext},
     CoreError, Transaction,
 };
-#[cfg(test)]
-use serde_json::json;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
@@ -271,7 +269,7 @@ mod script_context_tests {
                 assert_eq!(child.store.saved_name_context(),Some(("script".into(),false)));
                 let cell=child.store.cell_put(&crate::storage::CellFormula{operation: crate::storage::cell_operation::Operation::Error("cause".into()), inputs: vec![]}).unwrap();
                 child.store.cell_complete(&cell,&crate::semantic_plan::values::Completed::new(crate::semantic_plan::values::Value::Error("cause".into()),crate::semantic_plan::values::StaticType::Error).unwrap()).unwrap();
-                child.store.cell_bind_error("failure",crate::storage::CellName{source:None,cell,metadata:json!({"diagnostic":{"path":"different-source.lua","line":4}})}).unwrap();
+                child.store.cell_bind_error("failure",crate::storage::CellName{source:None,cell,metadata: crate::storage::NameMetadata { diagnostic: Some(crate::storage::DiagnosticSite::from(crate::storage::DeclarationLocation { path: "different-source.lua".into(), line: 4 })), ..Default::default() }}).unwrap();
                 assert_eq!(child.store.cell_members("@error/script").unwrap().len(),1);
                 assert!(child.store.cell_members("@error/different-source.lua").unwrap().is_empty());
             }

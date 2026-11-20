@@ -85,11 +85,11 @@ pub enum LuaScalar {
     String(String),
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct DeclarationLocation {
-    pub(crate) path: String,
-    pub(crate) line: u64,
+pub struct DeclarationLocation {
+    pub path: String,
+    pub line: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -854,7 +854,7 @@ pub struct ModuleFailure {
     pub path: String,
     pub name: Option<String>,
     pub message: Option<String>,
-    pub code: Option<String>,
+    pub(crate) code: Option<crate::storage::DiagnosticCode>,
     pub dependency: Option<String>,
 }
 

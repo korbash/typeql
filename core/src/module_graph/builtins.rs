@@ -5,7 +5,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Metadata {
     types: crate::temporal::Types,
-    entries: BTreeMap<String, Value>,
+    entries: BTreeMap<String, NameMetadata>,
 }
 impl Graph {
     fn load_builtins(&self) -> Result<()> {
@@ -34,7 +34,10 @@ impl Graph {
             let name = declaration.name.as_str();
             if name.is_empty() { continue; }
             let dtype = self.declared_type(declaration.input)?;
-            let entry = json!({"name":declaration.name,"definition":declaration.definition,"description":declaration.description});
+            let entry = NameMetadata {
+                subject: crate::storage::DiagnosticSubject { name: Some(declaration.name.clone()), scope: None },
+                definition: declaration.definition, description: declaration.description, ..Default::default()
+            };
             if metadata.types.get(name) == Some(&dtype) && metadata.entries.get(name) == Some(&entry) { continue; }
             let cell = type_cell_for(&dtype, &mut complete)?;
             crate::context::with(|c| {

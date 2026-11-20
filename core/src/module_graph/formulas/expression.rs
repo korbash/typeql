@@ -2,7 +2,10 @@
 use super::*;
 impl Graph {
     pub(in crate::module_graph) fn complete_expression(&mut self, site: &crate::lua_boundary::ExpressionSite, name: &str, formula: CellFormula) -> Result<()> {
-        let cell = complete_at(formula, &json!(site.location), &Value::Null, None, name)?;
+        let cell = match &site.location {
+            Some(location) => complete_at(formula, location, None, name)?,
+            None => complete(formula)?,
+        };
         self.values.insert(site.reference.clone(), AddressValue::Cell(cell));
         Ok(())
     }

@@ -51,6 +51,11 @@ pub struct Definition {
     pub path: String,
     pub line: usize,
 }
+impl From<crate::storage::DeclarationLocation> for Definition {
+    fn from(location: crate::storage::DeclarationLocation) -> Self {
+        Self { path: location.path, line: location.line as usize }
+    }
+}
 #[derive(Clone, Deserialize, Serialize, Debug)]
 pub struct Export {
     pub namespace: String,

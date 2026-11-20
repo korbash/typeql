@@ -59,7 +59,7 @@ pub(crate) fn module_failure(c: &crate::context::CoreContext, failure: crate::lu
     graph.reject_module(
         None,
         crate::lua_boundary::DeclarationLocation { path: failure.path, line: 1 },
-        Some(failure.code.as_deref().unwrap_or("module_failure")),
+        Some(failure.code.unwrap_or(crate::storage::DiagnosticCode::ModuleFailure)),
         failure.name.as_deref(),
         message,
     )
@@ -87,10 +87,14 @@ impl Graph {
         })
     }
     pub(super) fn reject_module(&mut self, reference: Option<&str>, location: crate::lua_boundary::DeclarationLocation,
-        code: Option<&str>, owner: Option<&str>, message: &str,
+        code: Option<crate::storage::DiagnosticCode>, owner: Option<&str>, message: &str,
     ) -> Result<()> {
         let formula = CellFormula { operation: Operation::Error(module_failure_message(message)), inputs: vec![] };
-        let cell = complete_at(formula, &json!({"path":location.path,"line":location.line,"code":code}), &Value::Null, owner, "failure")?;
+        let cell = complete(formula)?;
+        let mut site = DiagnosticSite::from(location);
+        site.code = code;
+        let metadata = NameMetadata { declared_by: owner.map(str::to_owned), diagnostic: Some(site), ..Default::default() };
+        crate::context::with(|c| c.store.cell_publish_error(&cell, &metadata, "", "failure"))?;
         if let Some(reference) = reference {
             self.values.insert(reference.into(), AddressValue::Cell(cell));
         }

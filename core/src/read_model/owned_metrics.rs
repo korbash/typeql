@@ -90,7 +90,7 @@ fn owned_metric_view(
             _ => return Ok(None),
         };
     let result = if kind == "dimension" && binding.is_some() {
-        types.describe_type(result_type, &Value::Null)?
+        types.describe_type(result_type, None)?
     } else {
         types.owned(engine, store, result_type)?
     };
@@ -126,13 +126,13 @@ fn owned_metric_view(
         let result_type = entry.result.as_ref().unwrap_or(&dtype.result);
         let result = types.owned(engine, store, result_type)?;
         let binding = binding_descriptor(key, cell, name, &metadata, path);
-        metrics.push(json!({"name":name,"typeLabel":result.name,"definition":metadata["definition"],"description":metadata["doc"],"binding":binding,"applicability":if entry.full{"full"}else{"partial"}}));
+        metrics.push(json!({"name":name,"typeLabel":result.name,"definition":metadata.definition,"description":metadata.doc,"binding":binding,"applicability":if entry.full{"full"}else{"partial"}}));
     }
     let mut descriptor = json!({"kind":kind,"name":name,"type":result,"domain":domain,"invertible":invertible,"metrics":metrics,"functions":interface["functions"],"commonFunctions":interface["common_functions"]});
     if let Some(binding) = binding {
         descriptor["binding"] = json!(binding);
-        descriptor["definition"] = binding.definition.clone();
-        descriptor["description"] = binding.description.clone();
+        descriptor["definition"] = json!(binding.definition);
+        descriptor["description"] = json!(binding.description);
     }
     Ok(Some(descriptor))
 }
@@ -141,7 +141,7 @@ fn candidate_metadata(
     store: &Store,
     key: &crate::storage::CellNameKey,
     cell: &crate::storage::CellId,
-) -> Result<Value, CoreError> {
+) -> Result<NameMetadata, CoreError> {
     store
         .cell_candidates(&key.namespace, &key.storage_name())?
         .into_iter()
@@ -176,8 +176,8 @@ fn ambiguity_message(
                 &metadata,
                 path
             ));
-            row["definition"] = metadata["definition"].clone();
-            row["doc"] = metadata["doc"].clone();
+            row["definition"] = json!(metadata.definition);
+            row["doc"] = json!(metadata.doc);
             Ok(row)
         })
         .collect::<Result<Vec<_>, CoreError>>()?;
@@ -558,12 +558,12 @@ mod tests {
             owner.0.command(crate::Transaction::Begin).unwrap();
             let declared=owner.0.store.cell_put(&CellFormula{ operation: Operation::Fixture("domain-fixture".into(), crate::storage::cell_operation::Datum::String("sample.Input".into())), inputs:vec![] }).unwrap();
             owner.0.store.cell_complete(&declared,&Completed::new(OwnedValue::Set{plan:crate::semantic_plan::values::SetPlan::Static(domain_type.clone()),source:None},StaticType::Set(domain_type.clone())).unwrap()).unwrap();
-            owner.0.store.cell_bind("sample","Input",&CellName{source:None,cell:declared,metadata:json!({"definition":{"path":"/sample.lua","line":3}})}).unwrap();
+            owner.0.store.cell_bind("sample","Input",&CellName{source:None,cell:declared,metadata: NameMetadata { definition: Some(DeclarationLocation { path: "/sample.lua".into(), line: 3 }), ..Default::default() }}).unwrap();
             let cell=owner.0.store.cell_put(&CellFormula{ operation: Operation::Fixture("saved-metric-read-fixture".into(), crate::storage::cell_operation::Datum::Integer(7)), inputs:vec![] }).unwrap();
             let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
             owner.0.store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:domain_type.clone()},formula:expression.clone(),expression,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:domain_type.clone(),result:number.clone()})).unwrap()).unwrap();
-            for name in ["first","second"] {owner.0.store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata:json!({"doc":name,"definition":{"path":"/sample.lua","line":1}})}).unwrap();}
-            let scope=crate::scope::FileScope::default();let formula=CellFormula{operation: Operation::Scope(scope.clone()), inputs: vec![]};let scope_cell=owner.0.store.cell_put(&formula).unwrap();owner.0.store.cell_complete(&scope_cell,&Completed::new(OwnedValue::Scope(scope),StaticType::Scope).unwrap()).unwrap();owner.0.store.cell_bind(crate::scope::FILE_SCOPES,"/sample.lua",&CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
+            for name in ["first","second"] {owner.0.store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata: NameMetadata { doc: Some(name.into()), definition: Some(DeclarationLocation { path: "/sample.lua".into(), line: 1 }), ..Default::default() }}).unwrap();}
+            let scope=crate::scope::FileScope::default();let formula=CellFormula{operation: Operation::Scope(scope.clone()), inputs: vec![]};let scope_cell=owner.0.store.cell_put(&formula).unwrap();owner.0.store.cell_complete(&scope_cell,&Completed::new(OwnedValue::Scope(scope),StaticType::Scope).unwrap()).unwrap();owner.0.store.cell_bind(crate::scope::FILE_SCOPES,"/sample.lua",&CellName{source:None,cell:scope_cell,metadata: Default::default()}).unwrap();
             owner.0.command(crate::Transaction::Commit).unwrap();cell
         });
         let reader = Store::reader(&owner.published().unwrap()).unwrap();
@@ -680,7 +680,7 @@ mod tests {
                     &CellName {
                         source: None,
                         cell,
-                        metadata: json!({"definition":{"path":"/unrelated.lua","line":99}}),
+                        metadata: NameMetadata { definition: Some(DeclarationLocation { path: "/unrelated.lua".into(), line: 99 }), ..Default::default() },
                     },
                 )
                 .unwrap();
@@ -694,7 +694,7 @@ mod tests {
             let types = TypePresentation::default();
             let described = types.owned(&engine, &retargeted, &domain_type).unwrap();
             assert!(
-                described.definition.is_null(),
+                described.definition.is_none(),
                 "a retargeted Name must not link the old type to an unrelated declaration"
             );
         });

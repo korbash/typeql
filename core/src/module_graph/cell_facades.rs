@@ -34,12 +34,13 @@ pub(super) fn complete(formula: CellFormula) -> Result<CellId> {
 /// obsolete facade. Structural helper cells inherit the enclosing constructor's
 /// source metadata when their Error reaches that result.
 pub(super) fn complete_at(
-    formula: CellFormula, location: &Value, related: &Value, owner: Option<&str>, name: &str,
+    formula: CellFormula, location: &DeclarationLocation, related: Option<Vec<Option<RelatedLocation>>>, name: &str,
 ) -> Result<CellId> {
     let scope=if matches!(formula.operation, Operation::Formula { .. } | Operation::LiftLiteral) {formula.inputs.first().and_then(|input|if let crate::storage::CellInput::Cell(cell)=input {Some(cell.0.clone())}else{None}).unwrap_or_default()}else{String::new()};
     let selection=formula.operation.is_lookup().then(||formula.clone());
     let cell=complete(formula)?;
-    let mut metadata=json!({"diagnostic":location,"related":related});
+    let mut diagnostic = DiagnosticSite::from(location.clone());
+    diagnostic.related = related;
     if let Some(formula)=selection {
         if matches!(formula.operation.condition(), Some(crate::semantic_plan::saved::SelectionCondition::RejectedNameConflict { .. })) {
             let mut evaluator=cell_evaluator()?;
@@ -49,13 +50,13 @@ pub(super) fn complete_at(
             let mut related=Vec::new();
             for (key,cell) in chosen {
                 for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))?.into_iter().filter(|binding|binding.cell==cell) {
-                    if binding.metadata["definition"].is_object() {let mut place=binding.metadata["definition"].clone();place["name"]=json!(format!("{}.{}",key.namespace,key.name));related.push(place);}
+                    related.extend(binding.metadata.related(Some(format!("{}.{}", key.namespace, key.name))).map(Some));
                 }
             }
-            metadata["related"]=json!(related);
+            diagnostic.related = Some(related);
         }
     }
-    if let Some(module)=owner {metadata["declared_by"]=json!(module);}
+    let metadata = NameMetadata { diagnostic: Some(diagnostic), ..Default::default() };
     crate::context::with(|c|c.store.cell_publish_error(&cell,&metadata,&scope,name))?;
     Ok(cell)
 }

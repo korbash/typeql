@@ -105,21 +105,21 @@ impl Store {
                 // Diagnostic keys contain the current erroneous CellId. Retarget
                 // by ordinary remove+publish, so a public root and its existing
                 // diagnostic converge on one canonical Name/refcount.
-                let diagnostics=self.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().filter(|value|value.cell==*old && value.metadata["declared_by"]==*module).collect::<Vec<_>>();
+                let diagnostics=self.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().filter(|value|value.cell==*old && value.metadata.owner() == module).collect::<Vec<_>>();
                 self.cell_remove_candidate(key,module,old)?;
                 if matches!(self.cell_result_required(new)?.value,crate::semantic_plan::values::Value::Error(_)) {
                     for value in diagnostics {
-                        changed.extend(self.cell_publish_error(new,&value.metadata,value.metadata["scope"].as_str().unwrap_or(""),value.metadata["name"].as_str().unwrap_or(""))?);
+                        changed.extend(self.cell_publish_error(new,&value.metadata,value.metadata.subject.scope.as_deref().unwrap_or(""), value.metadata.subject.name.as_deref().unwrap_or(""))?);
                     }
                 }
                 changed.insert(key.clone());continue;
             }
             if self.cell_retarget_candidate(key, module, old, new)? {
                 let target=self.cell_current_metric_key(key,new)?;
-                let target=if self.cell_candidates(&target.namespace,&target.storage_name())?.iter().any(|candidate|candidate.cell==*new && candidate.metadata["declared_by"]==*module) {target}else{key.clone()};
+                let target=if self.cell_candidates(&target.namespace,&target.storage_name())?.iter().any(|candidate|candidate.cell==*new && candidate.metadata.owner() == module) {target}else{key.clone()};
                 changed.insert(target.clone());
                 if !key.namespace.starts_with("@error/") {
-                    for candidate in self.cell_candidates(&target.namespace,&target.storage_name())?.into_iter().filter(|candidate|candidate.cell==*new && candidate.metadata["declared_by"]==*module) {
+                    for candidate in self.cell_candidates(&target.namespace,&target.storage_name())?.into_iter().filter(|candidate|candidate.cell==*new && candidate.metadata.owner() == module) {
                         changed.extend(self.cell_publish_error(new,&candidate.metadata,&target.namespace,&target.name)?);
                     }
                 }
@@ -153,10 +153,10 @@ impl Store {
                 let (candidate,seed)=pending.remove(&key).unwrap();let formula=select(&seed,&keys)?;
                 let new=if formula.operation.condition().is_none() {formula.inputs.iter().find_map(|input|if let Input::Cell(cell)=input {Some(cell.clone())}else{None})}else{None};
                 let new=match new {Some(cell)=>cell,None=>{let (formula,result)=evaluate(&formula)?;let cell=self.cell_put(&formula)?;self.cell_complete(&cell,&result)?;cell}};
-                if candidate.cell!=new && self.cell_retarget_candidate(&key,candidate.metadata["declared_by"].as_str().unwrap_or(""),&candidate.cell,&new)? {
+                if candidate.cell!=new && self.cell_retarget_candidate(&key,candidate.metadata.owner(),&candidate.cell,&new)? {
                     for (error_key,module) in self.cell_root_users(&candidate.cell)? {
                         if error_key.namespace.starts_with("@error/") {for error in self.cell_candidates(&error_key.namespace,&error_key.storage_name())? {
-                            if error.metadata["scope"]==key.namespace && error.metadata["name"]==key.name {self.cell_remove_candidate(&error_key,&module,&candidate.cell)?;}
+                            if error.metadata.subject.scope.as_deref() == Some(&key.namespace) && error.metadata.subject.name.as_deref() == Some(&key.name) {self.cell_remove_candidate(&error_key,&module,&candidate.cell)?;}
                         }}
                     }
                     changed.extend(self.cell_publish_error(&new,&candidate.metadata,&key.namespace,&key.name)?);changed.insert(key);
@@ -297,10 +297,10 @@ mod tests {
         let db=Store::memory().unwrap();
         let first=put(&db,"literal",vec![],1);
         let root=put(&db,"derived",vec![Input::Cell(first.clone())],1);
-        db.cell_bind("consumer","total",&Name{source:None,cell:root.clone(),metadata:json!({"declared_by":"consumer","definition":{"path":"consumer.lua","line":4}})}).unwrap();
+        db.cell_bind("consumer","total",&Name{source:None,cell:root.clone(),metadata: NameMetadata { declared_by: Some("consumer".into()), definition: Some(DeclarationLocation { path: "consumer.lua".into(), line: 4 }), ..Default::default() }}).unwrap();
         let unrelated=db.cell_put(&Formula{operation: crate::storage::cell_operation::Operation::Error("other cause".into()), inputs: vec![]}).unwrap();
         db.cell_complete(&unrelated,&Completed::new(OwnedValue::Error("other cause".into()),StaticType::Error).unwrap()).unwrap();
-        db.cell_publish_error(&unrelated,&json!({"declared_by":"other","definition":{"path":"other.lua","line":2}}),"","other").unwrap();
+        db.cell_publish_error(&unrelated,&NameMetadata { declared_by: Some("other".into()), definition: Some(DeclarationLocation { path: "other.lua".into(), line: 2 }), ..Default::default() },"","other").unwrap();
         let untouched=db.cell_members("@error/other").unwrap()[0].1.cell.clone();
         let mut input=first;
         let mut previous=root;
@@ -346,7 +346,7 @@ mod tests {
             "root",
             &Name {source:None,
                 cell: diamond.clone(),
-                metadata: json!({}),
+                metadata: Default::default(),
             },
         )
         .unwrap();
@@ -400,7 +400,7 @@ mod tests {
             "selected",
             &Name {source:None,
                 cell: old.clone(),
-                metadata: json!({}),
+                metadata: Default::default(),
             },
         )
         .unwrap();
@@ -440,7 +440,7 @@ mod tests {
                 name,
                 &Name {source:None,
                     cell: old.clone(),
-                    metadata: json!({}),
+                    metadata: Default::default(),
                 },
             )
             .unwrap();
@@ -463,7 +463,7 @@ mod tests {
                 name,
                 &Name {source:None,
                     cell: cell.clone(),
-                    metadata: json!({}),
+                    metadata: Default::default(),
                 },
             )
             .unwrap();

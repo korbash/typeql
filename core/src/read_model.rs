@@ -6,7 +6,7 @@
 //!
 //! A position the published revision cannot resolve (an uncaptured or stale
 //! scope, an unknown member) has no descriptor; the client gets an empty reply.
-use crate::{storage::Store, CoreError};
+use crate::{storage::{DeclarationLocation, NameMetadata, Store}, CoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -50,9 +50,17 @@ pub struct CellInspection {
 #[derive(Deserialize, Serialize)]
 pub struct NameCandidate {
     pub cell: String,
-    pub location: Value,
-    pub declared_by: Value,
+    pub location: InspectionLocation,
+    pub declared_by: Option<String>,
     pub message: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct InspectionLocation {
+    path: Option<String>,
+    line: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    range: Option<typeql_protocol::lua::SyntaxRange>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -122,10 +130,8 @@ impl PublishedModel {
         engine.with(|| read(&store, &engine))
     }
 
-    pub fn diagnostics(&self, path: Option<&str>) -> Result<Vec<Value>, CoreError> {
-        Store::reader(self)?.cell_errors(path)?.into_iter().map(|row| {
-            serde_json::to_value(row).map_err(|error| CoreError::Internal(error.to_string()))
-        }).collect()
+    pub fn diagnostics(&self, path: Option<&str>) -> Result<Vec<crate::CellDiagnostic>, CoreError> {
+        Store::reader(self)?.cell_errors(path)
     }
 
     pub fn document_diagnostics(
@@ -141,8 +147,8 @@ impl PublishedModel {
                 .cell_errors(Some(path))?
                 .into_iter()
                 .map(|row| SavedDiagnostic {
-                    range: row.range(),
-                    line: row.line.unwrap_or(1) as usize,
+                    range: row.site.range,
+                    line: row.site.location.line as usize,
                     message: row.message,
                 })
                 .collect()
@@ -181,19 +187,15 @@ impl PublishedModel {
         let mut names: BTreeMap<String, Vec<NameCandidate>> = BTreeMap::new();
         for (name, binding) in store.cell_members(&namespace)? {
             let metadata = &binding.metadata;
-            let location = if metadata["diagnostic"].is_object() {
-                &metadata["diagnostic"]
-            } else {
-                &metadata["definition"]
-            };
-            let mut place = json!({"path":location["path"],"line":location["line"]});
-            if let Some(range) = location.get("range") {
-                place["range"] = range.clone();
-            }
+            let location = metadata.diagnostic.as_ref().map(|site| &site.location).or(metadata.definition.as_ref());
             names.entry(name).or_default().push(NameCandidate {
                 cell: binding.cell.0.clone(),
-                location: place,
-                declared_by: metadata["declared_by"].clone(),
+                location: InspectionLocation {
+                    path: location.map(|place| place.path.clone()),
+                    line: location.map(|place| place.line),
+                    range: metadata.diagnostic.as_ref().and_then(|site| site.range.clone()),
+                },
+                declared_by: metadata.declared_by.clone(),
                 message: is_error
                     .then(|| store.cell_error_message(&binding))
                     .transpose()?,
@@ -213,9 +215,7 @@ impl PublishedModel {
         let store = Store::reader(self)?;
         let mut cells = CellInventory::new();
         for (scope, name, binding) in store.cell_names()? {
-            let path = binding.metadata["definition"]["path"]
-                .as_str()
-                .or_else(|| binding.metadata["path"].as_str());
+            let path = binding.metadata.definition.as_ref().map(|location| location.path.as_str());
             let module = path
                 .map(|path| store.module_namespace(path))
                 .unwrap_or_else(|| scope.clone());
@@ -294,9 +294,7 @@ fn inspect_model(
             if let OwnedValue::Error(cause) = completed.value {
                 return Err(cause.into());
             }
-            let path = binding.metadata["definition"]["path"]
-                .as_str()
-                .unwrap_or("");
+            let path = binding.metadata.definition.as_ref().map_or("", |location| location.path.as_str());
             if matches!(completed.r#type, StaticType::Metric(_)) {
                 let types = TypePresentation::current(engine, store, path)?;
                 let descriptor =
@@ -409,7 +407,7 @@ fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreError> {
                 nullable: plan.properties.nullable,
                 unique: plan.unique,
                 ignored: plan.properties.unused,
-                doc: binding.metadata["doc"].as_str().map(str::to_owned),
+                doc: binding.metadata.doc,
             });
         }
         let name = type_presentation::owned(&domain, &[])?.name.clone();
@@ -463,22 +461,19 @@ fn open_saved(
     let presentation = TypePresentation::current(
         engine,
         store,
-        candidate.metadata["definition"]["path"]
-            .as_str()
-            .unwrap_or(""),
+        candidate.metadata.definition.as_ref().map_or("", |location| location.path.as_str()),
     )?;
     let type_link = |dtype: &crate::semantic_plan::Type| -> Result<Link, CoreError> {
         let form = presentation.owned(engine, store, dtype)?;
         Ok(Link {
             name: form.name,
             kind: Some("dimension".into()),
-            definition: serde_json::from_value::<Definition>(form.definition).ok(),
+            definition: form.definition.map(Definition::from),
             ..Link::default()
         })
     };
     let result = type_link(result)?;
-    let definition =
-        serde_json::from_value::<Definition>(candidate.metadata["definition"].clone()).ok();
+    let definition = candidate.metadata.definition.clone().map(Definition::from);
     let mut doc = Document {
         link: Link {
             name: address.name.clone(),
@@ -488,7 +483,7 @@ fn open_saved(
             kind: Some(kind.into()),
             named: Some(true),
             definition,
-            description: candidate.metadata["doc"].as_str().map(str::to_owned),
+            description: candidate.metadata.doc.clone(),
             ..Link::default()
         },
         type_label: result.name.clone(),
@@ -515,9 +510,7 @@ fn open_saved(
         StaticType::Set(crate::semantic_plan::Type::Cube(_))
     ) {
         let scope = crate::lua_boundary::DisplayScope {
-            path: candidate.metadata["definition"]["path"]
-                .as_str()
-                .map(str::to_owned),
+            path: candidate.metadata.definition.as_ref().map(|location| location.path.clone()),
             ..Default::default()
         };
         let display = crate::dimension_display::project(store, engine, &candidate.cell, &scope)?;
@@ -533,9 +526,9 @@ fn open_saved(
                         name,
                         semantic_id: Some(column.cell.0.clone()),
                         kind: Some("metric".into()),
-                        definition: serde_json::from_value(binding.definition.clone()).ok(),
+                        definition: binding.definition.clone().map(Definition::from),
                         namespace: Some(binding.namespace.clone()),
-                        description: binding.description.as_str().map(str::to_owned),
+                        description: binding.description.clone(),
                         extra: BTreeMap::from([
                             ("version".into(), json!(1)),
                             ("nullable".into(), json!(column.nullable)),
@@ -549,7 +542,7 @@ fn open_saved(
                     types: vec![Link {
                         name: target,
                         kind: Some("dimension".into()),
-                        definition: serde_json::from_value(column.r#type.definition.clone()).ok(),
+                        definition: column.r#type.definition.clone().map(Definition::from),
                         ..Link::default()
                     }],
                     source: Some(doc.link.clone()),
@@ -705,13 +698,11 @@ fn read_expression(
         for key in store.source_export_names(path)? {
             for binding in store.cell_candidates(&key.namespace, &key.storage_name())? {
                 let namespace = &key.namespace;
-                let location = &binding.metadata["definition"];
+                let Some(location) = &binding.metadata.definition else { continue };
                 if !namespace.starts_with('@')
                     && key.name == *name
-                    && location["line"].as_u64() == Some(*line as u64 + 1)
-                    && location["path"].as_str().is_some_and(|p| {
-                        store.canonical_file_path(p) == store.canonical_file_path(path)
-                    })
+                    && location.line == *line as u64 + 1
+                    && store.canonical_file_path(&location.path) == store.canonical_file_path(path)
                 {
                     matches.insert((key.clone(), binding.cell));
                 }
@@ -767,7 +758,7 @@ fn read_expression(
                     ),
                     StaticType::Set(dtype) => (
                         "Dimension",
-                        json!(types.describe_type(&dtype, &Value::Null)?.name),
+                        json!(types.describe_type(&dtype, None)?.name),
                     ),
                     StaticType::Callable => ("Function", Value::Null),
                     _ => continue,
@@ -854,15 +845,15 @@ pub struct BindingView {
     exported_name: String,
     effective_name: String,
     imported_in: Option<String>,
-    definition: Value,
-    description: Value,
+    definition: Option<DeclarationLocation>,
+    description: Option<String>,
 }
 
 pub(crate) fn binding_descriptor(
     key: &crate::storage::CellNameKey,
     cell: &crate::storage::CellId,
     effective: &str,
-    metadata: &Value,
+    metadata: &NameMetadata,
     imported_in: Option<&str>,
 ) -> BindingView {
     BindingView {
@@ -872,8 +863,8 @@ pub(crate) fn binding_descriptor(
         exported_name: key.name.clone(),
         effective_name: effective.into(),
         imported_in: imported_in.map(str::to_owned),
-        definition: metadata["definition"].clone(),
-        description: metadata["doc"].clone(),
+        definition: metadata.definition.clone(),
+        description: metadata.doc.clone(),
     }
 }
 
@@ -881,7 +872,7 @@ pub(crate) fn binding_descriptor(
 pub struct PresentedType {
     key: String,
     pub name: String,
-    definition: Value,
+    definition: Option<DeclarationLocation>,
 }
 
 /// One transient inventory per pinned request, from current file Scope and Names.
@@ -889,7 +880,7 @@ pub struct PresentedType {
 #[derive(Default)]
 pub(crate) struct TypePresentation {
     aliases: Vec<crate::type_presentation::Alias>,
-    definitions: Vec<Value>,
+    definitions: Vec<Option<DeclarationLocation>>,
 }
 impl TypePresentation {
     pub(crate) fn current(
@@ -921,17 +912,17 @@ impl TypePresentation {
         use crate::semantic_plan::{identity::BaseIdentity, values::StaticType, Type};
         // Definition fallback only: visible alias spelling is still chosen by
         // describe from the exact saved file Scope. No global alias search.
-        let named_definition = |namespace: &str, name: &str| -> Result<Value, CoreError> {
+        let named_definition = |namespace: &str, name: &str| -> Result<Option<DeclarationLocation>, CoreError> {
             let Some(binding) = store.cell_name(namespace, name)? else {
-                return Ok(Value::Null);
+                return Ok(None);
             };
             let StaticType::Set(actual) = store.cell_result_required(&binding.cell)?.r#type else {
-                return Ok(Value::Null);
+                return Ok(None);
             };
             if crate::storage::canonical_key(&actual)? != crate::storage::canonical_key(dtype)? {
-                return Ok(Value::Null);
+                return Ok(None);
             }
-            Ok(binding.metadata["definition"].clone())
+            Ok(binding.metadata.definition)
         };
         let definition = match dtype {
             Type::Base(BaseIdentity::Builtin(kind)) => named_definition("@sdk", kind.name())?,
@@ -940,7 +931,7 @@ impl TypePresentation {
                 named_definition(&declaration.namespace, &declaration.name)?
             }
             Type::Set(_) => {
-                let mut definition = Value::Null;
+                let mut definition = None;
                 for (_, binding) in store.cell_members("@sdk")? {
                     if let StaticType::Set(candidate) =
                         store.cell_result_required(&binding.cell)?.r#type
@@ -948,31 +939,32 @@ impl TypePresentation {
                         if crate::storage::canonical_key(&candidate)?
                             == crate::storage::canonical_key(dtype)?
                         {
-                            definition = binding.metadata["definition"].clone();
+                            definition = binding.metadata.definition;
                             break;
                         }
                     }
                 }
                 definition
             }
-            _ => Value::Null,
+            _ => None,
         };
-        self.describe_type(dtype, &definition)
+        self.describe_type(dtype, definition.as_ref())
     }
     fn describe_type(
         &self,
         dtype: &crate::semantic_plan::Type,
-        fallback: &Value,
+        fallback: Option<&DeclarationLocation>,
     ) -> Result<PresentedType, CoreError> {
         let form = crate::type_presentation::owned(dtype, &self.aliases)?;
         let definition = form
             .alias_index
             .and_then(|index| self.definitions.get(index - 1))
+            .map(Option::as_ref)
             .unwrap_or(fallback);
         Ok(PresentedType {
             key: crate::explorer::type_ids::encode(dtype)?,
             name: form.name.clone(),
-            definition: definition.clone(),
+            definition: definition.cloned(),
         })
     }
 }
@@ -1081,7 +1073,7 @@ mod saved_explorer_tests {
                         &CellName {
                             source: None,
                             cell: cell.clone(),
-                            metadata: json!({"doc":domain}),
+                            metadata: NameMetadata { doc: Some(domain.into()), ..Default::default() },
                         },
                     )
                     .unwrap();
@@ -1194,7 +1186,7 @@ mod saved_explorer_tests {
             let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
             store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:number()},expression:expression.clone(),formula:expression,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:number(),result:number()})).unwrap()).unwrap();
             for (name,line,doc) in [("first",3,"First export"),("second",9,"Second export")] {
-                store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata:json!({"definition":{"path":"/sample.lua","line":line},"doc":doc})}).unwrap();
+                store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata: NameMetadata { definition: Some(DeclarationLocation { path: "/sample.lua".into(), line: line }), doc: Some(doc.into()), ..Default::default() }}).unwrap();
             }
             engine.0.command(crate::Transaction::Commit).unwrap();cell
         });
@@ -1282,7 +1274,7 @@ mod saved_explorer_tests {
                     &CellName {
                         source: None,
                         cell: other,
-                        metadata: json!({}),
+                        metadata: Default::default(),
                     },
                 )
                 .unwrap();

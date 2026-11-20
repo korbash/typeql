@@ -92,14 +92,14 @@ pub(super) fn read_formula(bytes: &[u8]) -> Result<Formula> {
     })
 }
 pub(super) fn candidate(value: &Name) -> Result<Vec<u8>> {
-    compact(&(
+    encode(&(
         Id(value.cell.bytes()?),
         value.source.as_ref().map(key),
         &value.metadata,
     ))
 }
 pub(super) fn read_candidate(bytes: &[u8]) -> Result<Name> {
-    let (cell, source, metadata): (Id, Option<Key>, Value) = decode(bytes)?;
+    let (cell, source, metadata): (Id, Option<Key>, NameMetadata) = decode(bytes)?;
     Ok(Name {
         cell: cell.cell(),
         source: source.map(name),

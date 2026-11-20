@@ -1,12 +1,7 @@
 //! Positions are presentation data. Keep one semantic source anchor and map
 //! locations on reads/writes, without invalidating the semantic graph for trivia.
 use super::*;
-use serde_json::Value;
 use typeql_protocol::lua::Tokens;
-fn effective_documentation(explicit: &Value, tokens: &Tokens, line: usize) -> Value {
-    if explicit.is_string() { explicit.clone() }
-    else { tokens.documentation.get(&line).cloned().map(Value::String).unwrap_or(Value::Null) }
-}
 pub(super) struct Analysis {
     file: FileRecord,
     statements: Vec<typeql_protocol::lua::Statement>,
@@ -30,11 +25,9 @@ impl Store {
         self.source_analysis.borrow_mut().insert(path.into(), analysis.clone());
         Ok(Some(analysis))
     }
-    pub(crate) fn name_documentation(&self, location: &Value, explicit: &Value) -> Result<Value> {
-        if explicit.is_string() { return Ok(explicit.clone()); }
-        let Some((path, line)) = location["path"].as_str().zip(location["line"].as_u64()) else { return Ok(Value::Null) };
-        let Some(analysis) = self.analyze_source(path)? else { return Ok(Value::Null) };
-        Ok(effective_documentation(explicit, &analysis.tokens, line as usize))
+    pub(crate) fn name_documentation(&self, location: &DeclarationLocation, explicit: Option<&str>) -> Result<Option<String>> {
+        if let Some(explicit) = explicit { return Ok(Some(explicit.into())); }
+        Ok(self.analyze_source(&location.path)?.and_then(|analysis| analysis.tokens.documentation.get(&(location.line as usize)).cloned()))
     }
     /// A trivia save updates only existing Name metadata. Reuse saved module
     /// outputs and source regions; no declaration execution or name-table scan.
@@ -48,14 +41,13 @@ impl Store {
             let mut candidates = self.cell_candidates(&key.namespace,&key.storage_name())?;
             let mut changed = false;
             for candidate in &mut candidates {
-                let location = &candidate.metadata["definition"];
-                if location["path"].as_str() != Some(file.path.as_str()) { continue }
-                let Some(line) = location["line"].as_u64() else { continue };
-                let Some(byte) = starts.get(line.saturating_sub(1) as usize) else { continue };
+                let Some(location) = &candidate.metadata.definition else { continue };
+                if location.path != file.path { continue }
+                let Some(byte) = starts.get(location.line.saturating_sub(1) as usize) else { continue };
                 let byte = a.map_byte(b, *byte).min(after.len());
                 let line = next_starts.partition_point(|start| *start <= byte);
-                let doc = effective_documentation(&candidate.metadata["explicit_doc"], b, line);
-                if candidate.metadata["doc"] != doc { candidate.metadata["doc"] = doc; changed = true; }
+                let doc = candidate.metadata.explicit_doc.clone().or_else(|| b.documentation.get(&line).cloned());
+                if candidate.metadata.doc != doc { candidate.metadata.doc = doc; changed = true; }
             }
             if changed { self.cell_update_name_metadata(&key, candidates)?; }
         }
@@ -151,79 +143,25 @@ impl Store {
         self.position_cache.borrow_mut().insert(path, map.clone());
         Ok(map)
     }
-    pub(super) fn position_definition(&self, value: &mut Value, original: bool) -> Result<()> {
-        fn visit(db: &Store, value: &mut Value, original: bool) -> Result<()> {
-            match value {
-                Value::Object(object) => {
-                    if object.get("kind").and_then(Value::as_str) == Some("Literal") {
-                        return Ok(());
-                    }
-                    if let Some(path) = object
-                        .get("path")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                    {
-                        if let Some(map) = db.sources(&path)? {
-                            for key in ["line", "last", "first", "start_line", "end_line"] {
-                                if let Some(line) = object.get(key).and_then(Value::as_u64) {
-                                    object.insert(key.into(), map.line(line, original).into());
-                                }
-                            }
-                            for key in ["start_byte", "end_byte"] {
-                                if let Some(byte) = object.get(key).and_then(Value::as_u64) {
-                                    object.insert(
-                                        key.into(),
-                                        (if key == "end_byte" {
-                                            map.offset(byte as usize, original, true)
-                                        } else {
-                                            map.offset(byte as usize, original, false)
-                                        } as u64)
-                                            .into(),
-                                    );
-                                }
-                            }
-                            if let Some(binding) =
-                                object.get_mut("binding").and_then(Value::as_object_mut)
-                            {
-                                for key in [
-                                    "start",
-                                    "end",
-                                    "offset",
-                                    "body_start",
-                                    "start_byte",
-                                    "end_byte",
-                                ] {
-                                    if let Some(byte) = binding.get(key).and_then(Value::as_u64) {
-                                        binding.insert(
-                                            key.into(),
-                                            (if key == "end" || key == "end_byte" {
-                                                map.offset(byte as usize, original, true)
-                                            } else {
-                                                map.offset(byte as usize, original, false)
-                                            } as u64)
-                                                .into(),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    for (key, value) in object.iter_mut() {
-                        if key != "literals" {
-                            visit(db, value, original)?;
-                        }
-                    }
-                }
-                Value::Array(values) => {
-                    for value in values {
-                        visit(db, value, original)?;
-                    }
-                }
-                _ => {}
-            }
-            Ok(())
+    fn position_location(&self, location: &mut DeclarationLocation, original: bool) -> Result<()> {
+        if let Some(map) = self.sources(&location.path)? {
+            location.line = map.line(location.line, original);
         }
-        visit(self, value, original)
+        Ok(())
+    }
+    pub(super) fn position_name_metadata(&self, metadata: &mut NameMetadata, original: bool) -> Result<()> {
+        for location in metadata.definition.iter_mut().chain(&mut metadata.export_definition)
+            .chain(metadata.import_locations.iter_mut().filter_map(|import| import.definition.as_mut()))
+        {
+            self.position_location(location, original)?;
+        }
+        if let Some(site) = &mut metadata.diagnostic {
+            self.position_location(&mut site.location, original)?;
+            for related in site.related.iter_mut().flatten().flatten() {
+                self.position_location(&mut related.location, original)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -274,9 +212,9 @@ impl Store {
         })
     }
     pub(in crate::storage) fn record_name_region(&self,key:&CellNameKey,value:&CellName)->Result<()> {
-        let mut body=serde_json::json!({"name":key.name,"definition":value.metadata["definition"]});
-        self.position_definition(&mut body,true)?;
-        self.record_owned_region(RegionOwner::Name{key:key.clone(),declared_by:value.metadata["declared_by"].as_str().unwrap_or("").into()},&body)
+        let Some(mut location) = value.metadata.definition.clone() else { return Ok(()) };
+        self.position_location(&mut location, true)?;
+        self.record_owned_region(RegionOwner::Name { key: key.clone(), declared_by: value.metadata.owner().into() }, &key.name, &location)
     }
     pub(in crate::storage) fn remove_name_region(&self,key:&CellNameKey,declared_by:&str)->Result<()> {
         let owner=region_key(&RegionOwner::Name{key:key.clone(),declared_by:declared_by.into()})?;
@@ -289,10 +227,9 @@ impl Store {
             Ok(())
         })
     }
-    fn record_owned_region(&self, owner: RegionOwner, body: &Value) -> Result<()> {
-        let location = &body["definition"];
-        let (Some(path), Some(line)) = (location["path"].as_str(), location["line"].as_u64()) else { return Ok(()); };
-        let Some(analysis) = self.analyze_source(path)? else { return Ok(()) };
+    fn record_owned_region(&self, owner: RegionOwner, name: &str, location: &DeclarationLocation) -> Result<()> {
+        let line = location.line;
+        let Some(analysis) = self.analyze_source(&location.path)? else { return Ok(()) };
         let file = &analysis.file;
         let source = file
             .locations_source
@@ -300,13 +237,12 @@ impl Store {
             .or(file.source.as_deref())
             .unwrap();
         let statements = &analysis.statements;
-        let name = body["name"].as_str();
         let matching = statements
             .iter()
             .filter(|s| s.first_line <= line as usize && s.last_line >= line as usize);
         let named = matching
             .clone()
-            .filter(|s| s.name.as_deref() == name && name.is_some())
+            .filter(|s| s.name.as_deref() == Some(name))
             .min_by_key(|s| s.end - s.start);
         let enclosing = {
             statements
@@ -320,8 +256,7 @@ impl Store {
         };
         let nested = enclosing.and_then(|parent| {
             let mut fields = statements.iter().filter(|s| {
-                s.name.as_deref() == name
-                    && name.is_some()
+                s.name.as_deref() == Some(name)
                     && s.start >= parent.start
                     && s.end <= parent.end
             });
@@ -459,7 +394,7 @@ mod propagation_tests {
         let cell=|name:&str| {let cell=db.cell_put(&CellFormula{ operation: crate::storage::cell_operation::Operation::Namespace(name.into()), inputs:vec![] }).unwrap();db.cell_complete(&cell,&Completed::new(OwnedValue::Namespace(name.into()),StaticType::Namespace).unwrap()).unwrap();cell};
         let one=cell("one");let two=cell("two");
         let first_key=CellNameKey{domain:None,namespace:"sample".into(),name:"first".into()};let alias_key=CellNameKey{domain:None,namespace:"sample".into(),name:"alias".into()};
-        let named=|cell:CellId,path:&std::path::Path,line:u64|CellName{source:None,cell,metadata:serde_json::json!({"declared_by":"caller","definition":{"path":path,"line":line},"export_definition":{"path":path,"line":line},"doc":"alias","explicit_doc":"alias"})};
+        let named=|cell:CellId,path:&std::path::Path,line:u64|CellName{source:None,cell,metadata: NameMetadata { declared_by: Some("caller".into()), definition: Some(DeclarationLocation { path: path.to_string_lossy().into_owned(), line }), export_definition: Some(DeclarationLocation { path: path.to_string_lossy().into_owned(), line }), doc: Some("alias".into()), explicit_doc: Some("alias".into()), ..Default::default() }};
         db.cell_bind("sample","first",&named(one.clone(),&first,1)).unwrap();
         db.cell_bind("sample","alias",&named(one.clone(),&second,1)).unwrap();
         assert_eq!(db.source_export_names(first.to_str().unwrap()).unwrap(),vec![first_key.clone()]);
@@ -478,7 +413,7 @@ mod propagation_tests {
         assert_eq!(db.source_export_names(second.to_str().unwrap()).unwrap(),vec![alias_key]);
         db.commit().unwrap();db.start_command().unwrap();db.reset_request();
         std::fs::write(&second,"-- shifted\n\nns.alias=one\nns.first=two\n").unwrap();db.file(second.to_str().unwrap()).unwrap();
-        let alias=db.cell_name("sample","alias").unwrap().unwrap();assert_eq!(alias.metadata["definition"]["line"],3);assert_eq!(alias.metadata["doc"],"alias");
+        let alias=db.cell_name("sample","alias").unwrap().unwrap();assert_eq!(alias.metadata.definition.unwrap().line,3);assert_eq!(alias.metadata.doc.as_deref(),Some("alias"));
         std::fs::remove_dir_all(root).unwrap();
         Ok(())
     }

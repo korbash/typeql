@@ -37,14 +37,12 @@ impl Graph {
         build: impl FnOnce(&Self, &MetricDeclKey, CellId) -> Result<CellFormula>,
     ) -> Result<()> {
         let MetricPublication { reference, namespace, name, domain, doc, location, access_path } = declaration;
-        let location = json!(location);
-        let doc = json!(doc);
-        let mut related = Value::Null;
+        let mut related = None;
         let publish = || -> Result<_> {
             if foreign { return Err("value belongs to another project".into()); }
             let namespace = match namespace {
                 Some(namespace) => namespace,
-                None => self.default_metric_namespace(access_path.as_deref().or(location["path"].as_str()).unwrap_or(""))?,
+                None => self.default_metric_namespace(access_path.as_deref().unwrap_or(&location.path))?,
             };
             let domain = self.syntax_cell(domain)?;
             let owner = crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
@@ -53,28 +51,28 @@ impl Graph {
             if let Err(error) = crate::context::with(|c| c.store.cell_check_metric_declaration(&key, &domain)) {
                 if matches!(&error, CoreError::Semantic(error) if error.kind == crate::error::SemanticErrorKind::DuplicateDeclaration) {
                     if let Some(previous) = crate::context::with(|c| c.store.cell_equal_metric_candidate(&key, &domain))? {
-                        related = json!([previous.metadata["definition"],location]);
+                        related = Some(vec![previous.metadata.related(None), Some(location.clone().into())]);
                     }
                 }
                 return Err(error);
             }
-            let cell = complete_at(build(self, &key, domain)?, &location, &Value::Null, None, &name)?;
+            let cell = complete_at(build(self, &key, domain)?, &location, None, &name)?;
             crate::context::with(|c| {
-                let mut metadata = json!({
-                    "kind":"metric-declaration","declaration_ref":reference,"definition":location,
-                    "doc":c.store.name_documentation(&location,&doc)?,
-                });
-                if explicit_doc { metadata["explicit_doc"] = doc.clone(); }
+                let metadata = NameMetadata {
+                    kind: Some(NameKind::MetricDeclaration), declaration_ref: Some(reference.clone()), definition: Some(location.clone()),
+                    doc: c.store.name_documentation(&location, doc.as_deref())?,
+                    explicit_doc: if explicit_doc { doc.clone() } else { None }, ..Default::default()
+                };
                 c.store.cell_bind(&key.namespace, &key.storage_name(), &CellName {source: None, cell: cell.clone(), metadata})
             })?;
-            self.validate_family_at(&location, &Value::Null, None, &name, &key.namespace, &name)?;
+            self.validate_family_at(&location, &key.namespace, &name)?;
             Ok(AddressValue::Published { cell, key: key.name_key() })
         };
         let value = match publish() {
             Ok(result) => result,
             Err(error) if !error.invalidates_command() => {
                 AddressValue::Cell(complete_at(CellFormula { operation: Operation::Error(error.to_string()), inputs: vec![] },
-                    &location, &related, None, &name)?)
+                    &location, related, &name)?)
             }
             Err(error) => return Err(error),
         };
@@ -88,11 +86,16 @@ impl Graph {
             let key = CellNameKey { domain: None, namespace: "@project/default-namespaces".into(), name: path };
             let binding = c.store.cell_name(&key.namespace, &key.name)?.filter(|binding| {
                 !c.store.saved_name_context().is_some_and(|(owner, _)| {
-                    binding.metadata["declared_by"] == owner && c.store.cell_declaration_retiring(&owner, &key)
+                    binding.metadata.owner() == owner && c.store.cell_declaration_retiring(&owner, &key)
                 })
             });
-            binding.and_then(|binding| binding.metadata["namespace"].as_str().map(str::to_owned))
-                .ok_or_else(|| "metric publication requires set_default_namespace or with_namespace".into())
+            let Some(binding) = binding else {
+                return Err("metric publication requires set_default_namespace or with_namespace".into());
+            };
+            match c.store.cell_formula(&binding.cell)?.map(|formula| formula.operation) {
+                Some(Operation::Namespace(namespace)) => Ok(namespace),
+                _ => Err("metric publication requires set_default_namespace or with_namespace".into()),
+            }
         })
     }
 }

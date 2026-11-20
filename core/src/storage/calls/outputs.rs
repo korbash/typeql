@@ -105,7 +105,11 @@ pub(super) fn capture(
             &key.namespace,&key.storage_name(),
             &CellName {source:None,
                 cell,
-                metadata: json!({"declared_by":caller,"kind":"call-output","declaration_phase":if db.saved_name_owner.borrow().as_ref().is_some_and(|(_,factory)|*factory){"factory"}else{"module"}}),
+                metadata: NameMetadata {
+                    declared_by: Some(caller.into()), kind: Some(NameKind::CallOutput),
+                    declaration_phase: Some(DeclarationPhase::from_factory(db.saved_name_owner.borrow().as_ref().is_some_and(|(_, factory)| *factory))),
+                    ..Default::default()
+                },
             },
         )?;
     }
@@ -136,6 +140,7 @@ pub(super) fn cache_names(outputs: &[Output]) -> BTreeSet<CellNameKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     fn module(db: &Store, name: &str) {
         db.save_module(&crate::storage::modules::ModuleRecord {
                 name: name.into(),
@@ -270,7 +275,7 @@ mod tests {
         db.cell_collect_garbage().unwrap();
         assert_eq!(db.cell_refcount(&cell).unwrap(), 1);
         assert_eq!(
-            db.cell_candidates(&second_root.namespace, &second_root.name).unwrap()[0].metadata["declared_by"],
+            db.cell_candidates(&second_root.namespace, &second_root.name).unwrap()[0].metadata.owner(),
             "b"
         );
         db.commit().unwrap();
