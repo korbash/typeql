@@ -262,7 +262,7 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
     let level_member = insert(&mut cells, level_member, level_value);
     let compile = |id: &CellId| {
         let graph = sql_fixture::dimension(&cells, id, "fact", |_, _| {
-            serde_json::from_value::<crate::model::Plan>(json!({
+            serde_json::from_value::<crate::model::Relation>(json!({
                 "id":0,"tag":"values","name":"empty_deals","schema":[],"rows":[]
             }))
             .unwrap()
@@ -969,7 +969,7 @@ fn aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_counts(
     let pair_result = evaluate(&mut evaluator, &pair, &cells);
     let pair = insert(&mut cells, pair, pair_result);
     let compile = |cells: &Cells, id: &CellId| {
-        let graph=sql_fixture::dimension(&cells, id, "total",|_,_|serde_json::from_value::<crate::model::Plan>(json!({"id":0,"tag":"table","name":"facts","table":"db.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"db.facts","column":"id"}},{"name":"amount","kind":"number","physical":{"table":"db.facts","column":"amount"}},{"name":"buyer","kind":"string","nullable":true,"physical":{"table":"db.facts","column":"buyer"}},{"name":"flag","kind":"boolean","physical":{"table":"db.facts","column":"flag"}}]})).unwrap()).unwrap();
+        let graph=sql_fixture::dimension(&cells, id, "total",|_,_|serde_json::from_value::<crate::model::Relation>(json!({"id":0,"tag":"table","name":"facts","table":"db.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"db.facts","column":"id"}},{"name":"amount","kind":"number","physical":{"table":"db.facts","column":"amount"}},{"name":"buyer","kind":"string","nullable":true,"physical":{"table":"db.facts","column":"buyer"}},{"name":"flag","kind":"boolean","physical":{"table":"db.facts","column":"flag"}}]})).unwrap()).unwrap();
         crate::sql::compile_graph(graph).unwrap().sql
     };
     for (receiver, method, wanted) in [

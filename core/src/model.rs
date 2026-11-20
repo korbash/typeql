@@ -92,7 +92,7 @@ pub struct Physical {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "tag", rename_all = "snake_case")]
-pub enum PlanKind {
+pub enum Plan {
     Result {
         result_source: Source,
     },
@@ -125,7 +125,7 @@ pub enum PlanKind {
     },
 }
 
-impl PlanKind {
+impl Plan {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Result { .. } => "result",
@@ -141,10 +141,10 @@ impl PlanKind {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Plan {
+pub struct Relation {
     pub id: Id,
     #[serde(flatten)]
-    pub kind: PlanKind,
+    pub plan: Plan,
     #[serde(default)]
     pub name: String,
     #[serde(default)]

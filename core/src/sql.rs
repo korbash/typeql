@@ -18,7 +18,7 @@ type Id = usize;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
 pub use crate::formula::Expression;
-pub use crate::model::{Column, Physical, Plan, PlanKind, Source};
+pub use crate::model::{Column, Physical, Plan, Relation, Source};
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Entry {
     pub name: String,
@@ -28,7 +28,7 @@ pub struct Entry {
 pub struct Graph {
     pub version: u32,
     pub expressions: crate::formula::Expressions,
-    pub plans: Vec<Plan>,
+    pub plans: Vec<Relation>,
     #[serde(default)]
     pub entries: Vec<Entry>,
     pub source: Source,
@@ -154,7 +154,7 @@ impl Renderer {
 }
 struct Compiler {
     graph: Graph,
-    plans: HashMap<Id, Plan>,
+    plans: HashMap<Id, Relation>,
     keys: HashMap<Id, usize>,
     expressions_by_key: HashMap<Expression, usize>,
     key_visiting: HashSet<Id>,
@@ -208,9 +208,9 @@ impl Compiler {
             let id = self.plans.keys().max().copied().unwrap_or(0) + 1;
             self.plans.insert(
                 id,
-                Plan {
+                Relation {
                     id,
-                    kind: PlanKind::Values {
+                    plan: Plan::Values {
                         rows: vec![BTreeMap::new()],
                     },
                     name: "Unit".into(),
@@ -230,7 +230,7 @@ impl Compiler {
             .cloned()
             .ok_or_else(|| crate::CoreError::Invalid(format!("unknown expression {id}")))
     }
-    fn plan(&self, id: Id) -> Result<Plan> {
+    fn plan(&self, id: Id) -> Result<Relation> {
         self.plans
             .get(&id)
             .cloned()
@@ -442,7 +442,7 @@ impl Compiler {
                             KEY => FACT.into(),
                             FACT => {
                                 let population = self.plan(plan)?;
-                                if matches!(population.kind, PlanKind::Union { .. }) {
+                                if matches!(population.plan, Plan::Union { .. }) {
                                     names.insert(FACT.into());
                                 }
                                 population
@@ -1283,7 +1283,7 @@ impl Compiler {
         let p = self.plan(id)?;
         // A terminal implementation read has one execution-local row numbering
         // for this request. Different projections must share its complete CTE.
-        let required = if matches!(p.kind, PlanKind::Table { .. } | PlanKind::Values { .. })
+        let required = if matches!(p.plan, Plan::Table { .. } | Plan::Values { .. })
             && p.identity.as_deref() == Some(crate::model::READ_IDENTITY)
         {
             None
@@ -1305,7 +1305,7 @@ impl Compiler {
             return Err(format!(
                 "cyclic SQL realization of {}",
                 if p.name.is_empty() {
-                    p.kind.name()
+                    p.plan.name()
                 } else {
                     &p.name
                 }
@@ -1313,8 +1313,8 @@ impl Compiler {
             .into());
         }
         let sql = {
-            match &p.kind {
-                PlanKind::Result { result_source } | PlanKind::Cube { result_source } => {
+            match &p.plan {
+                Plan::Result { result_source } | Plan::Cube { result_source } => {
                     let entries = selected
                         .iter()
                         .map(|c| {
@@ -1325,13 +1325,13 @@ impl Compiler {
                         })
                         .collect::<Result<Vec<_>>>()?;
                     let source = result_source.clone();
-                    if matches!(p.kind, PlanKind::Cube { .. }) {
+                    if matches!(p.plan, Plan::Cube { .. }) {
                         self.compile_cube_rows(entries, source)?
                     } else {
                         self.compile_entries(entries, source)?
                     }
                 }
-                PlanKind::Cross { left, right } => {
+                Plan::Cross { left, right } => {
                     let (left, right) = (*left, *right);
                     let expressions = selected
                         .iter()
@@ -1370,7 +1370,7 @@ impl Compiler {
                         quote(&r)
                     )
                 }
-                PlanKind::Values { rows: values } => {
+                Plan::Values { rows: values } => {
                     let mut rows = Vec::new();
                     for (index, row) in values.iter().enumerate() {
                         let mut columns = Vec::new();
@@ -1417,7 +1417,7 @@ impl Compiler {
                     }
                     rows.join("\nUNION ALL\n")
                 }
-                PlanKind::Table { table } => {
+                Plan::Table { table } => {
                     let alias = label(&p.name);
                     let mut columns = Vec::new();
                     for c in &selected {
@@ -1450,7 +1450,7 @@ impl Compiler {
                         quote(&alias)
                     )
                 }
-                PlanKind::Filter {
+                Plan::Filter {
                     input,
                     conditions: predicates,
                 } => {
@@ -1490,7 +1490,7 @@ impl Compiler {
                     }
                     self.select(columns, sql, &alias, &renderer, tail)?
                 }
-                PlanKind::Project {
+                Plan::Project {
                     input,
                     conditions: predicates,
                 } => {
@@ -1539,7 +1539,7 @@ impl Compiler {
                     }
                     self.select(columns, sql, &alias, &renderer, tail)?
                 }
-                PlanKind::Union { branches } => {
+                Plan::Union { branches } => {
                     self.compile_fact_union(p.id, branches, &selected, false)?
                 }
             }
@@ -1549,7 +1549,7 @@ impl Compiler {
         self.sql_names.insert(
             sql.clone(),
             if p.name.is_empty() {
-                p.kind.name().into()
+                p.plan.name().into()
             } else {
                 p.name
             },
@@ -2324,12 +2324,12 @@ impl Compiler {
             return Ok(());
         }
         if self.fact_dependencies.contains_key(&id) {
-            if let PlanKind::Result {
+            if let Plan::Result {
                 result_source: source,
             }
-            | PlanKind::Cube {
+            | Plan::Cube {
                 result_source: source,
-            } = &p.kind
+            } = &p.plan
             {
                 for expression in source
                     .dimensions()
@@ -2347,9 +2347,9 @@ impl Compiler {
                 self.parameter_expression(expr, c)?;
             }
         }
-        let passthrough = matches!(p.kind, PlanKind::Filter { .. });
-        match p.kind {
-            PlanKind::Filter { input, conditions } | PlanKind::Project { input, conditions } => {
+        let passthrough = matches!(p.plan, Plan::Filter { .. });
+        match p.plan {
+            Plan::Filter { input, conditions } | Plan::Project { input, conditions } => {
                 for condition in conditions {
                     expressions.push(condition);
                     self.parameter_expression(condition, c)?;
@@ -2360,13 +2360,13 @@ impl Compiler {
                 }
                 self.parameter_plan(input, Some(wanted), c)?;
             }
-            PlanKind::Cross { left, right } => {
+            Plan::Cross { left, right } => {
                 for input in [left, right] {
                     let wanted = self.required(&expressions, input)?;
                     self.parameter_plan(input, Some(wanted), c)?;
                 }
             }
-            PlanKind::Union { branches } => {
+            Plan::Union { branches } => {
                 for branch in branches {
                     self.parameter_plan(branch, Some(names.iter().cloned().collect()), c)?;
                 }

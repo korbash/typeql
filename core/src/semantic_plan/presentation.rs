@@ -139,7 +139,7 @@ struct View<'a> {
     pullbacks: Vec<Pullback>,
     fetch: &'a mut dyn FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     expressions: Expressions,
-    plans: Vec<model::Plan>,
+    plans: Vec<model::Relation>,
     nominal_plans: BTreeMap<String, usize>,
     cells: BTreeMap<CellId, usize>,
     active: BTreeSet<CellId>,
@@ -583,7 +583,7 @@ impl View<'_> {
         // Evaluate each operand at the receiver grain before grouping its
         // category. This also preserves filters and already grouped inputs.
         let id = self.plan(
-            model::PlanKind::Result {
+            model::Plan::Result {
                 result_source: population,
             },
             identity,
@@ -1004,11 +1004,11 @@ impl View<'_> {
             Sha256::digest(crate::storage::canonical_key(&resolved)?)
         ))
     }
-    fn plan(&mut self, kind: model::PlanKind, identity: usize) -> usize {
+    fn plan(&mut self, plan: model::Plan, identity: usize) -> usize {
         let id = self.plans.len() + 1;
-        self.plans.push(model::Plan {
+        self.plans.push(model::Relation {
             id,
-            kind,
+            plan,
             name: "Product".into(),
             identity: Some("value".into()),
             schema: vec![model::Column {
@@ -1176,7 +1176,7 @@ impl View<'_> {
         } else {
             let (group, identity) = self.cube_group(owner, formula, source)?;
             let id = self.plan(
-                model::PlanKind::Cube {
+                model::Plan::Cube {
                     result_source: group,
                 },
                 identity,
@@ -1417,7 +1417,7 @@ impl View<'_> {
                         )?;
                         let branch = if population.grouping().is_some() {
                             self.plan(
-                                model::PlanKind::Result {
+                                model::Plan::Result {
                                     result_source: population,
                                 },
                                 identity,
@@ -1427,7 +1427,7 @@ impl View<'_> {
                                 .plan()
                                 .ok_or("union component requires a bound plan")?;
                             let branch = self.plan(
-                                model::PlanKind::Project {
+                                model::Plan::Project {
                                     input,
                                     conditions: population.dimension_filter().into_iter().collect(),
                                 },
@@ -1461,7 +1461,7 @@ impl View<'_> {
                     } else {
                         model::StorageKind::Any
                     };
-                    let id = self.plan(model::PlanKind::Union { branches }, identity);
+                    let id = self.plan(model::Plan::Union { branches }, identity);
                     let union = &mut self.plans[id - 1];
                     union.schema[0].kind = carrier_kind;
                     self.nominal_plans.insert(key, id);
@@ -1492,7 +1492,7 @@ impl View<'_> {
                             })),
                         )?;
                         roles.push(self.plan(
-                            model::PlanKind::Result {
+                            model::Plan::Result {
                                 result_source: population,
                             },
                             identity,
@@ -1516,7 +1516,7 @@ impl View<'_> {
                         },
                     })?;
                     let id = self.plan(
-                        model::PlanKind::Cross {
+                        model::Plan::Cross {
                             left: roles[0],
                             right: roles[1],
                         },

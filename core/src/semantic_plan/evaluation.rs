@@ -820,7 +820,7 @@ mod tests {
             let total = insert(&mut cells, formula.clone(), result);
             let compile = |table: &str| {
                 let graph = sql_fixture::dimension(&cells, &total, "fallback", |_, _| {
-                    serde_json::from_value::<crate::model::Plan>(json!({
+                    serde_json::from_value::<crate::model::Relation>(json!({
                         "id":0,"tag":"table","name":"items","table":table,"schema":[]
                     }))
                     .unwrap()
@@ -1446,7 +1446,7 @@ mod tests {
             flat,
         );
         let compile = |id: &CellId, table: &str| {
-            let graph=sql_fixture::dimension(&cells, id, "total",|_,_|serde_json::from_value::<crate::model::Plan>(json!({
+            let graph=sql_fixture::dimension(&cells, id, "total",|_,_|serde_json::from_value::<crate::model::Relation>(json!({
                 "id":0,"tag":"table","name":"items","table":table,"identity":"id","schema":[
                     {"name":"a","kind":"number","physical":{"table":table,"column":"a"}},{"name":"b","kind":"number","physical":{"table":table,"column":"b"}},{"name":"e","kind":"number","physical":{"table":table,"column":"e"}}
                 ]})).unwrap()).unwrap();
@@ -1459,7 +1459,7 @@ mod tests {
                 graph
                     .plans
                     .iter()
-                    .filter(|plan| matches!(plan.kind, crate::model::PlanKind::Table { .. }))
+                    .filter(|plan| matches!(plan.plan, crate::model::Plan::Table { .. }))
                     .count(),
                 1
             );

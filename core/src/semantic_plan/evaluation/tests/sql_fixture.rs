@@ -107,7 +107,7 @@ fn bind(
     cells: &Cells,
     domain: &Type,
     target: CellId,
-    binding: crate::model::Plan,
+    binding: crate::model::Relation,
 ) -> Result<()> {
     let key = format!("fixture:{}", domain.hash()?);
     let read_key = format!("{key}:read");
@@ -204,7 +204,7 @@ fn bind(
         )?;
         target_fields.insert(identity.into(), cell);
     }
-    if matches!(binding.kind, crate::model::PlanKind::Values { .. }) {
+    if matches!(binding.plan, crate::model::Plan::Values { .. }) {
         for field in &binding.schema {
             if target_fields.contains_key(&field.name) {
                 continue;
@@ -253,15 +253,15 @@ fn bind(
         represented.insert(column.to_owned(), id);
         decoded.insert(name.clone(), id);
     }
-    let storage = match binding.kind {
-        crate::model::PlanKind::Table { table } => {
+    let storage = match binding.plan {
+        crate::model::Plan::Table { table } => {
             let (database, table) = table.split_once('.').unwrap();
             Storage::Table {
                 database: database.into(),
                 table: table.into(),
             }
         }
-        crate::model::PlanKind::Values { rows } => {
+        crate::model::Plan::Values { rows } => {
             let rows = rows
                 .into_iter()
                 .enumerate()
@@ -336,7 +336,7 @@ pub(super) fn dimension(
     cells: &Cells,
     entry: &CellId,
     name: &str,
-    mut binding: impl FnMut(&CellId, &Type) -> crate::model::Plan,
+    mut binding: impl FnMut(&CellId, &Type) -> crate::model::Relation,
 ) -> Result<crate::sql::Graph> {
     let store = Store::memory()?;
     stage(&store, entry, cells)?;

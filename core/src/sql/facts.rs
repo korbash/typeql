@@ -88,7 +88,7 @@ impl Compiler {
                 ..
             } if name == FACT => {
                 let population = self.plan(plan)?;
-                if matches!(population.kind, PlanKind::Union { .. }) {
+                if matches!(population.plan, Plan::Union { .. }) {
                     Expression {
                         meta: Default::default(),
                         kind: ExpressionKind::Field {
@@ -322,7 +322,7 @@ impl Compiler {
         if !self.compiling.insert(cache.clone()) {
             return Err(format!("cyclic fact identity in {}", p.name).into());
         }
-        let sql = if let PlanKind::Cube { result_source } = &p.kind {
+        let sql = if let Plan::Cube { result_source } = &p.plan {
             let mut entries = selected
                 .iter()
                 .map(|column| {
@@ -343,7 +343,7 @@ impl Compiler {
                 expression,
             });
             self.compile_cube_rows(entries, result_source.clone())?
-        } else if let (PlanKind::Result { result_source }, None) = (&p.kind, &p.fact_domain) {
+        } else if let (Plan::Result { result_source }, None) = (&p.plan, &p.fact_domain) {
             // Bound dimensions have an explicit nominal domain and decoded
             // identity. Only anonymous result populations use grouping keys.
             let source = result_source.clone();
@@ -366,7 +366,7 @@ impl Compiler {
             });
             self.compile_entries(entries, source)?
         } else if p.fact_domain.is_some()
-            || matches!(p.kind, PlanKind::Table { .. } | PlanKind::Values { .. })
+            || matches!(p.plan, Plan::Table { .. } | Plan::Values { .. })
         {
             // A declared ID is authoritative. Otherwise a relation's complete
             // record is its synthetic key; projected fields alone are never it.
@@ -417,10 +417,10 @@ impl Compiler {
                 self.cte(&sql, None),
                 quote(&alias)
             )
-        } else if let PlanKind::Union { branches } = &p.kind {
+        } else if let Plan::Union { branches } = &p.plan {
             self.compile_fact_union(p.id, branches, &selected, true)?
-        } else if let PlanKind::Filter { input, conditions }
-        | PlanKind::Project { input, conditions } = &p.kind
+        } else if let Plan::Filter { input, conditions } | Plan::Project { input, conditions } =
+            &p.plan
         {
             let input = *input;
             let mut expressions = selected
@@ -429,7 +429,7 @@ impl Compiler {
                 .collect::<Vec<_>>();
             expressions.extend(conditions);
             let mut wanted = self.required(&expressions, input)?;
-            if matches!(p.kind, PlanKind::Filter { .. }) {
+            if matches!(p.plan, Plan::Filter { .. }) {
                 wanted.extend(required);
             }
             let sql = self.compile_facts(input, wanted)?;
@@ -437,7 +437,7 @@ impl Compiler {
             let mut renderer = Renderer::at(input, alias.clone());
             let mut columns = Vec::new();
             for c in &selected {
-                let value = if matches!(p.kind, PlanKind::Filter { .. }) {
+                let value = if matches!(p.plan, Plan::Filter { .. }) {
                     format!("{}.{}", quote(&alias), quote(&c.name))
                 } else {
                     self.render(
@@ -474,7 +474,7 @@ impl Compiler {
                 tail.push(format!("QUALIFY {}", windows.join(" AND ")));
             }
             self.select(columns, sql, &alias, &renderer, tail)?
-        } else if let PlanKind::Cross { left, right } = &p.kind {
+        } else if let Plan::Cross { left, right } = &p.plan {
             let (left, right) = (*left, *right);
             let expressions = selected
                 .iter()
@@ -518,7 +518,7 @@ impl Compiler {
                 quote(&r)
             )
         } else {
-            return Err(format!("cannot recover fact identity for {}", p.kind.name()).into());
+            return Err(format!("cannot recover fact identity for {}", p.plan.name()).into());
         };
         self.compiling.remove(&cache);
         self.plan_sql.insert(cache, sql.clone());

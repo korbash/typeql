@@ -123,11 +123,11 @@ impl View<'_> {
             _ => vec![],
         };
         let id = self.plans.len() + 1;
-        self.plans.push(model::Plan {
+        self.plans.push(model::Relation {
             id,
-            kind: match table {
-                Some(table) => model::PlanKind::Table { table },
-                None => model::PlanKind::Values { rows },
+            plan: match table {
+                Some(table) => model::Plan::Table { table },
+                None => model::Plan::Values { rows },
             },
             name: format!("read_{}", &key[..12.min(key.len())]),
             schema,
@@ -218,9 +218,9 @@ impl View<'_> {
             projections.push((cell, column));
         }
         let id = self.plans.len() + 1;
-        self.plans.push(model::Plan {
+        self.plans.push(model::Relation {
             id,
-            kind: model::PlanKind::Result {
+            plan: model::Plan::Result {
                 result_source: source,
             },
             name: "bound_dimension".into(),
