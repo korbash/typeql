@@ -7,6 +7,7 @@ use std::{
 };
 use typeql_lsp::{
     platform::file_uri,
+    saved::{EditorOperation, EditorRead, SavedRequest},
     syntax::{self, Position},
     worker::Worker,
 };
@@ -48,21 +49,21 @@ impl Fixture {
     fn hover(&self, worker: &mut Worker, name: &str) -> Value {
         let path = self.0.join("lua/sample/models.lua");
         let source = fs::read_to_string(&path).unwrap();
-        let namespace=if name=="Right" {"r"} else {"l"};
-        let offset=source.find(&format!("{namespace}field.field=")).unwrap()+namespace.len()+8;
+        let namespace = if name == "Right" { "r" } else { "l" };
+        let offset =
+            source.find(&format!("{namespace}field.field=")).unwrap() + namespace.len() + 8;
         let prefix = &source[..offset];
         let position = Position {
             line: prefix.matches('\n').count(),
             character: prefix.rsplit('\n').next().unwrap().len(),
         };
         let probe = syntax::hover(&source, position).unwrap().unwrap();
+        let request =
+            EditorRead::hover_or_definition(EditorOperation::Hover, &probe, &path, &source, None);
         worker
-            .evaluate(
-                &self.0,
-                "hover",
-                json!({"source":source,"uri":file_uri(&path),"position":position,"syntax":probe}),
-                None,
-            )
+            .evaluate_saved(&self.0, SavedRequest::Editor(request))
+            .unwrap()
+            .wire()
             .unwrap()
     }
     fn counts(&self) -> Value {
@@ -96,11 +97,20 @@ fn another_declaration_in_the_changed_file_is_current_after_saved_rebuild() {
     let query = |source: &str| {
         let offset = source.find("rfield.field=").unwrap();
         let line = source[..offset].matches('\n').count();
-        json!({"path":path,"offset":offset,"expression":"rfield.field","source":source,
-            "declaration":{"name":"field","range":{"start":{"line":line}}}})
+        typeql_core::read_model::ExpressionRead {
+            path: crate::platform::normalized(&path),
+            expression: "rfield.field".into(),
+            declaration: Some(typeql_core::read_model::ExportSite {
+                name: "field".into(),
+                line,
+            }),
+            reference: None,
+            sdk_callables: vec![],
+            sdk_exports: vec![],
+        }
     };
-    let before = host.read_model(query(source)).unwrap();
-    assert_eq!(before["descriptor"]["kind"], "metric", "{before}");
+    let before = host.published().unwrap().expression(query(source)).unwrap();
+    assert_eq!(before["kind"], "metric", "{before}");
     let edited = source.replacen("tq.String", "tq.Bool", 1);
     fs::write(&path, &edited).unwrap();
     let runtime = typeql_lsp::model_builder::ModelBuilder::shared(
@@ -109,9 +119,13 @@ fn another_declaration_in_the_changed_file_is_current_after_saved_rebuild() {
     .unwrap();
     runtime.did_save(&path);
     runtime.wait(|| false).unwrap();
-    let result = host.read_model(query(&edited)).unwrap();
-    assert_eq!(result["descriptor"]["kind"], "metric", "{result}");
-    assert_eq!(result["descriptor"]["type"], before["descriptor"]["type"]);
+    let result = host
+        .published()
+        .unwrap()
+        .expression(query(&edited))
+        .unwrap();
+    assert_eq!(result["kind"], "metric", "{result}");
+    assert_eq!(result["type"], before["type"]);
 }
 
 fn current(value: &Value, expected: &str) {
@@ -129,7 +143,10 @@ fn a_broken_constructor_invalidates_the_whole_module_without_replay() {
     current(&fixture.hover(&mut worker, "Right"), "String");
     let broken = MODELS
         .replace("lfield.field=lfield.raw", "lfield.field=foo.")
-        .replace("rfield:declare('raw',tq.String)", "rfield:declare('raw',tq.Bool)");
+        .replace(
+            "rfield:declare('raw',tq.String)",
+            "rfield:declare('raw',tq.Bool)",
+        );
     fixture.save(&broken);
     assert!(fixture.hover(&mut worker, "Right").is_null());
     let counts = fixture.counts();
@@ -139,11 +156,25 @@ fn a_broken_constructor_invalidates_the_whole_module_without_replay() {
 
     let host = worker.read_handle().unwrap();
     for name in ["sample.models", "sample.alias", "sample.project"] {
-        let errors = host.read_model(json!({"kind":"inspect","namespace":format!("@error/{name}")})).unwrap();
-        assert!(errors.to_string().contains("in module sample.models"), "{name}: {errors}");
+        let errors = host
+            .published()
+            .unwrap()
+            .inspect(typeql_core::read_model::InspectTarget::Namespace {
+                namespace: format!("@error/{name}"),
+                name: None,
+            })
+            .unwrap();
+        let errors = serde_json::to_value(errors).unwrap();
+        assert!(
+            errors.to_string().contains("in module sample.models"),
+            "{name}: {errors}"
+        );
     }
     fixture.save(&broken.replace("lfield.field=foo.", "lfield.field=lfield.raw"));
-    current(&fixture.hover(&mut worker, "Right"), "**metric:** [`false | true`]");
+    current(
+        &fixture.hover(&mut worker, "Right"),
+        "**metric:** [`false | true`]",
+    );
 }
 
 #[test]
@@ -159,6 +190,7 @@ fn an_unclosed_comment_replaces_the_previous_module_result_with_an_error() {
         &mut worker,
         &fixture.0,
         &json!({"textDocument":{"uri":file_uri(&fixture.0.join("lua/sample/models.lua"))}}),
-    ).unwrap();
+    )
+    .unwrap();
     assert!(!diagnostics.as_array().unwrap().is_empty(), "{diagnostics}");
 }

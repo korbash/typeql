@@ -1165,7 +1165,15 @@ fn sql_rejects_cyclic_expression_graphs() {
     assert!(compile_graph(graph).unwrap_err().to_string().contains("cyclic"));
 }
 
-pub(crate) fn compile_graph(graph:Graph) -> Result<Value> {
+#[derive(Debug, Deserialize, Serialize)]
+pub struct CompiledQuery {
+    pub dialect: String,
+    pub sql: String,
+    pub parameters: Vec<Value>,
+    pub grouping: Option<Value>,
+}
+
+pub(crate) fn compile_graph(graph: Graph) -> Result<CompiledQuery> {
     let mut compiler = Compiler::new(graph)?;
     let sql = if let Some(plan) = compiler.graph.row_plan {
         compiler.compile_plan(plan, None)?
@@ -1176,9 +1184,12 @@ pub(crate) fn compile_graph(graph:Graph) -> Result<Value> {
         )?
     };
     let parameters = compiler.parameters()?;
-    Ok(
-        json!({"dialect":"snowflake","sql":compiler.finish(sql),"parameters":parameters,"grouping":compiler.graph.grouping}),
-    )
+    Ok(CompiledQuery {
+        dialect: "snowflake".into(),
+        sql: compiler.finish(sql),
+        parameters,
+        grouping: compiler.graph.grouping,
+    })
 }
 
 impl Compiler {

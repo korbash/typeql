@@ -239,7 +239,7 @@ impl Client {
                 // A subscription can be silent throughout a large publication.
                 // Its lifetime is the connection, not an ordinary RPC deadline.
                 "subscribe" => None,
-                "read_model" | "rebuild" | "wait" | "execute_saved" => None,
+                "rebuild" | "wait" | "execute_saved" => None,
                 _ => Some(Duration::from_secs(30)),
             })
             .map_err(|e| e.to_string())?;
@@ -606,23 +606,11 @@ fn handle(
         );
     }
     let answer: Result<Value, String> = (|| match method {
-        "read_model" => {
-            model.wait(|| false)?;
-            model.host.read_model(params.clone())
-        }
         "execute_saved" => {
-            let operation = params["operation"]
-                .as_str()
-                .ok_or("Missing saved operation")?;
-            let explorer: Option<crate::protocol::Explorer> =
-                serde_json::from_value(params["explorer"].clone()).map_err(|e| e.to_string())?;
+            let request =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
             let peer = PeerWatch::start(&stream, &model)?;
-            model.execute_saved(
-                operation,
-                params["request"].clone(),
-                explorer.as_ref(),
-                || peer.gone(),
-            )
+            crate::saved::wire(model.execute_saved(request, || peer.gone())?)
         }
         "report" => model.report(),
         "rebuild" => model.rebuild(|| false),

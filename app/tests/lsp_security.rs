@@ -252,15 +252,21 @@ fn opening_a_dependency_remains_responsive_while_the_builder_is_busy() {
 fn edits_and_explicit_cancellation_do_not_wait_for_unrelated_explorer_work() {
     let mut lsp = Lsp::new(true);
     lsp.open();
-    fs::write(lsp.root.join("demo/model.lua"),"local f=assert(io.open('running','w')); f:close(); while true do end").unwrap();
-    lsp.send(json!({"id":2,"method":"typeql/explorer","params":{"args":["--namespaces"]}}));
+    fs::write(
+        lsp.root.join("demo/model.lua"),
+        "local f=assert(io.open('running','w')); f:close(); while true do end",
+    )
+    .unwrap();
+    let display = json!({"method":"display","selector":{"path":lsp.root.join("demo/model.lua")}});
+    let params = json!({"args":["--explorer",display.to_string()]});
+    lsp.send(json!({"id":2,"method":"typeql/explorer","params":params}));
     // Precondition only: a cold owner, engine and Lua start precede the build.
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while !lsp.root.join("running").exists() {
         assert!(std::time::Instant::now() < deadline, "worker not running");
         std::thread::sleep(Duration::from_millis(10));
     }
-    lsp.send(json!({"id":3,"method":"typeql/explorer","params":{"args":["--namespaces"]}}));
+    lsp.send(json!({"id":3,"method":"typeql/explorer","params":params}));
     lsp.save();
     for id in [2, 3] {
         lsp.send(json!({"method":"$/cancelRequest","params":{"id":id}}));
@@ -298,7 +304,9 @@ fn a_full_queue_keeps_edits_and_cancellation_responsive() {
     )
     .unwrap();
     lsp.open();
-    lsp.send(json!({"id":2,"method":"typeql/explorer","params":{"args":["--namespaces"]}}));
+    let display = json!({"method":"display","selector":{"path":lsp.root.join("demo/model.lua")}});
+    let params = json!({"args":["--explorer",display.to_string()]});
+    lsp.send(json!({"id":2,"method":"typeql/explorer","params":params}));
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while !lsp.root.join("running").exists() {
         assert!(
@@ -308,7 +316,7 @@ fn a_full_queue_keeps_edits_and_cancellation_responsive() {
         std::thread::sleep(Duration::from_millis(10));
     }
     for id in 3..102 {
-        lsp.send(json!({"id":id,"method":"typeql/explorer","params":{"args":["--namespaces"]}}));
+        lsp.send(json!({"id":id,"method":"typeql/explorer","params":params}));
     }
     lsp.save();
     for id in 2..102 {

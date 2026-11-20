@@ -7,10 +7,14 @@
 //! A position the published revision cannot resolve (an uncaptured or stale
 //! scope, an unknown member) has no descriptor; the client gets an empty reply.
 use crate::{storage::Store, CoreError};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::{BTreeMap, HashSet}, sync::Arc};
-mod owned_metrics;
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 mod cell_formula;
+mod owned_metrics;
 use owned_metrics::owned_metric_packet;
 
 #[derive(Clone)]
@@ -19,204 +23,293 @@ pub struct PublishedModel {
     pub(crate) explorer: Option<Arc<crate::explorer::Store>>,
     pub(crate) configuration: Option<(String, String)>,
 }
+mod request;
+pub use crate::dimension_display::{CompiledProjection, Projection};
+pub use crate::storage::{CellName, CellUser};
+pub use request::*;
+pub use typeql_protocol::protocol::SavedSource;
+
+pub type CellInventory = BTreeMap<String, BTreeMap<String, String>>;
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum Inspection {
+    Cell(Option<CellInspection>),
+    Names(BTreeMap<String, Vec<NameCandidate>>),
+    Candidates(Vec<NameCandidate>),
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct CellInspection {
+    pub formula: Value,
+    pub result: Value,
+    pub users: Vec<crate::storage::CellUser>,
+    pub refcount: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct NameCandidate {
+    pub cell: String,
+    pub location: Value,
+    pub declared_by: Value,
+    pub message: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum ModelInspection {
+    Dimension(Box<crate::dimension_display::Projection>),
+    Metric(Value),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum ExplorerOutput {
+    Compiled(Box<CompiledProjection>),
+    Dimension(Box<Projection>),
+    Document(Value),
+}
+
+pub struct SavedDiagnostic {
+    pub message: String,
+    pub line: usize,
+    pub range: Option<typeql_protocol::lua::SyntaxRange>,
+}
+
+impl ExplorerRead {
+    /// The fixture binary supplies its own graph at the CLI boundary.
+    pub fn evaluate_fixture(self) -> Result<Value, CoreError> {
+        let engine = crate::Engine::memory()?;
+        engine.with(|| crate::explorer::read(self))
+    }
+}
+
 impl PublishedModel {
-    pub fn query(&self, request: &Value) -> Result<Value, CoreError> {
+    pub fn explorer(&self, request: ExplorerRequest) -> Result<ExplorerOutput, CoreError> {
+        self.with_reader(|store, engine| match request {
+            ExplorerRequest::Open(request) => {
+                open_saved(store, engine, request).map(ExplorerOutput::Document)
+            }
+            ExplorerRequest::Display(request) => {
+                crate::dimension_display::read(store, engine, request)
+                    .map(Box::new)
+                    .map(ExplorerOutput::Dimension)
+            }
+            ExplorerRequest::Compile(request) => {
+                crate::dimension_display::compile(store, engine, request)
+                    .map(Box::new)
+                    .map(ExplorerOutput::Compiled)
+            }
+            ExplorerRequest::Graph(request) => {
+                let Some(snapshot) = &self.explorer else {
+                    return Err("Explorer requires a saved Name, Cell or returned dimension".into());
+                };
+                *engine.0.explorer.borrow_mut() =
+                    crate::explorer::State::from_snapshot(snapshot.clone());
+                crate::explorer::read(*request).map(ExplorerOutput::Document)
+            }
+        })
+    }
+
+    fn with_reader<T>(
+        &self,
+        read: impl FnOnce(&Store, &crate::Engine) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
         let store = Store::reader(self)?;
-        if request["kind"] == "diagnostics" {
-            return store.cell_errors(request["path"].as_str());
-        }
-        if request["kind"] == "saved_source" {
-            let path = request["path"]
-                .as_str()
-                .ok_or("missing saved source path")?;
-            return store.saved_source(path);
-        }
-        if request["kind"] == "query_input_counts" {
-            return store.query_input_counts(request["path"].as_str().ok_or("missing query path")?);
-        }
-        // `typeql/inspect`: the candidates of one namespace (architecture §3.4).
-        if request["kind"] == "inspect" {
-            if let Some(id) = request["cell"].as_str() {
-                let id = crate::storage::CellId(id.into());
-                let Some(formula) = store.cell_formula(&id)? else {
-                    return Ok(Value::Null);
-                };
-                return Ok(
-                    json!({"formula":cell_formula::view(&formula),"result":cell_formula::result(store.cell_result_required(&id)?),"users":store.cell_users(&id)?,"refcount":store.cell_refcount(&id)?}),
-                );
-            }
-            let namespace = request["namespace"]
-                .as_str()
-                .ok_or("missing inspected namespace")?;
-            let mut names = serde_json::Map::new();
-            for (name, binding) in store.cell_members(namespace)? {
-                let metadata = &binding.metadata;
-                let location = if metadata["diagnostic"].is_object() {
-                    &metadata["diagnostic"]
-                } else {
-                    &metadata["definition"]
-                };
-                let mut place = json!({"path":location["path"],"line":location["line"]});
-                if let Some(range) = location.get("range") { place["range"] = range.clone(); }
-                let candidate = json!({"cell":binding.cell.0,"location":place,
-                    "declared_by":metadata["declared_by"],"message":if namespace.starts_with("@error/"){json!(store.cell_error_message(&binding)?)}else{Value::Null}});
-                names.entry(name).or_insert_with(||json!([])).as_array_mut().ok_or("invalid candidate list")?.push(candidate);
-            }
-            return Ok(match request["name"].as_str() {
-                Some(name) => names.remove(name).unwrap_or_else(|| json!([])),
-                None => Value::Object(names),
-            });
-        }
-        if request["kind"] == "inspect_names" {
-            return Ok(json!(store.cell_names()?));
-        }
-        if request["kind"] == "inspect_cells" {
-            let mut cells = std::collections::BTreeMap::<
-                String,
-                std::collections::BTreeMap<String, String>,
-            >::new();
-            for (scope, name, binding) in store.cell_names()? {
-                let path = binding.metadata["definition"]["path"].as_str()
-                    .or_else(|| binding.metadata["path"].as_str());
-                let module = path
-                    .map(|path| store.module_namespace(path))
-                    .unwrap_or_else(|| scope.clone());
-                cells
-                    .entry(module)
-                    .or_default()
-                    .insert(format!("{scope}::{name}"), binding.cell.0);
-            }
-            return Ok(json!(cells));
-        }
-        if request["kind"] == "module_closure" {
-            return store.module_closure(request["module"].as_str(),request["path"].as_str());
-        }
-        if request["kind"] == "module_inventory" {
-            return Ok(json!({"modules":store.module_inventory()?}));
-        }
-        let missing = || json!({"descriptor":null,"revision":store.read_revision()});
         let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
             store.clone(),
         )));
-        if request["kind"] == "schema" {
+        engine.with(|| read(&store, &engine))
+    }
+
+    pub fn diagnostics(&self, path: Option<&str>) -> Result<Vec<Value>, CoreError> {
+        Store::reader(self)?.cell_errors(path)
+    }
+
+    pub fn document_diagnostics(
+        &self,
+        path: &str,
+    ) -> Result<(SavedSource, Vec<SavedDiagnostic>), CoreError> {
+        let store = Store::reader(self)?;
+        let source = store.saved_source(path)?;
+        let errors = if source.model {
+            // Diagnostic locations still reside in Name metadata. Keep the
+            // original metadata presentation for rebuild and inspect.
+            store
+                .cell_errors(Some(path))?
+                .into_iter()
+                .map(|row| SavedDiagnostic {
+                    message: row["message"].as_str().unwrap_or_default().into(),
+                    line: row["line"].as_u64().unwrap_or(1) as usize,
+                    range: serde_json::from_value(row["range"].clone()).ok(),
+                })
+                .collect()
+        } else {
+            source
+                .syntax
+                .iter()
+                .map(|syntax| SavedDiagnostic {
+                    message: syntax.message.clone(),
+                    line: syntax.line,
+                    range: Some(syntax.range.clone()),
+                })
+                .collect()
+        };
+        Ok((source, errors))
+    }
+
+    pub fn inspect(&self, target: InspectTarget) -> Result<Inspection, CoreError> {
+        let store = Store::reader(self)?;
+        let (namespace, name) = match target {
+            InspectTarget::Cell { cell } => {
+                let id = crate::storage::CellId(cell);
+                let Some(formula) = store.cell_formula(&id)? else {
+                    return Ok(Inspection::Cell(None));
+                };
+                return Ok(Inspection::Cell(Some(CellInspection {
+                    formula: cell_formula::view(&formula),
+                    result: cell_formula::result(store.cell_result_required(&id)?),
+                    users: store.cell_users(&id)?,
+                    refcount: store.cell_refcount(&id)?,
+                })));
+            }
+            InspectTarget::Namespace { namespace, name } => (namespace, name),
+        };
+        let is_error = namespace.starts_with("@error/");
+        let mut names: BTreeMap<String, Vec<NameCandidate>> = BTreeMap::new();
+        for (name, binding) in store.cell_members(&namespace)? {
+            let metadata = &binding.metadata;
+            let location = if metadata["diagnostic"].is_object() {
+                &metadata["diagnostic"]
+            } else {
+                &metadata["definition"]
+            };
+            let mut place = json!({"path":location["path"],"line":location["line"]});
+            if let Some(range) = location.get("range") {
+                place["range"] = range.clone();
+            }
+            names.entry(name).or_default().push(NameCandidate {
+                cell: binding.cell.0.clone(),
+                location: place,
+                declared_by: metadata["declared_by"].clone(),
+                message: is_error
+                    .then(|| store.cell_error_message(&binding))
+                    .transpose()?,
+            });
+        }
+        Ok(match name {
+            Some(name) => Inspection::Candidates(names.remove(&name).unwrap_or_default()),
+            None => Inspection::Names(names),
+        })
+    }
+
+    pub fn names(&self) -> Result<Vec<(String, String, crate::storage::CellName)>, CoreError> {
+        Store::reader(self)?.cell_names()
+    }
+
+    pub fn cells(&self) -> Result<CellInventory, CoreError> {
+        let store = Store::reader(self)?;
+        let mut cells = CellInventory::new();
+        for (scope, name, binding) in store.cell_names()? {
+            let path = binding.metadata["definition"]["path"]
+                .as_str()
+                .or_else(|| binding.metadata["path"].as_str());
+            let module = path
+                .map(|path| store.module_namespace(path))
+                .unwrap_or_else(|| scope.clone());
+            cells
+                .entry(module)
+                .or_default()
+                .insert(format!("{scope}::{name}"), binding.cell.0);
+        }
+        Ok(cells)
+    }
+
+    pub fn schema(&self) -> Result<Vec<SchemaTable>, CoreError> {
+        self.with_reader(|store, _| {
             let errors = store.cell_errors(None)?;
-            if errors.as_array().is_some_and(|errors| !errors.is_empty()) {
-                return Err(errors.to_string().into());
+            if !errors.is_empty() {
+                return Err(json!(errors).to_string().into());
             }
-            return engine.with(|| inspect_schema(&store));
-        }
-        if request["kind"] == "inspect_model" {
-            let selector = serde_json::from_value(request["selector"].clone()).map_err(|error|CoreError::Invalid(error.to_string()))?;
-            return engine.with(|| inspect_model(&store, &engine, selector));
-        }
-        if request["kind"] == "explorer" {
-            let packet = match request["args"][0].as_str() {
-                Some("--graph") => json!({"method":"graph"}),
-                Some("--explorer") => serde_json::from_str::<Value>(
-                    request["args"][1]
-                        .as_str()
-                        .ok_or("missing Explorer packet")?,
-                )
-                .map_err(|e| CoreError::Invalid(e.to_string()))?,
-                Some("--compile") => {
-                    let packet:Value=serde_json::from_str(request["args"][1].as_str().ok_or("missing compile packet")?).map_err(|e|CoreError::Invalid(e.to_string()))?;
-                    if packet["selector"].get("locator").is_some() {return Err("Ссылки на выражения из редактора временно недоступны.".into())}
-                    let result=engine.with(||crate::dimension_display::compile(&store,&engine,&packet))?;
-                    return Ok(json!({"result":result,"revision":store.read_revision()}));
+            inspect_schema(store)
+        })
+    }
+
+    pub fn inspect_model(&self, selector: InspectSelector) -> Result<ModelInspection, CoreError> {
+        self.with_reader(|store, engine| inspect_model(store, engine, selector))
+    }
+
+    pub fn expression(&self, mut request: ExpressionRead) -> Result<Value, CoreError> {
+        self.with_reader(|store, engine| {
+            if store.module_unavailable(&request.path)? {
+                return Ok(Value::Null);
+            }
+            if let Some(reference) = &mut request.reference {
+                if !resolve_modules(store, reference)? {
+                    return Ok(Value::Null);
                 }
-                _ => return Ok(Value::Null),
-            };
-            if packet["method"]=="display" {
-                let result=engine.with(||crate::dimension_display::read(&store,&engine,&packet))?;
-                return Ok(json!({"result":result,"revision":store.read_revision()}));
             }
-            if packet["selector"].get("locator").is_some() {
-                return Err("Ссылки на выражения из редактора временно недоступны.".into());
+            match read_expression(store, engine, &request) {
+                Err(CoreError::Invalid(message))
+                    if message.starts_with("stale ")
+                        || message.starts_with("missing SDK definition") =>
+                {
+                    Ok(Value::Null)
+                }
+                result => result,
             }
-            if packet["selector"].get("saved").is_some() {
-                let result = engine.with(|| open_saved(&store, &engine, packet))?;
-                return Ok(json!({"result":result,"revision":store.read_revision()}));
-            }
-            if !matches!(
-                packet["method"].as_str(),
-                Some(
-                    "resource"
-                        | "navigation"
-                        | "graph"
-                        | "select"
-                        | "resolve"
-                        | "drawing"
-                        | "namespace_metrics"
-                        | "namespace_visibility"
-                        | "namespace_tree"
-                        | "names"
-                        | "neighborhood"
-                        | "missing"
-                        | "namespace_edges"
-                        | "counts"
-                        | "groups"
-                        | "hierarchy"
-                        | "merge"
-                        | "fixture_view"
-                )
-            ) {
-                return Ok(Value::Null);
-            }
-            let Some(snapshot) = &self.explorer else {
-                return Ok(Value::Null);
-            };
-            *engine.0.explorer.borrow_mut() =
-                crate::explorer::State::from_snapshot(snapshot.clone());
-            let result = engine.with(|| crate::explorer::evaluate(&packet))?;
-            return Ok(json!({"result":result,"revision":store.read_revision()}));
-        }
-        // Current Name/Cell projections and their ephemeral SDK views belong
-        // to this explicit reader Engine for the whole query, including saved
-        // definition reads. Nothing is borrowed from a builder's context.
-        // An object replaced since publication has no answer, not an error.
-        if let Some(path) = request["path"].as_str() {
-            if store.module_unavailable(path)? { return Ok(missing()); }
-        }
-        match engine.with(|| read_expression(&store, &engine, request)) {
-            Err(CoreError::Invalid(message))
-                if message.starts_with("stale ")
-                    || message.starts_with("missing SDK definition") =>
-            {
-                Ok(missing())
-            }
-            other => other,
-        }
+        })
     }
 }
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum InspectModel {
-    File { path: String },
-    Name { namespace: String, name: String },
-}
-fn inspect_model(store: &Store, engine: &crate::Engine, selector: InspectModel) -> Result<Value, CoreError> {
+
+fn inspect_model(
+    store: &Store,
+    engine: &crate::Engine,
+    selector: InspectSelector,
+) -> Result<ModelInspection, CoreError> {
     use crate::lua_boundary::DisplayScope;
     use crate::semantic_plan::values::{StaticType, Value as OwnedValue};
     use crate::storage::CellNameKey;
     let mut scope = DisplayScope::default();
     let cell = match selector {
-        InspectModel::File { path } => crate::dimension_display::returned_dimension(store, &path, &mut scope)?,
-        InspectModel::Name { namespace, name } => {
-            let mut bindings = store.cell_members(&namespace)?.into_iter().filter_map(|(stored, binding)| {
-                let key = CellNameKey::stored(&namespace, &stored);
-                (key.name == name).then_some((key, binding))
-            });
+        InspectSelector::File { path } => {
+            crate::dimension_display::returned_dimension(store, &path, &mut scope)?
+        }
+        InspectSelector::Name { namespace, name } => {
+            let mut bindings =
+                store
+                    .cell_members(&namespace)?
+                    .into_iter()
+                    .filter_map(|(stored, binding)| {
+                        let key = CellNameKey::stored(&namespace, &stored);
+                        (key.name == name).then_some((key, binding))
+                    });
             let (key, binding) = bindings.next().ok_or("unknown saved name")?;
-            if bindings.next().is_some() { return Err("saved name has multiple declaration domains".into()); }
+            if bindings.next().is_some() {
+                return Err("saved name has multiple declaration domains".into());
+            }
             let completed = store.cell_result_required(&binding.cell)?;
-            if let OwnedValue::Error(cause) = completed.value { return Err(cause.into()); }
-            let path = binding.metadata["definition"]["path"].as_str().unwrap_or("");
+            if let OwnedValue::Error(cause) = completed.value {
+                return Err(cause.into());
+            }
+            let path = binding.metadata["definition"]["path"]
+                .as_str()
+                .unwrap_or("");
             if matches!(completed.r#type, StaticType::Metric(_)) {
                 let types = TypePresentation::current(engine, store, path)?;
-                let descriptor = binding_descriptor(&key, &binding.cell, &json!(name), &binding.metadata, Some(path));
-                let packet = owned_metric_packet(store, engine, &types, &binding.cell, &name, path, &descriptor)?
-                    .ok_or("saved name is not an inspectable metric")?;
-                return Ok(packet["descriptor"].clone());
+                let descriptor =
+                    binding_descriptor(&key, &binding.cell, &name, &binding.metadata, Some(path));
+                let packet = owned_metric_packet(
+                    store,
+                    engine,
+                    &types,
+                    &binding.cell,
+                    &name,
+                    path,
+                    Some(&descriptor),
+                )?
+                .ok_or("saved name is not an inspectable metric")?;
+                return Ok(ModelInspection::Metric(packet));
             }
             scope.path = Some(path.into());
             scope.namespace = Some(namespace);
@@ -224,10 +317,32 @@ fn inspect_model(store: &Store, engine: &crate::Engine, selector: InspectModel) 
         }
     };
     let view = crate::dimension_display::project(store, engine, &cell, &scope)?;
-    serde_json::to_value(view).map_err(|error| CoreError::Internal(error.to_string()))
+    Ok(ModelInspection::Dimension(Box::new(view)))
 }
 
-fn inspect_schema(store: &Store) -> Result<Value, CoreError> {
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct SchemaTable {
+    table: String,
+    schema: String,
+    name: String,
+    fields: Vec<SchemaField>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct SchemaField {
+    name: String,
+    column: String,
+    kind: String,
+    r#type: String,
+    returns: String,
+    nullable: bool,
+    unique: bool,
+    ignored: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doc: Option<String>,
+}
+
+fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreError> {
     use crate::{
         semantic_plan::{
             identity::BuiltinKind,
@@ -247,16 +362,21 @@ fn inspect_schema(store: &Store) -> Result<Value, CoreError> {
         let Some((database, table)) = rep.storage.table() else {
             continue;
         };
-        let StaticType::Set(domain) = store.cell_result_required(&rep.domain.cell(store)?)?.r#type else {
+        let StaticType::Set(domain) = store.cell_result_required(&rep.domain.cell(store)?)?.r#type
+        else {
             return Err("physical representation has no dimension type".into());
         };
         let selection = rep.selection.cell(store)?;
-        let formula = store.cell_formula(&selection)?.ok_or("missing physical selection")?;
+        let formula = store
+            .cell_formula(&selection)?
+            .ok_or("missing physical selection")?;
         let decision = evaluator.select_decision(
             &formula,
             |key| store.cell_selector_bindings(key),
             |id| {
-                let formula = store.cell_formula(id)?.ok_or("missing physical selection input")?;
+                let formula = store
+                    .cell_formula(id)?
+                    .ok_or("missing physical selection input")?;
                 Ok((formula, store.cell_result_required(id)?))
             },
         )?;
@@ -272,285 +392,494 @@ fn inspect_schema(store: &Store) -> Result<Value, CoreError> {
                 .find(|binding| binding.cell == cell && selected == cell)
                 .ok_or("missing selected physical column")?;
             let result = store.cell_result_required(&cell)?;
-            let (OwnedValue::Metric(plan), StaticType::Metric(dtype)) = (result.value, result.r#type) else {
+            let (OwnedValue::Metric(plan), StaticType::Metric(dtype)) =
+                (result.value, result.r#type)
+            else {
                 return Err("physical column must be a metric".into());
             };
             let data_type = crate::semantics::scalar(&dtype.result, &null, false)?.dtype;
-            let mut field = json!({
-                "name": name,
-                "column": name.to_uppercase(),
-                "kind": dtype.result.storage_kind()?,
-                "type": type_presentation::owned(&data_type, &[])?.name,
-                "returns": type_presentation::owned(&dtype.result, &[])?.name,
-                "nullable": plan.properties.nullable,
-                "unique": plan.unique,
-                "ignored": plan.properties.unused
+            fields.push(SchemaField {
+                column: name.to_uppercase(),
+                name,
+                kind: dtype.result.storage_kind()?,
+                r#type: type_presentation::owned(&data_type, &[])?.name.clone(),
+                returns: type_presentation::owned(&dtype.result, &[])?.name.clone(),
+                nullable: plan.properties.nullable,
+                unique: plan.unique,
+                ignored: plan.properties.unused,
+                doc: binding.metadata["doc"].as_str().map(str::to_owned),
             });
-            if let Some(doc) = binding.metadata["doc"].as_str() {
-                field["doc"] = json!(doc);
-            }
-            fields.push(field);
         }
         let name = type_presentation::owned(&domain, &[])?.name.clone();
-        tables.push((table.to_owned(), database.to_owned(), name, fields));
+        tables.push(SchemaTable {
+            table: table.into(),
+            schema: database.into(),
+            name,
+            fields,
+        });
     }
-    tables.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
-    Ok(json!(tables.into_iter().map(|(table, schema, name, fields)| json!({
-        "table": table, "schema": schema, "name": name, "fields": fields
-    })).collect::<Vec<_>>()))
+    tables.sort_by(|a, b| (&a.table, &a.schema, &a.name).cmp(&(&b.table, &b.schema, &b.name)));
+    Ok(tables)
 }
 
 /// A projection of the current saved Name/Cell. No SDK object restoration,
 /// physical bindings, expression evaluation or persistent inspection cells.
-fn open_saved(store:&Store, engine:&crate::Engine, packet:Value)->Result<Value,CoreError> {
-    use crate::explorer::model::{Document,Link,Definition};
-    use crate::semantic_plan::values::{StaticType,Value as OwnedValue};
-    let selector=&packet["selector"];
-    let address=typeql_protocol::protocol::SavedAddress::parse(&selector["saved"]).map_err(CoreError::Invalid)?;
-    if packet["method"]!="open" || selector.as_object().is_none_or(|fields|fields.keys().any(|key|key!="saved" && key!="generation")) {
-        return Err("Эта операция для сохранённого Cell/Name пока недоступна.".into());
-    }
-    let key=crate::storage::CellNameKey{namespace:address.namespace.clone(),name:address.name.clone(),domain:address.domain.clone()};
-    let candidates=store.cell_candidates(&key.namespace,&key.storage_name())?;
-    if candidates.len()!=1 || candidates[0].cell.0!=address.cell {
-        return Err("Сохранённое имя удалено или изменено. Откройте новую ссылку из редактора.".into());
-    }
-    let candidate=&candidates[0];
-    let formula=store.cell_formula(&candidate.cell)?.ok_or("Сохранённая ячейка отсутствует")?;
-    let completed=store.cell_result_required(&candidate.cell)?;
-    let (kind,result,domain)=match &completed.r#type {
-        StaticType::Metric(dtype)=>("metric",&dtype.result,Some(&dtype.domain)),
-        StaticType::Set(dtype)=>("dimension",dtype,None),
-        _=>return Err("Сохранённое имя не является метрикой или множеством.".into()),
-    };
-    let presentation=TypePresentation::current(engine,store,candidate.metadata["definition"]["path"].as_str().unwrap_or(""))?;
-    let type_link=|dtype:&crate::semantic_plan::Type|->Result<Link,CoreError> {
-        let form=presentation.owned(engine,store,dtype)?;
-        Ok(Link{name:form["name"].as_str().unwrap_or("?").into(),kind:Some("dimension".into()),definition:serde_json::from_value::<Definition>(form["definition"].clone()).ok(),..Link::default()})
-    };
-    let result=type_link(result)?;
-    let definition=serde_json::from_value::<Definition>(candidate.metadata["definition"].clone()).ok();
-    let mut doc=Document{link:Link{name:address.name.clone(),namespace:Some(address.namespace.clone()),display_name:Some(format!("{}.{}",address.namespace,address.name)),
-        semantic_id:Some(address.cell.clone()),kind:Some(kind.into()),named:Some(true),definition,
-        description:candidate.metadata["doc"].as_str().map(str::to_owned),..Link::default()},
-        type_label:result.name.clone(),types:vec![result],source:domain.map(type_link).transpose()?,..Document::default()};
-    doc.link.extra.insert("version".into(),json!(1));
-    doc.link.extra.insert("functions".into(),json!([]));
-    doc.link.extra.insert("commonFunctions".into(),json!([]));
-    doc.link.extra.insert("saved".into(),json!(address));
-    doc.link.extra.insert("cellFormula".into(), cell_formula::view(&formula));
-    if let OwnedValue::Metric(plan)=&completed.value {
-        doc.link.extra.insert("nullable".into(),json!(plan.properties.nullable));
-        doc.link.extra.insert("invertible".into(),json!(plan.unique));
-    } else if matches!(completed.r#type, StaticType::Set(crate::semantic_plan::Type::Cube(_))) {
-        let scope = crate::lua_boundary::DisplayScope {path:candidate.metadata["definition"]["path"].as_str().map(str::to_owned),..Default::default()};
-        let display = crate::dimension_display::project(store, engine, &candidate.cell, &scope)?;
-        doc.metrics = display.columns.iter().map(|column| {
-            let name = column.name.clone();
-            let target = column.r#type["name"].as_str().ok_or("cube metric has no visible type")?.to_owned();
-            let binding = &column.binding;
-            Ok(Document {
-                link: Link {
-                    name,
-                    semantic_id: Some(column.cell.0.clone()),
-                    kind: Some("metric".into()),
-                    definition: serde_json::from_value(binding["definition"].clone()).ok(),
-                    namespace: binding["namespace"].as_str().map(str::to_owned),
-                    description: binding["description"].as_str().map(str::to_owned),
-                    extra: BTreeMap::from([
-                        ("version".into(), json!(1)),
-                        ("nullable".into(), json!(column.nullable)),
-                        ("applicability".into(), json!(column.applicability)),
-                        ("functions".into(), json!([])),
-                        ("commonFunctions".into(), json!([])),
-                    ]),
-                    ..Link::default()
-                },
-                type_label: target.clone(),
-                types: vec![Link {
-                    name: target, kind: Some("dimension".into()),
-                    definition: serde_json::from_value(column.r#type["definition"].clone()).ok(),
-                    ..Link::default()
-                }],
-                source: Some(doc.link.clone()),
-                ..Document::default()
-            })
-        }).collect::<Result<Vec<_>, CoreError>>()?;
-    }
-    let version=store.read_revision().to_string();
-    *engine.0.explorer.borrow_mut()=crate::explorer::State::for_revision(version.clone());
-    let mut opened = crate::explorer::open(
-        doc, None, &address.url(), None, packet["documentUrl"].as_str().map(str::to_owned),
-        packet.get("options"),
-    )?;
-    opened["document"]["generation"]=json!(version);
-    Ok(opened)
-}
-fn file_namespace_reference(store:&Store,path:&str,reference:&Value)->String {
-    let base=crate::file_namespace_name(&store.canonical_file_path(path),"");
-    let suffix=reference["suffix"].as_str().unwrap_or("");
-    if reference["named"]==true || !suffix.is_empty() {format!("file-named:{}",json!([base,suffix]))} else {base}
-}
-fn read_expression(
+fn open_saved(
     store: &Store,
     engine: &crate::Engine,
-    request: &Value,
+    request: SavedOpen,
 ) -> Result<Value, CoreError> {
-    let missing = || json!({"descriptor":null,"revision":store.read_revision()});
-    fn saved_modules(store:&Store,value:&mut Value)->Result<bool,CoreError> {
-        if let Some(module)=value["module"].as_str() {
-            let Some(namespace)=store.saved_namespace_return(module)? else {return Ok(false)};
-            value["namespace"]=json!(namespace);value["name_reference"]=json!(true);
-        }
-        match value {
-            Value::Array(values)=>for value in values {if !saved_modules(store,value)? {return Ok(false)}},
-            Value::Object(values)=>for value in values.values_mut() {if !saved_modules(store,value)? {return Ok(false)}},
-            _=>{}
+    use crate::explorer::model::{Definition, Document, Link};
+    use crate::semantic_plan::values::{StaticType, Value as OwnedValue};
+    let SavedOpen {
+        address,
+        document_url,
+        options,
+    } = request;
+    address.validate().map_err(CoreError::Invalid)?;
+    let key = crate::storage::CellNameKey {
+        namespace: address.namespace.clone(),
+        name: address.name.clone(),
+        domain: address.domain.clone(),
+    };
+    let candidates = store.cell_candidates(&key.namespace, &key.storage_name())?;
+    if candidates.len() != 1 || candidates[0].cell.0 != address.cell {
+        return Err(
+            "Сохранённое имя удалено или изменено. Откройте новую ссылку из редактора.".into(),
+        );
+    }
+    let candidate = &candidates[0];
+    let formula = store
+        .cell_formula(&candidate.cell)?
+        .ok_or("Сохранённая ячейка отсутствует")?;
+    let completed = store.cell_result_required(&candidate.cell)?;
+    let (kind, result, domain) = match &completed.r#type {
+        StaticType::Metric(dtype) => ("metric", &dtype.result, Some(&dtype.domain)),
+        StaticType::Set(dtype) => ("dimension", dtype, None),
+        _ => return Err("Сохранённое имя не является метрикой или множеством.".into()),
+    };
+    let presentation = TypePresentation::current(
+        engine,
+        store,
+        candidate.metadata["definition"]["path"]
+            .as_str()
+            .unwrap_or(""),
+    )?;
+    let type_link = |dtype: &crate::semantic_plan::Type| -> Result<Link, CoreError> {
+        let form = presentation.owned(engine, store, dtype)?;
+        Ok(Link {
+            name: form.name,
+            kind: Some("dimension".into()),
+            definition: serde_json::from_value::<Definition>(form.definition).ok(),
+            ..Link::default()
+        })
+    };
+    let result = type_link(result)?;
+    let definition =
+        serde_json::from_value::<Definition>(candidate.metadata["definition"].clone()).ok();
+    let mut doc = Document {
+        link: Link {
+            name: address.name.clone(),
+            namespace: Some(address.namespace.clone()),
+            display_name: Some(format!("{}.{}", address.namespace, address.name)),
+            semantic_id: Some(address.cell.clone()),
+            kind: Some(kind.into()),
+            named: Some(true),
+            definition,
+            description: candidate.metadata["doc"].as_str().map(str::to_owned),
+            ..Link::default()
+        },
+        type_label: result.name.clone(),
+        types: vec![result],
+        source: domain.map(type_link).transpose()?,
+        ..Document::default()
+    };
+    doc.link.extra.insert("version".into(), json!(1));
+    doc.link.extra.insert("functions".into(), json!([]));
+    doc.link.extra.insert("commonFunctions".into(), json!([]));
+    doc.link.extra.insert("saved".into(), json!(address));
+    doc.link
+        .extra
+        .insert("cellFormula".into(), cell_formula::view(&formula));
+    if let OwnedValue::Metric(plan) = &completed.value {
+        doc.link
+            .extra
+            .insert("nullable".into(), json!(plan.properties.nullable));
+        doc.link
+            .extra
+            .insert("invertible".into(), json!(plan.unique));
+    } else if matches!(
+        completed.r#type,
+        StaticType::Set(crate::semantic_plan::Type::Cube(_))
+    ) {
+        let scope = crate::lua_boundary::DisplayScope {
+            path: candidate.metadata["definition"]["path"]
+                .as_str()
+                .map(str::to_owned),
+            ..Default::default()
+        };
+        let display = crate::dimension_display::project(store, engine, &candidate.cell, &scope)?;
+        doc.metrics = display
+            .columns
+            .iter()
+            .map(|column| {
+                let name = column.name.clone();
+                let target = column.r#type.name.clone();
+                let binding = &column.binding;
+                Ok(Document {
+                    link: Link {
+                        name,
+                        semantic_id: Some(column.cell.0.clone()),
+                        kind: Some("metric".into()),
+                        definition: serde_json::from_value(binding.definition.clone()).ok(),
+                        namespace: Some(binding.namespace.clone()),
+                        description: binding.description.as_str().map(str::to_owned),
+                        extra: BTreeMap::from([
+                            ("version".into(), json!(1)),
+                            ("nullable".into(), json!(column.nullable)),
+                            ("applicability".into(), json!(column.applicability)),
+                            ("functions".into(), json!([])),
+                            ("commonFunctions".into(), json!([])),
+                        ]),
+                        ..Link::default()
+                    },
+                    type_label: target.clone(),
+                    types: vec![Link {
+                        name: target,
+                        kind: Some("dimension".into()),
+                        definition: serde_json::from_value(column.r#type.definition.clone()).ok(),
+                        ..Link::default()
+                    }],
+                    source: Some(doc.link.clone()),
+                    ..Document::default()
+                })
+            })
+            .collect::<Result<Vec<_>, CoreError>>()?;
+    }
+    let version = store.read_revision().to_string();
+    *engine.0.explorer.borrow_mut() = crate::explorer::State::for_revision(version.clone());
+    let mut opened = crate::explorer::open(doc, None, &address.url(), None, document_url, options)?;
+    opened["document"]["generation"] = json!(version);
+    Ok(opened)
+}
+fn resolve_modules(store: &Store, reference: &mut Reference) -> Result<bool, CoreError> {
+    fn resolve_namespace(store: &Store, namespace: &mut Namespace) -> Result<bool, CoreError> {
+        if let Namespace::Module(module) = namespace {
+            let Some(name) = store.saved_namespace_return(module)? else {
+                return Ok(false);
+            };
+            *namespace = Namespace::Global(name);
         }
         Ok(true)
     }
-    let mut current=request.clone();
-    if !saved_modules(store,&mut current["namespace_reference"])? {return Ok(missing())}
-    let request=&current;
-    let path = request["path"].as_str().ok_or("missing read path")?;
+    match reference {
+        Reference::Namespace {
+            namespace,
+            qualification,
+            ..
+        } => {
+            if !resolve_namespace(store, namespace)? {
+                return Ok(false);
+            }
+            qualification
+                .as_mut()
+                .map_or(Ok(true), |namespace| resolve_namespace(store, namespace))
+        }
+        Reference::Qualified {
+            receiver,
+            qualification,
+        } => Ok(resolve_namespace(store, qualification)? && resolve_modules(store, receiver)?),
+        Reference::Unary { operand }
+        | Reference::Member {
+            receiver: operand, ..
+        } => resolve_modules(store, operand),
+        Reference::Binary {
+            operands: [left, right],
+            ..
+        } => Ok(resolve_modules(store, left)? && resolve_modules(store, right)?),
+        Reference::Call {
+            receiver,
+            arguments,
+            ..
+        } => {
+            if !resolve_modules(store, receiver)? {
+                return Ok(false);
+            }
+            for argument in arguments {
+                if !resolve_modules(store, argument)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        Reference::Literal(_) | Reference::LuaGlobal(_) => Ok(true),
+    }
+}
 
-    let expression = request["expression"]
-        .as_str()
-        .ok_or("missing read expression")?;
+fn namespace_address(
+    store: &Store,
+    path: &str,
+    namespace: &Namespace,
+) -> Result<Option<String>, CoreError> {
+    Ok(match namespace {
+        Namespace::Sdk => Some("@sdk".into()),
+        Namespace::Global(name) => Some(name.clone()),
+        Namespace::Module(module) => store.saved_namespace_return(module)?,
+        Namespace::File(suffix) => {
+            let base = crate::file_namespace_name(&store.canonical_file_path(path), "");
+            // This is the historical public namespace key.
+            Some(suffix.as_ref().map_or_else(
+                || base.clone(),
+                |suffix| format!("file-named:{}", json!([base, suffix])),
+            ))
+        }
+    })
+}
+
+fn read_expression(
+    store: &Store,
+    engine: &crate::Engine,
+    request: &ExpressionRead,
+) -> Result<Value, CoreError> {
+    let ExpressionRead {
+        path,
+        expression,
+        declaration,
+        reference,
+        sdk_callables,
+        sdk_exports,
+    } = request;
     let parts: Vec<_> = expression.split('.').collect();
-    if !request["namespace_reference"].is_object() && parts
-        .iter()
-        .any(|p| p.is_empty() || !p.chars().all(|c| c == '_' || c.is_alphanumeric()))
+    if reference.is_none()
+        && parts
+            .iter()
+            .any(|p| p.is_empty() || !p.chars().all(|c| c == '_' || c.is_alphanumeric()))
     {
-        return Ok(missing());
+        return Ok(Value::Null);
     }
 
     let types = TypePresentation::current(engine, store, path)?;
-    if request["namespace_reference"]["literal"].is_object() {
-        use crate::semantic_plan::{Type,identity::{BaseIdentity,BuiltinKind}};
-        let literal=&request["namespace_reference"]["literal"];
-        let kind=match literal["kind"].as_str() {Some("number")=>BuiltinKind::Number,Some("string")=>BuiltinKind::String,Some("boolean")=>BuiltinKind::Bool,Some("nil")=>BuiltinKind::Null,_=>return Ok(missing())};
-        let dtype=Type::Base(BaseIdentity::Builtin(kind));
-        let form=types.owned(engine,store,&dtype)?;
-        return Ok(json!({"descriptor":{"kind":"fact","name":expression,"type":form},"revision":store.read_revision()}));
+    let mut namespace = None;
+    match reference {
+        Some(Reference::Literal(literal)) => {
+            use crate::semantic_plan::{identity::BuiltinKind, Type};
+            let kind = match literal {
+                Literal::Number(_) => BuiltinKind::Number,
+                Literal::String(_) => BuiltinKind::String,
+                Literal::Boolean(_) => BuiltinKind::Bool,
+                Literal::Nil => BuiltinKind::Null,
+            };
+            let form = types.owned(engine, store, &Type::builtin(kind))?;
+            return Ok(json!({"kind":"fact","name":expression,"type":form}));
+        }
+        Some(Reference::LuaGlobal(name)) => {
+            return Ok(json!({"kind":"function","name":name,"parameters":[],"variadic":true}));
+        }
+        Some(
+            reference @ (Reference::Unary { .. }
+            | Reference::Binary { .. }
+            | Reference::Call { .. }
+            | Reference::Member { .. }
+            | Reference::Qualified { .. }),
+        ) => {
+            return owned_metrics::read_reference(
+                store, engine, &types, reference, path, expression,
+            );
+        }
+        Some(Reference::Namespace {
+            qualification: Some(qualification),
+            ..
+        }) => {
+            namespace = namespace_address(store, path, qualification)?;
+            if namespace.is_none() {
+                return Ok(Value::Null);
+            }
+        }
+        _ => {}
     }
-    if request["namespace_reference"]["operation"].is_string() {
-        return owned_metrics::read_reference(store,engine,&types,&request["namespace_reference"],path,expression);
-    }
-    if let Some(name)=request["namespace_reference"]["lua_global"].as_str() {
-        return Ok(json!({"descriptor":{"kind":"function","name":name,"parameters":[],"variadic":true},"revision":store.read_revision()}));
-    }
-    let declaration = &request["declaration"];
-    let (key, cell) = if let (Some(name), Some(line)) = (declaration["name"].as_str(), declaration["range"]["start"]["line"].as_u64()) {
-        // Positions identify a published export for editor presentation only;
-        // they never supply DSL visibility or immutable Cell identity.
+    let (key, cell) = if let Some(ExportSite { name, line }) = declaration {
+        // Positions identify a published export for editor presentation only.
         let mut matches = std::collections::BTreeSet::new();
         for key in store.source_export_names(path)? {
-          for binding in store.cell_candidates(&key.namespace,&key.storage_name())? {
-            let namespace = &key.namespace;
-            let location = &binding.metadata["definition"];
-            if !namespace.starts_with('@') && key.name == name
-                && location["line"].as_u64() == Some(line + 1)
-                && location["path"].as_str().is_some_and(|p| store.canonical_file_path(p) == store.canonical_file_path(path)) {
-                matches.insert((key.clone(), binding.cell));
-            }
-          }
-        }
-        if matches.len() != 1 { return Ok(missing()); }
-        matches.into_iter().next().unwrap()
-    } else {
-        let reference=&request["namespace_reference"];
-        // SDK calls supply addresses of current saved Names, never declaration
-        // positions. Repeated file_namespace calls share the same address.
-        let mut namespaces=std::collections::BTreeSet::new();
-        if reference["file_namespace"]==true {
-            let name=file_namespace_reference(store,path,reference);
-            if !store.cell_candidates(crate::storage::PROJECT_NAMESPACES,&name)?.is_empty() {namespaces.insert(name);}
-        } else if reference["name_reference"]==true {
-            // A literal import addresses a global Name; it does not construct
-            // a namespace or require a provider. namespace_member below reads
-            // the current saved candidate and returns empty for a missing Name.
-            if let Some(name)=reference["namespace"].as_str() {
-                if reference["sdk"]==true && name=="@sdk" || !store.cell_candidates(crate::storage::PROJECT_NAMESPACES,name)?.is_empty() {namespaces.insert(name.to_owned());}
-            }
-        }
-        if namespaces.len()!=1 {return Ok(missing())}
-        let namespace=namespaces.iter().next().unwrap().as_str();
-        let members=reference["members"].as_array().ok_or("missing namespace members")?;
-        if members.is_empty() {
-            let mut entries=Vec::new();
-            if reference["sdk"]==true {
-                for callable in request["sdk_callables"].as_array().into_iter().flatten() {
-                    entries.push(json!({"name":callable["name"],"kind":"Function","typeLabel":"Lua function"}));
+            for binding in store.cell_candidates(&key.namespace, &key.storage_name())? {
+                let namespace = &key.namespace;
+                let location = &binding.metadata["definition"];
+                if !namespace.starts_with('@')
+                    && key.name == *name
+                    && location["line"].as_u64() == Some(*line as u64 + 1)
+                    && location["path"].as_str().is_some_and(|p| {
+                        store.canonical_file_path(p) == store.canonical_file_path(path)
+                    })
+                {
+                    matches.insert((key.clone(), binding.cell));
                 }
             }
-            for name in engine.namespace_names(namespace, Vec::new())? {
-                let name = name.as_str();
-                if reference["sdk"]==true && !request["sdk_exports"].as_array().into_iter().flatten().any(|export|export.as_str()==Some(name)) {continue}
-                let candidates=store.cell_candidates(namespace,name)?;
-                let [candidate] = candidates.as_slice() else { continue; };
+        }
+        if matches.len() != 1 {
+            return Ok(Value::Null);
+        }
+        matches.into_iter().next().unwrap()
+    } else {
+        let Some(Reference::Namespace {
+            namespace: reference,
+            members,
+            ..
+        }) = reference
+        else {
+            return Ok(Value::Null);
+        };
+        let sdk = matches!(reference, Namespace::Sdk);
+        let Some(address) = namespace_address(store, path, reference)? else {
+            return Ok(Value::Null);
+        };
+        if !sdk
+            && store
+                .cell_candidates(crate::storage::PROJECT_NAMESPACES, &address)?
+                .is_empty()
+        {
+            return Ok(Value::Null);
+        }
+        let Some((name, rest)) = members.split_first() else {
+            let mut entries = Vec::new();
+            if sdk {
+                for callable in sdk_callables {
+                    entries.push(
+                        json!({"name":callable.name,"kind":"Function","typeLabel":"Lua function"}),
+                    );
+                }
+            }
+            for name in engine.namespace_names(&address, Vec::new())? {
+                if sdk && !sdk_exports.contains(&name) {
+                    continue;
+                }
+                let candidates = store.cell_candidates(&address, &name)?;
+                let [candidate] = candidates.as_slice() else {
+                    continue;
+                };
                 let completed = store.cell_result_required(&candidate.cell)?;
                 use crate::semantic_plan::values::StaticType;
                 let (kind, type_label) = match completed.r#type {
-                    StaticType::Metric(dtype) => ("Expression", types.owned(engine, store, &dtype.result)?["name"].clone()),
-                    StaticType::Set(dtype) => ("Dimension", types.describe_type(&dtype, &Value::Null)?["name"].clone()),
+                    StaticType::Metric(dtype) => (
+                        "Expression",
+                        json!(types.owned(engine, store, &dtype.result)?.name),
+                    ),
+                    StaticType::Set(dtype) => (
+                        "Dimension",
+                        json!(types.describe_type(&dtype, &Value::Null)?.name),
+                    ),
                     StaticType::Callable => ("Function", Value::Null),
                     _ => continue,
                 };
                 entries.push(json!({"name":name,"kind":kind,"typeLabel":type_label}));
             }
-            return Ok(json!({"descriptor":{"kind":"namespace","name":if reference["sdk"]==true{"typeql"}else{namespace},"members":entries},"revision":store.read_revision()}));
+            return Ok(
+                json!({"kind":"namespace","name":if sdk {"typeql"} else {&address},"members":entries}),
+            );
+        };
+        if sdk && !sdk_exports.contains(name) {
+            return Ok(Value::Null);
         }
-        let Some(name)=members[0].as_str() else {return Ok(missing())};
-        if reference["sdk"]==true && !request["sdk_exports"].as_array().into_iter().flatten().any(|export|export.as_str()==Some(name)) {return Ok(missing())}
-        if reference["sdk"]==true && members.len()==1 {
-            if let Some(callable)=request["sdk_callables"].as_array().into_iter().flatten().find(|callable|callable["name"]==name) {
-                return Ok(json!({"descriptor":callable,"revision":store.read_revision()}));
+        if sdk && rest.is_empty() {
+            if let Some(callable) = sdk_callables.iter().find(|callable| callable.name == *name) {
+                return Ok(json!({
+                    "kind":"function","name":name,"parameters":callable.parameters,"variadic":callable.variadic,
+                    "definition":{"path":callable.path,"line":callable.line},"description":callable.description
+                }));
             }
         }
-        let candidates=store.cell_candidates(namespace,name)?;
-        if members.len()>1 {
-            if candidates.len()!=1 {return Ok(missing());}
-            return owned_metrics::read_chain(store,engine,&types,&candidates[0].cell,&members[1..],path,&reference["qualification"]);
+        let candidates = store.cell_candidates(&address, name)?;
+        let [candidate] = candidates.as_slice() else {
+            return Ok(Value::Null);
+        };
+        if !rest.is_empty() {
+            return owned_metrics::read_chain(
+                store,
+                engine,
+                &types,
+                &candidate.cell,
+                rest,
+                path,
+                namespace.as_deref(),
+            );
         }
-        let [candidate] = candidates.as_slice() else { return Ok(missing()); };
-        (crate::storage::CellNameKey::stored(namespace, name), candidate.cell.clone())
+        (
+            crate::storage::CellNameKey::stored(&address, name),
+            candidate.cell.clone(),
+        )
     };
-    let binding = store.cell_candidates(&key.namespace, &key.storage_name())?.into_iter()
+    let binding = store
+        .cell_candidates(&key.namespace, &key.storage_name())?
+        .into_iter()
         .find(|candidate| candidate.cell == cell)
-        .map(|candidate| binding_descriptor(&key, &cell, &json!(key.name), &candidate.metadata, None))
-        .unwrap_or(Value::Null);
+        .map(|candidate| binding_descriptor(&key, &cell, &key.name, &candidate.metadata, None));
     if let Some(formula) = store.cell_formula(&cell)? {
         if let crate::storage::cell_operation::Operation::CodeExport(callable) = formula.operation {
-            let Some(code) = store.module_callable(&callable)? else { return Ok(missing()); };
-            let descriptor = json!({"kind":"function","name":key.name,"parameters":code.parameters,
+            let Some(code) = store.module_callable(&callable)? else {
+                return Ok(Value::Null);
+            };
+            return Ok(
+                json!({"kind":"function","name":key.name,"parameters":code.parameters,
                 "variadic":code.vararg,"definition":{"path":code.path,"line":code.line},
                 "description":json!(code.documentation)["description"],
-                "fallbacks":code.fallbacks,"documentation":code.documentation});
-            return Ok(json!({"descriptor":descriptor,"revision":store.read_revision()}));
+                "fallbacks":code.fallbacks,"documentation":code.documentation}),
+            );
         }
     }
-    let qualification = &request["namespace_reference"]["qualification"];
-    let namespace = if qualification["file_namespace"] == true {
-        Some(file_namespace_reference(store, path, qualification))
-    } else { qualification["namespace"].as_str().map(str::to_owned) };
-    let scope = crate::lua_boundary::DisplayScope { path: Some(path.into()), namespace, ..Default::default() };
+    let scope = crate::lua_boundary::DisplayScope {
+        path: Some(path.into()),
+        namespace,
+        ..Default::default()
+    };
     let reference_name = parts.last().copied().unwrap_or(&key.name);
-    owned_metrics::owned_cell_packet(store, engine, &types, &cell, reference_name, &scope, &binding)
-        .map(|packet| packet.unwrap_or_else(missing))
+    owned_metrics::owned_cell_packet(
+        store,
+        engine,
+        &types,
+        &cell,
+        reference_name,
+        &scope,
+        binding.as_ref(),
+    )
+    .map(|packet| packet.unwrap_or(Value::Null))
 }
 /// Presentation of the already selected Name, never an alias search by Cell.
 /// The effective spelling comes from the executed saved Scope views, without changing object spellings.
-pub(crate) fn binding_descriptor(key:&crate::storage::CellNameKey, cell:&crate::storage::CellId, effective:&Value, metadata:&Value, imported_in:Option<&str>)->Value {
-    json!({"cell":cell.0,"namespace":key.namespace,"domain":key.domain,"exported_name":key.name,"effective_name":effective,
-        "imported_in":imported_in,"definition":metadata["definition"],"description":metadata["doc"]})
+#[derive(Deserialize, Serialize)]
+pub struct BindingView {
+    cell: String,
+    namespace: String,
+    domain: Option<String>,
+    exported_name: String,
+    effective_name: String,
+    imported_in: Option<String>,
+    definition: Value,
+    description: Value,
 }
-fn apply_binding(descriptor:&mut Value,binding:&Value) {
-    if descriptor.is_object() && binding.is_object() {
-        descriptor["binding"]=binding.clone();
-        descriptor["definition"]=binding["definition"].clone();
-        descriptor["description"]=binding["description"].clone();
+
+pub(crate) fn binding_descriptor(
+    key: &crate::storage::CellNameKey,
+    cell: &crate::storage::CellId,
+    effective: &str,
+    metadata: &Value,
+    imported_in: Option<&str>,
+) -> BindingView {
+    BindingView {
+        cell: cell.0.clone(),
+        namespace: key.namespace.clone(),
+        domain: key.domain.clone(),
+        exported_name: key.name.clone(),
+        effective_name: effective.into(),
+        imported_in: imported_in.map(str::to_owned),
+        definition: metadata["definition"].clone(),
+        description: metadata["doc"].clone(),
     }
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct PresentedType {
+    key: String,
+    pub name: String,
+    definition: Value,
 }
 
 /// One transient inventory per pinned request, from current file Scope and Names.
@@ -561,53 +890,105 @@ pub(crate) struct TypePresentation {
     definitions: Vec<Value>,
 }
 impl TypePresentation {
-    pub(crate) fn current(engine: &crate::Engine, _store: &Store, path: &str) -> Result<Self, CoreError> {
-        let rows = engine.with(|| crate::context::with(|context| context.module_graph.borrow().visible_types(path)))?;
+    pub(crate) fn current(
+        engine: &crate::Engine,
+        _store: &Store,
+        path: &str,
+    ) -> Result<Self, CoreError> {
+        let rows = engine.with(|| {
+            crate::context::with(|context| context.module_graph.borrow().visible_types(path))
+        })?;
         let mut types = Self::default();
         for (name, dtype, definition) in rows {
             types.definitions.push(definition);
-            types.aliases.push(crate::type_presentation::Alias { dtype, name, index: types.definitions.len() });
+            types.aliases.push(crate::type_presentation::Alias {
+                dtype,
+                name,
+                index: types.definitions.len(),
+            });
         }
         crate::type_presentation::sort_aliases(&mut types.aliases);
         Ok(types)
     }
-    pub(crate) fn owned(&self,_engine:&crate::Engine,store:&Store,dtype:&crate::semantic_plan::Type)->Result<Value,CoreError> {
-        use crate::semantic_plan::{Type,identity::BaseIdentity,values::StaticType};
+    pub(crate) fn owned(
+        &self,
+        _engine: &crate::Engine,
+        store: &Store,
+        dtype: &crate::semantic_plan::Type,
+    ) -> Result<PresentedType, CoreError> {
+        use crate::semantic_plan::{identity::BaseIdentity, values::StaticType, Type};
         // Definition fallback only: visible alias spelling is still chosen by
         // describe from the exact saved file Scope. No global alias search.
-        let named_definition=|namespace:&str,name:&str|->Result<Value,CoreError> {
-            let Some(binding)=store.cell_name(namespace,name)? else{return Ok(Value::Null)};
-            let StaticType::Set(actual)=store.cell_result_required(&binding.cell)?.r#type else{return Ok(Value::Null)};
-            if crate::storage::canonical_key(&actual)?!=crate::storage::canonical_key(dtype)? {return Ok(Value::Null);}
+        let named_definition = |namespace: &str, name: &str| -> Result<Value, CoreError> {
+            let Some(binding) = store.cell_name(namespace, name)? else {
+                return Ok(Value::Null);
+            };
+            let StaticType::Set(actual) = store.cell_result_required(&binding.cell)?.r#type else {
+                return Ok(Value::Null);
+            };
+            if crate::storage::canonical_key(&actual)? != crate::storage::canonical_key(dtype)? {
+                return Ok(Value::Null);
+            }
             Ok(binding.metadata["definition"].clone())
         };
-        let definition=match dtype {
-            Type::Base(BaseIdentity::Builtin(kind))=>named_definition("@sdk",kind.name())?,
-            Type::Base(BaseIdentity::Declared(declaration)) | Type::OpaqueSubset{declaration,..}=>named_definition(&declaration.namespace,&declaration.name)?,
-            Type::Set(_)=> {
-                let mut definition=Value::Null;
-                for (_,binding) in store.cell_members("@sdk")? {
-                    if let StaticType::Set(candidate)=store.cell_result_required(&binding.cell)?.r#type {
-                        if crate::storage::canonical_key(&candidate)?==crate::storage::canonical_key(dtype)? {definition=binding.metadata["definition"].clone();break;}
+        let definition = match dtype {
+            Type::Base(BaseIdentity::Builtin(kind)) => named_definition("@sdk", kind.name())?,
+            Type::Base(BaseIdentity::Declared(declaration))
+            | Type::OpaqueSubset { declaration, .. } => {
+                named_definition(&declaration.namespace, &declaration.name)?
+            }
+            Type::Set(_) => {
+                let mut definition = Value::Null;
+                for (_, binding) in store.cell_members("@sdk")? {
+                    if let StaticType::Set(candidate) =
+                        store.cell_result_required(&binding.cell)?.r#type
+                    {
+                        if crate::storage::canonical_key(&candidate)?
+                            == crate::storage::canonical_key(dtype)?
+                        {
+                            definition = binding.metadata["definition"].clone();
+                            break;
+                        }
                     }
                 }
                 definition
             }
-            _=>Value::Null,
+            _ => Value::Null,
         };
         self.describe_type(dtype, &definition)
     }
-    fn describe_type(&self, dtype: &crate::semantic_plan::Type, fallback: &Value) -> Result<Value, CoreError> {
+    fn describe_type(
+        &self,
+        dtype: &crate::semantic_plan::Type,
+        fallback: &Value,
+    ) -> Result<PresentedType, CoreError> {
         let form = crate::type_presentation::owned(dtype, &self.aliases)?;
-        let definition = form.alias_index.and_then(|index| self.definitions.get(index - 1)).unwrap_or(fallback);
-        Ok(json!({"key":crate::explorer::type_ids::encode(dtype)?,"name":form.name,"definition":definition}))
+        let definition = form
+            .alias_index
+            .and_then(|index| self.definitions.get(index - 1))
+            .unwrap_or(fallback);
+        Ok(PresentedType {
+            key: crate::explorer::type_ids::encode(dtype)?,
+            name: form.name.clone(),
+            definition: definition.clone(),
+        })
     }
 }
 
 /// Use the declared identity representation to present available methods.
-pub(crate) fn editor_storage_kind(store: &Store, dtype: &crate::semantic_plan::Type) -> Result<String, CoreError> {
-    use crate::{semantic_plan::{Type, values::StaticType}, storage::{CellId, CellInput}};
-    fn kind(store: &Store, dtype: &Type, active: &mut HashSet<CellId>) -> Result<String, CoreError> {
+pub(crate) fn editor_storage_kind(
+    store: &Store,
+    dtype: &crate::semantic_plan::Type,
+) -> Result<String, CoreError> {
+    use crate::{
+        semantic_plan::{values::StaticType, Type},
+        storage::{CellId, CellInput},
+    };
+    fn kind(
+        store: &Store,
+        dtype: &Type,
+        active: &mut HashSet<CellId>,
+    ) -> Result<String, CoreError> {
         dtype.storage_kind_with(&mut |declaration| {
             let Some(binding) = store.cell_name(&declaration.namespace, &declaration.name)? else {
                 return Ok(None);
@@ -634,61 +1015,176 @@ pub(crate) fn editor_storage_kind(store: &Store, dtype: &crate::semantic_plan::T
 #[cfg(test)]
 mod saved_explorer_tests {
     use super::*;
-    use crate::{storage::{CellFormula,CellName},semantic_plan::{Type,Expr,identity::{BaseIdentity,BuiltinKind},values::{Completed,StaticType,MetricType,MetricPlan,Source,Value as OwnedValue}}};
-    fn number()->Type {Type::Base(BaseIdentity::Builtin(BuiltinKind::Number))}
+    use crate::{
+        semantic_plan::{
+            identity::{BaseIdentity, BuiltinKind},
+            values::{Completed, MetricPlan, MetricType, Source, StaticType, Value as OwnedValue},
+            Expr, Type,
+        },
+        storage::{CellFormula, CellName},
+    };
+    fn number() -> Type {
+        Type::Base(BaseIdentity::Builtin(BuiltinKind::Number))
+    }
     #[test]
     fn saved_metric_links_distinguish_domains_and_never_fall_back_after_removal() {
-        let store=Store::memory().unwrap();
-        let engine=crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(store.clone())));
-        let cell=engine.with(|| {
+        let store = Store::memory().unwrap();
+        let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
+            store.clone(),
+        )));
+        let cell = engine.with(|| {
             engine.0.command("begin").unwrap();
-            let cell=store.cell_put(&CellFormula{ operation: crate::storage::cell_operation::Operation::Fixture("saved-metric-link-fixture".into(), crate::storage::cell_operation::Datum::Integer(7)), inputs:vec![] }).unwrap();
-            let expr=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
-            store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:number()},expression:expr.clone(),formula:expr,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:number(),result:number()})).unwrap()).unwrap();
-            for domain in ["left","right"] {
-                store.cell_bind("sample",&format!("score\0{domain}"),&CellName{source:None,cell:cell.clone(),metadata:json!({"doc":domain})}).unwrap();
+            let cell = store
+                .cell_put(&CellFormula {
+                    operation: crate::storage::cell_operation::Operation::Fixture(
+                        "saved-metric-link-fixture".into(),
+                        crate::storage::cell_operation::Datum::Integer(7),
+                    ),
+                    inputs: vec![],
+                })
+                .unwrap();
+            let expr = Expr::Node(Box::new(crate::formula::Expression::Literal {
+                meta: Default::default(),
+                value: json!(7),
+            }));
+            store
+                .cell_complete(
+                    &cell,
+                    &Completed::new(
+                        OwnedValue::Metric(MetricPlan {
+                            shape: crate::model::MetricShape::Scalar,
+                            source: Source::Nominal { domain: number() },
+                            expression: expr.clone(),
+                            formula: expr,
+                            properties: crate::metric_properties::Properties {
+                                nullable: false,
+                                unused: false,
+                                unused_origins: None,
+                            },
+                            unique: false,
+                        }),
+                        StaticType::Metric(MetricType {
+                            domain: number(),
+                            result: number(),
+                        }),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            for domain in ["left", "right"] {
+                store
+                    .cell_bind(
+                        "sample",
+                        &format!("score\0{domain}"),
+                        &CellName {
+                            source: None,
+                            cell: cell.clone(),
+                            metadata: json!({"doc":domain}),
+                        },
+                    )
+                    .unwrap();
             }
-            engine.0.command("commit").unwrap();cell
+            engine.0.command("commit").unwrap();
+            cell
         });
-        let open=|domain:Option<&str>| {
-            let mut saved=json!({"cell":cell.0,"namespace":"sample","name":"score"});
-            if let Some(domain)=domain {saved["domain"]=json!(domain);}
-            json!({"kind":"explorer","args":["--explorer",json!({"method":"open","selector":{"saved":saved}}).to_string()]})
+        let open = |domain: Option<&str>| {
+            ExplorerRequest::Open(SavedOpen {
+                address: typeql_protocol::protocol::SavedAddress {
+                    cell: cell.0.clone(),
+                    namespace: "sample".into(),
+                    name: "score".into(),
+                    domain: domain.map(str::to_owned),
+                },
+                options: None,
+                document_url: None,
+            })
         };
-        for domain in ["left","right"] {
-            let packet=engine.published().unwrap().query(&open(Some(domain))).unwrap();
-            assert_eq!(packet["result"]["document"]["description"],domain);
-            assert_eq!(packet["result"]["document"]["saved"]["domain"],domain);
-            typeql_protocol::contract::validate("ExplorerOpened",&packet["result"]).unwrap();
+        for domain in ["left", "right"] {
+            let result = engine
+                .published()
+                .unwrap()
+                .explorer(open(Some(domain)))
+                .unwrap();
+            let opened = serde_json::to_value(result).unwrap();
+            assert_eq!(opened["document"]["description"], domain);
+            assert_eq!(opened["document"]["saved"]["domain"], domain);
+            typeql_protocol::contract::validate("ExplorerOpened", &opened).unwrap();
         }
-        assert!(engine.published().unwrap().query(&open(None)).is_err());
-        engine.with(|| {engine.0.command("begin").unwrap();store.cell_unbind("sample","score\0left").unwrap();engine.0.command("commit").unwrap();});
-        assert!(engine.published().unwrap().query(&open(Some("left"))).unwrap_err().to_string().contains("удалено или изменено"));
-        assert_eq!(engine.published().unwrap().query(&open(Some("right"))).unwrap()["result"]["document"]["description"],"right");
+        assert!(engine.published().unwrap().explorer(open(None)).is_err());
+        engine.with(|| {
+            engine.0.command("begin").unwrap();
+            store.cell_unbind("sample", "score\0left").unwrap();
+            engine.0.command("commit").unwrap();
+        });
+        assert!(engine
+            .published()
+            .unwrap()
+            .explorer(open(Some("left")))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("удалено или изменено"));
+        let right = engine
+            .published()
+            .unwrap()
+            .explorer(open(Some("right")))
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(right).unwrap()["document"]["description"],
+            "right"
+        );
     }
     #[test]
     fn saved_revision_zero_and_one_are_presentation_strings_in_a_read_only_context() {
-        let owner=crate::Engine::memory().unwrap();
-        owner.with(|| {owner.0.command("begin").unwrap();owner.0.command("commit").unwrap();});
-        let reader=Store::reader(&owner.published().unwrap()).unwrap();
-        let engine=crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(reader.clone())));
+        let owner = crate::Engine::memory().unwrap();
+        owner.with(|| {
+            owner.0.command("begin").unwrap();
+            owner.0.command("commit").unwrap();
+        });
+        let reader = Store::reader(&owner.published().unwrap()).unwrap();
+        let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
+            reader.clone(),
+        )));
         engine.with(|| {
-            let before=reader.stats();
-            for version in ["0","1"] {
-                *engine.0.explorer.borrow_mut()=crate::explorer::State::for_revision(version.into());
-                let opened=crate::explorer::evaluate(&json!({"method":"open","document":{"version":1,"name":"logical","kind":"dimension","types":[{"name":"Number"}],"typeLabel":"Number","metrics":[],"functions":[],"commonFunctions":[]}})).unwrap();
-                assert_eq!(opened["version"],version);
-                assert_eq!(opened["resource"]["version"],version);
-                typeql_protocol::contract::validate("ExplorerOpened",&opened).unwrap();
+            let before = reader.stats();
+            for version in ["0", "1"] {
+                *engine.0.explorer.borrow_mut() =
+                    crate::explorer::State::for_revision(version.into());
+                let document = crate::explorer::model::Document {
+                    link: crate::explorer::model::Link {
+                        name: "logical".into(),
+                        kind: Some("dimension".into()),
+                        extra: BTreeMap::from([
+                            ("version".into(), json!(1)),
+                            ("functions".into(), json!([])),
+                            ("commonFunctions".into(), json!([])),
+                        ]),
+                        ..Default::default()
+                    },
+                    type_label: "Number".into(),
+                    types: vec![crate::explorer::model::Link {
+                        name: "Number".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                };
+                let opened = crate::explorer::open(document, None, "", None, None, None).unwrap();
+                assert_eq!(opened["version"], version);
+                assert_eq!(opened["resource"]["version"], version);
+                typeql_protocol::contract::validate("ExplorerOpened", &opened).unwrap();
             }
-            let after=reader.stats();
-            for key in ["object_writes","record_write_bytes","cells_created"] {assert_eq!(before[key],after[key],"read wrote {key}");}
+            let after = reader.stats();
+            for key in ["object_writes", "record_write_bytes", "cells_created"] {
+                assert_eq!(before[key], after[key], "read wrote {key}");
+            }
         });
     }
     #[test]
     fn saved_explorer_reads_logical_result_and_exact_current_name_without_bindings() {
-        let store=Store::memory().unwrap();
-        let engine=crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(store.clone())));
+        let store = Store::memory().unwrap();
+        let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
+            store.clone(),
+        )));
         let cell=engine.with(|| {
             engine.0.command("begin").unwrap();
             let formula=CellFormula{ operation: crate::storage::cell_operation::Operation::Fixture("saved-explorer-fixture".into(), crate::storage::cell_operation::Datum::Integer(7)), inputs:vec![] };
@@ -700,47 +1196,127 @@ mod saved_explorer_tests {
             }
             engine.0.command("commit").unwrap();cell
         });
-        let open=|name:&str| json!({"kind":"explorer","args":["--explorer",json!({"method":"open","selector":{"saved":{"cell":cell.0,"namespace":"sample","name":name}},"options":{"kind":"graph","direction":"out","depth":1}}).to_string()]});
-        let published=engine.published().unwrap();
-        let before=published.query(&json!({"kind":"inspect_cells"})).unwrap();
-        for (name,line,doc) in [("first",3,"First export"),("second",9,"Second export")] {
-            let opened=published.query(&open(name)).unwrap();
-            let document=&opened["result"]["document"];
-            assert_eq!(document["name"],name);
-            assert_eq!(document["saved"]["cell"],cell.0);
-            assert_eq!(document["definition"]["line"],line);
-            assert_eq!(document["description"],doc);
-            assert_eq!(document["typeLabel"],"Number");
-            assert_eq!(document["source"]["name"],"Number");
-            assert_eq!(document["cellFormula"]["operation"],"saved-explorer-fixture");
-            typeql_protocol::contract::validate("ExplorerOpened",&opened["result"]).unwrap();
-            assert_eq!(opened,published.query(&open(name)).unwrap(),"saved reads are stable");
+        let address = |name: &str| typeql_protocol::protocol::SavedAddress {
+            cell: cell.0.clone(),
+            namespace: "sample".into(),
+            name: name.into(),
+            domain: None,
+        };
+        let open = |name: &str| {
+            ExplorerRequest::Open(SavedOpen {
+                address: address(name),
+                document_url: None,
+                options: Some(ExplorerOptions {
+                    kind: "graph".into(),
+                    direction: "out".into(),
+                    depth: 1,
+                    ..Default::default()
+                }),
+            })
+        };
+        let published = engine.published().unwrap();
+        let before = published.cells().unwrap();
+        for (name, line, doc) in [("first", 3, "First export"), ("second", 9, "Second export")] {
+            let opened = serde_json::to_value(published.explorer(open(name)).unwrap()).unwrap();
+            let document = &opened["document"];
+            assert_eq!(document["name"], name);
+            assert_eq!(document["saved"]["cell"], cell.0);
+            assert_eq!(document["definition"]["line"], line);
+            assert_eq!(document["description"], doc);
+            assert_eq!(document["typeLabel"], "Number");
+            assert_eq!(document["source"]["name"], "Number");
+            assert_eq!(
+                document["cellFormula"]["operation"],
+                "saved-explorer-fixture"
+            );
+            typeql_protocol::contract::validate("ExplorerOpened", &opened).unwrap();
+            let repeat = serde_json::to_value(published.explorer(open(name)).unwrap()).unwrap();
+            assert_eq!(opened, repeat, "saved reads are stable");
         }
-        assert_eq!(before,published.query(&json!({"kind":"inspect_cells"})).unwrap());
-        let mut invalid=open("first");let mut packet:Value=serde_json::from_str(invalid["args"][1].as_str().unwrap()).unwrap();
-        packet["selector"]["path"]=json!("sample.first");invalid["args"][1]=json!(packet.to_string());
-        assert!(published.query(&invalid).is_err());
-        let compile=json!({"kind":"explorer","args":["--compile",json!({"selector":{"saved":{"cell":cell.0,"namespace":"sample","name":"first"}}}).to_string()]});
-        assert!(published.query(&compile).unwrap_err().to_string().contains("SQL"));
+        assert_eq!(before, published.cells().unwrap());
+        let compile = ExplorerRequest::Compile(DisplayRequest {
+            selector: DisplayTarget::Name {
+                saved: address("first"),
+            },
+            scope: None,
+        });
+        assert!(published
+            .explorer(compile)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("SQL"));
         engine.with(|| {
             engine.0.command("begin").unwrap();
-            store.cell_unbind("sample","first").unwrap();
+            store.cell_unbind("sample", "first").unwrap();
             // The same Cell remains live under another Name: removal must still fail.
             engine.0.command("commit").unwrap();
         });
-        assert!(engine.published().unwrap().query(&open("first")).unwrap_err().to_string().contains("удалено или изменено"));
+        assert!(engine
+            .published()
+            .unwrap()
+            .explorer(open("first"))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("удалено или изменено"));
         engine.with(|| {
             engine.0.command("begin").unwrap();
-            let other=store.cell_put(&CellFormula{ operation: crate::storage::cell_operation::Operation::Fixture("saved-other".into(), crate::storage::cell_operation::Datum::Integer(8)), inputs:vec![] }).unwrap();
-            let result=store.cell_result_required(&cell).unwrap();store.cell_complete(&other,&result).unwrap();
-            store.cell_bind("sample","first",&CellName{source:None,cell:other,metadata:json!({})}).unwrap();
+            let other = store
+                .cell_put(&CellFormula {
+                    operation: crate::storage::cell_operation::Operation::Fixture(
+                        "saved-other".into(),
+                        crate::storage::cell_operation::Datum::Integer(8),
+                    ),
+                    inputs: vec![],
+                })
+                .unwrap();
+            let result = store.cell_result_required(&cell).unwrap();
+            store.cell_complete(&other, &result).unwrap();
+            store
+                .cell_bind(
+                    "sample",
+                    "first",
+                    &CellName {
+                        source: None,
+                        cell: other,
+                        metadata: json!({}),
+                    },
+                )
+                .unwrap();
             engine.0.command("commit").unwrap();
         });
-        assert!(engine.published().unwrap().query(&open("first")).unwrap_err().to_string().contains("удалено или изменено"));
+        assert!(engine
+            .published()
+            .unwrap()
+            .explorer(open("first"))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("удалено или изменено"));
         engine.with(|| {
-            engine.0.command("begin").unwrap();store.cell_unbind("sample","second").unwrap();store.cell_collect_garbage().unwrap();engine.0.command("commit").unwrap();
+            engine.0.command("begin").unwrap();
+            store.cell_unbind("sample", "second").unwrap();
+            store.cell_collect_garbage().unwrap();
+            engine.0.command("commit").unwrap();
         });
-        assert!(engine.published().unwrap().query(&open("second")).is_err());
-        assert!(engine.published().unwrap().query(&json!({"kind":"inspect","cell":cell.0})).unwrap().is_null(),"unreferenced saved Cell was not removed");
+        assert!(engine
+            .published()
+            .unwrap()
+            .explorer(open("second"))
+            .is_err());
+        assert!(
+            matches!(
+                engine
+                    .published()
+                    .unwrap()
+                    .inspect(InspectTarget::Cell {
+                        cell: cell.0.clone()
+                    })
+                    .unwrap(),
+                Inspection::Cell(None)
+            ),
+            "unreferenced saved Cell was not removed"
+        );
     }
 }

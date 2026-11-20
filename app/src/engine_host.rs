@@ -191,17 +191,12 @@ impl Host {
             saved_files: Some(saved_files),
         })
     }
-    pub(crate) fn read_model(&self, request: Value) -> Result<Value, String> {
-        if let Some(remote) = &self.remote {
-            return remote.call("read_model", request);
-        }
+    pub(crate) fn published(&self) -> Result<typeql_core::PublishedModel, String> {
         self.published
             .read()
             .unwrap()
-            .as_ref()
-            .ok_or("Saved model is unavailable")?
-            .query(&request)
-            .map_err(|e| e.to_string())
+            .clone()
+            .ok_or_else(|| "Saved model is unavailable".into())
     }
     pub(crate) fn rebuild_begin(&self) -> Result<(), String> {
         let (send, receive) = mpsc::channel();
@@ -439,7 +434,9 @@ struct Session {
     environment: BTreeMap<String, Option<String>>,
 }
 impl Session {
-    fn saved_script(&self) -> bool { self.script && self.engine == Some(1) }
+    fn saved_script(&self) -> bool {
+        self.script && self.engine == Some(1)
+    }
     fn observed(&self) -> Value {
         json!({"files":self.files,"file_modes":self.file_modes,"environment":self.environment})
     }
@@ -988,10 +985,7 @@ impl State {
                 .sessions
                 .get(&session)
                 .is_some_and(|entry| entry.handshake && entry.builder && entry.engine == Some(1));
-        let barrier = packet
-            .call
-            .get("_construction_barrier")
-            == Some(&json!(true));
+        let barrier = packet.call.get("_construction_barrier") == Some(&json!(true));
         if measured && barrier {
             self.rebuild_barriers += 1;
         }
@@ -1075,7 +1069,9 @@ impl State {
                 if !factory {
                     self.rebuild_modules.push(name.clone());
                 }
-                engine.saved_name_scope(&name, factory, true).map_err(|e| e.to_string())?;
+                engine
+                    .saved_name_scope(&name, factory, true)
+                    .map_err(|e| e.to_string())?;
                 self.name_scopes.push((name, factory));
             } else {
                 let factory = method == "factory_finished";
@@ -1091,20 +1087,31 @@ impl State {
                     .ok_or("unbalanced declaration execution")?;
                 self.name_scopes.pop();
                 if call["success"] == false {
-                    engine.saved_name_failure(&owner.0, owner.1).map_err(|e| e.to_string())?;
+                    engine
+                        .saved_name_failure(&owner.0, owner.1)
+                        .map_err(|e| e.to_string())?;
                 } else {
-                    engine.saved_name_scope_finish(&owner.0,owner.1).map_err(|e|e.to_string())?;
+                    engine
+                        .saved_name_scope_finish(&owner.0, owner.1)
+                        .map_err(|e| e.to_string())?;
                 }
                 let previous = self
                     .name_scopes
                     .last()
                     .ok_or("missing saved declaration owner")?;
-                engine.saved_name_scope(&previous.0, previous.1, false).map_err(|e| e.to_string())?;
+                engine
+                    .saved_name_scope(&previous.0, previous.1, false)
+                    .map_err(|e| e.to_string())?;
             }
             return Ok(json!(true));
         }
         let boundary = call["operation"] == "storage";
-        if boundary && matches!(call["method"].as_str(), Some("file" | "file_bytes" | "lua_code_file")) {
+        if boundary
+            && matches!(
+                call["method"].as_str(),
+                Some("file" | "file_bytes" | "lua_code_file")
+            )
+        {
             if let Some(path) = call["path"].as_str() {
                 use sha2::{Digest, Sha256};
                 let bytes = call["method"] == "file_bytes";
@@ -1216,7 +1223,9 @@ impl State {
             }
             // Imports can observe source files before the explicit Lua command.
             if method == "begin" && engine.owner == Some(session) {
-                if let Some(path) = script { engine.engine.script_module_begin(path)?; }
+                if let Some(path) = script {
+                    engine.engine.script_module_begin(path)?;
+                }
                 return Ok(json!(true));
             }
             if method != "begin" && method != "abort" && engine.owner != Some(session) {
@@ -1228,7 +1237,9 @@ impl State {
             }
             let result = engine.engine.command(method).and_then(|()| {
                 if method == "begin" {
-                    if let Some(path) = script { engine.engine.script_module_begin(path)?; }
+                    if let Some(path) = script {
+                        engine.engine.script_module_begin(path)?;
+                    }
                 }
                 Ok(())
             });
@@ -1270,40 +1281,62 @@ impl State {
             return engine.engine.module_get(name, path).map(|info| json!(info));
         }
         if boundary && method == "module_save" {
-            let result = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
-            return engine.engine.save_module_return(result).map(|output| json!(output));
+            let result = serde_json::from_value(call)
+                .map_err(|error| CoreError::Invalid(error.to_string()))?;
+            return engine
+                .engine
+                .save_module_return(result)
+                .map(|output| json!(output));
         }
         if boundary && method == "module_callable" {
-            let key = serde_json::from_value(call["key"].clone()).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            let key = serde_json::from_value(call["key"].clone())
+                .map_err(|error| CoreError::Invalid(error.to_string()))?;
             return engine.engine.module_callable(&key).map(|code| json!(code));
         }
         if boundary && method == "module_work" {
-            let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            let request = serde_json::from_value(call)
+                .map_err(|error| CoreError::Invalid(error.to_string()))?;
             return engine.engine.module_work(request).map(|work| json!(work));
         }
         if boundary && method == "exported_call_start" {
-            let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
-            return engine.engine.start_exported_call(request).map(|result| json!(result));
+            let request = serde_json::from_value(call)
+                .map_err(|error| CoreError::Invalid(error.to_string()))?;
+            return engine
+                .engine
+                .start_exported_call(request)
+                .map(|result| json!(result));
         }
         if boundary && method == "exported_call_cancel" {
             let key = call["key"].as_str().ok_or("missing exported call key")?;
-            return engine.engine.cancel_exported_call(key).map(|()| json!(true));
+            return engine
+                .engine
+                .cancel_exported_call(key)
+                .map(|()| json!(true));
         }
         if boundary && method == "exported_call_finish" {
-            let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
-            return engine.engine.finish_exported_call(request).map(|()| json!(true));
+            let request = serde_json::from_value(call)
+                .map_err(|error| CoreError::Invalid(error.to_string()))?;
+            return engine
+                .engine
+                .finish_exported_call(request)
+                .map(|()| json!(true));
         }
         if boundary && method == "namespace_callable" {
             let namespace = call["namespace"].as_str().ok_or("missing namespace")?;
             let name = call["name"].as_str().ok_or("missing callable name")?;
-            return engine.engine.namespace_callable(namespace, name).map(|key| json!(key));
+            return engine
+                .engine
+                .namespace_callable(namespace, name)
+                .map(|key| json!(key));
         }
         if call["operation"] == "module_graph" && method == "append" {
             let batch = match serde_json::from_value(call) {
                 Ok(batch) => batch,
                 Err(error) => {
                     let error = CoreError::Invalid(error.to_string());
-                    if packet.notification { engine.engine.notification_failed(error.clone()); }
+                    if packet.notification {
+                        engine.engine.notification_failed(error.clone());
+                    }
                     return Err(error);
                 }
             };
@@ -1689,7 +1722,15 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
             client.command("begin");
             assert!(client.call(json!({"operation":"allocate"})).ok);
             let published = host.published.read().unwrap();
-            let exported = published.as_ref().unwrap().query(&json!({"kind":"inspect","namespace":"fault_fixture","name":"Row"})).unwrap();
+            let exported = published
+                .as_ref()
+                .unwrap()
+                .inspect(typeql_core::read_model::InspectTarget::Namespace {
+                    namespace: "fault_fixture".into(),
+                    name: Some("Row".into()),
+                })
+                .unwrap();
+            let exported = serde_json::to_value(exported).unwrap();
             assert_eq!(exported, json!([]));
             drop(published);
             client.command("commit");
@@ -1721,7 +1762,10 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         let path = root.join("large.lua");
         std::fs::write(&path, format!("return {:?}", "x".repeat(6 * 1024 * 1024))).unwrap();
         c.command("begin");
-        assert!(c.call(json!({"operation":"storage","method":"file","path":path})).ok);
+        assert!(
+            c.call(json!({"operation":"storage","method":"file","path":path}))
+                .ok
+        );
         let request = json!({"operation":"storage","method":"syntax_state","path":path});
         assert!(c.call(request.clone()).ok);
         // A batch can exceed the frame bound even though each reply fits.
@@ -1754,9 +1798,7 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         probe.command("abort");
         drop(probe);
         let endpoint = host.connect().unwrap();
-        let engine = host
-            .bind_script(endpoint.session)
-            .unwrap();
+        let engine = host.bind_script(endpoint.session).unwrap();
         let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()

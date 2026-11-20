@@ -13,7 +13,10 @@ pub mod snowflake;
 mod start;
 #[cfg(test)]
 mod tests;
-use crate::protocol::Explorer;
+use crate::{
+    protocol::Explorer,
+    requests::{EXPLORER_LOCATOR, EXPLORER_NEEDS_SAVED},
+};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{body::Incoming, service::service_fn, Method, Request, Response};
@@ -30,6 +33,9 @@ use std::{
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+use typeql_core::read_model::{
+    DisplayRequest, DisplayTarget, ExplorerRead, ExplorerRequest, SavedOpen,
+};
 
 #[derive(Clone, Debug)]
 pub struct ApiError {
@@ -138,13 +144,11 @@ impl App {
         .map_err(ApiError::internal)?;
         Ok(json!([key, model.input_version().map_err(ApiError::internal)?]).to_string())
     }
-    async fn explore(&self, args: Vec<String>) -> ApiResult<Value> {
-        let key = self.request_key(json!(["workspace", args]))?;
-        let result = self
-            .queue
-            .run(key, move |contexts| contexts.explore(args, None))
-            .await?;
-        Ok(result)
+    async fn explore(&self, request: ExplorerRequest) -> ApiResult<Value> {
+        let key = self.request_key(&request)?;
+        self.queue
+            .run(key, move |contexts| contexts.explore(request))
+            .await
     }
     fn databases(&self) -> ApiResult<Value> {
         if let Some(value) = self.databases.get() {
@@ -153,29 +157,6 @@ impl App {
         let value = self.backend.databases()?;
         let _ = self.databases.set(value.clone());
         Ok(value)
-    }
-    async fn lua(&self, args: &[&str]) -> ApiResult<Value> {
-        self.explore(args.iter().map(|s| s.to_string()).collect())
-            .await
-    }
-    async fn packet_context(
-        &self,
-        operation: &str,
-        value: Value,
-        locator: Option<Value>,
-    ) -> ApiResult<Value> {
-        let args = vec![operation.to_owned(), value.to_string()];
-        if locator.is_none() {
-            return self.explore(args).await;
-        }
-        let key = self.request_key(json!([args, locator]))?;
-        let result = self
-            .queue
-            .run(key, move |contexts| {
-                contexts.explore(args, locator.as_ref())
-            })
-            .await?;
-        Ok(result)
     }
 }
 // JavaScript Number.isInteger accepts JSON numbers written as 3.0 as well.
@@ -190,13 +171,7 @@ fn integer(value: &Value) -> Option<u64> {
 fn valid_path(value: &Value) -> bool {
     value.as_str().is_some_and(|s|s.len()<=1000&&matches(r"^(queries|dimensions|metrics|base|tables|types|namespaces)\.[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$",s))
 }
-fn copy(packet: &mut Value, input: &Value, keys: &[&str]) {
-    for key in keys {
-        if let Some(value) = input.get(*key) {
-            packet[*key] = value.clone();
-        }
-    }
-}
+
 fn json_response(status: u16, value: Value) -> Response<Full<Bytes>> {
     response(
         status,
@@ -377,9 +352,13 @@ async fn route(
                 .await?
         }
         (true, _, "/api/databases") => app.databases()?,
-        (true, _, "/api/catalog") => app.lua(&["--catalog"]).await?,
-        (true, _, "/api/namespaces") => app.lua(&["--namespaces"]).await?,
-        (true, _, "/api/graph") => app.lua(&["--graph"]).await?,
+        (true, _, "/api/catalog" | "/api/namespaces") => {
+            return Err(ApiError::new(422, EXPLORER_NEEDS_SAVED));
+        }
+        (true, _, "/api/graph") => {
+            app.explore(ExplorerRequest::Graph(Box::new(ExplorerRead::Graph)))
+                .await?
+        }
         (true, _, "/api/inspect") => {
             if !valid_path(&query("path")) {
                 return Err(ApiError::new(400, "Некорректный путь модели или метрики"));
@@ -394,62 +373,51 @@ async fn route(
             {
                 return Err(ApiError::new(400, "Некорректный компонент множества"));
             }
-            app.lua(&[param("path").unwrap(), "--inspect", dimension, component])
-                .await?
+            return Err(ApiError::new(422, EXPLORER_NEEDS_SAVED));
         }
         (true, _, "/api/explorer/resource") => {
-            let mut packet = json!({"method":"resource","knownVersion":query("version"),"knownNavigation":query("navigation")});
-            if let Some(order) = param("order").filter(|s| !s.is_empty()) {
-                packet["order"] = serde_json::from_str(order).map_err(ApiError::internal)?;
-            }
-            app.packet_context("--explorer", packet, None).await?
+            let order = param("order")
+                .filter(|s| !s.is_empty())
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(ApiError::internal)?;
+            app.explore(ExplorerRequest::Graph(Box::new(ExplorerRead::Resource {
+                order,
+                known_version: param("version").map(str::to_owned),
+                known_navigation: param("navigation").map(str::to_owned),
+            })))
+            .await?
         }
         (_, true, "/api/explorer/navigation") => {
-            app.packet_context(
-                "--explorer",
-                json!({"method":"navigation","order":input.get("order").unwrap_or(&json!([]))}),
-                None,
-            )
+            let order = input
+                .get("order")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|error| ApiError::new(422, error.to_string()))?
+                .unwrap_or_default();
+            app.explore(ExplorerRequest::Graph(Box::new(ExplorerRead::Navigation {
+                order,
+            })))
             .await?
         }
         (_, true, "/api/explorer/open" | "/api/explorer/view") => {
             let selector =
                 address::validate(input.get("selector").cloned().unwrap_or_else(|| json!({})))?;
-            let locator = address::locator_context(&selector);
-            let mut base = selector.clone();
-            for key in [
-                "reference",
-                "member",
-                "dimension",
-                "component",
-                "generation",
-            ] {
-                base.as_object_mut().unwrap().remove(key);
-            }
-            let object_url = if selector["saved"].is_object() || selector["locator"].is_object() || !selector["arguments"].is_null()
-            {
-                address::object(&base)?
-            } else {
-                String::new()
-            };
-            let mut packet = json!({"method":"open","selector":selector,"objectUrl":object_url});
-            copy(
-                &mut packet,
-                &input,
-                &[
-                    "documentUrl",
-                    "options",
-                    "knownVersion",
-                    "knownNavigation",
-                    "compact",
-                ],
-            );
-            if selector["dimension"].as_str().is_none_or(str::is_empty)
-                && selector["component"].as_str().is_none_or(str::is_empty)
-            {
-                copy(&mut packet, &selector, &["reference"]);
-            }
-            app.packet_context("--explorer", packet, locator).await?
+            let address = address::saved(&selector)?;
+            let options = input
+                .get("options")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|error| ApiError::new(422, error.to_string()))?;
+            let document_url = input["documentUrl"].as_str().map(str::to_owned);
+            app.explore(ExplorerRequest::Open(SavedOpen {
+                address,
+                document_url,
+                options,
+            }))
+            .await?
         }
         (_, true, "/api/compile" | "/api/execute") => {
             if input.get("filters").is_some() {
@@ -458,22 +426,50 @@ async fn route(
                     "Поддерживаются только аргументы функции",
                 ));
             }
-            let requested = input.get("selector").cloned()
+            let requested = input
+                .get("selector")
+                .cloned()
                 .unwrap_or_else(|| json!({"path":input["name"]}));
-            let (selector, target) = if let Some(file) = requested["path"].as_str().filter(|file| file.ends_with(".lua")) {
-                if requested.as_object().unwrap().keys().any(|key| key != "path" && key != "generation") {
+            let (selector, target) = if let Some(file) = requested["path"]
+                .as_str()
+                .filter(|file| file.ends_with(".lua"))
+            {
+                if requested
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .any(|key| key != "path" && key != "generation")
+                {
                     return Err(ApiError::new(400, "Неоднозначная ссылка"));
                 }
                 let resolved = code::path(&app.settings.root, &json!(file))?;
-                (json!({"path":file}), json!({"path":crate::platform::normalized(&resolved)}))
+                (
+                    json!({"path":file}),
+                    DisplayTarget::File {
+                        path: crate::platform::normalized(&resolved),
+                    },
+                )
             } else {
                 let selector = address::validate(requested)?;
-                (selector.clone(), selector)
+                let target = if let Some(saved) = selector.get("saved") {
+                    DisplayTarget::Name {
+                        saved: typeql_protocol::protocol::SavedAddress::parse(saved)
+                            .map_err(|error| ApiError::new(400, error))?,
+                    }
+                } else if selector.get("locator").is_some() {
+                    return Err(ApiError::new(422, EXPLORER_LOCATOR));
+                } else {
+                    DisplayTarget::File {
+                        path: selector["path"].as_str().unwrap().into(),
+                    }
+                };
+                (selector, target)
             };
-            let mut packet = json!({"selector":target});
-            copy(&mut packet, &input, &["arguments"]);
             let mut preview = app
-                .packet_context("--compile", packet, address::locator_context(&selector))
+                .explore(ExplorerRequest::Compile(DisplayRequest {
+                    selector: target,
+                    scope: None,
+                }))
                 .await?;
             if let Some(version) = preview["version"].as_u64() {
                 preview["generation"] = json!(version.to_string());
@@ -547,7 +543,9 @@ async fn route(
                     .spawn(async move {
                         let _permit = permit;
                         let cube = preview["grouping"]["cube"].clone();
-                        let result = backend.execute(database, preview, parameters, limit, cancel).await?;
+                        let result = backend
+                            .execute(database, preview, parameters, limit, cancel)
+                            .await?;
                         cube_rows::decode(result, &cube)
                     })
                     .await

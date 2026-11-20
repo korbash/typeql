@@ -9,7 +9,7 @@ pub fn file_namespace_name(path: &str, root: &str) -> String {
     let path = storage::canonical_project_path(path, Some(root));
     format!("file:{}", path.strip_suffix(".lua").unwrap_or(&path))
 }
-mod read_model;
+pub mod read_model;
 mod dimension_display;
 pub use read_model::PublishedModel;
 pub const SEMANTICS_VERSION: u32 = storage::SEMANTICS_VERSION;

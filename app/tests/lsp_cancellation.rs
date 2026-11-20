@@ -59,7 +59,8 @@ fn cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests() {
             replies.recv_timeout(Duration::from_secs(3)).unwrap()["id"],
             1
         );
-        let params = json!({"args":["--namespaces"]});
+        let display = json!({"method":"display","selector":{"path":root.join("demo/model.lua")}});
+        let params = json!({"args":["--explorer",display.to_string()]});
         write_message(
             &mut input,
             &json!({"id":2,"method":"typeql/explorer","params":params}),

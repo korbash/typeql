@@ -56,7 +56,7 @@ fn owned_public_projections_keep_order_same_type_roles_nested_shapes_and_parent_
         // Presentation resolves PairElement through the preceding projection.
         let nested = insert(&mut cells, f, nested);
         let graph = crate::semantic_plan::presentation::graph(&nested,"projected","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap())).unwrap();
-        let sql = crate::sql::compile_graph(graph).unwrap()["sql"].as_str().unwrap().to_owned();
+        let sql = crate::sql::compile_graph(graph).unwrap().sql;
         assert!(sql.contains("22"), "{sql}");
     }
     let named = product(&mut e, &mut cells, &[a, b], Some(&["buyer", "seller"]), false);
@@ -90,7 +90,7 @@ fn selected_nullable_pair_projection_preserves_whole_parent_guard_original_error
     assert!(plan.properties.nullable);
     let left = insert(&mut cells,f,left);
     let graph = crate::semantic_plan::presentation::graph(&left,"prefix","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap())).unwrap();
-    let sql=crate::sql::compile_graph(graph).unwrap()["sql"].as_str().unwrap().to_owned();
+    let sql=crate::sql::compile_graph(graph).unwrap().sql;
     assert!(sql.contains("GET(CASE WHEN") && sql.contains("ARRAY_CONSTRUCT") && sql.contains("IS NOT NULL"),"{sql}");
     let (f,_) = projection(&mut e,&mut cells,&left,"right");
     let parent_error = insert(&mut cells,CellFormula{ operation: crate::storage::cell_operation::Operation::Error("original product failure".into()), inputs:vec![] },Completed::new(Value::Error("original product failure".into()),StaticType::Error).unwrap());

@@ -21,9 +21,11 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub metrics: Vec<Entry>,
 }
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Space {
     pub name: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
     #[serde(default)]
     pub exports: Vec<Entry>,
 }
@@ -223,8 +225,11 @@ impl Navigation {
             .iter()
             .filter_map(|v| serde_json::from_value(v.clone()).ok())
             .collect();
+        Self::from_spaces(&spaces, order)
+    }
+    pub fn from_spaces(spaces: &[Space], order: &[String]) -> Self {
         let mut members = BTreeMap::new();
-        for s in &spaces {
+        for s in spaces {
             let mut m = Members::default();
             for e in &s.exports {
                 m.add(e);
@@ -285,53 +290,24 @@ impl Navigation {
         out
     }
 }
-pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
-    match request["method"].as_str().unwrap_or("") {
-        "namespace_visibility" => {
-            let ns = request["namespaces"]
-                .as_array()
-                .ok_or("missing namespaces")?;
-            let order: Vec<String> = serde_json::from_value(request["enabled"].clone())
-                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-            let navigation = Navigation::new(ns, &order);
-            Ok(json!({"visible":navigation.visible,"counts":navigation.counts}))
-        }
-        "namespace_tree" => {
-            let space: Space = serde_json::from_value(request["namespace"].clone())
-                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-            let visible: Members = serde_json::from_value(
-                request
-                    .get("visible")
-                    .cloned()
-                    .unwrap_or(json!({"metrics":[],"functions":[]})),
-            )
-            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-            let graph = request
-                .get("graphMetrics")
-                .map(|v| {
-                    serde_json::from_value::<BTreeSet<String>>(v.clone())
-                        .map_err(|e| crate::CoreError::Invalid(e.to_string()))
-                })
-                .transpose()?;
-            let tree = tree(&space, &visible, graph.as_ref());
-            let query = request["query"]
-                .as_str()
-                .unwrap_or("")
-                .trim()
-                .to_lowercase();
-            let own = [
-                space.name.as_str(),
-                request["namespace"]["title"].as_str().unwrap_or(""),
-                request["namespace"]["description"].as_str().unwrap_or(""),
-            ]
-            .join(" ")
-            .to_lowercase();
-            Ok(json!(if query.is_empty() || own.contains(&query) {
-                tree
-            } else {
-                select(&tree, &query)
-            }))
-        }
-        _ => Err("unknown namespace navigation operation".into()),
+pub fn namespace_tree(
+    space: &Space,
+    visible: &Members,
+    graph: Option<&BTreeSet<String>>,
+    query: &str,
+) -> Vec<Tree> {
+    let tree = tree(space, visible, graph);
+    let query = query.trim().to_lowercase();
+    let own = [
+        space.name.as_str(),
+        space.title.as_deref().unwrap_or(""),
+        space.description.as_deref().unwrap_or(""),
+    ]
+    .join(" ")
+    .to_lowercase();
+    if query.is_empty() || own.contains(&query) {
+        tree
+    } else {
+        select(&tree, &query)
     }
 }

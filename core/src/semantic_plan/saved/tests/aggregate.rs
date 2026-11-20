@@ -110,7 +110,7 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
                 "id":0,"tag":"values","name":"empty_deals","schema":[],"rows":[]
             })).unwrap())).unwrap();
         let result = crate::sql::compile_graph(graph).unwrap();
-        result["sql"].as_str().unwrap().to_owned()
+        result.sql
     };
     let population_sql = compile(&rows);
     assert!(population_sql.contains("COUNT(1)") && population_sql.contains("GROUPING("), "{population_sql}");
@@ -665,10 +665,7 @@ fn owned_aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_c
     let pair = insert(&mut cells, pair, pair_result);
     let compile = |cells: &Cells, id: &CellId| {
         let graph=crate::semantic_plan::presentation::graph(id,"total","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value::<crate::model::Plan>(json!({"id":0,"tag":"table","name":"facts","table":"db.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"db.facts","column":"id"}},{"name":"amount","kind":"number","physical":{"table":"db.facts","column":"amount"}},{"name":"buyer","kind":"string","nullable":true,"physical":{"table":"db.facts","column":"buyer"}},{"name":"flag","kind":"boolean","physical":{"table":"db.facts","column":"flag"}}]})).unwrap())).unwrap();
-        crate::sql::compile_graph(graph).unwrap()["sql"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        crate::sql::compile_graph(graph).unwrap().sql
     };
     for (receiver, method, wanted) in [
         (&amount, "sum", "SUM("),

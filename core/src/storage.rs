@@ -8,6 +8,7 @@ use std::{
     path::Path,
     rc::Rc,
 };
+use typeql_protocol::protocol::SavedSource;
 #[macro_use]
 mod tables;
 mod calls;
@@ -15,12 +16,9 @@ pub(crate) mod bindings;
 mod cells;
 pub use cells::{CellId, Input as CellInput, NameKey as CellNameKey};
 pub(crate) use cells::operation as cell_operation;
-pub(crate) use cells::{Formula as CellFormula, Name as CellName, Wave as CellWave};
-#[cfg(test)]
-pub(crate) use cells::User as CellUser;
-pub(crate) use cells::{
-    PROJECT_NAMESPACES,
-};
+pub(crate) use cells::PROJECT_NAMESPACES;
+pub(crate) use cells::{Formula as CellFormula, Wave as CellWave};
+pub use cells::{Name as CellName, User as CellUser};
 mod modules;
 mod ordered;
 mod source;
@@ -48,24 +46,23 @@ macro_rules! read {
 pub(super) use read;
 
 impl Store {
-    pub(crate) fn saved_source(&self, path: &str) -> Result<serde_json::Value> {
+    pub(crate) fn saved_source(&self, path: &str) -> Result<SavedSource> {
         let file = self
             .source_record(path)?
             .ok_or("saved source is not recorded")?;
-        let model = self.query_input_counts(path)?["modules"]
-            .as_u64()
-            .unwrap_or(0)
-            > 0;
-        Ok(
-            serde_json::json!({"source_hash":file.active_hash,"syntax":file.syntax,"model":model,"revision":self.saved_files()?.revision()?}),
-        )
-    }
-    pub(crate) fn query_input_counts(&self, path: &str) -> Result<serde_json::Value> {
-        let modules = self.module_inventory()?.into_iter().filter(|module| module.path == path).count();
-        Ok(serde_json::json!({"modules":modules,"scopes":usize::from(self.cell_name(crate::scope::FILE_SCOPES, &self.canonical_file_path(path))?.is_some())}))
+        let model = self
+            .module_inventory()?
+            .iter()
+            .any(|module| module.path == path);
+        Ok(SavedSource {
+            source_hash: file.active_hash,
+            syntax: file.syntax,
+            model,
+            revision: self.saved_files()?.revision()?,
+        })
     }
 
-pub(crate) fn read_revision(&self) -> u64 {
+    pub(crate) fn read_revision(&self) -> u64 {
         self.project
             .borrow()
             .as_ref()

@@ -465,12 +465,16 @@ mod tests {
         use crate::semantic_plan::identity::{BaseIdentity,NominalDeclKey};
         let (types,dtype)=setup();let mut evaluator=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
         let domain=domain(&mut cells,&dtype);
-        for (value,kind,carrier) in [(json!(0),"number","Number"),(json!(false),"boolean","Bool"),(json!(""),"string","String")] {
+        for (value, kind, carrier) in [
+            (json!(0), LiteralKind::Number, "Number"),
+            (json!(false), LiteralKind::Boolean, "Bool"),
+            (json!(""), LiteralKind::String, "String"),
+        ] {
             let null_expr=Expr::Node(Box::new(Expression::Null{meta:Metadata::default()}));
             let null=insert(&mut cells,CellFormula{ operation: Operation::Fixture("test-null".into(), Datum::from(json!({"carrier":carrier}))), inputs:vec![CellInput::Cell(domain.clone())] },
                 Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),formula:null_expr.clone(),expression:null_expr,
                     properties:Properties{nullable:true,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types["Null"].clone()})).unwrap());
-            let formula=CellFormula{ operation: Operation::Call { method: Method::Coalesce, arguments: vec![Syntax::Scalar(Scalar { kind: LiteralKind::parse(kind).unwrap(), value: Datum::from(json!(value)) })] }, inputs:vec![CellInput::Cell(null)] };
+            let formula=CellFormula{ operation: Operation::Call { method: Method::Coalesce, arguments: vec![Syntax::Scalar(Scalar { kind, value: Datum::from(json!(value)) })] }, inputs:vec![CellInput::Cell(null)] };
             let result=evaluate(&mut evaluator,&formula,&cells);let StaticType::Metric(t)=&result.r#type else{panic!("{result:?}")};assert_eq!(crate::storage::canonical_key(&t.domain).unwrap(),crate::storage::canonical_key(&dtype).unwrap());
             let actual=t.result.clone();
             let expected=evaluator.owned_builtins[carrier].literal(&value).unwrap();
@@ -483,7 +487,7 @@ mod tests {
                 let graph=crate::semantic_plan::presentation::graph(&total,"fallback","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value::<crate::model::Plan>(json!({
                     "id":0,"tag":"table","name":"items","table":table,"schema":[]
                 })).unwrap())).unwrap();
-                crate::sql::compile_graph(graph).unwrap()["sql"].clone()
+                crate::sql::compile_graph(graph).unwrap().sql
             };
             assert_ne!(compile("one.items"),compile("two.items"));
             assert_eq!(cells[&total].0.id().unwrap(),formula_id);
@@ -498,7 +502,7 @@ mod tests {
                 let actual=t.result.clone();let null=evaluator.owned_builtins["Null"].clone();
                 assert!(actual.subtype(&null).unwrap() && null.subtype(&actual).unwrap());
             }
-            let different=CellFormula{ operation: Operation::Call { method: Method::Coalesce, arguments: vec![Syntax::Scalar(Scalar { kind: LiteralKind::parse(kind).unwrap(), value: Datum::from(json!(value)) }), Syntax::NULL] }, ..formula };
+            let different=CellFormula{ operation: Operation::Call { method: Method::Coalesce, arguments: vec![Syntax::Scalar(Scalar { kind, value: Datum::from(json!(value)) }), Syntax::NULL] }, ..formula };
             assert_ne!(different.id().unwrap(),formula_id,"ordered input/literals enter CellId even with the same inferred result");
         }
     }
@@ -509,13 +513,17 @@ mod tests {
         let mut cells = Cells::new();
         let domain = domain(&mut cells, &dtype);
         for condition in [json!(true), json!(false), json!(null)] {
-            for (value, kind, carrier) in [(json!(0),"number","Number"),(json!(false),"boolean","Bool"),(json!(""),"string","String")] {
+            for (value, kind, carrier) in [
+                (json!(0), LiteralKind::Number, "Number"),
+                (json!(false), LiteralKind::Boolean, "Bool"),
+                (json!(""), LiteralKind::String, "String"),
+            ] {
                 let expression=Expr::Node(Box::new(if condition.is_null(){Expression::Null{meta:Metadata::default()}}else{Expression::Literal{meta:Metadata::default(),value:condition.clone()}}));
                 let flag=insert(&mut cells,CellFormula{ operation: Operation::Fixture("test-condition".into(), Datum::from(condition.clone())), inputs:vec![CellInput::Cell(domain.clone())] },Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),formula:expression.clone(),expression,properties:Properties{nullable:condition.is_null(),unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types[if condition.is_null(){"Null"}else{"Bool"}].clone()})).unwrap());
                 let expression=Expr::Node(Box::new(Expression::Literal{meta:Metadata::default(),value:value.clone()}));
                 let data=insert(&mut cells,CellFormula{ operation: Operation::Fixture("test-data".into(), Datum::from(value.clone())), inputs:vec![CellInput::Cell(domain.clone())] },Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),formula:expression.clone(),expression,properties:Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types[carrier].clone()})).unwrap());
                 for formula in [
-                    CellFormula{ operation: Operation::Call { method: Method::Choose, arguments: vec![Syntax::Scalar(Scalar { kind: LiteralKind::parse(kind).unwrap(), value: Datum::from(json!(value)) }), Syntax::NULL] }, inputs:vec![CellInput::Cell(flag.clone())] },
+                    CellFormula{ operation: Operation::Call { method: Method::Choose, arguments: vec![Syntax::Scalar(Scalar { kind, value: Datum::from(json!(value)) }), Syntax::NULL] }, inputs:vec![CellInput::Cell(flag.clone())] },
                     CellFormula{ operation: Operation::Call { method: Method::Choose, arguments: vec![Syntax::Input(1), Syntax::NULL] }, inputs:vec![CellInput::Cell(flag),CellInput::Cell(data)] }
                 ] {
                     let result=evaluate(&mut evaluator,&formula,&cells);
@@ -720,7 +728,7 @@ mod tests {
                     {"name":"a","kind":"number","physical":{"table":table,"column":"a"}},{"name":"b","kind":"number","physical":{"table":table,"column":"b"}},{"name":"e","kind":"number","physical":{"table":table,"column":"e"}}
                 ]})).unwrap())).unwrap();
             assert_eq!(graph.plans.len(),1,"same immutable nominal source is shared only in this closed view");
-            crate::sql::compile_graph(graph).unwrap()["sql"].clone()
+            crate::sql::compile_graph(graph).unwrap().sql
         };
         assert_eq!(compile(&d,"one.items"),compile(&flat,"one.items"));
         assert_ne!(compile(&d,"one.items"),compile(&d,"two.items"));

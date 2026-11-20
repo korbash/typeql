@@ -1,5 +1,10 @@
 //! The workspace owns one saved model. Notifications record hashes; requests build.
-use crate::{engine_host::Host, worker::Worker, workspace::Workspace};
+use crate::{
+    engine_host::Host,
+    saved::{self, CliRequest, SavedReply, SavedRequest},
+    worker::Worker,
+    workspace::Workspace,
+};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
@@ -27,13 +32,11 @@ struct Status {
     operations: VecDeque<SavedOperation>,
     active_operation: Option<Arc<AtomicBool>>,
 }
-type Answer = Arc<Mutex<Option<Result<Value, String>>>>;
+type Answer = Arc<Mutex<Option<Result<SavedReply, String>>>>;
 /// Queries are answered on the builder thread after the rebuild they waited
 /// for (architecture §6.4): one queue per workspace, one Lua executor.
 struct SavedOperation {
-    operation: String,
-    request: Value,
-    explorer: Option<crate::protocol::Explorer>,
+    request: SavedRequest,
     cancel: Arc<AtomicBool>,
     answer: Answer,
 }
@@ -245,23 +248,16 @@ impl ModelBuilder {
     }
     pub(crate) fn execute_saved(
         &self,
-        operation: &str,
-        request: Value,
-        explorer: Option<&crate::protocol::Explorer>,
+        request: SavedRequest,
         cancel: impl Fn() -> bool,
-    ) -> Result<Value, String> {
+    ) -> Result<SavedReply, String> {
         if let Some(remote) = &self.remote {
-            return remote.call_until(
-                "execute_saved",
-                json!({"operation":operation,"request":request,"explorer":explorer}),
-                cancel,
-            );
+            let reply = remote.call_until("execute_saved", saved::wire(request)?, cancel)?;
+            return serde_json::from_value(reply).map_err(|error| error.to_string());
         }
-        if !(operation == "cli" && request["close"] == true) {
-            if operation == "diagnostic" {
-                if let Some(uri) = request["uri"].as_str() {
-                    self.did_save(&crate::platform::uri_path(uri)?);
-                }
+        if !matches!(request, SavedRequest::Lua(CliRequest::Close { .. })) {
+            if let SavedRequest::Diagnostic { path } = &request {
+                self.did_save(Path::new(path));
             }
             self.wait(|| cancel())?;
         }
@@ -269,9 +265,7 @@ impl ModelBuilder {
         let flag = Arc::new(AtomicBool::new(false));
         let mut status = self.shared.status.lock().unwrap();
         status.operations.push_back(SavedOperation {
-            operation: operation.into(),
             request,
-            explorer: explorer.cloned(),
             cancel: flag.clone(),
             answer: answer.clone(),
         });
@@ -299,16 +293,13 @@ impl ModelBuilder {
         }
         self.wait(cancel)?;
         let mut report = self.report()?;
-        report["errors"] = self.host.read_model(json!({"kind":"diagnostics"}))?;
+        report["errors"] = saved::wire(
+            self.host
+                .published()?
+                .diagnostics(None)
+                .map_err(|error| error.to_string())?,
+        )?;
         Ok(report)
-    }
-    /// `typeql/inspect`: names of one namespace after the rebuild this request
-    /// waits for (architecture §6.4); a black-box view for acceptance tests.
-    pub fn inspect(&self, params: &Value, cancel: impl Fn() -> bool) -> Result<Value, String> {
-        self.wait(cancel)?;
-        self.host.read_model(
-            json!({"kind":"inspect","namespace":params["namespace"],"name":params["name"],"cell":params["cell"]}),
-        )
     }
     pub fn report(&self) -> Result<Value, String> {
         if let Some(remote) = &self.remote {
@@ -316,8 +307,9 @@ impl ModelBuilder {
         }
         let status = self.shared.status.lock().unwrap();
         let files = self.host.saved_files().unwrap();
+        let published = self.host.published()?;
         Ok(
-            json!({"revision":files.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":status.running.is_some(),"builds":status.builds,"attempt":status.report,"parse_work":typeql_protocol::lua::parse_work(),"cells":self.host.read_model(json!({"kind":"inspect_cells"}))?,"names":self.host.read_model(json!({"kind":"inspect_names"}))?}),
+            json!({"revision":files.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":status.running.is_some(),"builds":status.builds,"attempt":status.report,"parse_work":typeql_protocol::lua::parse_work(),"cells":published.cells().map_err(|error|error.to_string())?,"names":published.names().map_err(|error|error.to_string())?}),
         )
     }
     pub(crate) fn module_failures(&self) -> Result<BTreeMap<String, String>, String> {
@@ -487,12 +479,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                 drop(status);
                 if !task.cancel.load(Ordering::Acquire) {
                     worker.set_cancellation(task.cancel.clone());
-                    let result = worker.query_saved(
-                        &workspace,
-                        &task.operation,
-                        task.request,
-                        task.explorer.as_ref(),
-                    );
+                    let result = worker.query_saved(&workspace, task.request);
                     *task.answer.lock().unwrap() = Some(result);
                 }
                 worker.set_cancellation(shared.stop.clone());
@@ -641,7 +628,11 @@ mod tests {
         fixture.model.wait(|| false).unwrap();
         let revision = fixture.model.report().unwrap()["revision"].clone();
         let path = fixture.root.join("project.lua");
-        std::fs::write(&path,"local tq=require('typeql');tq.namespace('fixture').value=tq.String;return true").unwrap();
+        std::fs::write(
+            &path,
+            "local tq=require('typeql');tq.namespace('fixture').value=tq.String;return true",
+        )
+        .unwrap();
         fixture.model.did_save(&path);
         fixture.model.wait(|| false).unwrap();
         assert!(fixture.model.report().unwrap()["revision"].as_u64() > revision.as_u64());

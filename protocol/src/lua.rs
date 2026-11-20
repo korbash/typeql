@@ -10,7 +10,7 @@ pub fn parse_work() -> u64 {
 
 #[path = "lua_recovery.rs"]
 mod recovery;
-pub use recovery::{syntax_errors, SyntaxError};
+pub use recovery::{syntax_errors, SyntaxError, SyntaxPosition, SyntaxRange};
 
 #[derive(Clone, Debug)]
 pub struct Tokens {

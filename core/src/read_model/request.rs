@@ -1,0 +1,153 @@
+use crate::formula::Operator;
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum InspectSelector {
+    File { path: String },
+    Name { namespace: String, name: String },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum InspectTarget {
+    Cell {
+        cell: String,
+    },
+    Namespace {
+        namespace: String,
+        name: Option<String>,
+    },
+}
+
+/// A source position can identify a saved export for presentation.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportSite {
+    pub name: String,
+    pub line: usize,
+}
+
+pub struct ExpressionRead {
+    pub path: String,
+    pub expression: String,
+    pub declaration: Option<ExportSite>,
+    pub reference: Option<Reference>,
+    pub sdk_callables: Vec<SdkCallable>,
+    pub sdk_exports: Vec<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Namespace {
+    Sdk,
+    Global(String),
+    File(Option<String>),
+    Module(String),
+}
+
+pub struct SdkCallable {
+    pub name: String,
+    pub parameters: Vec<String>,
+    pub variadic: bool,
+    pub path: String,
+    pub line: usize,
+    pub description: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BinaryOperator {
+    Scalar(Operator),
+    Power,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Literal {
+    Number(f64),
+    String(String),
+    Boolean(bool),
+    Nil,
+}
+
+/// The conservative saved-expression grammar recognized by the editor.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Reference {
+    Namespace {
+        namespace: Namespace,
+        members: Vec<String>,
+        qualification: Option<Namespace>,
+    },
+    LuaGlobal(String),
+    Literal(Literal),
+    Unary {
+        operand: Box<Reference>,
+    },
+    Binary {
+        operator: BinaryOperator,
+        operands: [Box<Reference>; 2],
+    },
+    Call {
+        method: String,
+        receiver: Box<Reference>,
+        arguments: Vec<Reference>,
+    },
+    Member {
+        receiver: Box<Reference>,
+        name: String,
+    },
+    Qualified {
+        receiver: Box<Reference>,
+        qualification: Namespace,
+    },
+}
+
+pub use crate::explorer::{ExplorerRead, Options as ExplorerOptions};
+use typeql_protocol::protocol::SavedAddress;
+
+#[derive(Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    content = "request",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum ExplorerRequest {
+    Open(SavedOpen),
+    Display(DisplayRequest),
+    Compile(DisplayRequest),
+    Graph(Box<ExplorerRead>),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedOpen {
+    pub address: SavedAddress,
+    pub document_url: Option<String>,
+    pub options: Option<ExplorerOptions>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum DisplayTarget {
+    File { path: String },
+    Name { saved: SavedAddress },
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedDisplayScope {
+    pub path: Option<String>,
+    pub namespace: Option<String>,
+    pub views: Option<Vec<crate::lua_boundary::ViewOptions>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisplayRequest {
+    pub selector: DisplayTarget,
+    #[serde(default)]
+    pub scope: Option<SavedDisplayScope>,
+}

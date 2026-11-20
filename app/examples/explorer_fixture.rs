@@ -37,9 +37,22 @@ async fn main() {
         use std::io::Read;
         let mut input = String::new();
         std::io::stdin().read_to_string(&mut input).unwrap();
-        let mut request: Value = serde_json::from_str(&input).unwrap();
-        request["operation"] = json!("explorer");
-        match typeql_core::Engine::memory().and_then(|engine| engine.request(request)) {
+        // These two legacy presentation hints were never consumed.
+        let mut packet: Value = serde_json::from_str(&input).unwrap();
+        if let Some(fields) = packet.as_object_mut() {
+            fields.remove("compact");
+            if let Some(options) = fields.get_mut("options").and_then(Value::as_object_mut) {
+                options.remove("data");
+            }
+        }
+        let result = serde_json::from_value::<typeql_core::read_model::ExplorerRead>(packet)
+            .map_err(|error| error.to_string())
+            .and_then(|request| {
+                request
+                    .evaluate_fixture()
+                    .map_err(|error| error.to_string())
+            });
+        match result {
             Ok(value) => println!("{}", value),
             Err(error) => {
                 eprintln!("{error}");

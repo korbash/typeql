@@ -21,7 +21,7 @@ fn union_preserves_disjoint_nominal_facts_and_deduplicates_type_without_new_base
     let StaticType::Set(dtype)=cells[&ab].1.r#type.clone() else {panic!("union set")};
     let entry=super::dates::scalar(&mut cells,&ab,&dtype,&types["Number"],json!(1),false);
     let graph=crate::semantic_plan::presentation::graph(&entry,"value","snowflake",|id|Ok(cells[id].clone()),|_,dtype|Ok(serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","fact_domain":dtype.hash().unwrap(),"identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap())).unwrap();
-    let sql=crate::sql::compile_graph(graph).unwrap()["sql"].as_str().unwrap().to_owned();
+    let sql=crate::sql::compile_graph(graph).unwrap().sql;
     assert!(sql.contains("UNION"),"{sql}");assert!(sql.contains("__typeql_fact_identity"),"{sql}");assert!(sql.contains("fact1")&&sql.contains("fact2"),"{sql}");
     cells[&ab].1.validate_inputs(&cells[&ab].0).unwrap();
 }

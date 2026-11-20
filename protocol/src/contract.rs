@@ -111,37 +111,6 @@ pub fn validate(name: &str, value: &Value) -> Result<(), String> {
         .ok_or_else(|| format!("unknown wire contract {name}"))?;
     check(schema, value, name, 0, &mut 1_000_000)
 }
-pub fn explorer_response(request: &Value, value: &Value) -> Result<(), String> {
-    let args = &request["args"];
-    let contract = if args[0] == "--explorer" {
-        let packet: Value =
-            serde_json::from_str(args[1].as_str().unwrap_or("{}")).map_err(|e| e.to_string())?;
-        match packet["method"].as_str() {
-            Some("open") => "ExplorerOpened",
-            Some("view") => "ExplorerViewResult",
-            Some("resource") => "ExplorerResource",
-            Some("navigation") => "Navigation",
-            _ => return Ok(()),
-        }
-    } else if args[0] == "--catalog" {
-        "Catalog"
-    } else if args[0] == "--graph" {
-        "RelationshipGraph"
-    } else if args[0] == "--namespaces" {
-        for namespace in value
-            .as_array()
-            .ok_or("namespace catalog must be an array")?
-        {
-            validate("NamespaceCatalog", namespace)?;
-        }
-        return Ok(());
-    } else if args[1] == "--inspect" {
-        "Inspection"
-    } else {
-        return Ok(());
-    };
-    validate(contract, value).map_err(|failure| format!("TypeQL wire contract: {failure}"))
-}
 #[cfg(test)]
 mod tests {
     use super::*;

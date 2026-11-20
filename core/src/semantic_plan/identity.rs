@@ -68,6 +68,7 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
+#[cfg(test)]
 pub(crate) fn unhex(value: &str) -> Result<Vec<u8>> {
     if value.len() % 2 != 0 {
         return Err("invalid nominal identity encoding".into());
@@ -91,6 +92,7 @@ impl BaseIdentity {
             hex(&crate::storage::canonical_key(self)?)
         ))
     }
+    #[cfg(test)]
     pub(crate) fn from_key(key: &str) -> Result<Self> {
         let data = key.strip_prefix("base:").ok_or_else(|| {
             crate::CoreError::Internal(format!(
@@ -103,6 +105,14 @@ impl BaseIdentity {
 }
 
 impl MetricDeclKey {
- pub(crate) fn name_key(&self)->crate::storage::CellNameKey {crate::storage::CellNameKey{namespace:self.namespace.clone(),name:self.name.clone(),domain:Some(self.domain.clone())}}
- pub(crate) fn storage_name(&self)->String {self.name_key().storage_name()}
+    pub(crate) fn name_key(&self) -> crate::storage::CellNameKey {
+        crate::storage::CellNameKey {
+            namespace: self.namespace.clone(),
+            name: self.name.clone(),
+            domain: Some(self.domain.clone()),
+        }
+    }
+    pub(crate) fn storage_name(&self) -> String {
+        self.name_key().storage_name()
+    }
 }

@@ -219,10 +219,7 @@ fn relation_chain_pullback_uses_selected_fields_identity_and_strict_constant_gua
     assert!(matches!(&metric_plan(&result).source,Source::Input(id) if id==&user_site));
     let chain = insert(&mut cells, f, result);
     let g = graph(&cells, &chain);
-    let sql = crate::sql::compile_graph(g.clone()).unwrap()["sql"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let sql = crate::sql::compile_graph(g.clone()).unwrap().sql;
     assert!(
         sql.contains("fixture") && sql.contains("User") && sql.contains("Site"),
         "{sql}"
@@ -245,10 +242,7 @@ fn relation_chain_pullback_uses_selected_fields_identity_and_strict_constant_gua
     let f = member(&buyer, &identity);
     let result = evaluate(&mut e, &f, &cells);
     let identity = insert(&mut cells, f, result);
-    let sql = crate::sql::compile_graph(graph(&cells, &identity)).unwrap()["sql"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let sql = crate::sql::compile_graph(graph(&cells, &identity)).unwrap().sql;
     assert!(
         !sql.contains("JOIN"),
         "identity pullback must retain the receiver: {sql}"
@@ -257,10 +251,7 @@ fn relation_chain_pullback_uses_selected_fields_identity_and_strict_constant_gua
     let f = member(&buyer, &constant);
     let result = evaluate(&mut e, &f, &cells);
     let constant = insert(&mut cells, f, result);
-    let sql = crate::sql::compile_graph(graph(&cells, &constant)).unwrap()["sql"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let sql = crate::sql::compile_graph(graph(&cells, &constant)).unwrap().sql;
     assert!(
         sql.contains("CASE WHEN") && sql.contains("IS NOT NULL") && sql.contains("42"),
         "{sql}"
@@ -331,9 +322,8 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
     let at = insert(&mut cells, at, result);
     let member_graph = graph(&cells, &direct);
     let call_graph = graph(&cells, &at);
-    let sql = crate::sql::compile_graph(member_graph.clone()).unwrap()["sql"].clone();
-    assert_eq!(sql, crate::sql::compile_graph(call_graph).unwrap()["sql"]);
-    let sql = sql.as_str().unwrap();
+    let sql = crate::sql::compile_graph(member_graph.clone()).unwrap().sql;
+    assert_eq!(sql, crate::sql::compile_graph(call_graph).unwrap().sql);
     assert!(
         sql.contains("GROUP BY") && sql.contains("> 0") && sql.contains("JOIN"),
         "{sql}"
@@ -418,10 +408,7 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
         .unwrap_err()
         .to_string()
         .contains("logical fact has no bound identity"));
-    let sql = crate::sql::compile_graph(g).unwrap()["sql"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let sql = crate::sql::compile_graph(g).unwrap().sql;
     assert!(
         sql.contains("CASE WHEN")
             && sql.contains("> 0")
@@ -451,10 +438,7 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
     let result = evaluate(&mut e, &f, &cells);
     assert!(!metric_plan(&result).properties.nullable);
     let applied = insert(&mut cells, f, result);
-    let sql = crate::sql::compile_graph(graph(&cells, &applied)).unwrap()["sql"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let sql = crate::sql::compile_graph(graph(&cells, &applied)).unwrap().sql;
     assert!(sql.contains("> 0") && !sql.contains("LEFT JOIN"), "{sql}");
 }
 
@@ -512,10 +496,7 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
         assert_eq!(nodes["nodes"][&metric]["tag"], "field");
         assert_eq!(nodes["nodes"][&metric]["plan"], user_plan);
     }
-    let sql = crate::sql::compile_graph(g).unwrap()["sql"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let sql = crate::sql::compile_graph(g).unwrap().sql;
     assert!(
         sql.contains("SUM(") && sql.contains("GROUP BY") && sql.contains("LEFT JOIN"),
         "{sql}"
@@ -548,10 +529,7 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     let f = member(&buyer, &declared);
     let result = evaluate(&mut e, &f, &cells);
     let applied = insert(&mut cells, f, result);
-    let sql = crate::sql::compile_graph(graph(&cells, &applied)).unwrap()["sql"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let sql = crate::sql::compile_graph(graph(&cells, &applied)).unwrap().sql;
     assert!(
         sql.contains("WHERE")
             && sql.contains("> 0")

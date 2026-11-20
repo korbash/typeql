@@ -1,81 +1,88 @@
 //! Request-local projection of a dimension. The returned set is the row source;
 //! scope selects columns, and never enters its CellId or changes its source.
+use crate::read_model::{BindingView, DisplayRequest, DisplayTarget, PresentedType};
 use crate::semantic_plan::{
-    values::{Completed, ExpressionPlan, SetPlan, Source, StaticType, Value as OwnedValue},
+    values::{Completed, StaticType, Value as OwnedValue},
     Type,
 };
 use crate::{
     lua_boundary::DisplayScope,
-    storage::{cell_operation::{AccessScope, Interface, Member, Operation}, CellFormula, CellId, CellInput, CellNameKey, Store},
+    storage::{
+        cell_operation::{AccessScope, Interface, Member, Operation},
+        CellFormula, CellId, CellInput, CellNameKey, Store,
+    },
     CoreError, Engine,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 type Result<T> = std::result::Result<T, CoreError>;
 
-#[derive(Serialize)]
-pub(crate) struct Projection {
+#[derive(Deserialize, Serialize)]
+pub struct Projection {
     version: u64,
-    kind: &'static str,
+    kind: String,
     dimension: ProjectedDimension,
     scope: DisplayScope,
     pub(crate) columns: Vec<ProjectedColumn>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct ProjectedDimension {
     cell: CellId,
-    r#type: Value,
-    plan: SetPlan,
-    source: Option<Source>,
+    r#type: PresentedType,
+    // These fields expose the historical semantic plan format as presentation data.
+    plan: Value,
+    source: Value,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct ProjectedColumn {
     pub(crate) name: String,
     pub(crate) cell: CellId,
-    pub(crate) r#type: Value,
+    pub(crate) r#type: PresentedType,
     pub(crate) nullable: bool,
-    pub(crate) applicability: &'static str,
-    pub(crate) binding: Value,
-    expression: ExpressionPlan,
+    pub(crate) applicability: String,
+    pub(crate) binding: BindingView,
+    expression: Value,
     value: ColumnType,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct ColumnType {
-    kind: &'static str,
-    r#type: Type,
+    kind: String,
+    r#type: Value,
 }
 
-pub(crate) fn scope_input(scope: &Value) -> Result<DisplayScope> {
-    if scope.is_null() { return Ok(DisplayScope::default()); }
-    serde_json::from_value(scope.clone()).map_err(|error| CoreError::Invalid(error.to_string()))
-}
-
-pub(crate) fn read(store: &Store, engine: &Engine, request: &Value) -> Result<Projection> {
-    let selector = &request["selector"];
-    let mut scope = scope_input(&request["scope"])?;
-    let cell = if let Some(saved) = selector.get("saved") {
-        let address =
-            typeql_protocol::protocol::SavedAddress::parse(saved).map_err(CoreError::Invalid)?;
-        let candidates = store.cell_candidates(&address.namespace, &address.name)?;
-        if candidates.len() != 1 || candidates[0].cell.0 != address.cell {
-            return Err("saved dimension name changed; open its current name".into());
+pub(crate) fn read(store: &Store, engine: &Engine, request: DisplayRequest) -> Result<Projection> {
+    let mut scope = request
+        .scope
+        .map_or_else(DisplayScope::default, |scope| DisplayScope {
+            path: scope.path,
+            namespace: scope.namespace,
+            views: scope.views,
+            source: None,
+        });
+    let cell = match request.selector {
+        DisplayTarget::Name { saved: address } => {
+            address.validate().map_err(CoreError::Invalid)?;
+            let candidates = store.cell_candidates(&address.namespace, &address.name)?;
+            if candidates.len() != 1 || candidates[0].cell.0 != address.cell {
+                return Err("saved dimension name changed; open its current name".into());
+            }
+            if scope.path.is_none() {
+                return Err("dimension display requires the request file scope".into());
+            }
+            candidates[0].cell.clone()
         }
-        if scope.path.is_none() {
-            return Err("dimension display requires the request file scope".into());
-        }
-        candidates[0].cell.clone()
-    } else {
-        let path = selector["path"]
-            .as_str()
-            .ok_or("dimension display requires a saved file")?;
-        returned_dimension(store, path, &mut scope)?
+        DisplayTarget::File { path } => returned_dimension(store, &path, &mut scope)?,
     };
     project(store, engine, &cell, &scope)
 }
-pub(crate) fn returned_dimension(store: &Store, path: &str, scope: &mut DisplayScope) -> Result<CellId> {
+pub(crate) fn returned_dimension(
+    store: &Store,
+    path: &str,
+    scope: &mut DisplayScope,
+) -> Result<CellId> {
     let (value, view) = store
         .module_return(path)?
         .ok_or("saved file has no returned dimension")?;
@@ -99,17 +106,37 @@ pub(crate) fn returned_dimension(store: &Store, path: &str, scope: &mut DisplayS
     })
 }
 
-pub(crate) fn compile(store:&Store,engine:&Engine,request:&Value)->Result<Value> {
-    let display=read(store,engine,request).map_err(|error|CoreError::Invalid(format!("SQL: {error}")))?;
-    compile_projection(store,display)
+pub(crate) fn compile(
+    store: &Store,
+    engine: &Engine,
+    request: DisplayRequest,
+) -> Result<CompiledProjection> {
+    let display = read(store, engine, request)
+        .map_err(|error| CoreError::Invalid(format!("SQL: {error}")))?;
+    compile_projection(store, display)
 }
-fn compile_projection(store: &Store, display: Projection) -> Result<Value> {
-    let columns = display.columns.iter().map(|column| (column.name.clone(), column.cell.clone())).collect();
-    let graph = crate::semantic_plan::presentation::dimension(store, &display.dimension.cell, columns)?;
-    let mut compiled = crate::sql::compile_graph(graph)?;
-    compiled["version"] = json!(display.version);
-    compiled["inspection"] = json!(display);
-    Ok(compiled)
+#[derive(Deserialize, Serialize)]
+pub struct CompiledProjection {
+    #[serde(flatten)]
+    pub query: crate::sql::CompiledQuery,
+    pub version: u64,
+    pub inspection: Projection,
+}
+
+fn compile_projection(store: &Store, display: Projection) -> Result<CompiledProjection> {
+    let columns = display
+        .columns
+        .iter()
+        .map(|column| (column.name.clone(), column.cell.clone()))
+        .collect();
+    let graph =
+        crate::semantic_plan::presentation::dimension(store, &display.dimension.cell, columns)?;
+    let query = crate::sql::compile_graph(graph)?;
+    Ok(CompiledProjection {
+        query,
+        version: display.version,
+        inspection: display,
+    })
 }
 
 pub(crate) fn project(
@@ -153,7 +180,7 @@ pub(crate) fn project(
                     Ok(crate::read_model::binding_descriptor(
                         key,
                         cell,
-                        &json!(name),
+                        name,
                         &binding.metadata,
                         scope.path.as_deref(),
                     ))
@@ -177,17 +204,14 @@ pub(crate) fn project(
                 CellInput::Cell(metric.clone()),
             ],
         };
-        let selected = evaluator.evaluate(
-            &application,
-            |id| {
-                Ok((
-                    store
-                        .cell_formula(id)?
-                        .ok_or("missing display application input")?,
-                    store.cell_result_required(id)?,
-                ))
-            },
-        )?;
+        let selected = evaluator.evaluate(&application, |id| {
+            Ok((
+                store
+                    .cell_formula(id)?
+                    .ok_or("missing display application input")?,
+                store.cell_result_required(id)?,
+            ))
+        })?;
         if let OwnedValue::Error(cause) = &selected.value {
             return Err(cause.clone().into());
         }
@@ -204,16 +228,41 @@ pub(crate) fn project(
         let nullable = !entry.full || metric_plan.properties.nullable;
         let result = presentation.owned(engine, store, &metric_type.result)?;
         columns.push(ProjectedColumn {
-            name: name.clone(), cell: metric.clone(), r#type: result, nullable,
-            applicability: if entry.full { "full" } else { "partial" },
-            binding: crate::read_model::binding_descriptor(key, metric, &json!(name), &binding.metadata, scope.path.as_deref()),
-            expression: metric_plan.expression.clone(),
-            value: ColumnType { kind: if reference_type(&metric_type.result) { "reference" } else { "scalar" }, r#type: metric_type.result.clone() },
+            name: name.clone(),
+            cell: metric.clone(),
+            r#type: result,
+            nullable,
+            applicability: if entry.full { "full" } else { "partial" }.into(),
+            binding: crate::read_model::binding_descriptor(
+                key,
+                metric,
+                name,
+                &binding.metadata,
+                scope.path.as_deref(),
+            ),
+            expression: json!(metric_plan.expression),
+            value: ColumnType {
+                kind: if reference_type(&metric_type.result) {
+                    "reference"
+                } else {
+                    "scalar"
+                }
+                .into(),
+                r#type: json!(metric_type.result),
+            },
         });
     }
     Ok(Projection {
-        version: 1, kind: "dimension", scope: scope.clone(), columns,
-        dimension: ProjectedDimension { cell: cell.clone(), r#type: presentation.owned(engine, store, dtype)?, plan: plan.clone(), source: source.clone() },
+        version: 1,
+        kind: "dimension".into(),
+        scope: scope.clone(),
+        columns,
+        dimension: ProjectedDimension {
+            cell: cell.clone(),
+            r#type: presentation.owned(engine, store, dtype)?,
+            plan: json!(plan),
+            source: json!(source),
+        },
     })
 }
 
@@ -248,7 +297,8 @@ pub(crate) fn select(
         namespace: crate::scope::FILE_SCOPES.into(),
         name: store.canonical_file_path(scope.path.as_deref().unwrap_or("")),
     };
-    let qualified = scope.namespace
+    let qualified = scope
+        .namespace
         .as_deref()
         .map(|namespace| -> Result<_> {
             let scope = crate::scope::FileScope {
@@ -258,7 +308,8 @@ pub(crate) fn select(
                 }],
             };
             let formula = CellFormula {
-                operation: Operation::Scope(scope.clone()), inputs: vec![],
+                operation: Operation::Scope(scope.clone()),
+                inputs: vec![],
             };
             Ok((
                 formula.id()?,
@@ -272,7 +323,10 @@ pub(crate) fn select(
         inputs.push(CellInput::Cell(id.clone()));
     }
     let formula = CellFormula {
-        operation: Operation::Interface(Interface::new(AccessScope { key, qualified: qualified.is_some() })),
+        operation: Operation::Interface(Interface::new(AccessScope {
+            key,
+            qualified: qualified.is_some(),
+        })),
         inputs,
     };
     crate::module_graph::cell_evaluator()?.select_decision(

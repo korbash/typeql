@@ -747,7 +747,7 @@ impl Store {
             _ => Err("error name without an error result".into()),
         }
     }
-    pub(crate) fn cell_errors(&self, path: Option<&str>) -> Result<Value> {
+    pub(crate) fn cell_errors(&self, path: Option<&str>) -> Result<Vec<Value>> {
         let mut diagnostics = BTreeMap::new();
         for (_, _, binding) in self.cell_error_names()? {
             let mut diagnostic = binding.metadata["diagnostic"].clone();
@@ -756,7 +756,7 @@ impl Store {
                 diagnostics.insert(canonical_key(&diagnostic)?, diagnostic);
             }
         }
-        Ok(Value::Array(diagnostics.into_values().collect()))
+        Ok(diagnostics.into_values().collect())
     }
     /// One selector source for leaf candidates and namespace range facts.
     /// '*' is an unbound names.users subscription, never a copied catalogue Cell.

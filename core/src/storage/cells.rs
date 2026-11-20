@@ -55,7 +55,7 @@ pub enum Input {
     Name(NameKey),
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub(crate) enum User {
+pub enum User {
     Cell(CellId),
     Name { key: NameKey, declared_by: String },
 }
@@ -74,7 +74,7 @@ impl Formula {
 }
 pub(crate) type CellResult = crate::semantic_plan::values::Completed;
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct Name {
+pub struct Name {
     pub cell: CellId,
     /// A direct namespace value reference, distinct from sharing its CellId.
     pub source: Option<NameKey>,
@@ -322,12 +322,12 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(db.cell_errors(None).unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(db.cell_errors(None).unwrap().len(), 1);
         assert!(db.cell_name("@error/model", "broken").unwrap().is_some());
         db.reset_request();
         assert!(db.cell_name("model", "saved").unwrap().is_some());
         assert!(db.cell_name("@error/model", "broken").unwrap().is_none());
-        assert_eq!(db.cell_errors(None).unwrap(), json!([]));
+        assert!(db.cell_errors(None).unwrap().is_empty());
     }
     #[test]
     fn removing_a_name_keeps_aliases_and_historical_cell_results() {

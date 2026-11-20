@@ -4,16 +4,25 @@ mod budget;
 mod graph;
 pub(crate) mod model;
 mod navigation;
+mod request;
 pub(crate) mod type_ids;
 mod views;
+pub use request::ExplorerRead;
+pub use views::Options;
 mod visibility;
-use crate::{semantic_plan::Type, CoreError};
+#[cfg(test)]
+use crate::semantic_plan::Type;
+use crate::CoreError;
 use model::*;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 #[derive(Clone, Deserialize, Serialize)]
+#[cfg(test)]
 struct Dimension<T> {
     #[serde(rename = "type")]
     dtype: T,
@@ -22,12 +31,14 @@ struct Dimension<T> {
     rank: usize,
 }
 #[derive(Clone, Deserialize, Serialize)]
+#[cfg(test)]
 struct Declaration<T> {
     domain: T,
     result: T,
     link: Link,
 }
 #[derive(Clone, Default, Deserialize, Serialize)]
+#[cfg(test)]
 struct Registration<T> {
     #[serde(default)]
     dimensions: Vec<Dimension<T>>,
@@ -38,27 +49,48 @@ struct Registration<T> {
     #[serde(default)]
     namespaces: Vec<Value>,
 }
+#[cfg(test)]
 impl Registration<String> {
     fn decode(self) -> Result<Registration<Type>, CoreError> {
-        let dimensions = self.dimensions.into_iter().map(|entry| Ok(Dimension {
-            dtype: type_ids::decode(&entry.dtype)?,
-            link: entry.link,
-            rank: entry.rank,
-        })).collect::<Result<_, CoreError>>()?;
-        let declarations = self.declarations.into_iter().map(|entry| Ok(Declaration {
-            domain: type_ids::decode(&entry.domain)?,
-            result: type_ids::decode(&entry.result)?,
-            link: entry.link,
-        })).collect::<Result<_, CoreError>>()?;
-        let aliases = self.aliases.into_iter().filter_map(|(name, key)|
-            Some((name, type_ids::decode(&key).ok()?))
-        ).collect();
-        Ok(Registration { dimensions, declarations, aliases, namespaces: self.namespaces })
+        let dimensions = self
+            .dimensions
+            .into_iter()
+            .map(|entry| {
+                Ok(Dimension {
+                    dtype: type_ids::decode(&entry.dtype)?,
+                    link: entry.link,
+                    rank: entry.rank,
+                })
+            })
+            .collect::<Result<_, CoreError>>()?;
+        let declarations = self
+            .declarations
+            .into_iter()
+            .map(|entry| {
+                Ok(Declaration {
+                    domain: type_ids::decode(&entry.domain)?,
+                    result: type_ids::decode(&entry.result)?,
+                    link: entry.link,
+                })
+            })
+            .collect::<Result<_, CoreError>>()?;
+        let aliases = self
+            .aliases
+            .into_iter()
+            .filter_map(|(name, key)| Some((name, type_ids::decode(&key).ok()?)))
+            .collect();
+        Ok(Registration {
+            dimensions,
+            declarations,
+            aliases,
+            namespaces: self.namespaces,
+        })
     }
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct Store {
+    #[cfg(test)]
     signature: String,
     version: String,
     graph: Graph,
@@ -68,18 +100,30 @@ pub(crate) struct Store {
 #[derive(Clone, Default)]
 pub(crate) struct State {
     published: std::sync::Arc<Store>,
+    #[cfg(test)]
     pending: Option<(String, Registration<Type>)>,
 }
 impl State {
     /// Request-local logical inspection uses the pinned saved revision.
     pub(crate) fn for_revision(version: String) -> Self {
-        Self { published: std::sync::Arc::new(Store { version, ..Store::default() }), pending: None }
+        Self {
+            published: std::sync::Arc::new(Store {
+                version,
+                ..Store::default()
+            }),
+            #[cfg(test)]
+            pending: None,
+        }
     }
     pub(crate) fn snapshot(&self) -> Option<std::sync::Arc<Store>> {
         (!self.published.version.is_empty()).then(|| self.published.clone())
     }
     pub(crate) fn from_snapshot(snapshot: std::sync::Arc<Store>) -> Self {
-        Self { published: snapshot, pending: None }
+        Self {
+            published: snapshot,
+            #[cfg(test)]
+            pending: None,
+        }
     }
 }
 impl std::ops::Deref for State {
@@ -101,6 +145,7 @@ impl Store {
         (id, navigation)
     }
 }
+#[cfg(test)]
 fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, crate::CoreError> {
     serde_json::from_value(v.clone())
         .map_err(|e| crate::CoreError::Invalid(format!("invalid Explorer data: {e}")))
@@ -110,6 +155,7 @@ fn key(v: &Value) -> String {
     v.to_string().hash(&mut hash);
     format!("{:016x}", hash.finish())
 }
+#[cfg(test)]
 fn generation() -> Result<String, crate::CoreError> {
     Ok(format!(
         "{}-{}-{}",
@@ -130,7 +176,7 @@ pub(crate) fn open(
     snapshot: &str,
     reference: Option<&str>,
     url: Option<String>,
-    options: Option<&Value>,
+    options: Option<Options>,
 ) -> Result<Value, CoreError> {
     doc.strip_catalog();
     let doc = graph::enrich(&doc, graph_document.as_ref().unwrap_or(&doc));
@@ -143,12 +189,14 @@ pub(crate) fn open(
         };
         let mut opened = json!({"version":state.version,"root":graph.root,"document":doc,
             "resource":{"version":state.version,"namespaces":state.graph.namespaces}});
-        if let Some(value) = options {
-            let mut options: views::Options = parse(value)?;
+        if let Some(mut options) = options {
             options.validate()?;
             if options.order.is_none() {
                 options.order = Some(
-                    state.graph.namespaces.iter()
+                    state
+                        .graph
+                        .namespaces
+                        .iter()
                         .filter_map(|ns| ns["name"].as_str().map(str::to_owned))
                         .collect(),
                 );
@@ -156,7 +204,11 @@ pub(crate) fn open(
             let scope_key = key(&json!([options.order, options.disabled]));
             let (navigation_id, navigation) =
                 state.navigation(options.order.as_deref().unwrap_or(&[]));
-            let disabled = options.disabled.iter().map(|path| source_path(path)).collect();
+            let disabled = options
+                .disabled
+                .iter()
+                .map(|path| source_path(path))
+                .collect();
             let scope = views::Scoped::with_navigation(
                 scope_key.clone(),
                 &graph,
@@ -177,18 +229,236 @@ pub(crate) fn open(
     })
 }
 
-pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
-    match request["method"].as_str().unwrap_or("") {
-        "namespace_visibility" | "namespace_tree" => navigation::evaluate(request),
-        "navigation" => crate::context::with(|c| {
+pub(crate) fn read(request: ExplorerRead) -> Result<Value, CoreError> {
+    use ExplorerRead::*;
+    match request {
+        NamespaceVisibility {
+            namespaces,
+            enabled,
+        } => {
+            let nav = navigation::Navigation::from_spaces(&namespaces, &enabled);
+            Ok(json!({"visible":nav.visible,"counts":nav.counts}))
+        }
+        NamespaceTree {
+            namespace,
+            visible,
+            graph_metrics,
+            query,
+        } => Ok(json!(navigation::namespace_tree(
+            &namespace,
+            &visible,
+            graph_metrics.as_ref(),
+            &query
+        ))),
+        Navigation { order } => crate::context::with(|c| {
             let s = c.explorer.borrow();
-            let order: Vec<String> = parse(&request["order"])?;
             let (id, navigation) = s.navigation(&order);
             let mut result = navigation.payload();
             result["id"] = json!(id);
             result["version"] = json!(s.version);
             Ok(result)
         }),
+        Resource {
+            order,
+            known_version,
+            known_navigation,
+        } => crate::context::with(|c| {
+            let s = c.explorer.borrow();
+            let order = order.unwrap_or_else(|| {
+                s.graph
+                    .namespaces
+                    .iter()
+                    .filter_map(|ns| ns["name"].as_str().map(str::to_owned))
+                    .collect()
+            });
+            let (id, navigation) = s.navigation(&order);
+            let mut result = json!({"version":s.version,"navigationId":id});
+            if known_version.as_deref() != Some(s.version.as_str()) {
+                result["namespaces"] = json!(s.graph.namespaces);
+            }
+            if known_navigation.as_deref() != Some(id.as_str()) {
+                result["navigation"] = navigation.payload();
+            }
+            Ok(result)
+        }),
+        Graph => crate::context::with(|c| Ok(json!(c.explorer.borrow().graph))),
+        Select {
+            mut document,
+            current,
+            reference,
+            member,
+            dimension,
+            component,
+        } => {
+            if let Some(current) = current {
+                document = graph::enrich(&document, &current);
+            }
+            document.strip_catalog();
+            Ok(json!(graph::select(
+                &document,
+                reference.as_deref(),
+                member.as_deref(),
+                dimension.as_deref(),
+                component.as_deref()
+            )?))
+        }
+        // Fixture operations exercise exactly the production algorithms through
+        // the native boundary, without shipping a JS semantic implementation.
+        FixtureView {
+            document: doc,
+            graph: original,
+            options,
+            object_url,
+            reference,
+            document_url,
+            known_scope,
+        } => {
+            let graph = graph::merge(
+                &doc,
+                &object_url,
+                &original,
+                reference.as_deref(),
+                document_url,
+            );
+            options.validate()?;
+            let disabled = options.disabled.iter().map(|p| source_path(p)).collect();
+            let scope_key = key(&json!([options.order, options.disabled]));
+            let scope = views::Scoped::new(
+                scope_key.clone(),
+                &graph,
+                &doc,
+                options.order.as_deref(),
+                &disabled,
+            );
+            let mut view = json!(views::view(&graph, &scope, &options));
+            view["version"] = json!("fixture");
+            view["scopeId"] = json!(scope_key);
+            if known_scope.as_deref() != Some(scope_key.as_str()) {
+                view["scope"] = scope.payload();
+            }
+            Ok(view)
+        }
+        Merge {
+            document,
+            object_url,
+            graph,
+            reference,
+            document_url,
+        } => Ok(json!(graph::merge(
+            &document,
+            &object_url,
+            &graph,
+            reference.as_deref(),
+            document_url
+        ))),
+        Hierarchy {
+            graph,
+            edges,
+            document,
+        } => Ok(json!(graph::hierarchy(&graph, &edges, &document))),
+        Groups { edges } => Ok(json!(graph::groups(&edges))),
+        Counts { graph, focus } => Ok(json!(graph::counts(&graph, &focus))),
+        Neighborhood {
+            graph,
+            focus,
+            depth,
+            direction,
+        } => {
+            let (nodes, edges, distance) =
+                graph::Adjacency::new(&graph.edges).walk(&graph, &focus, depth, &direction);
+            Ok(json!({"nodes":nodes,"edges":edges,"distance":distance}))
+        }
+        Resolve {
+            nodes,
+            order,
+            disabled,
+            link,
+            all_declarations,
+        } => {
+            let v = visibility::Visibility::new(&nodes, order.as_deref(), &disabled);
+            let mut r = v.resolve(&link);
+            if all_declarations {
+                r.candidates = v
+                    .id(&link)
+                    .and_then(|id| v.declarations.get(id))
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            Ok(json!(r))
+        }
+        Missing {
+            nodes,
+            edges,
+            enabled,
+            available,
+        } => Ok(json!(visibility::missing(
+            &nodes, &edges, &enabled, &available
+        ))),
+        Names { items, order } => Ok(json!(visibility::names(
+            &items,
+            &order,
+            |l| l
+                .extra
+                .get("__identity")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| l.identity()),
+            |l| l
+                .extra
+                .get("__scope")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .into()
+        ))),
+        NamespaceEdges { edges, order } => Ok(json!(views::namespace_edges(&edges, &order))),
+        Drawing {
+            mut graph,
+            order,
+            options,
+        } => {
+            if let Some(order) = order {
+                graph.edges = views::namespace_edges(&graph.edges, &order);
+            }
+            graph.edges.retain(|e| {
+                format!(
+                    "{} {}",
+                    e.link.label(),
+                    e.link.description.as_deref().unwrap_or("")
+                )
+                .to_lowercase()
+                .contains(&options.query.trim().to_lowercase())
+            });
+            Ok(json!(views::drawing(
+                &graph,
+                &graph::Adjacency::new(&graph.edges),
+                options.focus.as_deref().unwrap_or(&graph.root),
+                options.depth,
+                &options.direction
+            )))
+        }
+        NamespaceMetrics {
+            mut graph,
+            options,
+            names,
+        } => {
+            graph.namespaces = names.into_iter().map(|name| json!({"name":name})).collect();
+            let scope = views::Scoped::new(
+                "fixture".into(),
+                &graph,
+                &Document::default(),
+                options.order.as_deref(),
+                &HashSet::new(),
+            );
+            Ok(json!(
+                views::view(&graph, &scope, &options).namespace_metrics
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+fn register_fixture(request: &Value) -> Result<Value, CoreError> {
+    match request["method"].as_str().unwrap_or("") {
         "invalidate" => crate::context::with(|c| {
             *c.explorer.borrow_mut() = State::default();
             Ok(json!(true))
@@ -223,12 +493,20 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                     roots.extend([d.domain.clone(), d.result.clone()]);
                 }
                 let topology = graph::graph_nodes(&roots, &paths)?;
-                let nodes = topology.nodes.iter().map(|(dtype, id)| Ok(json!({
-                    "id": id, "type": type_ids::encode(dtype)?, "path": paths.get(dtype)
-                }))).collect::<Result<Vec<_>, CoreError>>()?;
-                let mapping = topology.mapping.into_iter().map(|(dtype, id)|
-                    Ok((type_ids::encode(&dtype)?, id))
-                ).collect::<Result<std::collections::BTreeMap<_, _>, CoreError>>()?;
+                let nodes = topology
+                    .nodes
+                    .iter()
+                    .map(|(dtype, id)| {
+                        Ok(json!({
+                            "id": id, "type": type_ids::encode(dtype)?, "path": paths.get(dtype)
+                        }))
+                    })
+                    .collect::<Result<Vec<_>, CoreError>>()?;
+                let mapping = topology
+                    .mapping
+                    .into_iter()
+                    .map(|(dtype, id)| Ok((type_ids::encode(&dtype)?, id)))
+                    .collect::<Result<std::collections::BTreeMap<_, _>, CoreError>>()?;
                 crate::context::with(|c| {
                     let mut s = c.explorer.borrow_mut();
                     s.pending = Some((signature, data));
@@ -239,7 +517,8 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
         }
         "publish" => {
             let mut nodes: Vec<Node> = parse(&request["nodes"])?;
-            let mapping = parse::<HashMap<String, String>>(&request["mapping"])?.into_iter()
+            let mapping = parse::<HashMap<String, String>>(&request["mapping"])?
+                .into_iter()
                 .filter_map(|(key, id)| Some((type_ids::decode(&key).ok()?, id)))
                 .collect::<HashMap<_, _>>();
             let (signature, data) = crate::context::with(|c| {
@@ -333,15 +612,26 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                     ..Edge::default()
                 });
             }
-            let dimensions = request["dimensions"].as_array().ok_or("missing dimensions")?;
-            let types = dimensions.iter()
-                .map(|node| type_ids::decode(node["type"].as_str().ok_or("missing dimension type")?))
+            let dimensions = request["dimensions"]
+                .as_array()
+                .ok_or("missing dimensions")?;
+            let types = dimensions
+                .iter()
+                .map(|node| {
+                    type_ids::decode(node["type"].as_str().ok_or("missing dimension type")?)
+                })
                 .collect::<Result<Vec<_>, CoreError>>()?;
             let lattice = graph::lattice(&types)?;
             let mut type_edges = Vec::new();
             for (source, target) in lattice {
-                let source = dimensions[source]["id"].as_str().ok_or("missing source")?.to_owned();
-                let target = dimensions[target]["id"].as_str().ok_or("missing target")?.to_owned();
+                let source = dimensions[source]["id"]
+                    .as_str()
+                    .ok_or("missing source")?
+                    .to_owned();
+                let target = dimensions[target]["id"]
+                    .as_str()
+                    .ok_or("missing target")?
+                    .to_owned();
                 let a = &nodes[by_id[&source]];
                 let b = &nodes[by_id[&target]];
                 type_edges.push(Edge {
@@ -381,203 +671,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 Ok(json!({"version":s.version}))
             })
         }
-        "resource" => crate::context::with(|c| {
-            let s = c.explorer.borrow();
-            let order: Vec<String> = if request["order"].is_null() {
-                s.graph
-                    .namespaces
-                    .iter()
-                    .filter_map(|ns| ns["name"].as_str().map(str::to_owned))
-                    .collect()
-            } else {
-                parse(&request["order"])?
-            };
-            let (id, navigation) = s.navigation(&order);
-            let mut result = json!({"version":s.version,"navigationId":id});
-            if request["knownVersion"] != s.version {
-                result["namespaces"] = json!(s.graph.namespaces);
-            }
-            if request["knownNavigation"] != id {
-                result["navigation"] = navigation.payload();
-            }
-            Ok(result)
-        }),
-        "graph" => crate::context::with(|c| Ok(json!(c.explorer.borrow().graph))),
-        "ready" => crate::context::with(|c| {
-            let state = c.explorer.borrow();
-            Ok(json!({"ready":!state.version.is_empty(),"version":state.version}))
-        }),
-        "open" => open(
-            parse(&request["document"])?,
-            request.get("graphDocument").map(parse).transpose()?,
-            request["objectUrl"].as_str().unwrap_or(""),
-            request["reference"].as_str(),
-            request["documentUrl"].as_str().map(str::to_owned),
-            request.get("options"),
-        ),
-        "select" => {
-            let mut doc: Document = parse(&request["document"])?;
-            if let Some(current) = request.get("current") {
-                doc = graph::enrich(&doc, &parse(current)?);
-            }
-            doc.strip_catalog();
-            Ok(json!(graph::select(
-                &doc,
-                request["reference"].as_str(),
-                request["member"].as_str(),
-                request["dimension"].as_str(),
-                request["component"].as_str()
-            )?))
-        }
-        // Fixture operations exercise exactly the production algorithms through
-        // the native boundary, without shipping a JS semantic implementation.
-        "fixture_view" => {
-            let doc: Document = parse(&request["document"])?;
-            let original: Graph = parse(&request["graph"])?;
-            let graph = graph::merge(
-                &doc,
-                request["objectUrl"].as_str().unwrap_or(""),
-                &original,
-                request["reference"].as_str(),
-                request["documentUrl"].as_str().map(str::to_owned),
-            );
-            let options: views::Options = parse(&request["options"])?;
-            options.validate()?;
-            let disabled = options.disabled.iter().map(|p| source_path(p)).collect();
-            let scope_key = key(&json!([options.order, options.disabled]));
-            let scope = views::Scoped::new(
-                scope_key.clone(),
-                &graph,
-                &doc,
-                options.order.as_deref(),
-                &disabled,
-            );
-            let mut view = json!(views::view(&graph, &scope, &options));
-            view["version"] = json!("fixture");
-            view["scopeId"] = json!(scope_key);
-            if request["knownScope"] != scope_key {
-                view["scope"] = scope.payload();
-            }
-            Ok(view)
-        }
-        "merge" => Ok(json!(graph::merge(
-            &parse(&request["document"])?,
-            request["objectUrl"].as_str().unwrap_or(""),
-            &parse(&request.get("graph").cloned().unwrap_or(json!({})))?,
-            request["reference"].as_str(),
-            request["documentUrl"].as_str().map(str::to_owned)
-        ))),
-        "hierarchy" => Ok(json!(graph::hierarchy(
-            &parse(&request["graph"])?,
-            &parse::<Vec<Edge>>(&request["edges"])?,
-            &parse(&request["document"])?
-        ))),
-        "groups" => Ok(json!(graph::groups(&parse::<Vec<Edge>>(
-            &request["edges"]
-        )?))),
-        "counts" => Ok(json!(graph::counts(
-            &parse(&request["graph"])?,
-            request["focus"].as_str().unwrap_or("")
-        ))),
-        "neighborhood" => {
-            let g: Graph = parse(&request["graph"])?;
-            let (nodes, edges, distance) = graph::Adjacency::new(&g.edges).walk(
-                &g,
-                request["focus"].as_str().unwrap_or(""),
-                request["depth"].as_u64().unwrap_or(1) as usize,
-                request["direction"].as_str().unwrap_or("out"),
-            );
-            Ok(json!({"nodes":nodes,"edges":edges,"distance":distance}))
-        }
-        "resolve" => {
-            let nodes = parse::<Vec<Node>>(&request["nodes"])?;
-            let order = request.get("order").map(parse::<Vec<String>>).transpose()?;
-            let disabled =
-                parse::<HashSet<String>>(&request.get("disabled").cloned().unwrap_or(json!([])))?;
-            let v = visibility::Visibility::new(&nodes, order.as_deref(), &disabled);
-            let l = parse(&request["link"])?;
-            let mut r = v.resolve(&l);
-            if request["allDeclarations"] == true {
-                r.candidates = v
-                    .id(&l)
-                    .and_then(|id| v.declarations.get(id))
-                    .cloned()
-                    .unwrap_or_default();
-            }
-            Ok(json!(r))
-        }
-        "missing" => Ok(json!(visibility::missing(
-            &parse::<Vec<Node>>(&request["nodes"])?,
-            &parse::<Vec<Edge>>(&request["edges"])?,
-            &parse::<Vec<String>>(&request["enabled"])?,
-            &parse::<Vec<String>>(&request["available"])?
-        ))),
-        "names" => {
-            let items = parse::<Vec<Link>>(&request["items"])?;
-            let order = parse::<Vec<String>>(&request["order"])?;
-            Ok(json!(visibility::names(
-                &items,
-                &order,
-                |l| l
-                    .extra
-                    .get("__identity")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| l.identity()),
-                |l| l
-                    .extra
-                    .get("__scope")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .into()
-            )))
-        }
-        "namespace_edges" => Ok(json!(views::namespace_edges(
-            &parse::<Vec<Edge>>(&request["edges"])?,
-            &parse::<Vec<String>>(&request["order"])?
-        ))),
-        "drawing" => {
-            let mut graph: Graph = parse(&request["graph"])?;
-            if let Some(order) = request.get("order") {
-                graph.edges = views::namespace_edges(&graph.edges, &parse::<Vec<String>>(order)?)
-            }
-            let options: views::Options = parse(&request["options"])?;
-            graph.edges.retain(|e| {
-                format!(
-                    "{} {}",
-                    e.link.label(),
-                    e.link.description.as_deref().unwrap_or("")
-                )
-                .to_lowercase()
-                .contains(&options.query.trim().to_lowercase())
-            });
-            Ok(json!(views::drawing(
-                &graph,
-                &graph::Adjacency::new(&graph.edges),
-                options.focus.as_deref().unwrap_or(&graph.root),
-                options.depth,
-                &options.direction
-            )))
-        }
-        "namespace_metrics" => {
-            let mut graph: Graph = parse(&request["graph"])?;
-            let options: views::Options = parse(&request["options"])?;
-            graph.namespaces = parse::<Vec<String>>(&request["names"])?
-                .into_iter()
-                .map(|name| json!({"name":name}))
-                .collect();
-            let scope = views::Scoped::new(
-                "fixture".into(),
-                &graph,
-                &Document::default(),
-                options.order.as_deref(),
-                &HashSet::new(),
-            );
-            Ok(json!(
-                views::view(&graph, &scope, &options).namespace_metrics
-            ))
-        }
-        method => Err(format!("unknown Explorer operation {method}").into()),
+        _ => unreachable!("invalid fixture setup"),
     }
 }
 
@@ -587,14 +681,32 @@ mod tests {
     use std::rc::Rc;
     fn call(method: &str, mut data: Value) -> Value {
         data["method"] = json!(method);
-        evaluate(&data).unwrap()
+        match method {
+            "prepare" | "publish" | "invalidate" => register_fixture(&data).unwrap(),
+            "open" => open(
+                parse(&data["document"]).unwrap(),
+                data.get("graphDocument").map(|value| parse(value).unwrap()),
+                "",
+                None,
+                None,
+                data.get("options").map(|value| parse(value).unwrap()),
+            )
+            .unwrap(),
+            _ => read(serde_json::from_value(data).unwrap()).unwrap(),
+        }
     }
     fn register(name: &str) -> String {
         register_with_identity(name, false)
     }
     fn register_with_identity(name: &str, identity: bool) -> String {
-        use crate::semantic_plan::{identity::{BaseIdentity, NominalDeclKey}, Type};
-        let dtype = Type::Base(BaseIdentity::Declared(NominalDeclKey { namespace: "core".into(), name: "Model".into() }));
+        use crate::semantic_plan::{
+            identity::{BaseIdentity, NominalDeclKey},
+            Type,
+        };
+        let dtype = Type::Base(BaseIdentity::Declared(NominalDeclKey {
+            namespace: "core".into(),
+            name: "Model".into(),
+        }));
         let dtype = type_ids::encode(&dtype).unwrap();
         let mut registration = json!({"dimensions":[{"type":dtype,"link":{"name":name,"path":"base.Model"}}],"aliases":{"dimensions.Alias":dtype},"namespaces":[{"name":"core","exports":[]}]});
         if identity {
@@ -662,5 +774,4 @@ mod tests {
             assert_ne!(opened["root"], "base.Model");
         })
     }
-    
 }

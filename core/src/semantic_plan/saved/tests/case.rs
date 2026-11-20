@@ -92,10 +92,7 @@ fn ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filteri
                 },
             )
             .unwrap();
-            crate::sql::compile_graph(graph).unwrap()["sql"]
-                .as_str()
-                .unwrap()
-                .to_owned()
+            crate::sql::compile_graph(graph).unwrap().sql
         };
         let sql = compile("one.items");
         assert!(

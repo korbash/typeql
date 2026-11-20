@@ -311,10 +311,7 @@ fn fixed_finite_set_check_and_its_not_complement_lower_to_total_sql_with_an_expl
             |_, _| Ok(serde_json::from_value::<crate::model::Plan>(json!({"id":0,"tag":"values","name":"Anchor","identity":"id","schema":[{"name":"id","kind":"number"}],"rows":[{"id":1}]})).unwrap()),
         )
         .unwrap();
-        let sql = crate::sql::compile_graph(graph).unwrap()["sql"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let sql = crate::sql::compile_graph(graph).unwrap().sql;
         assert!(sql.contains("COALESCE") && sql.contains("FALSE"), "{sql}");
         assert_eq!(sql.contains("NOT"), complement, "{sql}");
     }

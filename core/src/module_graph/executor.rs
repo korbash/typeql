@@ -66,7 +66,7 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
             }
             "diagnostics" => {
                 
-                c.store.cell_errors(request["path"].as_str())
+                c.store.cell_errors(request["path"].as_str()).map(Value::Array)
             }
             _ => Err("unknown module graph method".into()),
         }

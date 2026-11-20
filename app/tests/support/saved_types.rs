@@ -86,7 +86,8 @@ fn types(source: &str, expected: &[(&str, &str)]) {
     let mut mismatches = Vec::new();
     for &(name, want) in expected {
         let cell = metric(&report, "observed", name);
-        let result = saved.query(&json!({"kind":"inspect","cell":cell})).unwrap();
+        let target = typeql_core::read_model::InspectTarget::Cell { cell: cell.into() };
+        let result = serde_json::to_value(saved.inspect(target).unwrap()).unwrap();
         let dtype = &result["result"]["type"]["Metric"]["result"];
         let actual = shape(dtype);
         if actual != want {

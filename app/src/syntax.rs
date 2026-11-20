@@ -1,10 +1,16 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use tree_sitter::{Node, Parser, Tree};
+use typeql_core::{
+    read_model::{BinaryOperator, Literal, Namespace, Reference, SdkCallable},
+    Operator,
+};
 
 const COMPLETION_SENTINEL: &str = "__TYPEQL_COMPLETION_CURSOR__";
 mod sdk;
-pub(crate) fn sdk_callables(library:&std::path::Path)->(Vec<serde_json::Value>,Vec<String>) {sdk::entries(library)}
+pub(crate) fn sdk_callables(library: &std::path::Path) -> (Vec<SdkCallable>, Vec<String>) {
+    sdk::entries(library)
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Position {
@@ -12,13 +18,13 @@ pub struct Position {
     pub character: usize,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Range {
     pub start: Position,
     pub end: Position,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Identifier {
     pub name: String,
     pub range: Range,
@@ -637,110 +643,335 @@ fn bindings(
 /// Navigate conservative Lua aliases to saved global Names. Literal SDK calls
 /// supply addresses; file_namespace uses the canonical access-file address.
 /// Assignments and parameters are deliberately unsupported, rather than guessed.
-pub(crate) fn saved_namespace_reference(source:&str, offset:usize, expression:&str)->Option<serde_json::Value> {
-    fn clean_string(s:&str)->Option<String> {
-        let s=s.trim();let quote=s.chars().next()?;
-        if !matches!(quote,'\''|'"') || !s.ends_with(quote) || s.len()<2 {return None}
-        let value=&s[1..s.len()-1];
-        (!value.contains(['\\','\n','\r',quote])).then(||value.to_owned())
-    }
-    fn unsafe_name(source:&str,node:Node<'_>,name:&str)->bool {
-        if node.kind()=="function_declaration" && node.child_by_field_name("name").is_some_and(|n|text(source,n)==name) {return true}
-        if node.kind()=="parameters" && named_children(node).iter().any(|n|text(source,*n)==name) {return true}
-        if node.kind()=="assignment_statement" && node.parent().is_none_or(|p|p.kind()!="variable_declaration") {
-            if assignment_parts(node).is_some_and(|(vars,_)|named_children(vars).iter().any(|n|text(source,*n)==name)) {return true}
+pub(crate) fn saved_namespace_reference(
+    source: &str,
+    offset: usize,
+    expression: &str,
+) -> Option<Reference> {
+    fn namespace_reference(namespace: Namespace) -> Reference {
+        Reference::Namespace {
+            namespace,
+            members: Vec::new(),
+            qualification: None,
         }
-        named_children(node).into_iter().any(|child|unsafe_name(source,child,name))
     }
-    fn walk(source:&str,tree:&Tree,expression:&str,bindings:&[Binding],depth:usize)->Option<serde_json::Value> {
-        if depth>32 {return None}
+    fn clean_string(s: &str) -> Option<String> {
+        let s = s.trim();
+        let quote = s.chars().next()?;
+        if !matches!(quote, '\'' | '"') || !s.ends_with(quote) || s.len() < 2 {
+            return None;
+        }
+        let value = &s[1..s.len() - 1];
+        (!value.contains(['\\', '\n', '\r', quote])).then(|| value.to_owned())
+    }
+    fn unsafe_name(source: &str, node: Node<'_>, name: &str) -> bool {
+        if node.kind() == "function_declaration"
+            && node
+                .child_by_field_name("name")
+                .is_some_and(|n| text(source, n) == name)
+        {
+            return true;
+        }
+        if node.kind() == "parameters"
+            && named_children(node)
+                .iter()
+                .any(|n| text(source, *n) == name)
+        {
+            return true;
+        }
+        if node.kind() == "assignment_statement"
+            && node
+                .parent()
+                .is_none_or(|p| p.kind() != "variable_declaration")
+        {
+            if assignment_parts(node).is_some_and(|(vars, _)| {
+                named_children(vars)
+                    .iter()
+                    .any(|n| text(source, *n) == name)
+            }) {
+                return true;
+            }
+        }
+        named_children(node)
+            .into_iter()
+            .any(|child| unsafe_name(source, child, name))
+    }
+    fn walk(
+        source: &str,
+        tree: &Tree,
+        expression: &str,
+        bindings: &[Binding],
+        depth: usize,
+    ) -> Option<Reference> {
+        if depth > 32 {
+            return None;
+        }
         // Parse as an initializer so the expression grammar is unambiguous.
-        let wrapped=format!("local __alias = {expression}");let expr_tree=parse(&wrapped).ok()?;
-        if expr_tree.root_node().has_error() {return None}
-        let assignment=named_children(expr_tree.root_node()).into_iter().next()?;
-        let assign=named_children(assignment).into_iter().find(|n|n.kind()=="assignment_statement")?;
-        let (_,values)=assignment_parts(assign)?;let expr=values.named_child(0)?;
+        let wrapped = format!("local __alias = {expression}");
+        let expr_tree = parse(&wrapped).ok()?;
+        if expr_tree.root_node().has_error() {
+            return None;
+        }
+        let assignment = named_children(expr_tree.root_node()).into_iter().next()?;
+        let assign = named_children(assignment)
+            .into_iter()
+            .find(|n| n.kind() == "assignment_statement")?;
+        let (_, values) = assignment_parts(assign)?;
+        let expr = values.named_child(0)?;
         match expr.kind() {
-            "parenthesized_expression"=>walk(source,tree,&text(&wrapped,expr.named_child(0)?),bindings,depth+1),
-            "number"=>Some(serde_json::json!({"literal":{"kind":"number","value":text(&wrapped,expr).parse::<f64>().ok()?}})),
-            "string"=>Some(serde_json::json!({"literal":{"kind":"string","value":clean_string(&text(&wrapped,expr))?}})),
-            "true"|"false"=>Some(serde_json::json!({"literal":{"kind":"boolean","value":expr.kind()=="true"}})),
-            "nil"=>Some(serde_json::json!({"literal":{"kind":"nil","value":null}})),
-            "unary_expression"=>{
-                let value=expr.child_by_field_name("operand").or_else(||expr.named_child(0))?;
-                if wrapped[expr.start_byte()..value.start_byte()].trim()!="-" {return None}
-                Some(serde_json::json!({"operation":"unary","operator":"-","receiver":walk(source,tree,&text(&wrapped,value),bindings,depth+1)?}))
-            },
-            "binary_expression"=>{
-                let left=expr.child_by_field_name("left")?;let right=expr.child_by_field_name("right")?;
-                let operator=wrapped[left.end_byte()..right.start_byte()].trim();
-                if !["+","-","*","/","%","^","..","==","~=","<",">","<=",">="].contains(&operator) {return None}
-                Some(serde_json::json!({"operation":"binary","operator":match operator {"=="=>"=","~="=>"<>",other=>other},
-                    "operands":[walk(source,tree,&text(&wrapped,left),bindings,depth+1)?,walk(source,tree,&text(&wrapped,right),bindings,depth+1)?]}))
-            },
-            "identifier"=>{
-                let name=text(&wrapped,expr);
-                if unsafe_name(source,tree.root_node(),&name) {return None}
-                let Some((index,binding))=bindings.iter().enumerate().rev().find(|(_,b)|b.name==name) else {
+            "parenthesized_expression" => walk(
+                source,
+                tree,
+                &text(&wrapped, expr.named_child(0)?),
+                bindings,
+                depth + 1,
+            ),
+            "number" => Some(Reference::Literal(Literal::Number(
+                text(&wrapped, expr).parse().ok()?,
+            ))),
+            "string" => Some(Reference::Literal(Literal::String(clean_string(&text(
+                &wrapped, expr,
+            ))?))),
+            "true" | "false" => Some(Reference::Literal(Literal::Boolean(expr.kind() == "true"))),
+            "nil" => Some(Reference::Literal(Literal::Nil)),
+            "unary_expression" => {
+                let value = expr
+                    .child_by_field_name("operand")
+                    .or_else(|| expr.named_child(0))?;
+                if wrapped[expr.start_byte()..value.start_byte()].trim() != "-" {
+                    return None;
+                }
+                Some(Reference::Unary {
+                    operand: Box::new(walk(
+                        source,
+                        tree,
+                        &text(&wrapped, value),
+                        bindings,
+                        depth + 1,
+                    )?),
+                })
+            }
+            "binary_expression" => {
+                let left = expr.child_by_field_name("left")?;
+                let right = expr.child_by_field_name("right")?;
+                let operator = wrapped[left.end_byte()..right.start_byte()].trim();
+                let binary = |operator| {
+                    Some(Reference::Binary {
+                        operator,
+                        operands: [
+                            Box::new(walk(
+                                source,
+                                tree,
+                                &text(&wrapped, left),
+                                bindings,
+                                depth + 1,
+                            )?),
+                            Box::new(walk(
+                                source,
+                                tree,
+                                &text(&wrapped, right),
+                                bindings,
+                                depth + 1,
+                            )?),
+                        ],
+                    })
+                };
+                let operator = match operator {
+                    "+" => Operator::Add,
+                    "-" => Operator::Subtract,
+                    "*" => Operator::Multiply,
+                    "/" => Operator::Divide,
+                    "%" => Operator::Modulo,
+                    ".." => Operator::Concat,
+                    "==" => Operator::Equal,
+                    "~=" => Operator::NotEqual,
+                    "<" => Operator::Less,
+                    ">" => Operator::Greater,
+                    "<=" => Operator::LessEqual,
+                    ">=" => Operator::GreaterEqual,
+                    "^" => return binary(BinaryOperator::Power),
+                    _ => return None,
+                };
+                binary(BinaryOperator::Scalar(operator))
+            }
+            "identifier" => {
+                let name = text(&wrapped, expr);
+                if unsafe_name(source, tree.root_node(), &name) {
+                    return None;
+                }
+                let Some((index, binding)) = bindings
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, b)| b.name == name)
+                else {
                     // These Lua 5.4 base functions are SDK language facts. A
                     // local initializer or assignment always wins; no runtime
                     // global, local or upvalue is inspected.
-                    return ["assert","error","pcall","xpcall","ipairs","pairs","next","select","tonumber","tostring","type","rawequal","rawget","rawset","rawlen","setmetatable","getmetatable","print","require"].contains(&name.as_str()).then(||serde_json::json!({"lua_global":name}));
+                    return [
+                        "assert",
+                        "error",
+                        "pcall",
+                        "xpcall",
+                        "ipairs",
+                        "pairs",
+                        "next",
+                        "select",
+                        "tonumber",
+                        "tostring",
+                        "type",
+                        "rawequal",
+                        "rawget",
+                        "rawset",
+                        "rawlen",
+                        "setmetatable",
+                        "getmetatable",
+                        "print",
+                        "require",
+                    ]
+                    .contains(&name.as_str())
+                    .then_some(Reference::LuaGlobal(name));
                 };
-                walk(source,tree,&binding.expression,&bindings[..index],depth+1)
-            },
-            "dot_index_expression"=>{
-                let table=expr.child_by_field_name("table")?;let field=expr.child_by_field_name("field")?;
-                let mut reference=walk(source,tree,&text(&wrapped,table),bindings,depth+1)?;
-                if reference["operation"].is_string() {return Some(serde_json::json!({"operation":"member","receiver":reference,"name":text(&wrapped,field)}))}
-                reference["members"].as_array_mut()?.push(serde_json::json!(text(&wrapped,field)));Some(reference)
-            },
-            "function_call"=>{
-                let call=expr.child_by_field_name("name")?;
-                if call.kind()=="method_index_expression" {
-                    let receiver=call.child_by_field_name("table")?;let method=text(&wrapped,call.child_by_field_name("method")?);
-                    let arguments=named_children(expr.child_by_field_name("arguments")?).into_iter().map(|arg|walk(source,tree,&text(&wrapped,arg),bindings,depth+1)).collect::<Option<Vec<_>>>()?;
-                    return Some(serde_json::json!({"operation":"call","method":method,"receiver":walk(source,tree,&text(&wrapped,receiver),bindings,depth+1)?,"arguments":arguments}));
-                }
-                if text(&wrapped,call)=="require" {
-                    let args=expr.child_by_field_name("arguments")?;
-                    if args.named_child_count()==1 && !bindings.iter().any(|binding|binding.name=="require") {
-                        let module=clean_string(&text(&wrapped,args.named_child(0)?))?;
-                        return Some(if module=="typeql" {serde_json::json!({"sdk":true,"namespace":"@sdk","members":[],"name_reference":true})}
-                            else {serde_json::json!({"module":module,"members":[]})});
+                walk(
+                    source,
+                    tree,
+                    &binding.expression,
+                    &bindings[..index],
+                    depth + 1,
+                )
+            }
+            "dot_index_expression" => {
+                let table = expr.child_by_field_name("table")?;
+                let field = expr.child_by_field_name("field")?;
+                let mut reference =
+                    walk(source, tree, &text(&wrapped, table), bindings, depth + 1)?;
+                match &mut reference {
+                    Reference::Namespace { members, .. } => members.push(text(&wrapped, field)),
+                    Reference::Literal(_) | Reference::LuaGlobal(_) => return None,
+                    _ => {
+                        return Some(Reference::Member {
+                            receiver: Box::new(reference),
+                            name: text(&wrapped, field),
+                        })
                     }
                 }
-                if call.kind()!="dot_index_expression" {return None}
-                let receiver=text(&wrapped,call.child_by_field_name("table")?);
-                let method=text(&wrapped,call.child_by_field_name("field")?);
-                if method=="with_namespace" {
-                    let mut reference=walk(source,tree,&receiver,bindings,depth+1)?;
-                    let args=expr.child_by_field_name("arguments")?;
-                    if args.named_child_count()!=1 {return None}
-                    let namespace=walk(source,tree,&text(&wrapped,args.named_child(0)?),bindings,depth+1)?;
-                    if !namespace["members"].as_array()?.is_empty() {return None}
-                    reference["qualification"]=namespace;return Some(reference)
+                Some(reference)
+            }
+            "function_call" => {
+                let call = expr.child_by_field_name("name")?;
+                if call.kind() == "method_index_expression" {
+                    let receiver = call.child_by_field_name("table")?;
+                    let method = text(&wrapped, call.child_by_field_name("method")?);
+                    let arguments = named_children(expr.child_by_field_name("arguments")?)
+                        .into_iter()
+                        .map(|arg| walk(source, tree, &text(&wrapped, arg), bindings, depth + 1))
+                        .collect::<Option<Vec<_>>>()?;
+                    return Some(Reference::Call {
+                        method,
+                        receiver: Box::new(walk(
+                            source,
+                            tree,
+                            &text(&wrapped, receiver),
+                            bindings,
+                            depth + 1,
+                        )?),
+                        arguments,
+                    });
                 }
-                if !matches!(method.as_str(),"namespace"|"ns"|"file_namespace") {return None}
-                if unsafe_name(source,tree.root_node(),&receiver) {return None}
-                let tq=bindings.iter().rev().find(|b|b.name==receiver)?;
-                let compact=tq.expression.replace(' ',"");
-                if !matches!(compact.as_str(),"require('typeql')"|"require(\"typeql\")") {return None}
-                let args=expr.child_by_field_name("arguments")?;
-                if method=="file_namespace" {
-                    let suffix=if args.named_child_count()==0 {String::new()}else if args.named_child_count()==1 {clean_string(&text(&wrapped,args.named_child(0)?))?}else{return None};
-                    return Some(serde_json::json!({"file_namespace":true,"suffix":suffix,"named":args.named_child_count()==1,"members":[]}))
+                if text(&wrapped, call) == "require" {
+                    let args = expr.child_by_field_name("arguments")?;
+                    if args.named_child_count() == 1
+                        && !bindings.iter().any(|binding| binding.name == "require")
+                    {
+                        let module = clean_string(&text(&wrapped, args.named_child(0)?))?;
+                        return Some(namespace_reference(if module == "typeql" {
+                            Namespace::Sdk
+                        } else {
+                            Namespace::Module(module)
+                        }));
+                    }
                 }
-                if args.named_child_count()!=1 {return None}
-                let namespace=clean_string(&text(&wrapped,args.named_child(0)?))?;
+                if call.kind() != "dot_index_expression" {
+                    return None;
+                }
+                let receiver = text(&wrapped, call.child_by_field_name("table")?);
+                let method = text(&wrapped, call.child_by_field_name("field")?);
+                if method == "with_namespace" {
+                    let mut reference = walk(source, tree, &receiver, bindings, depth + 1)?;
+                    let args = expr.child_by_field_name("arguments")?;
+                    if args.named_child_count() != 1 {
+                        return None;
+                    }
+                    let namespace = walk(
+                        source,
+                        tree,
+                        &text(&wrapped, args.named_child(0)?),
+                        bindings,
+                        depth + 1,
+                    )?;
+                    let Reference::Namespace {
+                        namespace, members, ..
+                    } = namespace
+                    else {
+                        return None;
+                    };
+                    if !members.is_empty() {
+                        return None;
+                    }
+                    return Some(match &mut reference {
+                        Reference::Namespace { qualification, .. } => {
+                            *qualification = Some(namespace);
+                            reference
+                        }
+                        Reference::Qualified { qualification, .. } => {
+                            *qualification = namespace;
+                            reference
+                        }
+                        _ => Reference::Qualified {
+                            receiver: Box::new(reference),
+                            qualification: namespace,
+                        },
+                    });
+                }
+                if !matches!(method.as_str(), "namespace" | "ns" | "file_namespace") {
+                    return None;
+                }
+                if unsafe_name(source, tree.root_node(), &receiver) {
+                    return None;
+                }
+                let tq = bindings.iter().rev().find(|b| b.name == receiver)?;
+                let compact = tq.expression.replace(' ', "");
+                if !matches!(
+                    compact.as_str(),
+                    "require('typeql')" | "require(\"typeql\")"
+                ) {
+                    return None;
+                }
+                let args = expr.child_by_field_name("arguments")?;
+                if method == "file_namespace" {
+                    let suffix = match args.named_child_count() {
+                        0 => None,
+                        1 => Some(clean_string(&text(&wrapped, args.named_child(0)?))?),
+                        _ => return None,
+                    };
+                    return Some(namespace_reference(Namespace::File(suffix)));
+                }
+                if args.named_child_count() != 1 {
+                    return None;
+                }
+                let namespace = clean_string(&text(&wrapped, args.named_child(0)?))?;
                 // A literal namespace is an address of an existing global Name.
-                Some(serde_json::json!({"namespace":namespace,"members":[],"name_reference":true}))
-            },_=>None
+                Some(namespace_reference(Namespace::Global(namespace)))
+            }
+            _ => None,
         }
     }
-    let tree=parse(source).ok()?;let node=tree.root_node().descendant_for_byte_range(offset.min(source.len()),offset.min(source.len()))?;
-    let bindings=bindings(source,&tree,node,offset);
-    walk(source,&tree,expression,&bindings,0)
+    let tree = parse(source).ok()?;
+    let node = tree
+        .root_node()
+        .descendant_for_byte_range(offset.min(source.len()), offset.min(source.len()))?;
+    let bindings = bindings(source, &tree, node, offset);
+    walk(source, &tree, expression, &bindings, 0)
 }
 
 fn model_name_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSyntax> {
@@ -834,8 +1065,10 @@ pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, St
                 .child_by_field_name("table")
                 .map(|node| text(source, node));
             expression = Some(text(source, parent));
-            if name=="with_namespace" && parent.parent().is_some_and(|n|n.kind()=="function_call") {
-                role=HoverRole::Method;
+            if name == "with_namespace"
+                && parent.parent().is_some_and(|n| n.kind() == "function_call")
+            {
+                role = HoverRole::Method;
             }
         } else if parent.kind() == "method_index_expression"
             && parent
@@ -992,7 +1225,11 @@ pub fn completion(source: &str, position: Position) -> Result<Option<CompletionS
         return Ok(None);
     }
     let field = text(&completed, identifier);
-    let prefix = field.split_once(COMPLETION_SENTINEL).map(|(prefix, _)|prefix).unwrap_or("").to_owned();
+    let prefix = field
+        .split_once(COMPLETION_SENTINEL)
+        .map(|(prefix, _)| prefix)
+        .unwrap_or("")
+        .to_owned();
     let original_tree = parse(source)?;
     let cursor_node = node_at(
         original_tree.root_node(),
@@ -1054,21 +1291,20 @@ mod tests {
     #[test]
     fn saved_namespace_short_alias_uses_the_same_literal_address() {
         for call in ["namespace", "ns"] {
-            let source = format!("local tq=require('typeql')\nlocal ns=tq.{call}('demo')\nlocal x=ns.amount:abs()\n");
+            let source = format!(
+                "local tq=require('typeql')\nlocal ns=tq.{call}('demo')\nlocal x=ns.amount:abs()\n"
+            );
             let syntax = hover(&source, at(&source, "abs", 1)).unwrap().unwrap();
             assert_eq!(syntax.role, HoverRole::Method);
             assert_eq!(syntax.receiver.as_deref(), Some("ns.amount"));
-            assert_eq!(
-                saved_namespace_reference(
-                    &source,
-                    source.find("abs").unwrap(),
-                    syntax.receiver.as_deref().unwrap()
-                ),
-                Some(serde_json::json!({"namespace":"demo","members":["amount"],"name_reference":true}))
-            );
+            assert!(matches!(
+                saved_namespace_reference(&source, source.find("abs").unwrap(), "ns.amount"),
+                Some(Reference::Namespace { namespace: Namespace::Global(namespace), members, qualification: None })
+                    if namespace == "demo" && members == ["amount"]
+            ));
         }
         let source="local tq=require('typeql')\nlocal ns=tq.ns('demo'):only{'amount'}\nlocal x=ns.amount\n";
-        assert_eq!(saved_namespace_reference(source, source.len(), "ns.amount"), None);
+        assert!(saved_namespace_reference(source, source.len(), "ns.amount").is_none());
     }
 
     #[test]
@@ -1287,9 +1523,15 @@ local outside = value.metric
             assert_eq!(syntax.method_access, method);
             assert!(syntax.runtime_source.is_none());
             let member = hover(source, at(source, needle, 4)).unwrap().unwrap();
-            assert_eq!(member.identifier.name, if method { "round" } else { "amount" });
+            assert_eq!(
+                member.identifier.name,
+                if method { "round" } else { "amount" }
+            );
             assert_eq!(member.identifier.range.start, at(source, needle, 4));
-            assert_eq!(member.identifier.range.end, at(source, needle, needle.len()));
+            assert_eq!(
+                member.identifier.range.end,
+                at(source, needle, needle.len())
+            );
         }
     }
     #[test]

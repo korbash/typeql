@@ -93,27 +93,33 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                         runtime.rebuild(|| job.cancel.load(Ordering::Acquire))
                     }
                     "typeql/inspect" => {
-                        runtime.inspect(&job.params, || job.cancel.load(Ordering::Acquire))
+                        let target = serde_json::from_value(job.params.clone())
+                            .map_err(|error| error.to_string())?;
+                        runtime
+                            .execute_saved(crate::saved::SavedRequest::Inspect(target), || {
+                                job.cancel.load(Ordering::Acquire)
+                            })?
+                            .wire()
                     }
-                    "typeql/explorer" => requests::evaluate_explorer(
-                        &mut worker,
-                        &job_root,
-                        job.params.clone(),
-                        configured_explorer(&job_root).as_ref(),
-                    ),
+                    "typeql/explorer" => {
+                        requests::evaluate_explorer(&mut worker, &job_root, &job.params)
+                    }
                     "textDocument/diagnostic" => {
                         use sha2::{Digest, Sha256};
                         let diagnostic =
                             requests::diagnostic_report(&mut worker, &job_root, &job.params)?;
-                        let items = diagnostic["items"].clone();
-                        let revision = diagnostic["revision"].clone();
+                        let items = diagnostic.items;
+                        let (revision, source_hash) =
+                            diagnostic.source.map_or((None, None), |source| {
+                                (Some(source.revision), source.source_hash)
+                            });
                         let result_id = format!(
                             "{:x}",
                             Sha256::digest(
                                 json!([
                                     job.params["textDocument"]["uri"],
                                     revision,
-                                    diagnostic["source_hash"],
+                                    source_hash,
                                     items
                                 ])
                                 .to_string()
@@ -139,13 +145,21 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                             syntax::semantic_tokens(&source)
                         }
                     }
-                    method => requests::evaluate_request(
-                        &mut worker,
-                        &job_root,
-                        method.strip_prefix("textDocument/").unwrap_or(method),
-                        &job.params,
-                        configured_explorer(&job_root).as_ref(),
-                    ),
+                    method => {
+                        let (uri, position) = requests::editor_position(&job.params)?;
+                        let operation = crate::saved::EditorOperation::parse(
+                            method.strip_prefix("textDocument/").unwrap_or(method),
+                        )
+                        .ok_or("Unknown editor operation")?;
+                        requests::evaluate_request(
+                            &mut worker,
+                            &job_root,
+                            operation,
+                            uri,
+                            position,
+                            configured_explorer(&job_root).as_ref(),
+                        )
+                    }
                 }
             })();
             let key = job.id.to_string();

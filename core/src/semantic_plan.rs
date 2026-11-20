@@ -1,21 +1,21 @@
 //! Owned operation plans. Input leaves are formal inputs of the containing
 //! formula; nested nodes never introduce stored cell edges or native ids.
 use crate::formula::{Expression, Metadata, Operator};
-pub(crate) mod identity;
-pub(crate) mod saved;
-pub(crate) mod domains;
-pub(crate) mod basic;
-pub(crate) mod dates;
-pub(crate) mod membership;
-pub(crate) mod product;
 pub(crate) mod aggregate;
 pub(crate) mod application;
+pub(crate) mod basic;
+pub(crate) mod dates;
+pub(crate) mod domains;
+pub(crate) mod identity;
 pub(crate) mod inference;
+pub(crate) mod membership;
 pub(crate) mod presentation;
+pub(crate) mod product;
+pub(crate) mod saved;
 mod types;
 pub(crate) mod values;
-use serde::{Deserialize, Serialize};
 use crate::temporal::Builtins;
+use serde::{Deserialize, Serialize};
 pub(crate) use types::{CubeAxis, CubeSchema, Type};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Lookup {
@@ -26,10 +26,20 @@ pub(crate) enum Lookup {
 #[serde(bound(deserialize = "I: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
 pub(crate) enum Expr<I, P = (), S = ()> {
     Input(I),
-    Apply { function: I, receiver: I },
-    Lookup { function: I, receiver: I, lookup: Lookup },
+    Apply {
+        function: I,
+        receiver: I,
+    },
+    Lookup {
+        function: I,
+        receiver: I,
+        lookup: Lookup,
+    },
     /// A product component retains its containing Cell as the formal input.
-    PairElement { input: I, index: usize },
+    PairElement {
+        input: I,
+        index: usize,
+    },
     Node(Box<Expression<Expr<I, P, S>, P, S>>),
 }
 impl<I, P, S> Expr<I, P, S> {
@@ -193,12 +203,7 @@ pub(crate) fn binary<I, Source: Clone, P, S, Key: SourceKey>(
     } else {
         operator.as_str()
     };
-    let temporal = crate::temporal::binary(
-        name,
-        &left.temporal_type,
-        &right.temporal_type,
-        types,
-    )?;
+    let temporal = crate::temporal::binary(name, &left.temporal_type, &right.temporal_type, types)?;
     if temporal.as_ref().is_some_and(|p| p.swap) {
         std::mem::swap(&mut left, &mut right);
     }
@@ -247,27 +252,24 @@ pub(crate) fn binary<I, Source: Clone, P, S, Key: SourceKey>(
         } else {
             "Number"
         })?;
-        crate::semantics::binary_type(
-            crate::semantics::BinaryType {
-                operator: Some(operator),
-                left: &left.inference_type,
-                right: &right.inference_type,
-                integer: types.require("Integer")?,
-                null: types.require("Null")?,
-                left_literal_integral: left.literal_integral,
-                right_literal_integral: right.literal_integral,
-                nullable,
-            },
-        )?
+        crate::semantics::binary_type(crate::semantics::BinaryType {
+            operator: Some(operator),
+            left: &left.inference_type,
+            right: &right.inference_type,
+            integer: types.require("Integer")?,
+            null: types.require("Null")?,
+            left_literal_integral: left.literal_integral,
+            right_literal_integral: right.literal_integral,
+            nullable,
+        })?
         .unwrap_or_else(|| fallback.clone())
     };
-    let date_input =
-        |dtype: &Type| -> Result<bool, crate::CoreError> {
-            Ok(matches!(
-                dtype.storage_kind()?.as_str(),
-                "date" | "month" | "year"
-            ))
-        };
+    let date_input = |dtype: &Type| -> Result<bool, crate::CoreError> {
+        Ok(matches!(
+            dtype.storage_kind()?.as_str(),
+            "date" | "month" | "year"
+        ))
+    };
     let lowering = match temporal.as_ref().map(|p| p.action) {
         Some(BinaryAction::Elapsed) => Binary {
             operator,
@@ -318,8 +320,11 @@ mod binary_tests {
         integer.parent = number.clone();
         integer.predicate = "integer".into();
         let integer = Type::from(integer);
-        let mut types: crate::temporal::Types = [Number, String, Null, Time, Duration, CalendarDuration]
-            .into_iter().map(|kind| (kind.name().into(), Type::builtin(kind))).collect();
+        let mut types: crate::temporal::Types =
+            [Number, String, Null, Time, Duration, CalendarDuration]
+                .into_iter()
+                .map(|kind| (kind.name().into(), Type::builtin(kind)))
+                .collect();
         types.insert("Integer".into(), integer.clone());
         let operand = |id: &str| Operand {
             expression: CellId(id.into()),
@@ -335,13 +340,8 @@ mod binary_tests {
             literal: false,
             literal_integral: None,
         };
-        let result: BinaryValue<_, _, (), ()> = binary(
-            Operator::Add,
-            operand("a"),
-            operand("b"),
-            &types,
-        )
-        .unwrap();
+        let result: BinaryValue<_, _, (), ()> =
+            binary(Operator::Add, operand("a"), operand("b"), &types).unwrap();
         assert_eq!(result.returns, integer);
         assert!(!result.nullable);
         assert_eq!(result.source, CellId("a".into()));
@@ -364,15 +364,6 @@ pub(crate) enum LiteralKind {
     String,
 }
 impl LiteralKind {
-    pub(crate) fn parse(kind: &str) -> Result<Self, crate::CoreError> {
-        match kind {
-            "nil" => Ok(Self::Null),
-            "boolean" => Ok(Self::Boolean),
-            "number" => Ok(Self::Number),
-            "string" => Ok(Self::String),
-            _ => Err(format!("unsupported TypeQL literal type {kind}").into()),
-        }
-    }
     pub(crate) fn builtin(self) -> &'static str {
         match self {
             Self::Null => "Null",
@@ -391,12 +382,18 @@ pub(crate) struct LiteralValue<I, P, S> {
 /// Arithmetic temporal operands retain the literal's actual carrier. A plain
 /// number cannot become an instant or duration merely by sharing its receiver.
 /// Other anchoring (including nominal comparisons) stays with its caller.
-pub(crate) fn binary_literal<I,P,S>(
-    kind:LiteralKind,value:&serde_json::Value,
-    expected:&Type,types:&crate::temporal::Types,
-)->Result<LiteralValue<I,P,S>,crate::CoreError> {
-    let expected=if crate::temporal::is_temporal(expected,types)? {None}else{Some(expected)};
-    literal(kind,value,expected,types,false)
+pub(crate) fn binary_literal<I, P, S>(
+    kind: LiteralKind,
+    value: &serde_json::Value,
+    expected: &Type,
+    types: &crate::temporal::Types,
+) -> Result<LiteralValue<I, P, S>, crate::CoreError> {
+    let expected = if crate::temporal::is_temporal(expected, types)? {
+        None
+    } else {
+        Some(expected)
+    };
+    literal(kind, value, expected, types, false)
 }
 pub(crate) fn literal<I, P, S>(
     kind: LiteralKind,

@@ -275,41 +275,17 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
     {
         root.flush()?;
         let path = request["path"].as_str();
-        let mut diagnostics = root
-            .store
-            .cell_errors(path)?
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let mut diagnostics = root.store.cell_errors(path)?;
         for child in root.project_stores.children.borrow().values() {
-            diagnostics.extend(
-                child
-                    .store
-                    .cell_errors(path)?
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default(),
-            );
+            diagnostics.extend(child.store.cell_errors(path)?);
         }
         return Ok(json!(diagnostics));
     }
     if request["operation"] == "module_graph" && request["method"] == "validate" {
         root.flush()?;
-        let mut diagnostics = root
-            .store
-            .cell_errors(None)?
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let mut diagnostics = root.store.cell_errors(None)?;
         for child in root.project_stores.children.borrow().values() {
-            diagnostics.extend(
-                child
-                    .store
-                    .cell_errors(None)?
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default(),
-            );
+            diagnostics.extend(child.store.cell_errors(None)?);
         }
         if !diagnostics.is_empty() {
             return Err(diagnostics

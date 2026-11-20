@@ -1,6 +1,7 @@
 //! Reconciliation uses declared addresses, carrier/literal identity and explicit
 //! snapshot references. Names alone never identify a local expression.
 use super::model::*;
+#[cfg(test)]
 use crate::semantic_plan::Type;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -311,7 +312,12 @@ impl<'a> Merge<'a> {
                     .then(|| link.path.as_ref().map(|p| model_url(p)))
                     .flatten()
             })
-            .or_else(|| self.saved(doc.link.reference.as_deref(), (!doc.link.extra.contains_key("saved")).then_some(member)))
+            .or_else(|| {
+                self.saved(
+                    doc.link.reference.as_deref(),
+                    (!doc.link.extra.contains_key("saved")).then_some(member),
+                )
+            })
             .or_else(|| link.path.as_ref().map(|p| model_url(p)));
         let edge = Edge {
             id,
@@ -1005,17 +1011,20 @@ mod tests {
     }
 }
 
+#[cfg(test)]
 fn equal(a: &Type, b: &Type) -> Result<bool, crate::CoreError> {
     Ok(a.subtype(b)? && b.subtype(a)?)
 }
 
 #[derive(Default)]
+#[cfg(test)]
 pub(super) struct Topology {
     pub(super) nodes: Vec<(Type, String)>,
     pub(super) mapping: HashMap<Type, String>,
 }
 
 // Canonicalize equal aliases and close set structure before drawing graph cards.
+#[cfg(test)]
 pub(super) fn graph_nodes(
     roots: &[Type],
     paths: &HashMap<Type, String>,
@@ -1032,7 +1041,11 @@ pub(super) fn graph_nodes(
         if node.tag == "atom" {
             atoms.push(dtype.clone());
         }
-        pending.extend([&node.primitive, &node.parent, &node.left, &node.right].into_iter().cloned());
+        pending.extend(
+            [&node.primitive, &node.parent, &node.left, &node.right]
+                .into_iter()
+                .cloned(),
+        );
         pending.extend(node.parts.iter().cloned());
         pending.extend(node.fields.iter().map(|field| field.dtype.clone()));
     }
@@ -1082,7 +1095,9 @@ pub(super) fn graph_nodes(
                 return Ok(());
             }
         }
-        let id = paths.get(&dtype).cloned()
+        let id = paths
+            .get(&dtype)
+            .cloned()
             .unwrap_or_else(|| format!("type:{}", nodes.len() + 1));
         mapping.insert(original.clone(), id.clone());
         mapping.insert(dtype.clone(), id.clone());
@@ -1099,7 +1114,11 @@ pub(super) fn graph_nodes(
         let parts = match node.tag.as_str() {
             "union" | "intersection" => node.parts.clone(),
             "product" if node.fields.is_empty() => vec![node.left.clone(), node.right.clone()],
-            "product" => node.fields.iter().map(|field| field.dtype.clone()).collect(),
+            "product" => node
+                .fields
+                .iter()
+                .map(|field| field.dtype.clone())
+                .collect(),
             "refinement" | "not" => vec![node.parent.clone()],
             "literal" => vec![node.primitive.clone()],
             _ => Vec::new(),
@@ -1112,6 +1131,7 @@ pub(super) fn graph_nodes(
     Ok(topology)
 }
 
+#[cfg(test)]
 pub(super) fn lattice(types: &[Type]) -> Result<Vec<(usize, usize)>, crate::CoreError> {
     // Outgoing/incoming bitsets make the intermediate-node test wordwise.
     // Each relation is evaluated once; reverse inclusion shares the result.
@@ -1161,17 +1181,21 @@ mod type_graph_tests {
     };
     #[test]
     fn graph_index_does_not_treat_storage_primitive_names_as_type_edges() {
-        let dtype = crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Number);
+        let dtype = crate::semantic_plan::Type::builtin(
+            crate::semantic_plan::identity::BuiltinKind::Number,
+        );
         let paths = HashMap::from([(dtype.clone(), "base.A".to_owned())]);
         let result = graph_nodes(&[dtype], &paths).unwrap();
         assert_eq!(result.nodes.len(), 1);
     }
     #[test]
     fn lattice_reduces_transitive_edges() {
-        let nominal = |name: &str| Type::Base(BaseIdentity::Declared(NominalDeclKey {
-            namespace: "lattice".into(),
-            name: name.into(),
-        }));
+        let nominal = |name: &str| {
+            Type::Base(BaseIdentity::Declared(NominalDeclKey {
+                namespace: "lattice".into(),
+                name: name.into(),
+            }))
+        };
         let a = nominal("A");
         let ab = a.union(&nominal("B")).unwrap();
         let edges = lattice(&[a, ab, Type::any()]).unwrap();
@@ -1182,7 +1206,10 @@ mod type_graph_tests {
         let mut types = Vec::new();
         let mut previous = Type::empty();
         for i in 0..70 {
-            let atom = Type::Base(BaseIdentity::Declared(NominalDeclKey { namespace: "lattice".into(), name: format!("a{i}") }));
+            let atom = Type::Base(BaseIdentity::Declared(NominalDeclKey {
+                namespace: "lattice".into(),
+                name: format!("a{i}"),
+            }));
             previous = previous.union(&atom).unwrap();
             types.push(previous.clone());
         }

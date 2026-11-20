@@ -2,7 +2,7 @@
 use super::*;
 use crate::CoreError;
 use crate::lua_boundary::{CallableCode, CallableKey, DimensionInput, LogicalShape, ModuleInfo, ModuleInput, ModuleOutput, ModuleSave, ModuleWork, ModuleWorkRequest, OutputKey, PhysicalInput};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) const MODULES: TableDefinition<&str, &[u8]> = TableDefinition::new("modules");
 
@@ -507,7 +507,7 @@ impl Store {
         let Some(ModuleRecord{path,output:Some(ModuleOutput::Namespace(view)),..})=self.module_definition(name)? else {return Ok(None)};
         let Some(file)=self.source_record(&path)? else {return Ok(None)};
         if file.disk_hash.is_none() || !file.syntax.is_empty() {return Ok(None)}
-        if self.cell_errors(Some(&path))?.as_array().is_some_and(|errors|!errors.is_empty()) {return Ok(None)}
+        if !self.cell_errors(Some(&path))?.is_empty() {return Ok(None)}
         Ok(Some(view.namespace))
     }
     pub(crate) fn module_return(&self, path: &str) -> Result<Option<(CellInput, Option<crate::scope::Import>)>> {
@@ -623,24 +623,7 @@ impl Store {
         }
         Ok(names.into_iter().collect())
     }
-    pub(crate) fn module_closure(&self, module: Option<&str>, path: Option<&str>) -> Result<Value> {
-        let roots = if let Some(name) = module {
-            self.module_definition(name)?.map(|_| name.to_owned()).into_iter().collect::<Vec<_>>()
-        } else if let Some(path) = path {
-            self.module_inventory()?.into_iter().filter(|module| module.path == path)
-                .map(|module| module.name).collect()
-        } else {
-            Vec::new()
-        };
-        let conservative = roots.is_empty();
-        let mut files = Vec::new();
-        for path in self.module_sources(roots)? {
-            if let Some(file) = self.source_record(&path)? {
-                files.push(json!({"path":file.path,"hash":file.semantic_hash}));
-            }
-        }
-        Ok(json!({"files":files,"conservative":conservative}))
-    }
+
 }
 
 #[cfg(test)]

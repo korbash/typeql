@@ -1,3 +1,4 @@
+use crate::saved::{CliRequest, SavedRequest};
 use crate::{model_builder::ModelBuilder, workspace::Workspace};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -10,9 +11,9 @@ pub struct Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         let _ = self.model.execute_saved(
-            "cli",
-            json!({"client":self.client,"close":true}),
-            None,
+            SavedRequest::Lua(CliRequest::Close {
+                client: self.client.clone(),
+            }),
             || false,
         );
     }
@@ -25,12 +26,15 @@ impl Bridge {
         })
     }
     pub fn request(&mut self, request: Value) -> Result<Value> {
-        self.model.execute_saved(
-            "cli",
-            json!({"client":self.client,"request":request}),
-            None,
-            || false,
-        )
+        self.model
+            .execute_saved(
+                SavedRequest::Lua(CliRequest::Request {
+                    client: self.client.clone(),
+                    request,
+                }),
+                || false,
+            )?
+            .wire()
     }
     pub fn get(&mut self, o: &Value, k: impl Into<Value>) -> Result<Value> {
         self.request(json!({"op":"get","object":o,"key":k.into()}))
@@ -65,5 +69,4 @@ impl Bridge {
     pub fn invoke(&mut self, m: &str, f: &str, args: Vec<Value>) -> Result<Value> {
         self.request(json!({"op":"invoke","module":m,"name":f,"args":args}))
     }
-
 }

@@ -1,7 +1,6 @@
-use crate::semantic_plan::{
-    identity::{hex, unhex, BaseIdentity},
-    Type,
-};
+#[cfg(test)]
+use crate::semantic_plan::identity::{unhex, BaseIdentity};
+use crate::semantic_plan::{identity::hex, Type};
 use crate::CoreError;
 
 /// Opaque type IDs in Explorer and inspection documents.
@@ -19,6 +18,7 @@ pub(crate) fn encode(dtype: &Type) -> Result<String, CoreError> {
     Ok(format!("set:{}", hex(&bytes)))
 }
 
+#[cfg(test)]
 pub(super) fn decode(key: &str) -> Result<Type, CoreError> {
     match key {
         "0" => Ok(Type::empty()),

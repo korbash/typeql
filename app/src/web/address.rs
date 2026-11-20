@@ -16,15 +16,26 @@ pub fn encode(value: &str) -> String {
 }
 
 pub fn validate(value: Value) -> ApiResult<Value> {
-    if !value.is_object() || (!valid_path(&value["path"]) && !value["locator"].is_object() && !value["saved"].is_object()) {
+    if !value.is_object()
+        || (!valid_path(&value["path"])
+            && !value["locator"].is_object()
+            && !value["saved"].is_object())
+    {
         return Err(ApiError::new(
             400,
             "Выберите актуальную модель или выражение",
         ));
     }
     if let Some(saved) = value.get("saved") {
-        typeql_protocol::protocol::SavedAddress::parse(saved).map_err(|message|ApiError::new(400, message))?;
-        if value.as_object().is_some_and(|fields|fields.keys().any(|key|key!="saved" && key!="generation")) { return Err(ApiError::new(400,"Неоднозначная ссылка")); }
+        typeql_protocol::protocol::SavedAddress::parse(saved)
+            .map_err(|message| ApiError::new(400, message))?;
+        if value.as_object().is_some_and(|fields| {
+            fields
+                .keys()
+                .any(|key| key != "saved" && key != "generation")
+        }) {
+            return Err(ApiError::new(400, "Неоднозначная ссылка"));
+        }
     }
     if let Some(locator) = value.get("locator") {
         if !locator.is_object()
@@ -66,7 +77,9 @@ pub fn validate(value: Value) -> ApiResult<Value> {
 
 pub fn object(selector: &Value) -> ApiResult<String> {
     let mut base = if let Some(saved) = selector.get("saved") {
-        typeql_protocol::protocol::SavedAddress::parse(saved).map_err(|message|ApiError::new(400,message))?.url()
+        typeql_protocol::protocol::SavedAddress::parse(saved)
+            .map_err(|message| ApiError::new(400, message))?
+            .url()
     } else if let Some(path) = selector["path"].as_str().filter(|s| !s.is_empty()) {
         format!("/m/{}", encode(path))
     } else {
@@ -98,8 +111,17 @@ pub fn object(selector: &Value) -> ApiResult<String> {
     Ok(base)
 }
 
-pub fn locator_context(value: &Value) -> Option<Value> {
-    value.get("locator").cloned()
+pub fn saved(selector: &Value) -> ApiResult<typeql_protocol::protocol::SavedAddress> {
+    if let Some(saved) = selector.get("saved") {
+        return typeql_protocol::protocol::SavedAddress::parse(saved)
+            .map_err(|error| ApiError::new(400, error));
+    }
+    let error = if selector.get("locator").is_some() {
+        crate::requests::EXPLORER_LOCATOR
+    } else {
+        crate::requests::EXPLORER_NEEDS_SAVED
+    };
+    Err(ApiError::new(422, error))
 }
 
 /// Attach the shared revision to derived links.
@@ -159,15 +181,20 @@ mod tests {
     use super::*;
     #[test]
     fn exact_metric_domains_survive_browser_addresses() {
-        let urls=["left","right"].map(|domain| {
-            let saved=json!({"cell":"ab".repeat(32),"namespace":"sample","name":"score","domain":domain});
-            let selector=json!({"saved":saved});
-            let url=object(&selector).unwrap();
-            let bytes=url[3..].as_bytes().chunks_exact(2).map(|pair|u8::from_str_radix(std::str::from_utf8(pair).unwrap(),16).unwrap()).collect::<Vec<_>>();
-            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(),saved);
+        let urls = ["left", "right"].map(|domain| {
+            let saved =
+                json!({"cell":"ab".repeat(32),"namespace":"sample","name":"score","domain":domain});
+            let selector = json!({"saved":saved});
+            let url = object(&selector).unwrap();
+            let bytes = url[3..]
+                .as_bytes()
+                .chunks_exact(2)
+                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), saved);
             url
         });
-        assert_ne!(urls[0],urls[1]);
+        assert_ne!(urls[0], urls[1]);
     }
     #[test]
     fn arguments_and_derived_generation_survive_saved_urls() {

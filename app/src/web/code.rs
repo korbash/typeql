@@ -4,11 +4,14 @@ use super::{
 };
 use crate::{
     protocol::Explorer,
-    requests::{evaluate_explorer, evaluate_request},
+    requests::{self, evaluate_request},
+    saved::{EditorOperation, SavedRequest},
+    syntax::Position,
     worker::{file_uri, Worker},
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use typeql_core::read_model::ExplorerRequest;
 
 pub struct Contexts {
     pub settings: Settings,
@@ -26,15 +29,18 @@ impl Contexts {
     pub fn set_cancellation(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         self.workspace.set_cancellation(flag);
     }
-    pub fn explore(&mut self, args: Vec<String>, _locator: Option<&Value>) -> ApiResult<Value> {
-        evaluate_explorer(
-            &mut self.workspace,
-            &self.settings.root,
-            json!({"args":args}),
-            Some(&self.explorer),
-        )
-        .map(|value| super::address::decorate(value))
-        .map_err(worker_error)
+    pub fn explore(&mut self, request: ExplorerRequest) -> ApiResult<Value> {
+        let contract = requests::explorer_contract(&request);
+        let reply = self
+            .workspace
+            .evaluate_saved(
+                &self.settings.root,
+                SavedRequest::Explorer(Box::new(request)),
+            )
+            .map_err(worker_error)?;
+        requests::explorer_wire(contract, reply)
+            .map(super::address::decorate)
+            .map_err(worker_error)
     }
 }
 fn worker_error(error: String) -> ApiError {
@@ -89,22 +95,27 @@ pub fn path(root: &Path, value: &Value) -> ApiResult<PathBuf> {
     // Keep workspace-relative paths even if the project itself was opened via a symlink.
     Ok(root.join(canonical.strip_prefix(canonical_root).unwrap()))
 }
-pub fn file(settings: &Settings, value: &Value) -> ApiResult<Value> {
-    let path = path(&settings.root, value)?;
-    let source = std::fs::read_to_string(&path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
+fn read_source(path: &Path) -> ApiResult<String> {
+    let source = std::fs::read_to_string(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
             ApiError::new(404, "Файл не найден")
         } else {
-            ApiError::internal(e)
+            ApiError::internal(error)
         }
     })?;
     if source.len() > 1024 * 1024 {
         return Err(ApiError::new(413, "Файл слишком велик для просмотра"));
     }
-    Ok(
-        json!({"path":crate::platform::normalized(path.strip_prefix(&settings.root).unwrap()),"source":source}),
-    )
+    Ok(source)
 }
+
+pub fn file(settings: &Settings, value: &Value) -> ApiResult<Value> {
+    let path = path(&settings.root, value)?;
+    let source = read_source(&path)?;
+    let relative = crate::platform::normalized(path.strip_prefix(&settings.root).unwrap());
+    Ok(json!({"path":relative,"source":source}))
+}
+
 pub fn list(settings: &Settings) -> ApiResult<Value> {
     // Respect project ignore files without requiring an external rg binary.
     let mut files = Vec::new();
@@ -129,18 +140,17 @@ pub fn list(settings: &Settings) -> ApiResult<Value> {
 }
 pub struct EditorRequest {
     pub key: String,
-    operation: String,
-    parameters: Value,
+    operation: EditorOperation,
+    uri: String,
+    position: Position,
 }
 pub fn prepare(settings: &Settings, input: Value) -> ApiResult<EditorRequest> {
-    let operation = input["operation"]
-        .as_str()
-        .filter(|s| ["hover", "completion", "definition"].contains(s))
-        .ok_or_else(|| ApiError::new(400, "Неизвестная операция LSP"))?
-        .to_owned();
-    let file = file(settings, &input["path"])?;
-    let source = file["source"].as_str().unwrap();
-    let position = serde_json::from_value::<crate::syntax::Position>(input["position"].clone())
+    let operation = input["operation"].as_str().unwrap_or_default();
+    let action = EditorOperation::parse(operation)
+        .ok_or_else(|| ApiError::new(400, "Неизвестная операция LSP"))?;
+    let path = path(&settings.root, &input["path"])?;
+    let source = read_source(&path)?;
+    let position = serde_json::from_value::<Position>(input["position"].clone())
         .map_err(|_| ApiError::new(400, "Некорректная позиция в файле"))?;
     let lines: Vec<_> = source.split('\n').collect();
     if lines
@@ -166,11 +176,12 @@ pub fn prepare(settings: &Settings, input: Value) -> ApiResult<EditorRequest> {
             ));
         }
     }
-    let uri = file_uri(&settings.root.join(file["path"].as_str().unwrap()));
+    let uri = file_uri(&path);
     Ok(EditorRequest {
         key: json!([operation, uri, input["position"]]).to_string(),
-        operation,
-        parameters: json!({"textDocument":{"uri":uri},"position":input["position"]}),
+        operation: action,
+        uri,
+        position,
     })
 }
 impl EditorRequest {
@@ -178,8 +189,9 @@ impl EditorRequest {
         evaluate_request(
             &mut contexts.workspace,
             &contexts.settings.root,
-            &self.operation,
-            &self.parameters,
+            self.operation,
+            &self.uri,
+            self.position,
             Some(&contexts.explorer),
         )
         .map_err(worker_error)

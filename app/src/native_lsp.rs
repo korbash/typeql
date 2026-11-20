@@ -1,5 +1,8 @@
 //! Presentation of canonical reads. This path never executes project Lua.
-use crate::platform;
+use crate::{
+    platform,
+    saved::{EditorExplorer, EditorPresentation},
+};
 use serde_json::{json, Value};
 fn reference(name: &str, location: &Value) -> String {
     match (location["path"].as_str(), location["line"].as_u64()) {
@@ -11,36 +14,53 @@ fn reference(name: &str, location: &Value) -> String {
     }
 }
 fn binding_label(binding: &Value) -> String {
-    let Some(namespace)=binding["namespace"].as_str() else {return "declared".into()};
-    let exported=binding["exported_name"].as_str().unwrap_or("");
-    let effective=binding["effective_name"].as_str().unwrap_or(exported);
-    let name=format!("{}.{exported}",if namespace=="@sdk"{"typeql"}else{namespace});
-    if effective==exported {name} else {format!("{name} → {effective}")}
+    let Some(namespace) = binding["namespace"].as_str() else {
+        return "declared".into();
+    };
+    let exported = binding["exported_name"].as_str().unwrap_or("");
+    let effective = binding["effective_name"].as_str().unwrap_or(exported);
+    let name = format!(
+        "{}.{exported}",
+        if namespace == "@sdk" {
+            "typeql"
+        } else {
+            namespace
+        }
+    );
+    if effective == exported {
+        name
+    } else {
+        format!("{name} → {effective}")
+    }
 }
 fn binding_text(binding: &Value) -> String {
-    if !binding.is_object() {return String::new()}
-    let mut text=format!("\n\n**Binding:** {}",reference(&binding_label(binding),&binding["definition"]));
-    if let Some(path)=binding["imported_in"].as_str() {
-        text+=&format!("\n\n**Imported in:** {}",reference(path,&json!({"path":path,"line":1})));
+    if !binding.is_object() {
+        return String::new();
+    }
+    let mut text = format!(
+        "\n\n**Binding:** {}",
+        reference(&binding_label(binding), &binding["definition"])
+    );
+    if let Some(path) = binding["imported_in"].as_str() {
+        text += &format!(
+            "\n\n**Imported in:** {}",
+            reference(path, &json!({"path":path,"line":1}))
+        );
     }
     text
 }
-pub(crate) fn render(operation: &str, request: &Value, packet: &Value, explorer: Option<&crate::protocol::Explorer>) -> Option<Value> {
-    if operation == "hover"
-        && matches!(
-            packet["object"]["kind"].as_str(),
-            Some("Project" | "Group" | "Namespace" | "Module")
-        )
-    {
-        return Some(Value::Null);
-    }
-    let doc = &packet["descriptor"];
+pub(crate) fn render(
+    presentation: &EditorPresentation,
+    doc: &Value,
+    explorer: Option<&EditorExplorer>,
+) -> Option<Value> {
     let kind = doc["kind"].as_str()?;
-    if request["syntax"]["role"] == "method" {
-        if operation != "hover" {
-            return Some(Value::Null);
-        }
-        let name = request["syntax"]["identifier"]["name"].as_str()?;
+    if let EditorPresentation::Hover {
+        identifier,
+        method: true,
+    } = presentation
+    {
+        let name = identifier.name.as_str();
         let entry = ["functions", "commonFunctions"]
             .into_iter()
             .flat_map(|field| doc[field].as_array().into_iter().flatten())
@@ -70,9 +90,12 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value, explorer:
                 }
             );
         }
-        return Some(json!({"contents":{"kind":"markdown","value":text},"range":request["syntax"]["identifier"]["range"]}));
+        return Some(json!({"contents":{"kind":"markdown","value":text},"range":identifier.range}));
     }
-    if operation == "definition" {
+    if let EditorPresentation::Definition { method } = presentation {
+        if *method {
+            return Some(Value::Null);
+        }
         let location = &doc["definition"];
         let Some((path, line)) = location["path"]
             .as_str()
@@ -85,8 +108,12 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value, explorer:
             json!({"uri":platform::file_uri(std::path::Path::new(path)),"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":0}}}),
         );
     }
-    if operation == "completion" {
-        let prefix = request["syntax"]["prefix"].as_str().unwrap_or("");
+    if let EditorPresentation::Completion {
+        prefix,
+        method_access,
+    } = presentation
+    {
+        let prefix = prefix.as_str();
         let mut items = Vec::new();
         if kind == "namespace" {
             for entry in doc["members"].as_array().into_iter().flatten() {
@@ -96,7 +123,7 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value, explorer:
                 }
             }
         } else {
-            if request["syntax"]["method_access"] != true {
+            if !*method_access {
                 for entry in doc["metrics"].as_array().into_iter().flatten() {
                     let name = entry["name"].as_str()?;
                     if name.starts_with(prefix) {
@@ -133,11 +160,10 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value, explorer:
         items.sort_by(|a, b| a["sortText"].as_str().cmp(&b["sortText"].as_str()));
         return Some(json!({"isIncomplete":false,"items":items}));
     }
-    if operation == "hover" && kind == "namespace" {
-        return Some(json!({"contents":{"kind":"markdown","value":format!("**namespace:** `{}`",doc["name"].as_str().unwrap_or(""))}}));
-    }
-    if operation != "hover" {
-        return None;
+    if kind == "namespace" {
+        return Some(
+            json!({"contents":{"kind":"markdown","value":format!("**namespace:** `{}`",doc["name"].as_str().unwrap_or(""))}}),
+        );
     }
     let name = doc["name"].as_str().unwrap_or("");
     let mut text = if kind == "function" {
@@ -170,8 +196,18 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value, explorer:
     text += &binding_text(&doc["binding"]);
     if let Some(explorer) = explorer {
         let binding = &doc["binding"];
-        if let Ok(address) = typeql_protocol::protocol::SavedAddress::parse(&json!({"cell":binding["cell"],"namespace":binding["namespace"],"name":binding["exported_name"],"domain":binding["domain"]})) {
-            text += &format!("\n\n[Исследовать объявление в вебе ↗]({}?inspect=1{})", explorer.url.trim_end_matches('/').to_owned()+&address.url(), explorer.access_token.as_ref().map(|token|format!("#typeql-token={token}")).unwrap_or_default());
+        if let Ok(address) = typeql_protocol::protocol::SavedAddress::parse(
+            &json!({"cell":binding["cell"],"namespace":binding["namespace"],"name":binding["exported_name"],"domain":binding["domain"]}),
+        ) {
+            text += &format!(
+                "\n\n[Исследовать объявление в вебе ↗]({}?inspect=1{})",
+                explorer.url.trim_end_matches('/').to_owned() + &address.url(),
+                explorer
+                    .access_token
+                    .as_ref()
+                    .map(|token| format!("#typeql-token={token}"))
+                    .unwrap_or_default()
+            );
         }
     }
     if let Some(description) = doc["description"].as_str() {
@@ -211,7 +247,7 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value, explorer:
                     &entry["typeDefinition"]
                 ),
                 entry["applicability"].as_str().unwrap_or("full"),
-                format!(" · {}",binding_label(&entry["binding"]))
+                format!(" · {}", binding_label(&entry["binding"]))
             );
         }
     }
@@ -233,29 +269,61 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value, explorer:
     if let Some(code) = doc["formula"]["code"].as_str() {
         text += &format!("\n\n**Expression**\n```lua\n{code}\n```");
     }
-    Some(
-        json!({"contents":{"kind":"markdown","value":text},"range":request["syntax"]["identifier"]["range"]}),
-    )
+    let EditorPresentation::Hover { identifier, .. } = presentation else {
+        return None;
+    };
+    Some(json!({"contents":{"kind":"markdown","value":text},"range":identifier.range}))
 }
 
 #[cfg(test)]
 mod saved_link_tests {
     use super::*;
+    fn hover() -> EditorPresentation {
+        use crate::syntax::{Identifier, Position, Range};
+        let position = Position {
+            line: 0,
+            character: 0,
+        };
+        EditorPresentation::Hover {
+            method: false,
+            identifier: Identifier {
+                name: "renamed".into(),
+                range: Range {
+                    start: position,
+                    end: position,
+                },
+            },
+        }
+    }
     #[test]
     fn hover_links_exact_selected_name_and_candidate_cell_only() {
-        let explorer=crate::protocol::Explorer{url:"http://localhost:4311".into(),directory:String::new(),access_token:Some("token".into())};
-        let cell="ab".repeat(32);
-        for name in ["first","second"] {
-            let binding=json!({"cell":cell,"namespace":"sample","exported_name":name,"effective_name":"renamed","definition":{"path":"/sample.lua","line":3}});
-            let packet=json!({"descriptor":{"kind":"metric","name":"renamed","type":{"name":"Number"},"binding":binding}});
-            let rendered=render("hover",&json!({}),&packet,Some(&explorer)).unwrap();
-            let text=rendered["contents"]["value"].as_str().unwrap();
-            let address=typeql_protocol::protocol::SavedAddress{cell:cell.clone(),namespace:"sample".into(),name:name.into(),domain:None};
-            assert!(text.contains(&format!("{}?inspect=1#typeql-token=token",address.url())),"{text}");
+        let explorer = EditorExplorer {
+            url: "http://localhost:4311".into(),
+            access_token: Some("token".into()),
+        };
+        let cell = "ab".repeat(32);
+        for name in ["first", "second"] {
+            let binding = json!({"cell":cell,"namespace":"sample","exported_name":name,"effective_name":"renamed","definition":{"path":"/sample.lua","line":3}});
+            let packet = json!({"kind":"metric","name":"renamed","type":{"name":"Number"},"binding":binding});
+            let rendered = render(&hover(), &packet, Some(&explorer)).unwrap();
+            let text = rendered["contents"]["value"].as_str().unwrap();
+            let address = typeql_protocol::protocol::SavedAddress {
+                cell: cell.clone(),
+                namespace: "sample".into(),
+                name: name.into(),
+                domain: None,
+            };
+            assert!(
+                text.contains(&format!("{}?inspect=1#typeql-token=token", address.url())),
+                "{text}"
+            );
             assert!(text.contains("Исследовать объявление"));
             assert!(!text.contains("SQL"));
         }
-        let unnamed=json!({"descriptor":{"kind":"metric","name":"x","type":{"name":"Number"}}});
-        assert!(!render("hover",&json!({}),&unnamed,Some(&explorer)).unwrap().to_string().contains("/c/"));
+        let unnamed = json!({"kind":"metric","name":"x","type":{"name":"Number"}});
+        assert!(!render(&hover(), &unnamed, Some(&explorer))
+            .unwrap()
+            .to_string()
+            .contains("/c/"));
     }
 }

@@ -1,9 +1,15 @@
 use crate::{
+    saved::{self, SavedReply, SavedRequest},
     tool_bridge::{Bridge, Result},
     workspace::Workspace,
 };
 use serde_json::{json, Map, Value};
 use std::{fs, path::Path};
+use typeql_core::read_model::{
+    DisplayRequest, DisplayTarget, ExplorerOutput, ExplorerRequest, InspectSelector,
+    SavedDisplayScope,
+};
+use typeql_protocol::protocol::SavedAddress;
 fn next<'a>(args: &'a [String], i: &mut usize) -> Result<&'a str> {
     *i += 1;
     args.get(*i)
@@ -12,23 +18,40 @@ fn next<'a>(args: &'a [String], i: &mut usize) -> Result<&'a str> {
 }
 fn inspect_saved(w: Workspace, name: &str, as_json: bool) -> Result<Value> {
     let selector = if name.ends_with(".lua") {
-        json!({"path":crate::platform::normalized(&w.root.join(name))})
+        InspectSelector::File {
+            path: crate::platform::normalized(&w.root.join(name)),
+        }
     } else {
-        let (namespace, name) = name.rsplit_once('.').filter(|(ns, name)| !ns.is_empty() && !name.is_empty())
+        let (namespace, name) = name
+            .rsplit_once('.')
+            .filter(|(ns, name)| !ns.is_empty() && !name.is_empty())
             .ok_or("inspect requires a saved Lua file or a namespace-qualified name")?;
-        json!({"namespace":namespace,"name":name})
+        InspectSelector::Name {
+            namespace: namespace.into(),
+            name: name.into(),
+        }
     };
     let model = crate::model_builder::ModelBuilder::shared(w)?;
-    let view = model.execute_saved("inspect_model", json!({"selector":selector}), None, || false)?;
-    if as_json { return Ok(view); }
+    let view = model
+        .execute_saved(SavedRequest::InspectModel(selector), || false)?
+        .wire()?;
+    if as_json {
+        return Ok(view);
+    }
     let (label, entries) = if view["kind"] == "dimension" {
-        (view["dimension"]["type"]["name"].as_str(), view["columns"].as_array())
+        (
+            view["dimension"]["type"]["name"].as_str(),
+            view["columns"].as_array(),
+        )
     } else {
         (view["type"]["name"].as_str(), view["metrics"].as_array())
     };
     let mut output = format!("{}\nType: {}\n", name, label.unwrap_or("?"));
     for entry in entries.into_iter().flatten() {
-        let kind = entry["type"]["name"].as_str().or_else(|| entry["typeLabel"].as_str()).unwrap_or("?");
+        let kind = entry["type"]["name"]
+            .as_str()
+            .or_else(|| entry["typeLabel"].as_str())
+            .unwrap_or("?");
         let name = entry["name"].as_str().unwrap_or("?");
         output.push_str(&format!("  {name} : {kind}\n"));
     }
@@ -47,7 +70,8 @@ fn inspect(w: Workspace, args: &[String]) -> Result<Value> {
 }
 
 pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
-    let manifest = crate::lua_worker::read_fixture_manifest(w, module).map_err(|error| error.to_string())?;
+    let manifest =
+        crate::lua_worker::read_fixture_manifest(w, module).map_err(|error| error.to_string())?;
     let fixture_project = manifest["project"]
         .as_str()
         .ok_or("fixture module requires a project path")?;
@@ -57,7 +81,10 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
     let path = crate::platform::normalized(&path);
     let model = crate::model_builder::ModelBuilder::shared(workspace)?;
     let report = model.rebuild(|| false)?;
-    if report["errors"].as_array().is_some_and(|errors| !errors.is_empty()) {
+    if report["errors"]
+        .as_array()
+        .is_some_and(|errors| !errors.is_empty())
+    {
         return Err(report["errors"].to_string());
     }
     let names = report["names"]
@@ -77,10 +104,14 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
             let selector = query["selector"]
                 .as_str()
                 .ok_or_else(|| format!("{group_name}: query requires a selector"))?;
-            if !query["expected"].is_array() && !query["expected_error"].is_string()
-                && !query["expected_compile_error"].is_string() && !query["shape"].is_object()
+            if !query["expected"].is_array()
+                && !query["expected_error"].is_string()
+                && !query["expected_compile_error"].is_string()
+                && !query["shape"].is_object()
             {
-                return Err(format!("{selector}: query requires expected rows, SQL shape or an error"));
+                return Err(format!(
+                    "{selector}: query requires expected rows, SQL shape or an error"
+                ));
             }
             let (namespace, name) = selector
                 .rsplit_once('.')
@@ -91,24 +122,37 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
                 .and_then(|entry| entry[2]["cell"].as_str())
                 .ok_or_else(|| format!("{group_name}: no saved name {selector}"))?;
             let scope = query["view"].as_str().unwrap_or(selector);
-            let packet = json!({
-                "selector":{"saved":{"namespace":namespace,"name":name,"cell":cell}},
-                "scope":{"path":path,"namespace":scope,"views":query["view_options"]}
-            }).to_string();
-            let compiled = model
-                .execute_saved("explorer", json!({"args":["--compile",packet]}), None, || false);
+            let views = serde_json::from_value(query["view_options"].clone())
+                .map_err(|error| error.to_string())?;
+            let request = DisplayRequest {
+                selector: DisplayTarget::Name {
+                    saved: SavedAddress {
+                        namespace: namespace.into(),
+                        name: name.into(),
+                        cell: cell.into(),
+                        domain: None,
+                    },
+                },
+                scope: Some(SavedDisplayScope {
+                    path: Some(path.clone()),
+                    namespace: Some(scope.into()),
+                    views,
+                }),
+            };
+            let compiled = compile_saved(&model, request);
             let mut query = query.clone();
             query["name"] = json!(name);
             if query["expected_compile_error"].is_string() {
                 query["compile_error"] = compiled.err().map_or(Value::Null, Value::String);
             } else {
-                let compiled = compiled.map_err(|error| format!("fixture query {selector}: {error}"))?;
-                query["sql"] = compiled["sql"].clone();
-                query["parameters"] = compiled["parameters"].clone();
+                let compiled =
+                    compiled.map_err(|error| format!("fixture query {selector}: {error}"))?;
+                query["sql"] = json!(compiled.query.sql);
+                query["parameters"] = json!(compiled.query.parameters);
                 if query["shape"].is_object() {
-                    query["inspection"] = compiled["inspection"].clone();
-                    query["grouping"] = compiled["grouping"].clone();
-                    query["dialect"] = compiled["dialect"].clone();
+                    query["inspection"] = saved::wire(compiled.inspection)?;
+                    query["grouping"] = json!(compiled.query.grouping);
+                    query["dialect"] = json!(compiled.query.dialect);
                 }
             }
             compiled_queries.push(query);
@@ -151,9 +195,14 @@ fn schema_check(w: &Workspace, args: &[String]) -> Result<Value> {
     let issues = typeql_core::conformance::compare(&expected, &catalog, schema)
         .map_err(|error| error.to_string())?;
     if !issues.is_empty() {
-        return Err(format!("physical schema does not conform:\n{}", issues.join("\n")));
+        return Err(format!(
+            "physical schema does not conform:\n{}",
+            issues.join("\n")
+        ));
     }
-    Ok(json!("physical schema conforms to the TypeQL storage contract"))
+    Ok(json!(
+        "physical schema conforms to the TypeQL storage contract"
+    ))
 }
 fn specs(w: &Workspace, args: &[String]) -> Result<Value> {
     let modules = if args.is_empty() {
@@ -201,6 +250,19 @@ fn specs(w: &Workspace, args: &[String]) -> Result<Value> {
     }
     Ok(json!({"tests":total,"failures":failed}))
 }
+fn compile_saved(
+    model: &crate::model_builder::ModelBuilder,
+    request: DisplayRequest,
+) -> Result<typeql_core::read_model::CompiledProjection> {
+    let request = SavedRequest::Explorer(Box::new(ExplorerRequest::Compile(request)));
+    let SavedReply::Explorer(ExplorerOutput::Compiled(result)) =
+        model.execute_saved(request, || false)?
+    else {
+        return Err("Unexpected saved SQL response".into());
+    };
+    Ok(*result)
+}
+
 pub fn run(command: &str, args: &[String]) -> Result<i32> {
     let w = Workspace::discover()?;
     if command == "lock" {
@@ -225,14 +287,33 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         return Ok(if command == "check" && errors { 1 } else { 0 });
     }
     if command == "sql" {
-        let as_json=match args {[]=>false,[option] if option=="--json"=>true,_=>return Err("usage: typeql sql [--json]".into())};
-        let path=crate::scheduler::module_path(&w,&w.entrypoint).ok_or("saved entrypoint does not exist")?;
-        let packet=json!({"selector":{"path":path}}).to_string();
-        let model=crate::model_builder::ModelBuilder::shared(w)?;
-        let report=model.rebuild(||false)?;
-        if report["errors"].as_array().is_some_and(|errors|!errors.is_empty()) {return Err(report["errors"].to_string());}
-        let compiled=model.execute_saved("explorer",json!({"args":["--compile",packet]}),None,||false)?;
-        if as_json {println!("{compiled}")} else {println!("{}",compiled["sql"].as_str().ok_or("SQL compiler returned no SQL")?)}
+        let as_json = match args {
+            [] => false,
+            [option] if option == "--json" => true,
+            _ => return Err("usage: typeql sql [--json]".into()),
+        };
+        let path = crate::scheduler::module_path(&w, &w.entrypoint)
+            .ok_or("saved entrypoint does not exist")?;
+        let request = DisplayRequest {
+            selector: DisplayTarget::File {
+                path: crate::platform::normalized(&path),
+            },
+            scope: None,
+        };
+        let model = crate::model_builder::ModelBuilder::shared(w)?;
+        let report = model.rebuild(|| false)?;
+        if report["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty())
+        {
+            return Err(report["errors"].to_string());
+        }
+        let compiled = compile_saved(&model, request)?;
+        if as_json {
+            println!("{}", saved::wire(compiled)?);
+        } else {
+            println!("{}", compiled.query.sql);
+        }
         return Ok(0);
     }
     if command == "preview" {
@@ -240,7 +321,11 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
             [name, mode] if mode == "--inspect" => inspect_saved(w, name, true)?,
             [mode, _] if mode == "--explorer" || mode == "--compile" => {
                 let model = crate::model_builder::ModelBuilder::shared(w)?;
-                model.execute_saved("explorer", json!({"args":args}), None, || false)?
+                let request = crate::requests::explorer_args(args)?;
+                let contract = crate::requests::explorer_contract(&request);
+                let reply =
+                    model.execute_saved(SavedRequest::Explorer(Box::new(request)), || false)?;
+                crate::requests::explorer_wire(contract, reply)?
             }
             _ => return Err("usage: typeql preview FILE.lua|NAMESPACE.NAME --inspect".into()),
         };
@@ -272,7 +357,9 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         schema_check(&w, args)?
     } else if command == "schema" {
         let model = crate::model_builder::ModelBuilder::shared(w)?;
-        model.execute_saved("schema", Value::Null, None, || false)?
+        model
+            .execute_saved(SavedRequest::Schema, || false)?
+            .wire()?
     } else {
         return Err(format!("unknown command: {command}"));
     };

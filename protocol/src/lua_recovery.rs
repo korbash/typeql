@@ -12,14 +12,14 @@ pub struct SyntaxError {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SyntaxRange {
-    start: SyntaxPosition,
-    end: SyntaxPosition,
+    pub start: SyntaxPosition,
+    pub end: SyntaxPosition,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-struct SyntaxPosition {
-    line: usize,
-    character: usize,
+pub struct SyntaxPosition {
+    pub line: usize,
+    pub character: usize,
 }
 
 fn position(source: &str, byte: usize, point: Point) -> SyntaxPosition {
@@ -80,8 +80,20 @@ mod tests {
             assert_eq!(errors.len(), 1, "{errors:?}");
             let range = &errors[0].range;
             let column = valid.encode_utf16().count();
-            assert_eq!(range.start, SyntaxPosition { line, character: column });
-            assert_eq!(range.end, SyntaxPosition { line, character: column + 1 });
+            assert_eq!(
+                range.start,
+                SyntaxPosition {
+                    line,
+                    character: column
+                }
+            );
+            assert_eq!(
+                range.end,
+                SyntaxPosition {
+                    line,
+                    character: column + 1
+                }
+            );
         }
     }
 }

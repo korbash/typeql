@@ -79,7 +79,11 @@ fn saved_type_projection_reads_its_cell_without_publication() {
     let published = owner.published().unwrap();
     let store = crate::storage::Store::reader(&published).unwrap();
     let before = store.stats();
-    let view = published.query(&json!({"kind":"inspect_model","selector":{"namespace":"fixture","name":"Row"}})).unwrap();
+    let selector = crate::read_model::InspectSelector::Name {
+        namespace: "fixture".into(),
+        name: "Row".into(),
+    };
+    let view = serde_json::to_value(published.inspect_model(selector).unwrap()).unwrap();
     let cell = store.cell_name("fixture", "Row").unwrap().unwrap().cell;
     assert_eq!(view["dimension"]["cell"], cell.0);
     assert_eq!(view["dimension"]["type"]["name"], "Row");
@@ -274,7 +278,7 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
                     |_, _| Err("a Unit tuple does not require a physical binding".into()),
                 ).unwrap();
                 let query = crate::sql::compile_graph(graph).unwrap();
-                let sql = query["sql"].as_str().unwrap();
+                let sql = query.sql;
                 assert!(sql.contains("ARRAY_CONSTRUCT(ARRAY_CONSTRUCT(0, FALSE), '')"), "{sql}");
             }
             _ => panic!("unexpected saved product expression"),

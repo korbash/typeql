@@ -1,0 +1,255 @@
+//! Commands queued after the owner has published all preceding saves.
+use crate::{platform, protocol::Explorer, syntax};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use typeql_core::read_model::{
+    ExplorerOutput, ExplorerRequest, ExportSite, InspectSelector, InspectTarget, Inspection,
+    ModelInspection, Reference, SavedSource, SchemaTable,
+};
+use typeql_protocol::lua::{SyntaxPosition, SyntaxRange};
+
+#[derive(Deserialize, Serialize)]
+#[serde(
+    tag = "operation",
+    content = "request",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub(crate) enum SavedRequest {
+    Editor(EditorRead),
+    Diagnostic { path: String },
+    Inspect(InspectTarget),
+    InspectModel(InspectSelector),
+    Schema,
+    Explorer(Box<ExplorerRequest>),
+    Lua(CliRequest),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub(crate) enum SavedReply {
+    Editor(Value),
+    Diagnostic(DiagnosticReport),
+    Inspection(Inspection),
+    ModelInspection(ModelInspection),
+    Schema(Vec<SchemaTable>),
+    Explorer(ExplorerOutput),
+    Lua(Value),
+}
+
+impl SavedReply {
+    pub(crate) fn wire(self) -> Result<Value, String> {
+        match self {
+            Self::Editor(reply) | Self::Lua(reply) => Ok(reply),
+            Self::Diagnostic(reply) => wire(reply),
+            Self::Inspection(reply) => wire(reply),
+            Self::ModelInspection(reply) => wire(reply),
+            Self::Schema(reply) => wire(reply),
+            Self::Explorer(reply) => wire(reply),
+        }
+    }
+}
+
+pub(crate) fn wire<T: Serialize>(value: T) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|error| error.to_string())
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum CliRequest {
+    Request { client: String, request: Value },
+    Close { client: String },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum EditorOperation {
+    Hover,
+    Definition,
+    Completion,
+}
+
+impl EditorOperation {
+    pub(crate) fn parse(operation: &str) -> Option<Self> {
+        match operation {
+            "hover" => Some(Self::Hover),
+            "definition" => Some(Self::Definition),
+            "completion" => Some(Self::Completion),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn empty(self) -> Value {
+        match self {
+            Self::Completion => json!({"isIncomplete":false,"items":[]}),
+            Self::Hover | Self::Definition => Value::Null,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum EditorPresentation {
+    Hover {
+        identifier: syntax::Identifier,
+        method: bool,
+    },
+    Definition {
+        method: bool,
+    },
+    Completion {
+        prefix: String,
+        method_access: bool,
+    },
+}
+
+impl EditorPresentation {
+    pub(crate) fn operation(&self) -> EditorOperation {
+        match self {
+            Self::Hover { .. } => EditorOperation::Hover,
+            Self::Definition { .. } => EditorOperation::Definition,
+            Self::Completion { .. } => EditorOperation::Completion,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EditorRead {
+    pub(crate) path: String,
+    pub(crate) presentation: EditorPresentation,
+    pub(crate) probe: Option<EditorProbe>,
+    pub(crate) explorer: Option<EditorExplorer>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EditorExplorer {
+    pub(crate) url: String,
+    pub(crate) access_token: Option<String>,
+}
+impl From<&Explorer> for EditorExplorer {
+    fn from(explorer: &Explorer) -> Self {
+        Self {
+            url: explorer.url.clone(),
+            access_token: explorer.access_token.clone(),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EditorProbe {
+    pub(crate) expression: String,
+    pub(crate) declaration: Option<ExportSite>,
+    pub(crate) reference: Option<Reference>,
+}
+
+impl EditorRead {
+    pub(crate) fn hover_or_definition(
+        operation: EditorOperation,
+        syntax: &syntax::HoverSyntax,
+        path: &std::path::Path,
+        source: &str,
+        explorer: Option<&Explorer>,
+    ) -> Self {
+        use syntax::HoverRole;
+        let expression = match syntax.role {
+            HoverRole::Method => syntax.receiver.as_deref(),
+            HoverRole::MetricField => None,
+            HoverRole::Identifier | HoverRole::Member => syntax
+                .runtime_expression
+                .as_deref()
+                .or(syntax.expression.as_deref()),
+        };
+        let probe = expression
+            .zip(syntax.probe_offset)
+            .map(|(expression, offset)| {
+                let declaration = (syntax.role == HoverRole::Member
+                    && syntax.runtime_expression.as_deref() == Some(expression))
+                .then(|| ExportSite {
+                    name: syntax.identifier.name.clone(),
+                    line: syntax.identifier.range.start.line,
+                });
+                EditorProbe {
+                    expression: expression.into(),
+                    declaration,
+                    reference: syntax::saved_namespace_reference(source, offset, expression),
+                }
+            });
+        let method = syntax.role == HoverRole::Method;
+        let presentation = match operation {
+            EditorOperation::Hover => EditorPresentation::Hover {
+                identifier: syntax.identifier.clone(),
+                method,
+            },
+            EditorOperation::Definition => EditorPresentation::Definition { method },
+            EditorOperation::Completion => unreachable!("completion uses its own syntax"),
+        };
+        Self {
+            path: platform::normalized(path),
+            presentation,
+            probe,
+            explorer: explorer.map(EditorExplorer::from),
+        }
+    }
+
+    pub(crate) fn completion(
+        syntax: syntax::CompletionSyntax,
+        path: &std::path::Path,
+        source: &str,
+        explorer: Option<&Explorer>,
+    ) -> Self {
+        let probe = syntax.probe_offset.map(|offset| EditorProbe {
+            reference: syntax::saved_namespace_reference(source, offset, &syntax.receiver),
+            expression: syntax.receiver,
+            declaration: None,
+        });
+        Self {
+            path: platform::normalized(path),
+            presentation: EditorPresentation::Completion {
+                prefix: syntax.prefix,
+                method_access: syntax.method_access,
+            },
+            probe,
+            explorer: explorer.map(EditorExplorer::from),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct DiagnosticReport {
+    #[serde(flatten)]
+    pub(crate) source: Option<SavedSource>,
+    pub(crate) items: Vec<DiagnosticItem>,
+}
+
+impl DiagnosticReport {
+    pub(crate) fn failure(message: String) -> Self {
+        Self {
+            source: None,
+            items: vec![DiagnosticItem::new(message, None, 0)],
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct DiagnosticItem {
+    range: SyntaxRange,
+    severity: u8,
+    source: String,
+    message: String,
+}
+
+impl DiagnosticItem {
+    pub(crate) fn new(message: String, range: Option<SyntaxRange>, line: usize) -> Self {
+        Self {
+            range: range.unwrap_or(SyntaxRange {
+                start: SyntaxPosition { line, character: 0 },
+                end: SyntaxPosition { line, character: 1 },
+            }),
+            severity: 1,
+            source: "TypeQL".into(),
+            message,
+        }
+    }
+}
