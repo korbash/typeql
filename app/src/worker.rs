@@ -483,12 +483,11 @@ impl Worker {
         self.deadline = Some(previous.unwrap_or_else(|| Deadline::new(Budget::Rebuild)));
         let result: Result<BuildStats, RequestFailure> = (|| {
             let host = self.builder_host.as_ref().unwrap().clone();
-            let path = crate::scheduler::module_path(workspace, &workspace.entrypoint)
-                .unwrap_or_else(|| {
-                    workspace
-                        .root
-                        .join(workspace.entrypoint.replace('.', "/") + ".lua")
-                });
+            let path = workspace.entrypoint_path().unwrap_or_else(|| {
+                workspace
+                    .root
+                    .join(workspace.entrypoint.replace('.', "/") + ".lua")
+            });
             let root = ModulePath {
                 name: workspace.entrypoint.clone(),
                 path: crate::platform::normalized(&path),

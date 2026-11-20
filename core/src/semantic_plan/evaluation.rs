@@ -78,9 +78,7 @@ impl Evaluator {
                 named,
                 fields,
             } => self.product(formula, *pair, *named, fields, &mut fetch),
-            CubePopulation(_) | CubeAxis(_) | CubeLevel | CubeLevelOnKeys(_) => {
-                self.cube(formula, &mut fetch)
-            }
+            CubePopulation(_) | CubeAxis(_) | CubeLevel => self.cube(formula, &mut fetch),
             Call { method, arguments } => match method.evaluator() {
                 Evaluation::Aggregate => self.aggregate(formula, *method, arguments, &mut fetch),
                 Evaluation::Cube => self.cube_key(formula, arguments, &mut fetch),

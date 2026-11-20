@@ -36,10 +36,28 @@ impl Graph {
         method: Option<Method>,
         arguments: &[&LuaArgument],
     ) -> Result<CellFormula> {
-        if method == Some(Method::Case) {
+        let method = match (&syntax.builtin, method) {
+            (Some(BuiltinCall::Filter), _) => Method::Filter,
+            (None, Some(method)) => method,
+            (None, None) => {
+                return crate::context::with(|context| {
+                    if matches!(
+                        context.store.cell_result_required(&receiver)?.value,
+                        crate::semantic_plan::values::Value::Error(_)
+                    ) {
+                        return context
+                            .store
+                            .cell_formula(&receiver)?
+                            .ok_or_else(|| "missing failed call operand".into());
+                    }
+                    Err("metric call has been removed; apply metrics through receiver.name".into())
+                });
+            }
+        };
+        if method == Method::Case {
             return self.case_formula(receiver, arguments);
         }
-        if method == Some(Method::Literal) {
+        if method == Method::Literal {
             use crate::lua_boundary::{ScalarKind, ScalarSyntax};
             let mut value = arguments
                 .first()
@@ -73,17 +91,13 @@ impl Graph {
         let mut inputs = vec![receiver];
         let mut values = Vec::new();
         for (index, argument) in arguments.iter().enumerate() {
-            if index == 0 && matches!(method, Some(Method::Asof | Method::Inverse)) {
+            if index == 0 && matches!(method, Method::Asof | Method::Inverse) {
                 inputs.push(self.scalar_argument(argument)?);
                 values.push(Argument::Input(1));
             } else {
                 values.push(self.argument_recipe(argument, &mut inputs)?);
             }
         }
-        let method = match syntax.builtin {
-            Some(BuiltinCall::Filter) => Method::Filter,
-            None => method.unwrap_or(Method::RemovedApply),
-        };
         Ok(CellFormula {
             operation: Operation::Call {
                 method,

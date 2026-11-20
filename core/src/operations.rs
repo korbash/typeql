@@ -425,7 +425,7 @@ macro_rules! builtins {
         scalar { $($scalar:ident => $call:expr, $result:literal, $min:expr, $max:expr, $syntax:expr;)* }
     ) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-        pub(crate) enum Method { $($method,)* RemovedApply }
+        pub(crate) enum Method { $($method,)* }
         impl Method {
             pub(crate) fn from_name(name: &str) -> Option<Self> {
                 match name {
@@ -436,19 +436,16 @@ macro_rules! builtins {
             pub(crate) const fn name(self) -> &'static str {
                 match self {
                     $(Self::$method => $name,)*
-                    Self::RemovedApply => "call",
                 }
             }
             pub(crate) fn evaluator(self) -> Evaluation {
                 match self {
                     $(Self::$method => $evaluation,)*
-                    Self::RemovedApply => Evaluation::Basic(BasicMethod::Special),
                 }
             }
             fn display_signature(self) -> Option<Signature> {
                 match self {
                     $(Self::$method => $display,)*
-                    Self::RemovedApply => None,
                 }
             }
         }

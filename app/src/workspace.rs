@@ -36,6 +36,19 @@ fn descriptor(path: &Path) -> Result<Descriptor, String> {
     }
 }
 impl Workspace {
+    pub(crate) fn entrypoint_path(&self) -> Option<PathBuf> {
+        let name = self.entrypoint.replace('.', "/");
+        [
+            format!("lua/{name}.lua"),
+            format!("lua/{name}/init.lua"),
+            format!("{name}.lua"),
+            format!("{name}/init.lua"),
+        ]
+        .into_iter()
+        .map(|path| self.root.join(path))
+        .find(|path| path.is_file())
+    }
+
     pub fn load(root: &Path) -> Result<Self, String> {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         let mut root = absolute(&cwd, root);

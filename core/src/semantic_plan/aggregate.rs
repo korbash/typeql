@@ -15,7 +15,6 @@ pub(super) fn axis_column(index: usize) -> String {
 pub(super) fn grouping_column(index: usize) -> String {
     format!("__typeql_grouping_{}", index + 1)
 }
-pub(super) const LEVEL_VALUE: &str = "__typeql_level_value";
 pub(crate) struct Key {
     pub expression: Expr,
     pub dtype: super::Type,

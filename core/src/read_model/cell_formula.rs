@@ -146,9 +146,11 @@ pub(super) fn view(formula: &CellFormula) -> Value {
             ..
         } => ("call", json!({"method":"literal"})),
         Call { method, arguments } => {
-            let method = (*method != Method::RemovedApply).then(|| method.name());
             let arguments = arguments.iter().map(argument).collect::<Vec<_>>();
-            ("call", json!({"method":method,"arguments":arguments}))
+            (
+                "call",
+                json!({"method":method.name(),"arguments":arguments}),
+            )
         }
         Case => ("case", Value::Null),
         OneOf => ("one-of", Value::Null),
@@ -178,7 +180,6 @@ pub(super) fn view(formula: &CellFormula) -> Value {
         CubePopulation(by) => ("cube-population", json!({"by":argument(by)})),
         CubeAxis(role) => ("cube-axis", json!(role)),
         CubeLevel => ("cube-level", Value::Null),
-        CubeLevelOnKeys(roles) => ("cube-level-on-keys", json!(roles)),
         ImplementationRead(binding) => ("implementation-read", json!({"binding":binding})),
         ImplementationColumn(column) => ("implementation-column", json!({"column":column})),
         Error(message) => ("error", json!(message)),

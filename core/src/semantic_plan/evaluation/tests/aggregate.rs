@@ -260,26 +260,6 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
     };
     let level_value = evaluate(&mut evaluator, &level_member, &cells);
     let level_member = insert(&mut cells, level_member, level_value);
-    let buyer_level = project(
-        &mut cells,
-        &mut evaluator,
-        Operation::CubeLevelOnKeys(["buyer".into()].into()),
-        &total,
-    );
-    let total_level = project(
-        &mut cells,
-        &mut evaluator,
-        Operation::CubeLevelOnKeys(Default::default()),
-        &total,
-    );
-    assert_eq!(
-        cube_domain(&cells, &buyer_level).hash().unwrap(),
-        user.hash().unwrap()
-    );
-    assert_eq!(
-        cube_domain(&cells, &total_level).hash().unwrap(),
-        types["Unit"].hash().unwrap()
-    );
     let compile = |id: &CellId| {
         let graph = sql_fixture::dimension(&cells, id, "fact", |_, _| {
             serde_json::from_value::<crate::model::Plan>(json!({
@@ -295,11 +275,6 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
     assert!(
         population_sql.contains("COUNT(1)") && population_sql.contains("GROUPING("),
         "{population_sql}"
-    );
-    let level_sql = compile(&total_level);
-    assert!(
-        level_sql.contains(" = 1") && level_sql.contains("GROUPING("),
-        "{level_sql}"
     );
     let level_projection_sql = compile(&level_member);
     for part in [

@@ -264,17 +264,6 @@ impl Client {
     pub fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         result(read(&self.open(method, params)?)?)
     }
-    pub fn call_cancellable(
-        &self,
-        method: &str,
-        params: Value,
-        cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<Value, String> {
-        self.call_until(method, params, || {
-            cancel.load(std::sync::atomic::Ordering::Acquire)
-        })
-        .map_err(String::from)
-    }
     pub(crate) fn call_until(
         &self,
         method: &str,

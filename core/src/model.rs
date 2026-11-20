@@ -133,7 +133,6 @@ pub struct Plan<T = String, S = Source> {
 pub(crate) enum MetricShape {
     Scalar,
     Row,
-    Struct,
     Pair {
         components: usize,
         contains_rollup: bool,

@@ -104,7 +104,7 @@ impl ModelBuilder {
         // Startup only compares saved bytes. The semantic scanner runs at a request barrier.
         let files = host.saved_files().ok_or("Missing saved file controller")?;
         let mut paths = files.paths().map_err(|e| e.to_string())?;
-        if let Some(path) = crate::scheduler::module_path(&workspace, &workspace.entrypoint) {
+        if let Some(path) = workspace.entrypoint_path() {
             paths.push(path.to_string_lossy().into_owned());
         }
         files
@@ -476,7 +476,8 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                     .map_err(|e| e.to_string())?
                     .into_iter()
                     .collect();
-                let observed = crate::scheduler::module_path(&workspace, &workspace.entrypoint)
+                let observed = workspace
+                    .entrypoint_path()
                     .is_some_and(|path| known.contains(path.to_string_lossy().as_ref()));
                 if pending.is_empty() && revision > 0 && observed {
                     return Ok(

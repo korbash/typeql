@@ -137,9 +137,6 @@ impl Evaluator {
                 value,
             });
         }
-        if method == Some(Method::RemovedApply) {
-            return Err("metric call has been removed; apply metrics through receiver.name".into());
-        }
         let first = inputs.first().ok_or("scalar operation requires a metric")?;
         if operation_is_literal || method == Some(Method::AsType) {
             return self.explicit_value(first, inputs.get(1), operation_is_literal);

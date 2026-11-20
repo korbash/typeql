@@ -33,133 +33,86 @@ impl Evaluator {
         let [input] = inputs.as_slice() else {
             return Err("cube builder expects one receiver".into());
         };
-        if matches!(
-            formula.operation,
-            Operation::CubeAxis(_) | Operation::CubeLevel
-        ) {
-            let StaticType::Set(domain @ Type::Cube(schema)) = &input.value.r#type else {
-                return Err("axis requires a cube row dimension".into());
-            };
-            let source = Source::Nominal {
-                domain: domain.clone(),
-            };
-            let identity = Expr::Node(Box::new(Expression {
-                meta: Default::default(),
-                kind: ExpressionKind::Field {
-                    plan: source.clone(),
-                    name: crate::model::FACT_IDENTITY.into(),
-                },
-            }));
-            let (expression, result, nullable) =
-                if let Operation::CubeAxis(role) = &formula.operation {
-                    let index = schema
-                        .roles
-                        .keys()
-                        .position(|name| name == role)
-                        .ok_or("unknown cube role")?;
-                    let axis = &schema.roles[role];
-                    let cast = crate::model::CubeCast::from_storage(&axis.dtype.storage_kind()?);
-                    let projection = crate::model::CubeProjection::Value {
-                        cast,
-                        rolled: axis.rolled,
-                        keyed: false,
-                    };
-                    let expression = ExpressionKind::CubeAxis {
-                        row: identity,
-                        index,
-                        projection,
-                    };
-                    let result = if axis.rolled {
-                        axis.dtype.union(self.builtins.require("Null")?)?
-                    } else {
-                        axis.dtype.clone()
-                    };
-                    (expression, result, axis.rolled)
-                } else {
-                    let roles = schema
-                        .roles
-                        .iter()
-                        .map(|(name, axis)| crate::model::CubeRole {
-                            name: name.clone(),
-                            rolled: axis.rolled,
-                        })
-                        .collect::<Vec<_>>();
-                    let result = Type::CubeLevel(Some(
-                        roles
-                            .iter()
-                            .map(|role| (role.name.clone(), role.rolled))
-                            .collect(),
-                    ));
-                    (
-                        ExpressionKind::CubeLevel {
-                            row: identity,
-                            roles,
-                        },
-                        result,
-                        false,
-                    )
-                };
-            let expression = Expr::Node(Box::new(Expression {
-                meta: Default::default(),
-                kind: expression,
-            }));
-            return Completed::new(
-                Value::Metric(MetricPlan {
-                    shape: crate::model::MetricShape::Scalar,
-                    source,
-                    expression: expression,
-                    properties: crate::metric_properties::Properties {
-                        nullable,
-                        unused: false,
-                        unused_origins: None,
-                    },
-                    unique: false,
-                }),
-                StaticType::Metric(MetricType {
-                    domain: domain.clone(),
-                    result,
-                }),
-            );
-        }
-        let (plan, dtype) = metric(input)?;
-        let Type::Cube(schema) = &dtype.domain else {
-            return Err("cube result requires a metric on cube rows".into());
+        let StaticType::Set(domain @ Type::Cube(schema)) = &input.value.r#type else {
+            return Err("axis requires a cube row dimension".into());
         };
-        let Operation::CubeLevelOnKeys(present) = &formula.operation else {
-            unreachable!()
+        let source = Source::Nominal {
+            domain: domain.clone(),
         };
-        if present.iter().any(|role| !schema.roles.contains_key(role)) {
-            return Err("cube level contains an unknown role".into());
-        }
-        let mut axes = Vec::new();
-        for (role, axis) in &schema.roles {
-            if present.contains(role) {
-                axes.push(axis.dtype.clone());
-            } else if !axis.rolled {
-                return Err("cube level must include all fixed roles".into());
-            }
-        }
-        let domain = kernel::domain(axes, &self.builtins)?;
-        let source = Source::CubeLevel {
-            metric: input.cell.clone(),
-            present: present.clone(),
-        };
-        let expression = Expr::Node(Box::new(Expression {
+        let identity = Expr::Node(Box::new(Expression {
             meta: Default::default(),
             kind: ExpressionKind::Field {
                 plan: source.clone(),
-                name: kernel::LEVEL_VALUE.into(),
+                name: crate::model::FACT_IDENTITY.into(),
             },
+        }));
+        let (expression, result, nullable) = if let Operation::CubeAxis(role) = &formula.operation {
+            let index = schema
+                .roles
+                .keys()
+                .position(|name| name == role)
+                .ok_or("unknown cube role")?;
+            let axis = &schema.roles[role];
+            let cast = crate::model::CubeCast::from_storage(&axis.dtype.storage_kind()?);
+            let projection = crate::model::CubeProjection::Value {
+                cast,
+                rolled: axis.rolled,
+                keyed: false,
+            };
+            let expression = ExpressionKind::CubeAxis {
+                row: identity,
+                index,
+                projection,
+            };
+            let result = if axis.rolled {
+                axis.dtype.union(self.builtins.require("Null")?)?
+            } else {
+                axis.dtype.clone()
+            };
+            (expression, result, axis.rolled)
+        } else {
+            let roles = schema
+                .roles
+                .iter()
+                .map(|(name, axis)| crate::model::CubeRole {
+                    name: name.clone(),
+                    rolled: axis.rolled,
+                })
+                .collect::<Vec<_>>();
+            let result = Type::CubeLevel(Some(
+                roles
+                    .iter()
+                    .map(|role| (role.name.clone(), role.rolled))
+                    .collect(),
+            ));
+            (
+                ExpressionKind::CubeLevel {
+                    row: identity,
+                    roles,
+                },
+                result,
+                false,
+            )
+        };
+        let expression = Expr::Node(Box::new(Expression {
+            meta: Default::default(),
+            kind: expression,
         }));
         Completed::new(
             Value::Metric(MetricPlan {
+                shape: crate::model::MetricShape::Scalar,
                 source,
                 expression: expression,
-                ..plan.clone()
+                properties: crate::metric_properties::Properties {
+                    nullable,
+                    unused: false,
+                    unused_origins: None,
+                },
+                unique: false,
             }),
             StaticType::Metric(MetricType {
-                domain,
-                result: dtype.result.clone(),
+                domain: domain.clone(),
+                result,
             }),
         )
     }

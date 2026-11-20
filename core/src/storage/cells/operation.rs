@@ -11,7 +11,7 @@ use crate::{
     },
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Operation {
@@ -77,7 +77,6 @@ pub(crate) enum Operation {
     CubePopulation(Argument),
     CubeAxis(String),
     CubeLevel,
-    CubeLevelOnKeys(BTreeSet<String>),
     ImplementationRead(String),
     ImplementationColumn(String),
     Error(String),

@@ -50,9 +50,9 @@ pub fn qualified(value: &str) -> String {
 fn cube_projection(row: &str, index: usize, projection: CubeProjection) -> String {
     let role = format!("GET({row}, {})", index + 1);
     match projection {
+        CubeProjection::RawValue => format!("GET({role}, 1)"),
         CubeProjection::Key => format!("GET({role}, 2)"),
         CubeProjection::Grouping => format!("CAST(GET({role}, 0) AS DOUBLE)"),
-        CubeProjection::RawValue => format!("GET({role}, 1)"),
         CubeProjection::Value { cast, rolled, .. } => {
             let carrier = format!("GET({role}, 1)");
             let carrier = cast

@@ -37,10 +37,6 @@ pub(crate) enum Source {
         axes: Vec<ExpressionPlan>,
         schema: super::CubeSchema,
     },
-    CubeLevel {
-        metric: CellId,
-        present: BTreeSet<String>,
-    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct MetricType {
@@ -226,7 +222,7 @@ impl Source {
         match self {
             Source::Read { .. } => true,
             Source::Filter { .. } => true,
-            Source::Group { .. } | Source::Cube { .. } | Source::CubeLevel { .. } => include_groups,
+            Source::Group { .. } | Source::Cube { .. } => include_groups,
             Source::Union(parts) => parts
                 .iter()
                 .any(|part| part.dynamic_population(include_groups)),
@@ -240,7 +236,6 @@ impl Source {
         match self {
             Source::Unit | Source::Read { .. } | Source::Nominal { .. } => Ok(()),
             Source::Input(id) => visit(id),
-            Source::CubeLevel { metric, .. } => visit(metric),
             Source::Union(parts) => {
                 for part in parts {
                     part.visit_inputs(visit)?;
@@ -343,10 +338,7 @@ pub(crate) fn resolve_source(
                 active.remove(id);
                 Ok(resolved)
             }
-            Source::Unit
-            | Source::Read { .. }
-            | Source::Nominal { .. }
-            | Source::CubeLevel { .. } => Ok(source.clone()),
+            Source::Unit | Source::Read { .. } | Source::Nominal { .. } => Ok(source.clone()),
             Source::Union(parts) => {
                 let mut normalized = Vec::new();
                 for part in parts {

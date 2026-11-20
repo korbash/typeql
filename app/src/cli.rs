@@ -67,7 +67,8 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
         .as_str()
         .ok_or("fixture module requires a project path")?;
     let workspace = Workspace::load(&w.library.join(fixture_project))?;
-    let path = crate::scheduler::module_path(&workspace, &workspace.entrypoint)
+    let path = workspace
+        .entrypoint_path()
         .ok_or("fixture project entrypoint does not exist")?;
     let path = crate::platform::normalized(&path);
     let model = crate::model_builder::ModelBuilder::shared(workspace)?;
@@ -243,7 +244,8 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
             [option] if option == "--json" => true,
             _ => return Err("usage: typeql sql [--json]".into()),
         };
-        let path = crate::scheduler::module_path(&w, &w.entrypoint)
+        let path = w
+            .entrypoint_path()
             .ok_or("saved entrypoint does not exist")?;
         let request = DisplayRequest {
             selector: DisplayTarget::File {

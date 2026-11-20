@@ -944,7 +944,7 @@ impl View<'_> {
         while let Source::Filter { input, .. } = underlying {
             underlying = input;
         }
-        if matches!(underlying, Source::Cube { .. } | Source::CubeLevel { .. }) {
+        if matches!(underlying, Source::Cube { .. }) {
             let target = self.source(function, &function_formula, &function_source)?;
             let key = self.allocate(crate::formula::Expression {
                 meta: Default::default(),
@@ -1363,104 +1363,6 @@ impl View<'_> {
         }
         Ok(serde_json::json!({"branches":[],"cube":{"schema":domain.hash()?,"axes":axes}}))
     }
-    fn cube_level(
-        &mut self,
-        source: &Source,
-        formula: &CellFormula,
-        metric: &CellId,
-        present: &BTreeSet<String>,
-    ) -> Result<model::Source> {
-        use crate::formula::{Expression, Operator};
-        let key = self.source_key(source, formula)?;
-        let id = if let Some(id) = self.nominal_plans.get(&key) {
-            *id
-        } else {
-            Self::checked(formula, metric)?;
-            let (formula, value) = self.load(metric)?;
-            let super::values::StaticType::Metric(dtype) = value.r#type else {
-                return Err("cube level requires a metric".into());
-            };
-            let Type::Cube(schema) = dtype.domain else {
-                return Err("cube level requires a cube metric".into());
-            };
-            let Value::Metric(plan) = value.value else {
-                return Err("cube level requires a metric".into());
-            };
-            let population = self.source(metric, &formula, &plan.source)?;
-            let input = population.plan().ok_or("cube level has no input")?;
-            let identity = self.allocate(Expression {
-                meta: Default::default(),
-                kind: ExpressionKind::Field {
-                    plan: input,
-                    name: crate::model::FACT_IDENTITY.into(),
-                },
-            })?;
-            let mut axes = Vec::new();
-            let mut conditions = population.dimension_filter.into_iter().collect::<Vec<_>>();
-            for (index, role) in schema.roles.keys().enumerate() {
-                let present = present.contains(role);
-                if present {
-                    axes.push(self.cube_axis(identity, index, model::CubeProjection::RawValue)?);
-                }
-                let flag = self.cube_axis(identity, index, model::CubeProjection::Grouping)?;
-                let expected = self.allocate(Expression {
-                    meta: Default::default(),
-                    kind: ExpressionKind::Literal {
-                        value: usize::from(!present).into(),
-                    },
-                })?;
-                conditions.push(self.allocate(Expression {
-                    meta: Default::default(),
-                    kind: ExpressionKind::Compare {
-                        operator: Operator::Equal,
-                        left: flag,
-                        right: expected,
-                    },
-                })?);
-            }
-            let mut keys = axes.into_iter();
-            let id_value = if let Some(first) = keys.next() {
-                keys.try_fold(first, |left, right| {
-                    self.allocate(Expression {
-                        meta: Default::default(),
-                        kind: ExpressionKind::Call {
-                            name: "tuple".into(),
-                            arguments: vec![left, right],
-                        },
-                    })
-                })?
-            } else {
-                self.unit_value()?
-            };
-            let value = self.independent(|view| view.cell(metric))?;
-            let id = self.plan(model::PlanKind::Project, None, None, None, id_value)?;
-            let plan = &mut self.plans[id - 1];
-            plan.name = "CubeLevel".into();
-            plan.input = Some(input);
-            plan.conditions = conditions;
-            plan.schema.push(model::Column {
-                name: super::aggregate::LEVEL_VALUE.into(),
-                kind: "variant".into(),
-                nullable: true,
-                unique: false,
-                physical: None,
-                expression: Some(value),
-                formula: Some(value),
-                unused: false,
-                value_type: None,
-                type_key: None,
-                description: None,
-            });
-            self.nominal_plans.insert(key.clone(), id);
-            id
-        };
-        Ok(model::Source {
-            tag: model::SourceKind::Plan,
-            id: Some(id),
-            key: Some(key),
-            ..Default::default()
-        })
-    }
     fn source(
         &mut self,
         owner: &CellId,
@@ -1701,9 +1603,6 @@ impl View<'_> {
                 })
             }
             Source::Cube { .. } => self.cube_population(owner, formula, source),
-            Source::CubeLevel { metric, present } => {
-                self.cube_level(source, formula, metric, present)
-            }
         }
     }
 }
