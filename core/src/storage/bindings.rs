@@ -179,7 +179,7 @@ mod tests {
             }),
         };
         store.physical_put("source", &binding).unwrap();
-        let before = store.stats()["cells_created"].clone();
+        let before = store.stats().cells_created;
         let Contract::Representation(ref mut source) = binding.contract else {
             unreachable!()
         };
@@ -188,7 +188,7 @@ mod tests {
             table: "second".into(),
         };
         store.physical_put("source", &binding).unwrap();
-        assert_eq!(store.stats()["cells_created"], before);
+        assert_eq!(store.stats().cells_created, before);
         let loaded = store.physical_binding("source").unwrap().unwrap();
         assert!(
             matches!(loaded.contract,Contract::Representation(Representation{storage:Storage::Table{table,..},..}) if table=="second")
@@ -199,7 +199,7 @@ mod tests {
         let Contract::Representation(ref mut source) = binding.contract else { unreachable!() };
         source.storage = Storage::Finite { rows: vec![BTreeMap::from([("id".into(), PhysicalLiteral::Integer(1)), ("title".into(), PhysicalLiteral::String("changed".into())), ("enabled".into(), PhysicalLiteral::Null)])] };
         store.physical_put("source", &binding).unwrap();
-        assert_eq!(store.stats()["cells_created"], before);
+        assert_eq!(store.stats().cells_created, before);
         assert!(matches!(store.physical_binding("source").unwrap().unwrap().contract, Contract::Representation(Representation{storage:Storage::Finite{rows},..}) if rows[0]["title"].json()=="changed"));
         store.cell_collect_garbage().unwrap();
         assert!(store.cell_formula(&cell).unwrap().is_some());

@@ -2,10 +2,10 @@
 use super::*;
 use crate::lua_boundary::{DimensionInput, SetBound, SetSyntax};
 use crate::storage::CellInput;
-pub(crate) fn check_references(references: &[Value]) -> Result<()> {
+pub(crate) fn check_references(references: &[String]) -> Result<()> {
     crate::context::with(|c| {
         let graph = c.module_graph.borrow();
-        for reference in references.iter().filter_map(Value::as_str) {
+        for reference in references {
             if let Some(cell) = graph.values.get(reference).and_then(AddressValue::cell) {
                 if let Some(message) = graph.error_message(cell)? {
                     return Err(message.into());

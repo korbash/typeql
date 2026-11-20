@@ -33,44 +33,36 @@ pub(crate) fn advance_saved_wave(finalize: bool) -> Result<()> {
         graph.saved_cell_wave().map(|_| ())
     })
 }
-pub(crate) fn execute(request: &Value) -> Result<Value> {
-    crate::context::with(|c| {
-        let mut graph = c.module_graph.borrow_mut();
-        match request["method"].as_str().unwrap_or("") {
-            "names_begin" => {
-                c.store.cell_names_begin();
-                Ok(json!(true))
-            }
-            "names_finish" => {
-                let outer=c.store.cell_names_outermost();
-                // Nested Lua calls may still bind their anonymous results.
-                if outer {c.store.cell_names_prepare()?;graph.saved_cell_wave()?;}
-                c.store.cell_names_finish()?;
-                if outer {c.store.cell_collect_garbage()?;}
-                Ok(json!(true))
-            }
-            "cell_wave" => {let wave=graph.saved_cell_wave()?;Ok(json!({"changed":wave.replacements.len()}))}
-            "module_failure" => {
-                let path = text(&request["path"])?;
-                let message = request["message"].as_str().unwrap_or("Module failed");
-                if let Some(name) = request["name"].as_str() {
-                    if c.store.record_syntax_failure(name, path, request["dependency"].as_str(), Some(&module_failure_message(message)))? {
-                        graph.saved_cell_wave()?;
-                        return Ok(json!(true));
-                    }
-                }
-                graph.reject_module(None, crate::lua_boundary::DeclarationLocation {
-                    path: path.into(), line: 1,
-                }, Some(request["code"].as_str().unwrap_or("module_failure")), request["name"].as_str(), message)?;
-                Ok(json!(true))
-            }
-            "diagnostics" => {
-                
-                c.store.cell_errors(request["path"].as_str()).map(Value::Array)
-            }
-            _ => Err("unknown module graph method".into()),
+pub(crate) fn finish_names(c: &crate::context::CoreContext) -> Result<()> {
+    let outer = c.store.cell_names_outermost();
+    // Nested Lua calls may still bind their anonymous results.
+    if outer {
+        c.store.cell_names_prepare()?;
+        c.module_graph.borrow_mut().saved_cell_wave()?;
+    }
+    c.store.cell_names_finish()?;
+    if outer {
+        c.store.cell_collect_garbage()?;
+    }
+    Ok(())
+}
+
+pub(crate) fn module_failure(c: &crate::context::CoreContext, failure: crate::lua_boundary::ModuleFailure) -> Result<()> {
+    let mut graph = c.module_graph.borrow_mut();
+    let message = failure.message.as_deref().unwrap_or("Module failed");
+    if let Some(name) = failure.name.as_deref() {
+        if c.store.record_syntax_failure(name, &failure.path, failure.dependency.as_deref(), Some(&module_failure_message(message)))? {
+            graph.saved_cell_wave()?;
+            return Ok(());
         }
-    })
+    }
+    graph.reject_module(
+        None,
+        crate::lua_boundary::DeclarationLocation { path: failure.path, line: 1 },
+        Some(failure.code.as_deref().unwrap_or("module_failure")),
+        failure.name.as_deref(),
+        message,
+    )
 }
 impl Graph {
     pub(crate) fn saved_cell_wave(&mut self)->Result<crate::storage::CellWave> {

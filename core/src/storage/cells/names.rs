@@ -747,14 +747,31 @@ impl Store {
             _ => Err("error name without an error result".into()),
         }
     }
-    pub(crate) fn cell_errors(&self, path: Option<&str>) -> Result<Vec<Value>> {
+    pub(crate) fn cell_errors(&self, path: Option<&str>) -> Result<Vec<CellDiagnostic>> {
         let mut diagnostics = BTreeMap::new();
         for (_, _, binding) in self.cell_error_names()? {
-            let mut diagnostic = binding.metadata["diagnostic"].clone();
-            if diagnostic.is_object() && path.is_none_or(|path| diagnostic["path"] == path) {
-                diagnostic["message"] = json!(self.cell_error_message(&binding)?);
-                diagnostics.insert(canonical_key(&diagnostic)?, diagnostic);
+            let Some(details) = binding.metadata["diagnostic"].as_object() else {
+                continue;
+            };
+            let diagnostic_path = details.get("path").and_then(Value::as_str);
+            if path.is_some_and(|path| diagnostic_path != Some(path)) {
+                continue;
             }
+            let message = self.cell_error_message(&binding)?;
+            let line = details.get("line").and_then(Value::as_u64);
+            let mut details = details.clone();
+            details.insert("message".into(), json!(message));
+            // Keep the existing ordering and deduplication of the public report.
+            let key = canonical_key(&details)?;
+            details.remove("message");
+            let path = diagnostic_path.map(str::to_owned);
+            if path.is_some() {
+                details.remove("path");
+            }
+            if line.is_some() {
+                details.remove("line");
+            }
+            diagnostics.insert(key, CellDiagnostic { path, line, message, details });
         }
         Ok(diagnostics.into_values().collect())
     }

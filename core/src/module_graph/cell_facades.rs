@@ -7,11 +7,6 @@ pub(super) fn hash(value: &impl serde::Serialize) -> Result<String> {
         Sha256::digest(crate::storage::canonical_key(value)?)
     ))
 }
-pub(super) fn text<'a>(value: &'a Value) -> Result<&'a str> {
-    value
-        .as_str()
-        .ok_or_else(|| "missing graph reference".into())
-}
 /// The retained composition has one constructor for ordinary declaration
 /// publication and memo restoration. Only current Names supply metric members.
 pub(super) fn compose_current_names(scope: &str, constraints: impl IntoIterator<Item=CellId>) -> Result<CellId> {

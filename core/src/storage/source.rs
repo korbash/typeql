@@ -444,7 +444,7 @@ mod propagation_tests {
         db.file(&path_str).unwrap();
         let code = db.module_callable(&key).unwrap().unwrap();
         assert_eq!((code.line, code.last), (2, 4));
-        assert_eq!(db.stats()["object_writes"], 0);
+        assert_eq!(db.stats().object_writes, 0);
         std::fs::remove_file(path).unwrap();
     }
     
@@ -489,11 +489,11 @@ mod propagation_tests {
 }
 
 impl Store {
-    pub(super) fn syntax_state(&self, path: &str) -> Result<Value> {
-        let Some(file) = self.source_record(path)? else {
-            return Ok(serde_json::json!({}));
-        };
-        Ok(serde_json::json!({"source":file.source,"errors":file.syntax}))
+    pub(crate) fn syntax_state(&self, path: &str) -> Result<Option<crate::lua_boundary::SyntaxState>> {
+        Ok(self.source_record(path)?.map(|file| crate::lua_boundary::SyntaxState {
+            source: file.source,
+            errors: file.syntax,
+        }))
     }
 }
 

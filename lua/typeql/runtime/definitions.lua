@@ -47,13 +47,13 @@ local function sorted(values)
   local keys={};for key in pairs(values) do keys[#keys+1]=key end
   table.sort(keys,function(a,b) return tostring(a)<tostring(b) end);return keys
 end
-local function callable_record(value,selector)
+local function callable_record(value)
   local info=debug.getinfo(value,'Su')
   -- Parameter names are code metadata. No runtime stack locals or upvalues are read.
   local parameters=J.array();for i=1,info.nparams do parameters[i]=debug.getlocal(value,i) end
   local metadata=require('typeql.function_metadata')
   local fallbacks=J.object();for _,name in ipairs(parameters) do fallbacks[name]=metadata.has_fallback(value,name) end
-  local spec={selector=selector,path=assert(info.source:match('^@(.+)$'),'native functions cannot be model exports'),
+  local spec={path=assert(info.source:match('^@(.+)$'),'native functions cannot be model exports'),
     line=math.max(1,info.linedefined),last=math.max(1,info.lastlinedefined),parameters=parameters,vararg=info.isvararg,
     fallbacks=fallbacks,documentation=metadata.get(value)}
   functions[value]=spec
@@ -81,7 +81,7 @@ local function module_function(key,code,target,source)
     local descriptor=code or clean(N.request{operation='storage',method='module_callable',key=key})
     assert(descriptor,'exported Lua function is unavailable')
     local spec={};for name,value in pairs(descriptor) do spec[name]=value end
-    spec.kind='Function';spec.code=key;spec.selector=key.selector;spec.module_callable=true;spec.module_name=key.module
+    spec.kind='Function';spec.code=key;spec.module_callable=true;spec.module_name=key.module
     spec.restored=true;spec.bound=target;spec.compiled_source=source
     functions[wrapper]=spec
     if clean(spec.documentation) then require('typeql.function_metadata').describe(wrapper,spec.documentation) end
@@ -93,7 +93,7 @@ function M.declare_namespace_function(namespace,name,fn)
   local known=named_functions[fn] or functions[fn] and functions[fn].code
   if known then return {key=known} end
   local key={module=executing_module and executing_module.name or "",selector="namespace:"..J.encode(J.array{namespace,name})}
-  local code=callable_record(fn,key.selector)
+  local code=callable_record(fn)
   named_functions[fn]=key
   if executing_module then module_function(key,code,fn,executing_module.source) end
   return {key=key,code=code}
@@ -169,7 +169,7 @@ function M.module_output(value,name,source)
       local key=old and old.code or named_functions[value] or bound[value]
       if not key then
         key={module=name,selector=J.encode(path)}
-        callables[key.selector]=callable_record(value,key.selector)
+        callables[key.selector]=callable_record(value)
         bound[value]=key
       end
       return {kind='Callable',value=key}

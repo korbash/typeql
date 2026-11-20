@@ -2,9 +2,10 @@
 //! handles; they never enter formula IDs, type hashes or persisted name keys.
 use crate::{
     context::{self, CoreContext},
-    CoreError,
+    CoreError, Transaction,
 };
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
@@ -31,7 +32,7 @@ impl Stores {
     pub(crate) fn reset_active(&self) {
         self.active.set(0);
     }
-    fn context(&self, root: &Rc<CoreContext>, address: u16) -> Result<Rc<CoreContext>> {
+    pub(crate) fn context(&self, root: &Rc<CoreContext>, address: u16) -> Result<Rc<CoreContext>> {
         if address == 0 {
             return Ok(root.clone());
         }
@@ -65,21 +66,27 @@ impl Stores {
         let store = crate::storage::Store::memory()?;
         store.inherit_inputs(&root.store);
         let child = Rc::new(CoreContext::new(store));
-        context::enter(child.clone(), || child.command("begin"))?;
+        context::enter(child.clone(), || child.command(Transaction::Begin))?;
         self.children.borrow_mut().insert(address, child);
         Ok(address)
+    }
+    pub(crate) fn for_each(&self, mut visit: impl FnMut(&Rc<CoreContext>) -> Result<()>) -> Result<()> {
+        for child in self.children.borrow().values() {
+            visit(child)?;
+        }
+        Ok(())
     }
     pub(crate) fn begin(&self) -> Result<()> {
         self.active.set(0);
         for child in self.children.borrow().values() {
             child.store.reset_request();
-            context::enter(child.clone(), || child.command("begin"))?;
+            context::enter(child.clone(), || child.command(crate::Transaction::Begin))?;
         }
         Ok(())
     }
-    pub(crate) fn finish(&self, method: &str) -> Result<()> {
+    pub(crate) fn finish(&self, command: Transaction) -> Result<()> {
         for child in self.children.borrow().values() {
-            context::enter(child.clone(), || child.command(method))?;
+            context::enter(child.clone(), || child.command(command))?;
         }
         self.active.set(0);
         Ok(())
@@ -90,25 +97,6 @@ impl Stores {
         }
         Ok(())
     }
-}
-fn control(request: &Value) -> bool {
-    request["operation"] == "storage"
-        && request["method"].as_str().is_some_and(|method| {
-            matches!(
-                method,
-                "begin"
-                    | "commit"
-                    | "abort"
-                    | "file"
-                    | "file_bytes"
-                    | "runtime_source"
-                    | "syntax_state"
-            ) || method.starts_with("module_")
-                || method.starts_with("lexical_")
-                || method.starts_with("context_")
-                || method.starts_with("constructor_")
-                || matches!(method, "environment" | "observe_effect")
-        })
 }
 use crate::lua_boundary::DimensionInput;
 
@@ -259,91 +247,18 @@ fn name_fact(
     })
 }
 
-pub(crate) fn dispatch(request: Value) -> Result<Value> {
-    if request["operation"] == "module_graph"
-        && matches!(
-            request["method"].as_str(),
-            Some("names_begin" | "names_finish")
-        )
-    {
-        return crate::module_graph::execute(&request);
-    }
-    let root = context::current();
-    if request["operation"] == "module_graph"
-        && request["method"] == "diagnostics"
-        && request["all"] == true
-    {
-        root.flush()?;
-        let path = request["path"].as_str();
-        let mut diagnostics = root.store.cell_errors(path)?;
-        for child in root.project_stores.children.borrow().values() {
-            diagnostics.extend(child.store.cell_errors(path)?);
-        }
-        return Ok(json!(diagnostics));
-    }
-    if request["operation"] == "module_graph" && request["method"] == "validate" {
-        root.flush()?;
-        let mut diagnostics = root.store.cell_errors(None)?;
-        for child in root.project_stores.children.borrow().values() {
-            diagnostics.extend(child.store.cell_errors(None)?);
-        }
-        if !diagnostics.is_empty() {
-            return Err(diagnostics
-                .iter()
-                .map(|d| {
-                    format!(
-                        "{}:{}: {}",
-                        d["path"].as_str().unwrap_or("<model>"),
-                        d["line"].as_u64().unwrap_or(1),
-                        d["message"].as_str().unwrap_or("invalid declaration")
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-                .into());
-        }
-        return Ok(json!(true));
-    }
-    if request["operation"] == "module_graph" && request["method"] == "check" {
-        if let Some(references) = request["references"].as_array() {
-            context::enter(root.clone(), || {
-                crate::module_graph::check_references(references)
-            })?;
-            for child in root.project_stores.children.borrow().values() {
-                context::enter(child.clone(), || {
-                    crate::module_graph::check_references(references)
-                })?;
-            }
-            return Ok(json!(true));
-        }
-    }
-    let address = if control(&request) || request["operation"] == "allocate" {
-        0
-    } else {
-        root.project_stores.active()
-    };
-    let target = root.project_stores.context(&root, address)?;
-    context::enter(target, || {
-        if request["operation"] == "module_graph" {
-            crate::module_graph::execute(&request)
-        } else {
-            crate::execute_operation(&request)
-        }
-    })
-}
-
 #[cfg(test)]
 mod script_context_tests {
     use super::*;
     #[test]
     fn script_modules_own_independent_project_errors_and_end_with_the_command() {
-        for finish in ["commit", "abort"] {
+        for finish in [Transaction::Commit, Transaction::Abort] {
             let directory=std::env::temp_dir().join(format!("typeql-script-context-{}-{:?}",std::process::id(),std::time::SystemTime::now()));
             std::fs::create_dir_all(&directory).unwrap();
             let script=directory.join("script.lua");std::fs::write(&script,"return true").unwrap();
             let mut engine=crate::Engine::memory().unwrap();
             engine.configure(crate::EngineInputs{root:directory.clone(),engine_hash:crate::ENGINE_HASH.into(),..Default::default()}).unwrap();
-            engine.command("begin").unwrap();
+            engine.command(crate::Transaction::Begin).unwrap();
             engine.script_module_begin(script.to_str().unwrap()).unwrap();
             let root=engine.0.clone();
             let first=root.project_stores.memory(&root).unwrap();
@@ -364,12 +279,18 @@ mod script_context_tests {
             assert!(engine.0.store.saved_name_context().is_none());
             assert!(first.store.saved_name_context().is_none());
             assert!(second.store.saved_name_context().is_none());
-            engine.command("begin").unwrap();
+            engine.command(crate::Transaction::Begin).unwrap();
             assert!(engine.0.store.saved_name_context().is_none(),"a plain command must not inherit the script owner");
-            let unowned=engine.request(json!({"operation":"module_graph","method":"module_failure","path":"unowned.lua","message":"unowned failure"})).unwrap_err();
+            let unowned=engine.module_failure(crate::lua_boundary::ModuleFailure {
+                path: "unowned.lua".into(),
+                name: None,
+                message: Some("unowned failure".into()),
+                code: None,
+                dependency: None,
+            }).unwrap_err();
             assert!(matches!(unowned,CoreError::Internal(_)),"{unowned}");
-            assert_eq!(engine.command("commit").unwrap_err(),unowned,"an Internal failure must remain sticky until rollback");
-            engine.command("abort").unwrap();
+            assert_eq!(engine.command(crate::Transaction::Commit).unwrap_err(),unowned,"an Internal failure must remain sticky until rollback");
+            engine.command(crate::Transaction::Abort).unwrap();
             std::fs::remove_dir_all(directory).unwrap();
         }
     }

@@ -123,7 +123,9 @@ impl PublishedModel {
     }
 
     pub fn diagnostics(&self, path: Option<&str>) -> Result<Vec<Value>, CoreError> {
-        Store::reader(self)?.cell_errors(path)
+        Store::reader(self)?.cell_errors(path)?.into_iter().map(|row| {
+            serde_json::to_value(row).map_err(|error| CoreError::Internal(error.to_string()))
+        }).collect()
     }
 
     pub fn document_diagnostics(
@@ -139,9 +141,9 @@ impl PublishedModel {
                 .cell_errors(Some(path))?
                 .into_iter()
                 .map(|row| SavedDiagnostic {
-                    message: row["message"].as_str().unwrap_or_default().into(),
-                    line: row["line"].as_u64().unwrap_or(1) as usize,
-                    range: serde_json::from_value(row["range"].clone()).ok(),
+                    range: row.range(),
+                    line: row.line.unwrap_or(1) as usize,
+                    message: row.message,
                 })
                 .collect()
         } else {
@@ -1033,7 +1035,7 @@ mod saved_explorer_tests {
             store.clone(),
         )));
         let cell = engine.with(|| {
-            engine.0.command("begin").unwrap();
+            engine.0.command(crate::Transaction::Begin).unwrap();
             let cell = store
                 .cell_put(&CellFormula {
                     operation: crate::storage::cell_operation::Operation::Fixture(
@@ -1084,7 +1086,7 @@ mod saved_explorer_tests {
                     )
                     .unwrap();
             }
-            engine.0.command("commit").unwrap();
+            engine.0.command(crate::Transaction::Commit).unwrap();
             cell
         });
         let open = |domain: Option<&str>| {
@@ -1112,9 +1114,9 @@ mod saved_explorer_tests {
         }
         assert!(engine.published().unwrap().explorer(open(None)).is_err());
         engine.with(|| {
-            engine.0.command("begin").unwrap();
+            engine.0.command(crate::Transaction::Begin).unwrap();
             store.cell_unbind("sample", "score\0left").unwrap();
-            engine.0.command("commit").unwrap();
+            engine.0.command(crate::Transaction::Commit).unwrap();
         });
         assert!(engine
             .published()
@@ -1138,8 +1140,8 @@ mod saved_explorer_tests {
     fn saved_revision_zero_and_one_are_presentation_strings_in_a_read_only_context() {
         let owner = crate::Engine::memory().unwrap();
         owner.with(|| {
-            owner.0.command("begin").unwrap();
-            owner.0.command("commit").unwrap();
+            owner.0.command(crate::Transaction::Begin).unwrap();
+            owner.0.command(crate::Transaction::Commit).unwrap();
         });
         let reader = Store::reader(&owner.published().unwrap()).unwrap();
         let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
@@ -1174,9 +1176,9 @@ mod saved_explorer_tests {
                 typeql_protocol::contract::validate("ExplorerOpened", &opened).unwrap();
             }
             let after = reader.stats();
-            for key in ["object_writes", "record_write_bytes", "cells_created"] {
-                assert_eq!(before[key], after[key], "read wrote {key}");
-            }
+            assert_eq!(before.object_writes, after.object_writes);
+            assert_eq!(before.record_write_bytes, after.record_write_bytes);
+            assert_eq!(before.cells_created, after.cells_created);
         });
     }
     #[test]
@@ -1186,7 +1188,7 @@ mod saved_explorer_tests {
             store.clone(),
         )));
         let cell=engine.with(|| {
-            engine.0.command("begin").unwrap();
+            engine.0.command(crate::Transaction::Begin).unwrap();
             let formula=CellFormula{ operation: crate::storage::cell_operation::Operation::Fixture("saved-explorer-fixture".into(), crate::storage::cell_operation::Datum::Integer(7)), inputs:vec![] };
             let cell=store.cell_put(&formula).unwrap();
             let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
@@ -1194,7 +1196,7 @@ mod saved_explorer_tests {
             for (name,line,doc) in [("first",3,"First export"),("second",9,"Second export")] {
                 store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata:json!({"definition":{"path":"/sample.lua","line":line},"doc":doc})}).unwrap();
             }
-            engine.0.command("commit").unwrap();cell
+            engine.0.command(crate::Transaction::Commit).unwrap();cell
         });
         let address = |name: &str| typeql_protocol::protocol::SavedAddress {
             cell: cell.0.clone(),
@@ -1247,10 +1249,10 @@ mod saved_explorer_tests {
             .to_string()
             .contains("SQL"));
         engine.with(|| {
-            engine.0.command("begin").unwrap();
+            engine.0.command(crate::Transaction::Begin).unwrap();
             store.cell_unbind("sample", "first").unwrap();
             // The same Cell remains live under another Name: removal must still fail.
-            engine.0.command("commit").unwrap();
+            engine.0.command(crate::Transaction::Commit).unwrap();
         });
         assert!(engine
             .published()
@@ -1261,7 +1263,7 @@ mod saved_explorer_tests {
             .to_string()
             .contains("удалено или изменено"));
         engine.with(|| {
-            engine.0.command("begin").unwrap();
+            engine.0.command(crate::Transaction::Begin).unwrap();
             let other = store
                 .cell_put(&CellFormula {
                     operation: crate::storage::cell_operation::Operation::Fixture(
@@ -1284,7 +1286,7 @@ mod saved_explorer_tests {
                     },
                 )
                 .unwrap();
-            engine.0.command("commit").unwrap();
+            engine.0.command(crate::Transaction::Commit).unwrap();
         });
         assert!(engine
             .published()
@@ -1295,10 +1297,10 @@ mod saved_explorer_tests {
             .to_string()
             .contains("удалено или изменено"));
         engine.with(|| {
-            engine.0.command("begin").unwrap();
+            engine.0.command(crate::Transaction::Begin).unwrap();
             store.cell_unbind("sample", "second").unwrap();
             store.cell_collect_garbage().unwrap();
-            engine.0.command("commit").unwrap();
+            engine.0.command(crate::Transaction::Commit).unwrap();
         });
         assert!(engine
             .published()

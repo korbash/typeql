@@ -2,38 +2,28 @@ use super::*;
 use super::identity_tests::{append_fixture, reference};
 #[test]
 fn lua_catalog_registration_is_retired() {
-    let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
-    let error = engine
-        .request(
-            super::identity_tests::proven_fixture(json!({"operation":"catalog","method":"register","plans":[],"declarations":[],
-            "nodes":[{"key":"retired-registration","tag":"atom","name":"Retired"}]})),
-        )
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("unknown TypeQL core operation catalog"),
-        "{error}"
-    );
-    engine.command("abort").unwrap();
+    let error = serde_json::from_value::<crate::lua_boundary::LuaRequest>(json!({
+        "operation":"catalog","method":"register","plans":[],"declarations":[],
+        "nodes":[{"key":"retired-registration","tag":"atom","name":"Retired"}]
+    })).err().expect("retired catalog registration");
+    assert!(error.to_string().contains("unknown variant") && error.to_string().contains("catalog"), "{error}");
 }
 
 #[test]
 fn rejected_records_without_project_keep_the_cause_and_clear_after_repair() {
     let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
+    engine.command(crate::Transaction::Begin).unwrap();
     engine.saved_names_begin("model").unwrap();
     engine.with(|| crate::context::with(|c| c.module_graph.borrow_mut().reject_module(
         Some("@typeql:bad"), crate::lua_boundary::DeclarationLocation { path:"/model.lua".into(), line:1 },
         None, None, "module root cause",
     ))).unwrap();
-    append_fixture(&engine,json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,json!({"records":[
             {"kind":"member","ref":"@typeql:dependent","receiver":"@typeql:bad","name":"x","location":{"path":"/model.lua","line":2}}
         ]})).unwrap();
     for reference in ["@typeql:bad", "@typeql:dependent"] {
         let error = engine
-            .request(json!({"operation":"module_graph","method":"check","references":[reference]}))
+            .check_references(&[reference.into()])
             .unwrap_err();
         assert!(
             error
@@ -44,37 +34,32 @@ fn rejected_records_without_project_keep_the_cause_and_clear_after_repair() {
     }
     // A successful callback must not inherit a preceding callback's error.
     engine
-        .request(json!({"operation":"module_graph","method":"check","references":[]}))
+        .check_references(&[])
         .unwrap();
     assert!(engine
-        .request(json!({"operation":"module_graph","method":"validate"}))
+        .validate_declarations()
         .is_err());
     engine.saved_names_finish().unwrap();
-    engine.command("commit").unwrap();
-    engine.command("begin").unwrap();
+    engine.command(crate::Transaction::Commit).unwrap();
+    engine.command(crate::Transaction::Begin).unwrap();
     // Executing the module again replaces its whole `@error/model` namespace.
     engine.saved_names_begin("model").unwrap();
     engine.saved_name_scope("model", false, true).unwrap();
     engine.saved_names_finish().unwrap();
-    assert_eq!(
-        engine
-            .request(json!({"operation":"module_graph","method":"diagnostics","path":"/model.lua"}))
-            .unwrap(),
-        json!([])
-    );
+    assert!(engine.declaration_diagnostics(Some("/model.lua"), false).unwrap().is_empty());
     engine
-        .request(json!({"operation":"module_graph","method":"validate"}))
+        .validate_declarations()
         .unwrap();
 }
 #[test]
 fn saved_type_projection_reads_its_cell_without_publication() {
     let mut owner = crate::Engine::memory().unwrap();
-    owner.command("begin").unwrap();
-    append_fixture(&owner, super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    owner.command(crate::Transaction::Begin).unwrap();
+    append_fixture(&owner, super::identity_tests::proven_fixture(json!({"records":[
         {"kind":"project","ref":"@typeql:p","model":true},
         {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","location":{"path":"/virtual/cold-type.lua","line":1}}
     ]}))).unwrap();
-    owner.command("commit").unwrap();
+    owner.command(crate::Transaction::Commit).unwrap();
 
     let published = owner.published().unwrap();
     let store = crate::storage::Store::reader(&published).unwrap();
@@ -94,8 +79,8 @@ fn saved_type_projection_reads_its_cell_without_publication() {
 #[test]
 fn changing_realization_does_not_invalidate_a_logical_member() {
     let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
-    append_fixture(&engine,super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    engine.command(crate::Transaction::Begin).unwrap();
+    append_fixture(&engine,super::identity_tests::proven_fixture(json!({"records":[
             {"kind":"project","ref":"@typeql:p","model":true},
             {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","location":{"path":"/virtual/cell-model.lua","line":1}},
             {"kind":"field","ref":"@typeql:f","project":"@typeql:p","domain":"@typeql:d","name":"value","returns":"number","null":"null","location":{"path":"/virtual/cell-model.lua","line":2}}
@@ -107,7 +92,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         let null=crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
         type_cell_for(&dtype.union(&null)?,&mut complete)
     })).unwrap();
-    append_fixture(&engine,super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,super::identity_tests::proven_fixture(json!({"records":[
         {"kind":"field","ref":"@typeql:compound","domain":{"$typeql_cell":both},"name":"compound","project":"@typeql:p","returns":"number","null":"null"}
     ]}))).unwrap();
     let compound_key = engine.with(|| crate::context::with(|c| -> Result<crate::storage::CellNameKey> {
@@ -137,17 +122,17 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         let Contract::Representation(source) = &mut binding.contract else {
             panic!("expected a representation contract");
         };
-        let before = c.store.stats()["cells_created"].clone();
+        let before = c.store.stats().cells_created;
         source.storage = Storage::Table { database: "main".into(), table: "updated".into() };
         c.store.physical_put(&key, &binding)?;
-        assert_eq!(c.store.stats()["cells_created"], before);
+        assert_eq!(c.store.stats().cells_created, before);
         Ok(())
     })).unwrap();
     engine
-        .request(json!({"operation":"storage","method":"flush"}))
+        .flush()
         .unwrap();
     assert_eq!(snapshot(&engine),original);
-    engine.command("commit").unwrap();
+    engine.command(crate::Transaction::Commit).unwrap();
     let reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
         engine.0.store.clone(),
     )));
@@ -157,7 +142,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
 #[test]
 fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
     let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
+    engine.command(crate::Transaction::Begin).unwrap();
     append_fixture(&engine, super::identity_tests::proven_fixture(json!({"records":[
         {"kind":"project","ref":"@typeql:p","model":true},
         {"kind":"dimension","ref":"@typeql:a","project":"@typeql:p","name":"A","representation":"number"},
@@ -213,8 +198,8 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
         value
     }
 
-    let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
-    append_fixture(&engine,json!({"operation":"module_graph","method":"append","records":[
+    let mut engine=crate::Engine::memory().unwrap();engine.command(crate::Transaction::Begin).unwrap();
+    append_fixture(&engine,json!({"records":[
         {"kind":"sdk","name":"tuple","ref":"@typeql:tuple","named":true,"values":[
             {"name":"note","value":{"kind":"string","value":""}},
             {"name":"flag","value":{"kind":"boolean","value":false}},
@@ -230,7 +215,7 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
             Ok((name,cell))
         }).collect::<Result<Vec<_>>>()
     })).unwrap();
-    engine.command("commit").unwrap();
+    engine.command(crate::Transaction::Commit).unwrap();
     let store=crate::storage::Store::reader(&engine.published().unwrap()).unwrap();
     for (name,cell) in entries {
         assert_eq!(store.cell_name("fixtures",name).unwrap().unwrap().cell,cell);

@@ -356,7 +356,7 @@ mod tests {
     #[test]
     fn formula_versions_share_types_but_keep_results_and_names_independent() {
         let mut engine = crate::Engine::memory().unwrap();
-        engine.command("begin").unwrap();
+        engine.command(crate::Transaction::Begin).unwrap();
         let (old, new) = engine.with(|| {
             crate::context::with(|c| {
                 let formula = |factor| Formula { operation: crate::storage::cell_operation::Operation::Fixture("multiply".into(), crate::storage::cell_operation::Datum::from(json!({"factor":factor}))), inputs: vec![] };
@@ -413,11 +413,11 @@ mod tests {
                 (old, new)
             })
         });
-        engine.command("commit").unwrap();
+        engine.command(crate::Transaction::Commit).unwrap();
         let mut fork = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
             engine.0.store.clone(),
         )));
-        fork.command("begin").unwrap();
+        fork.command(crate::Transaction::Begin).unwrap();
         fork.with(|| {
             crate::context::with(|c| {
                 assert_eq!(
@@ -430,6 +430,6 @@ mod tests {
                 );
             })
         });
-        fork.command("commit").unwrap();
+        fork.command(crate::Transaction::Commit).unwrap();
     }
 }

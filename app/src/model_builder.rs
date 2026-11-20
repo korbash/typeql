@@ -500,7 +500,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
         }
         let parsed = typeql_protocol::lua::parse_work();
         let mut did_build = false;
-        let mut attempted_storage = json!({});
+        let mut attempted_storage = crate::engine_host::RebuildOutcome::default();
         let result = (|| {
             let pending = pending?;
             let revision = files.revision().map_err(|e| e.to_string())?;
@@ -537,9 +537,9 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
             let storage = host.rebuild_finish(successful, pending)?;
             attempted_storage = storage.clone();
             let response = built?;
-            if storage["committed"] != true {
-                return Err(storage["error"]
-                    .as_str()
+            if !storage.committed {
+                return Err(storage.error.map(|error| error.to_string())
+                    .as_deref()
                     .or_else(|| response["error"].as_str())
                     .unwrap_or("Saved rebuild aborted before publication")
                     .to_owned());
@@ -554,7 +554,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
             status.module_failures =
                 serde_json::from_value(response["module_failures"].clone()).unwrap_or_default();
             Ok(
-                json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage["modules"],"modules_executed":storage["modules"].as_array().map_or(0,Vec::len),"new_cells":storage["cells_created"],"writes":storage["writes"],"write_tables":storage["write_tables"],"deleted_cells":storage["cells_deleted"],"memo_hits":storage["memo_hits"].as_u64().unwrap_or(0),"barriers":storage["barriers"].as_u64().unwrap_or(0),"parsed":typeql_protocol::lua::parse_work()-parsed,"factory_calls":response["wave"]["factories_executed"].as_u64().unwrap_or(0),"constructor_calls":response["wave"]["constructors_executed"].as_u64().unwrap_or(0)}),
+                json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"barriers":storage.barriers,"parsed":typeql_protocol::lua::parse_work()-parsed,"factory_calls":response["wave"]["factories_executed"].as_u64().unwrap_or(0),"constructor_calls":response["wave"]["constructors_executed"].as_u64().unwrap_or(0)}),
             )
         })();
         {
@@ -575,7 +575,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
             status.report = match result {
                 Ok(report) => report,
                 Err(error) => {
-                    json!({"status":"failed","error":error,"revision":files.revision().unwrap_or(0),"modules":attempted_storage["modules"].as_array().cloned().unwrap_or_default(),"modules_executed":attempted_storage["modules"].as_array().map_or(0,Vec::len),"new_cells":attempted_storage["cells_created"].as_u64().unwrap_or(0),"writes":attempted_storage["writes"].as_u64().unwrap_or(0),"write_tables":attempted_storage["write_tables"].as_object().cloned().unwrap_or_default(),"deleted_cells":attempted_storage["cells_deleted"].as_u64().unwrap_or(0),"memo_hits":attempted_storage["memo_hits"].as_u64().unwrap_or(0),"barriers":attempted_storage["barriers"].as_u64().unwrap_or(0),"parsed":typeql_protocol::lua::parse_work()-parsed})
+                    json!({"status":"failed","error":error,"revision":files.revision().unwrap_or(0),"modules":attempted_storage.modules,"modules_executed":attempted_storage.modules.len(),"new_cells":attempted_storage.storage.cells_created,"writes":attempted_storage.storage.writes,"write_tables":attempted_storage.storage.write_tables,"deleted_cells":attempted_storage.storage.cells_deleted,"memo_hits":attempted_storage.memo_hits,"barriers":attempted_storage.barriers,"parsed":typeql_protocol::lua::parse_work()-parsed})
                 }
             };
             shared.wake.notify_all();

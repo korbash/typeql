@@ -26,6 +26,44 @@ mod staging;
 mod transaction;
 use transaction::{ReadTransaction, WriteTransaction};
 
+/// Counters for the active command or its most recent successful commit.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct StorageStats {
+    pub write_tables: std::collections::BTreeMap<String, u64>,
+    pub record_write_bytes: u64,
+    pub object_writes: u64,
+    pub cells_created: u64,
+    pub writes: u64,
+    pub cells_deleted: u64,
+    pub commits: u64,
+    pub write_transactions: u64,
+    pub durable_commit_ns: u64,
+}
+
+/// A cell error with its typed location and additional public source metadata.
+#[derive(Debug, Serialize)]
+pub struct CellDiagnostic {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    pub message: String,
+    #[serde(flatten)]
+    details: serde_json::Map<String, serde_json::Value>,
+}
+
+impl CellDiagnostic {
+    pub(crate) fn range(&self) -> Option<typeql_protocol::lua::SyntaxRange> {
+        serde_json::from_value(self.details.get("range")?.clone()).ok()
+    }
+}
+
+impl std::fmt::Display for CellDiagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}: {}", self.path.as_deref().unwrap_or("<model>"), self.line.unwrap_or(1), self.message)
+    }
+}
+
 type Result<T> = std::result::Result<T, crate::CoreError>;
 // Both transaction kinds expose the same typed table reads. Compile the small
 // read closure for each kind; never open a writer just to read a ready row.
@@ -68,7 +106,6 @@ impl Store {
             .as_ref()
             .map_or(0, |p| p.storage_revision)
     }
-    #[cfg(test)]
     pub(crate) fn semantic_revision(&self) -> u64 {
         self.project
             .borrow()
@@ -213,14 +250,6 @@ impl Drop for Store {
     }
 }
 impl Store {
-    fn model_generation(&self) -> Result<String> {
-        Ok(format!(
-            "{}:{}",
-            crate::ENGINE_HASH,
-            self.saved_files()?.revision()?
-        ))
-    }
-
     pub(crate) fn reset_request(&self) {
         self.name_draft.borrow_mut().take();
         self.cell_garbage.borrow_mut().clear();
@@ -724,7 +753,7 @@ pub(crate) fn commit(&self) -> Result<()> {
         *self.input_snapshot.borrow_mut() = parent.input_snapshot.borrow().clone();
     }
 
-pub(crate) fn stats(&self) -> serde_json::Value {
+    pub(crate) fn stats(&self) -> StorageStats {
         let (writes, deleted) = self
             .transaction
             .borrow()
@@ -737,7 +766,17 @@ pub(crate) fn stats(&self) -> serde_json::Value {
             .as_ref()
             .map(WriteTransaction::staged_tables)
             .unwrap_or_else(|| self.committed_tables.borrow().clone());
-        serde_json::json!({"write_tables":write_tables,"record_write_bytes":self.row_write_bytes.get(),"object_writes":self.row_writes.get(),"cells_created":self.cell_creations.get(),"writes":writes,"cells_deleted":deleted,"commits":self.commits.get(),"write_transactions":self.write_transactions.get(),"durable_commit_ns":self.commit_ns.get()})
+        StorageStats {
+            write_tables,
+            record_write_bytes: self.row_write_bytes.get(),
+            object_writes: self.row_writes.get(),
+            cells_created: self.cell_creations.get(),
+            writes,
+            cells_deleted: deleted,
+            commits: self.commits.get(),
+            write_transactions: self.write_transactions.get(),
+            durable_commit_ns: self.commit_ns.get(),
+        }
     }
     fn input_files(&self) -> Result<Vec<FileRecord>> {
         read!(self, tx, {
@@ -1323,149 +1362,94 @@ pub(crate) fn stats(&self) -> serde_json::Value {
         self.file_cache.borrow_mut().insert(path);
         Ok(())
     }
-    pub(crate) fn evaluate(&self, request: &serde_json::Value) -> Result<serde_json::Value> {
-        use serde_json::json;
-        match request["method"].as_str().unwrap_or("") {
-            "observe_effect" => {
-                let event = request["event"].as_str().ok_or("missing IO observation")?;
-                let volatile = match event {
-                    "io.lines" | "dofile" => !request["path"].is_string(),
-                    "os.execute" | "io.popen" | "native.run_process" | "module.opaque" => true,
-                    _ => return Err(format!("unknown IO observation {event}").into()),
-                };
-                if volatile {
-                    if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
-                        eprintln!("typeql-storage: volatile input {event}");
-                    }
-                }
-                Ok(json!(true))
-            }
-            "module_require" => {
-                self.observe_required_module(request["name"].as_str().ok_or("missing required module")?, false)?;
-                Ok(json!(true))
-            }
-            "runtime_source" => {
-                self.loaded_sources.borrow_mut().insert(
-                    request["path"]
-                        .as_str()
-                        .ok_or("missing source path")?
-                        .into(),
-                    request["source"]
-                        .as_str()
-                        .ok_or("missing runtime source")?
-                        .into(),
-                );
-                self.position_cache.borrow_mut().clear();
-                Ok(json!(true))
-            }
-            "syntax_state" => {
-                self.syntax_state(request["path"].as_str().ok_or("missing source path")?)
-            }
-            "input_versions" => Ok(json!(self
-                .input_files()?
-                .into_iter()
-                .map(|file| (file.path, file.active_hash))
-                .collect::<std::collections::BTreeMap<_, _>>())),
-            "environment" => {
-                self.ensure_project()?;
-                let name = request["name"]
-                    .as_str()
-                    .ok_or("missing environment input name")?;
-                let hash = if request.get("hash").is_some() {
-                    let hash = request["hash"].as_str().map(str::to_owned);
-                    if hash
-                        .as_ref()
-                        .is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
-                    {
-                        return Err("Invalid environment digest".into());
-                    }
-                    if let Some(inputs) = self.explicit_inputs.borrow_mut().as_mut() {
-                        inputs.environment_hashes.insert(name.into(), hash.clone());
-                    }
-                    hash
-                } else {
-                    self.environment_hash(name)
-                };
-                {
-                    let mut project = self.project.borrow_mut();
-                    let project = project.as_mut().unwrap();
-                    if project
-                        .environment
-                        .get(name)
-                        .is_some_and(|old| *old != hash)
-                    {
-                        self.input_conflict.set(true);
-                        return Err(crate::CoreError::InputConflict(
-                            "environment changed during semantic command".into(),
-                        ));
-                    }
-                    if !project.environment.contains_key(name) {
-                        project.environment.insert(name.into(), hash.clone());
-                        self.changed.set(true);
-                    }
-                }
-                self.command_environment.borrow_mut().insert(name.into());
-                self.record_code_input(modules::CodeInput::Environment(name.into()), hash);
-                Ok(json!(true))
-            }
+    pub(crate) fn runtime_source(&self, path: String, source: String) {
+        self.loaded_sources.borrow_mut().insert(path, source);
+        self.position_cache.borrow_mut().clear();
+    }
 
-            "model_generation" => Ok(json!(self.model_generation()?)),
-            "stats" => Ok(self.stats()),
-            "meta" => {
-                self.ensure_project()?;
-                serde_json::to_value(self.project.borrow().as_ref().unwrap())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))
-            }
-            "file_bytes" | "lua_code_file" => {
-                let path = request["path"].as_str().ok_or("missing Lua code input path")?;
-                self.file(path)?;
-                let file = self.source_record(path)?.ok_or("missing observed code input")?;
-                if request["method"] == "file_bytes" {
-                    self.command_bytes.borrow_mut().entry(file.path.clone()).or_insert_with(|| file.disk_hash.clone());
-                    self.record_code_input(modules::CodeInput::Bytes(file.path), file.disk_hash);
-                } else {
-                    self.record_code_input(modules::CodeInput::Source(file.path), file.semantic_hash);
+    pub(crate) fn input_versions(&self) -> Result<std::collections::BTreeMap<String, Option<String>>> {
+        Ok(self.input_files()?.into_iter().map(|file| (file.path, file.active_hash)).collect())
+    }
+
+    pub(crate) fn observe_environment(
+        &self,
+        name: &str,
+        observation: crate::lua_boundary::EnvironmentObservation,
+    ) -> Result<()> {
+        use crate::lua_boundary::EnvironmentObservation;
+        self.ensure_project()?;
+        let hash = match observation {
+            EnvironmentObservation::Digest(hash) => {
+                if hash.as_ref().is_some_and(|s| {
+                    s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit())
+                }) {
+                    return Err("Invalid environment digest".into());
                 }
-                Ok(json!(true))
-            }
-            "file" => {
-                let path = request["path"].as_str().ok_or("missing source path")?;
-                self.file(path)?;
-                if let Some(source) = request["loaded_source"].as_str() {
-                    let file = self.source_record(path)?.ok_or("missing module source")?;
-                    if self
-                        .loaded_sources
-                        .borrow()
-                        .get(&file.path)
-                        .is_some_and(|previous| previous == source)
-                    {
-                        return Ok(json!(true));
-                    }
-                    let hash = if file.path.ends_with(".lua") {
-                        if file.source.as_deref() == Some(source) {
-                            file.semantic_hash
-                                .clone()
-                                .ok_or("missing Lua semantic fingerprint")?
-                        } else {
-                            typeql_protocol::lua::fingerprint(source)
-                        }
-                    } else {
-                        format!("{:x}", Sha256::digest(source.as_bytes()))
-                    };
-                    if file.semantic_hash.as_deref() != Some(hash.as_str()) {
-                        return Err(crate::CoreError::InputConflict(
-                            "module source changed while it was being loaded".into(),
-                        ));
-                    }
-                    self.loaded_sources
-                        .borrow_mut()
-                        .insert(file.path, source.into());
-                    self.position_cache.borrow_mut().clear();
+                if let Some(inputs) = self.explicit_inputs.borrow_mut().as_mut() {
+                    inputs.environment_hashes.insert(name.into(), hash.clone());
                 }
-                Ok(json!(true))
+                hash
             }
-            _ => Err("unknown storage operation".into()),
+            EnvironmentObservation::Current => self.environment_hash(name),
+        };
+        {
+            let mut project = self.project.borrow_mut();
+            let project = project.as_mut().unwrap();
+            if project.environment.get(name).is_some_and(|old| *old != hash) {
+                self.input_conflict.set(true);
+                return Err(crate::CoreError::InputConflict(
+                    "environment changed during semantic command".into(),
+                ));
+            }
+            if !project.environment.contains_key(name) {
+                project.environment.insert(name.into(), hash.clone());
+                self.changed.set(true);
+            }
         }
+        self.command_environment.borrow_mut().insert(name.into());
+        self.record_code_input(modules::CodeInput::Environment(name.into()), hash);
+        Ok(())
+    }
+
+    pub(crate) fn observe_code_file(&self, path: &str, mode: crate::lua_boundary::CodeFileMode) -> Result<()> {
+        use crate::lua_boundary::CodeFileMode;
+        self.file(path)?;
+        let file = self.source_record(path)?.ok_or("missing observed code input")?;
+        match mode {
+            CodeFileMode::Bytes => {
+                self.command_bytes.borrow_mut().entry(file.path.clone()).or_insert_with(|| file.disk_hash.clone());
+                self.record_code_input(modules::CodeInput::Bytes(file.path), file.disk_hash);
+            }
+            CodeFileMode::Source => {
+                self.record_code_input(modules::CodeInput::Source(file.path), file.semantic_hash);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn observe_loaded_file(&self, path: &str, source: Option<&str>) -> Result<()> {
+        self.file(path)?;
+        let Some(source) = source else { return Ok(()) };
+        let file = self.source_record(path)?.ok_or("missing module source")?;
+        if self.loaded_sources.borrow().get(&file.path).is_some_and(|previous| previous == source) {
+            return Ok(());
+        }
+        let hash = if file.path.ends_with(".lua") {
+            if file.source.as_deref() == Some(source) {
+                file.semantic_hash.clone().ok_or("missing Lua semantic fingerprint")?
+            } else {
+                typeql_protocol::lua::fingerprint(source)
+            }
+        } else {
+            format!("{:x}", Sha256::digest(source.as_bytes()))
+        };
+        if file.semantic_hash.as_deref() != Some(hash.as_str()) {
+            return Err(crate::CoreError::InputConflict(
+                "module source changed while it was being loaded".into(),
+            ));
+        }
+        self.runtime_source(file.path, source.into());
+        Ok(())
     }
 }
 
@@ -1602,7 +1586,7 @@ mod tests {
                 .unwrap();
             assert!(store.cell_formula(&id).unwrap().is_some());
             assert_eq!(
-                store.evaluate(&json!({"method":"meta"})).unwrap()["model_revision"],
+                store.project.borrow().as_ref().unwrap().model_revision,
                 0
             );
             store
@@ -1775,7 +1759,7 @@ mod tests {
     fn aliases_and_ambiguous_imports_use_saved_names_and_survive_rollback() {
         use crate::semantic_plan::identity::BuiltinKind;
         let mut engine = crate::Engine::memory().unwrap();
-        engine.command("begin").unwrap();
+        engine.command(crate::Transaction::Begin).unwrap();
         let first = put_test_type(&engine, BuiltinKind::Number);
         let second = put_test_type(&engine, BuiltinKind::String);
         let store = engine.0.store.clone();
@@ -1786,13 +1770,13 @@ mod tests {
         store.cell_bind("second", "total", &second).unwrap();
         let file = "/virtual/imports.lua";
         set_test_imports(&engine, file, &["first", "second"]);
-        engine.command("commit").unwrap();
+        engine.command(crate::Transaction::Commit).unwrap();
 
         let visible = |engine: &crate::Engine, name: &str| {
             engine.with(|| engine.0.module_graph.borrow().visible_types(file)).unwrap()
                 .into_iter().filter(|(visible, _, _)| visible == name).count()
         };
-        engine.command("begin").unwrap();
+        engine.command(crate::Transaction::Begin).unwrap();
         assert_eq!(store.cell_name("second", "total").unwrap().unwrap().cell, second.cell);
         assert_eq!(visible(&engine, "total"), 0);
         assert_eq!(visible(&engine, "amount"), 1);
@@ -1801,21 +1785,21 @@ mod tests {
         store.cell_bind("first", "discarded", &second).unwrap();
         store.cell_unbind("second", "total").unwrap();
         assert_eq!(visible(&engine, "total"), 1);
-        engine.command("abort").unwrap();
+        engine.command(crate::Transaction::Abort).unwrap();
 
-        engine.command("begin").unwrap();
+        engine.command(crate::Transaction::Begin).unwrap();
         assert!(store.cell_candidates("first", "discarded").unwrap().is_empty());
         assert_eq!(store.cell_name("second", "total").unwrap().unwrap().cell, second.cell);
         assert_eq!(visible(&engine, "total"), 0);
         assert_eq!(store.cell_name("first", "amount").unwrap().unwrap().cell, first.cell);
-        engine.command("commit").unwrap();
+        engine.command(crate::Transaction::Commit).unwrap();
     }
 
     #[test]
     fn changed_file_imports_preserve_explicit_local_bindings() {
         use crate::semantic_plan::{identity::BuiltinKind, values::Value as CellValue};
         let mut engine = crate::Engine::memory().unwrap();
-        engine.command("begin").unwrap();
+        engine.command(crate::Transaction::Begin).unwrap();
         let local = put_test_type(&engine, BuiltinKind::String);
         let imported = put_test_type(&engine, BuiltinKind::Number);
         let store = engine.0.store.clone();
@@ -1836,7 +1820,7 @@ mod tests {
         assert_eq!(scope.imports, [crate::scope::Import { namespace: "imported".into(), views: vec![] }]);
         assert_eq!(engine.namespace_names("local", vec![]).unwrap(), ["Row"]);
         assert_eq!(store.cell_name("local", "Row").unwrap().unwrap().cell, local.cell);
-        engine.command("commit").unwrap();
+        engine.command(crate::Transaction::Commit).unwrap();
     }
 
 #[test]

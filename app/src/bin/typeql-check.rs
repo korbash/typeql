@@ -76,14 +76,14 @@ mod allocator_tests {
     fn binary_allocator_records_semantic_requests() {
         let engine = typeql_core::Engine::memory().unwrap();
         engine
-            .request(serde_json::json!({"operation":"diagnostics","enabled":true}))
+            .engine_diagnostics(Some(true))
             .unwrap();
         engine
-            .request(serde_json::json!({"operation":"allocate"}))
+            .allocate_id()
             .unwrap();
         let stats = engine
-            .request(serde_json::json!({"operation":"diagnostics"}))
+            .engine_diagnostics(None)
             .unwrap();
-        assert!(stats["rust_allocations"].as_u64().unwrap() > 0, "{stats}");
+        assert!(stats.rust_allocations > 0, "{stats:?}");
     }
 }

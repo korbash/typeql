@@ -35,9 +35,10 @@ impl CoreContext {
     pub(crate) fn clear_decoded(&self) {
         *self.explorer.borrow_mut() = crate::explorer::State::default();
     }
-    pub(crate) fn command(&self, method: &str) -> Result<(), crate::CoreError> {
-        match method {
-            "begin" => {
+    pub(crate) fn command(&self, command: crate::Transaction) -> Result<(), crate::CoreError> {
+        use crate::Transaction;
+        match command {
+            Transaction::Begin => {
                 if self.poisoned.get() {
                     return Err(crate::CoreError::Internal(
                         "semantic command was rolled back; restart its Lua owner".into(),
@@ -52,7 +53,7 @@ impl CoreContext {
                 self.project_stores.begin()?;
                 Ok(())
             }
-            "commit" => {
+            Transaction::Commit => {
                 if let Some(error) = self.failure.borrow().as_ref() {
                     return Err(error.clone());
                 }
@@ -60,7 +61,7 @@ impl CoreContext {
                     return Err("no active semantic command".into());
                 }
                 self.flush()?;
-                self.project_stores.finish("commit")?;
+                self.project_stores.finish(Transaction::Commit)?;
                 self.store.commit()?;
                 self.command.set(false);
                 self.store.finish_command()?;
@@ -68,15 +69,14 @@ impl CoreContext {
                 self.store.saved_names_end();
                 Ok(())
             }
-            "abort" => {
+            Transaction::Abort => {
                 self.poisoned.set(true);
                 self.clear_decoded();
                 self.command.set(false);
-                self.project_stores.finish("abort")?;
+                self.project_stores.finish(Transaction::Abort)?;
                 self.store.abort()?;
                 self.store.finish_command()
             }
-            _ => Err(format!("unknown storage command {method}").into()),
         }
     }
     pub(crate) fn fail(&self, error: crate::error::CoreError) {
@@ -111,9 +111,6 @@ pub(crate) fn current() -> Rc<CoreContext> {
     CURRENT
         .with(|c| c.borrow().clone())
         .expect("TypeQL requires an explicit Engine context")
-}
-pub(crate) fn is_entered() -> bool {
-    CURRENT.with(|c| c.borrow().is_some())
 }
 pub(crate) fn enter<T>(context: Rc<CoreContext>, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<Rc<CoreContext>>);

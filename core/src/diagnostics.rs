@@ -1,5 +1,6 @@
 //! Opt-in transport timing; counters and cache sizes belong to one CoreContext.
-use serde_json::{json, Value};
+use serde::Serialize;
+use std::collections::BTreeMap;
 use std::cell::Cell;
 #[derive(Default)]
 pub(crate) struct Stats {
@@ -16,21 +17,31 @@ pub(crate) struct Stats {
 pub(crate) fn add(counter: &Cell<u64>, value: u64) {
     counter.set(counter.get() + value)
 }
-pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
-    crate::context::with(|c| {
-        if let Some(enabled) = request["enabled"].as_bool() {
-            c.stats.enabled.set(enabled)
+#[derive(Debug, Serialize)]
+pub struct EngineDiagnostics {
+    pub requests: BTreeMap<String, u64>,
+    pub rust_allocations: u64,
+    pub rust_reallocations: u64,
+    pub rust_deallocations: u64,
+    pub rust_requested_bytes: u64,
+    pub storage: crate::StorageStats,
+    pub transport_read_cpu_ns: u64,
+    pub dispatch_cpu_ns: u64,
+    pub transport_write_cpu_ns: u64,
+}
+
+impl Stats {
+    pub(crate) fn snapshot(&self, storage: crate::StorageStats) -> EngineDiagnostics {
+        EngineDiagnostics {
+            requests: self.requests.borrow().clone(),
+            rust_allocations: self.allocations.get(),
+            rust_reallocations: self.reallocations.get(),
+            rust_deallocations: self.deallocations.get(),
+            rust_requested_bytes: self.requested_bytes.get(),
+            storage,
+            transport_read_cpu_ns: self.read_ns.get(),
+            dispatch_cpu_ns: self.dispatch_ns.get(),
+            transport_write_cpu_ns: self.write_ns.get(),
         }
-        Ok(json!({
-            "requests":c.stats.requests.borrow().clone(),
-            "rust_allocations":c.stats.allocations.get(),
-            "rust_reallocations":c.stats.reallocations.get(),
-            "rust_deallocations":c.stats.deallocations.get(),
-            "rust_requested_bytes":c.stats.requested_bytes.get(),
-            "storage":c.store.stats(),
-            "transport_read_cpu_ns":c.stats.read_ns.get(),
-            "dispatch_cpu_ns":c.stats.dispatch_ns.get(),
-            "transport_write_cpu_ns":c.stats.write_ns.get(),
-        }))
-    })
+    }
 }

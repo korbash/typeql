@@ -754,7 +754,7 @@ mod tests {
             assert!(first["view"]["scope"].is_object());
             assert_eq!(first, call("open", request.clone()));
             let after = crate::context::with(|c| c.store.stats());
-            assert_eq!(before["object_writes"], after["object_writes"]);
+            assert_eq!(before.object_writes, after.object_writes);
             call("invalidate", json!({}));
             register_with_identity("Model", true);
             let rebuilt = call("open", request);

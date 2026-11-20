@@ -308,7 +308,7 @@ impl Store {
         Ok(false)
     }
 
-    pub(super) fn observe_required_module(&self, module: &str, failed: bool) -> Result<()> {
+    pub(crate) fn observe_required_module(&self, module: &str, failed: bool) -> Result<()> {
         if !self.saved_rebuild.get() { return Ok(()); }
         let Some((caller, false)) = self.saved_name_context() else { return Ok(()) };
         if caller == module { return Ok(()); }

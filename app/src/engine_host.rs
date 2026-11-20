@@ -2,7 +2,7 @@
 use crate::{protocol, workspace::Workspace};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::PathBuf,
     sync::{mpsc, Arc, Mutex, RwLock},
     thread::JoinHandle,
@@ -12,7 +12,10 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::mpsc as channel,
 };
-use typeql_core::{CoreError, Engine, EngineInputs};
+use typeql_core::lua_boundary::{
+    CallMemo, CodeFileMode, EnvironmentObservation, GraphRequest, LuaRequest, StorageRequest,
+};
+use typeql_core::{CoreError, Engine, EngineInputs, Transaction};
 use typeql_protocol::engine::{Call, Codec, Reply, VERSION};
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -30,17 +33,17 @@ fn normalized_workspace(mut workspace: Workspace) -> Workspace {
 }
 enum Message {
     Connect(Answer<Endpoint>),
-    Bind(u64, Value, bool, Answer<EngineBinding>),
-    Script(u64, Value, Answer<u64>),
-    Batch(u64, Vec<Call>, tokio::sync::oneshot::Sender<Vec<Reply>>),
+    Bind(u64, bool, Answer<EngineBinding>),
+    Script(u64, ScriptEnvironment, Answer<u64>),
+    Batch(u64, Vec<IncomingCall>, tokio::sync::oneshot::Sender<Vec<Reply>>),
     Disconnect(u64),
     Quiesce(u64, Answer<()>),
     RebuildBegin(Answer<()>),
-    RebuildFinish(bool, BTreeMap<String, Option<String>>, Answer<Value>),
+    RebuildFinish(bool, BTreeMap<String, Option<String>>, Answer<RebuildOutcome>),
     Refresh(Workspace, crate::inputs::Snapshot, Answer<()>),
     Stats(Answer<Value>),
     Observed(u64, Answer<Value>),
-    EnvironmentNames(Answer<Value>),
+    EnvironmentNames(Answer<BTreeSet<String>>),
     Stop,
 }
 
@@ -136,10 +139,10 @@ impl Host {
                             Some(Message::Connect(answer)) => {
                                 let _ = answer.send(state.connect(send.clone()));
                             }
-                            Some(Message::Bind(session, options, builder, answer)) => {
+                            Some(Message::Bind(session, builder, answer)) => {
                                 state
                                     .bindings
-                                    .push_back((session, options, builder, answer))
+                                    .push_back((session, builder, answer))
                             }
                             Some(Message::Script(session,environment,answer)) => {state.scripts.push_back((session,environment,answer));}
                             Some(Message::Batch(session, calls, answer)) => {
@@ -161,7 +164,7 @@ impl Host {
                                 let mut stats=state.stats();stats["saved_script_reserved"]=json!(state.sessions.values().any(Session::saved_script));
                                 let _ = answer.send(Ok(stats));
                             }
-                            Some(Message::EnvironmentNames(answer)) => { let mut names=std::collections::BTreeSet::new();for engine in state.engines.values() { if let Ok(found)=engine.engine.environment_names() { names.extend(found); } } let _=answer.send(Ok(json!(names))); }
+                            Some(Message::EnvironmentNames(answer)) => { let mut names=BTreeSet::new();for engine in state.engines.values() { if let Ok(found)=engine.engine.environment_names() { names.extend(found); } } let _=answer.send(Ok(names)); }
                             Some(Message::Observed(session,answer)) => { let value=state.sessions.get(&session).map(Session::observed).or_else(||state.recent_inputs.remove(&session)).unwrap_or(Value::Null);let _=answer.send(Ok(value)); }
                             Some(Message::Stop) => break,
                             None => {}
@@ -209,7 +212,7 @@ impl Host {
         &self,
         success: bool,
         pending: BTreeMap<String, Option<String>>,
-    ) -> Result<Value, String> {
+    ) -> Result<RebuildOutcome, String> {
         let (send, receive) = mpsc::channel();
         self.sender
             .send(Message::RebuildFinish(success, pending, send))
@@ -259,12 +262,8 @@ impl Host {
         }
         let names = self.environment_names()?;
         let mut hashes = serde_json::Map::new();
-        for name in names
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
+        for name in &names {
+            let name = name.as_str();
             if matches!(
                 name,
                 "TYPEQL_ROOT"
@@ -284,9 +283,10 @@ impl Host {
         }
         Ok(json!({"hashes":hashes}))
     }
-    pub(crate) fn environment_names(&self) -> Result<Value, String> {
+    pub(crate) fn environment_names(&self) -> Result<BTreeSet<String>, String> {
         if let Some(remote) = &self.remote {
-            return remote.call("environment_names", Value::Null);
+            return serde_json::from_value(remote.call("environment_names", Value::Null)?)
+                .map_err(|error| error.to_string());
         }
         let (send, receive) = mpsc::channel();
         self.sender
@@ -317,7 +317,7 @@ impl Host {
     ) -> Result<u64, String> {
         let (send, receive) = mpsc::channel();
         self.sender
-            .send(Message::Script(session, environment, send))
+            .send(Message::Script(session, ScriptEnvironment::from(environment), send))
             .map_err(|e| e.to_string())?;
         receive.recv().map_err(|e| e.to_string())?
     }
@@ -346,7 +346,6 @@ impl Host {
         } else {
             let _ = self.sender.send(Message::Bind(
                 session,
-                json!({"environment":environment}),
                 builder,
                 send,
             ));
@@ -430,20 +429,167 @@ struct Session {
     aborted: bool,
     cancel: Arc<std::sync::atomic::AtomicBool>,
     files: BTreeMap<String, Option<String>>,
-    file_modes: BTreeMap<String, String>,
+    file_modes: BTreeMap<String, CodeFileMode>,
     environment: BTreeMap<String, Option<String>>,
 }
 impl Session {
     fn saved_script(&self) -> bool {
         self.script && self.engine == Some(1)
     }
+    fn observe_source(
+        &mut self,
+        digests: &mut BTreeMap<(String, CodeFileMode), (Option<String>, Option<String>)>,
+        path: &str,
+        mode: CodeFileMode,
+        source: Option<&str>,
+    ) {
+        use sha2::{Digest, Sha256};
+        if mode == CodeFileMode::Source && self.file_modes.get(path) == Some(&CodeFileMode::Bytes) {
+            return;
+        }
+        let content = source
+            .map(|s| s.as_bytes().to_vec())
+            .or_else(|| std::fs::read(path).ok());
+        // Reuse tokenization only for identical observed bytes. The core
+        // commit guard still validates these inputs.
+        let raw = content
+            .as_ref()
+            .map(|content| format!("{:x}", Sha256::digest(content)));
+        let key = (path.to_owned(), mode);
+        let hash =
+            if let Some((_, hash)) = digests.get(&key).filter(|(previous, _)| previous == &raw) {
+                hash.clone()
+            } else {
+                content.map(|content| {
+                    if mode == CodeFileMode::Source && path.ends_with(".lua") {
+                        typeql_protocol::lua::fingerprint(&String::from_utf8_lossy(&content))
+                    } else {
+                        raw.clone().unwrap()
+                    }
+                })
+            };
+        digests.insert(key, (raw, hash.clone()));
+        self.files.insert(path.into(), hash);
+        self.file_modes.insert(path.into(), mode);
+    }
+
     fn observed(&self) -> Value {
         json!({"files":self.files,"file_modes":self.file_modes,"environment":self.environment})
     }
 }
+enum ScriptEnvironment {
+    Inherited,
+    Values(HashMap<String, String>),
+    Hashes(HashMap<String, Option<String>>),
+}
+
+impl From<Value> for ScriptEnvironment {
+    fn from(environment: Value) -> Self {
+        if let Some(hashes) = environment["hashes"].as_object() {
+            return Self::Hashes(
+                hashes
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.as_str().map(str::to_owned)))
+                    .collect(),
+            );
+        }
+        let Value::Object(values) = environment else {
+            return Self::Inherited;
+        };
+        Self::Values(
+            values
+                .into_iter()
+                .filter_map(|(name, value)| Some((name, value.as_str()?.to_owned())))
+                .collect(),
+        )
+    }
+}
+
+struct IncomingCall {
+    session: u64,
+    engine: u64,
+    notification: bool,
+    label: String,
+    barrier: bool,
+    request: Result<IncomingRequest, CoreError>,
+}
+
+enum IncomingRequest {
+    Transport(TransportRequest),
+    Lua(LuaRequest),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
+enum TransportRequest {
+    Handshake {
+        version: u32,
+        engine_hash: Option<String>,
+        encoding: Option<String>,
+    },
+    ModuleExecuting {
+        name: String,
+        #[serde(rename = "path")]
+        _path: Option<String>,
+    },
+    ModuleFinished {
+        name: String,
+        success: Option<bool>,
+    },
+    FactoryExecuting {},
+    FactoryFinished {
+        success: Option<bool>,
+    },
+}
+
+impl From<Call> for IncomingCall {
+    fn from(call: Call) -> Self {
+        let Call {
+            session,
+            engine,
+            notification,
+            mut call,
+        } = call;
+        let label = format!(
+            "{}:{}",
+            call["operation"].as_str().unwrap_or(""),
+            call["method"].as_str().unwrap_or("")
+        );
+        let barrier = call
+            .as_object_mut()
+            .and_then(|fields| fields.remove("_construction_barrier"))
+            .is_some_and(|value| value == true);
+        let request = if call["operation"] == "transport" {
+            call.as_object_mut().unwrap().remove("operation");
+            serde_json::from_value(call).map(IncomingRequest::Transport)
+        } else {
+            serde_json::from_value(call).map(IncomingRequest::Lua)
+        }
+        .map_err(|error| CoreError::Invalid(error.to_string()));
+        Self {
+            session,
+            engine,
+            notification,
+            label,
+            barrier,
+            request,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RebuildOutcome {
+    pub(crate) storage: typeql_core::StorageStats,
+    pub(crate) modules: Vec<String>,
+    pub(crate) barriers: u64,
+    pub(crate) memo_hits: u64,
+    pub(crate) committed: bool,
+    pub(crate) error: Option<CoreError>,
+}
+
 struct Batch {
     session: u64,
-    calls: VecDeque<Call>,
+    calls: VecDeque<IncomingCall>,
     replies: Vec<Reply>,
     answer: tokio::sync::oneshot::Sender<Vec<Reply>>,
 }
@@ -455,17 +601,17 @@ struct State {
     sessions: HashMap<u64, Session>,
     recent_inputs: BTreeMap<u64, Value>,
     pending: VecDeque<Batch>,
-    bindings: VecDeque<(u64, Value, bool, Answer<EngineBinding>)>,
+    bindings: VecDeque<(u64, bool, Answer<EngineBinding>)>,
     sequence: u64,
     calls: u64,
     aborts: u64,
     commits: u64,
     methods: BTreeMap<String, (u64, u64)>,
-    source_digests: BTreeMap<(String, bool), (Option<String>, Option<String>)>,
+    source_digests: BTreeMap<(String, CodeFileMode), (Option<String>, Option<String>)>,
     engine_hash: String,
     snapshot: crate::inputs::Snapshot,
     refreshes: VecDeque<(Workspace, crate::inputs::Snapshot, Answer<()>)>,
-    scripts: VecDeque<(u64, Value, Answer<u64>)>,
+    scripts: VecDeque<(u64, ScriptEnvironment, Answer<u64>)>,
     rebuilding: bool,
     rebuild_failed: bool,
     rebuild_modules: Vec<String>,
@@ -474,7 +620,7 @@ struct State {
     rebuild_memo_hits: u64,
 }
 impl State {
-    fn script(&mut self, session: u64, environment: Value) -> Result<u64, String> {
+    fn script(&mut self, session: u64, environment: ScriptEnvironment) -> Result<u64, String> {
         if !self.sessions.contains_key(&session) {
             return Err("Client context closed".into());
         }
@@ -496,7 +642,7 @@ impl State {
             // Do not reset them after its first commit or reuse another VM's.
             engine.engine.reset_runtime();
             engine.executor_session = Some(session);
-            engine.engine.command("begin").map_err(|e| e.to_string())?;
+            engine.engine.command(Transaction::Begin).map_err(|e| e.to_string())?;
             engine.owner = Some(session);
             let entry = self.sessions.get_mut(&session).unwrap();
             entry.engine = Some(1);
@@ -587,12 +733,9 @@ impl State {
         );
         inputs
     }
-    fn client_environment(inputs: &mut EngineInputs, environment: &Value) {
-        if let Some(hashes) = environment["hashes"].as_object() {
-            inputs.environment_hashes = hashes
-                .iter()
-                .map(|(name, value)| (name.clone(), value.as_str().map(str::to_owned)))
-                .collect();
+    fn client_environment(inputs: &mut EngineInputs, environment: &ScriptEnvironment) {
+        if let ScriptEnvironment::Hashes(hashes) = environment {
+            inputs.environment_hashes.clone_from(hashes);
             inputs.environment.retain(|name, _| {
                 matches!(
                     name.as_str(),
@@ -606,13 +749,9 @@ impl State {
             });
             return;
         }
-        if let Some(environment) = environment.as_object() {
+        if let ScriptEnvironment::Values(environment) = environment {
             let configured = std::mem::take(&mut inputs.environment);
-            for (name, value) in environment {
-                if let Some(value) = value.as_str() {
-                    inputs.environment.insert(name.clone(), value.into());
-                }
-            }
+            inputs.environment.clone_from(environment);
             for name in [
                 "TYPEQL_ROOT",
                 "TYPEQL_LIBRARY_ROOT",
@@ -741,7 +880,7 @@ impl State {
                 if self.rebuilding {
                     self.rebuild_failed = true;
                 } else {
-                    let _ = engine.engine.command("abort");
+                    let _ = engine.engine.command(Transaction::Abort);
                 }
                 engine.owner = None;
                 self.aborts += 1;
@@ -763,7 +902,6 @@ impl State {
     fn bind_engine(
         &mut self,
         session: u64,
-        _options: Value,
         builder: bool,
         answer: Answer<EngineBinding>,
     ) {
@@ -788,7 +926,7 @@ impl State {
         if self.rebuilding {
             return Err("rebuild already active".into());
         }
-        self.engines.get_mut(&1).unwrap().engine.command("begin")?;
+        self.engines.get_mut(&1).unwrap().engine.command(Transaction::Begin)?;
         self.engines.get(&1).unwrap().engine.saved_rebuild(true);
         self.name_scopes.clear();
         self.rebuilding = true;
@@ -802,7 +940,7 @@ impl State {
         &mut self,
         success: bool,
         pending: BTreeMap<String, Option<String>>,
-    ) -> Result<Value, CoreError> {
+    ) -> Result<RebuildOutcome, CoreError> {
         let saved = self.engines.get_mut(&1).unwrap();
         let finish_error = if success && !self.rebuild_failed {
             saved
@@ -816,39 +954,36 @@ impl State {
         self.rebuild_failed |= finish_error.is_some();
         saved.engine.saved_names_end();
         self.name_scopes.clear();
-        let attempted = saved
-            .engine
-            .request(json!({"operation":"storage","method":"stats"}))?;
-        let result = if success && !self.rebuild_failed {
-            saved.engine.command("commit")
+        let committed = success && !self.rebuild_failed;
+        let attempted = saved.engine.storage_stats()?;
+        let command = if committed {
+            Transaction::Commit
         } else {
-            saved.engine.command("abort")
+            Transaction::Abort
         };
+        let result = saved.engine.command(command);
         self.rebuilding = false;
         saved.owner = None;
         saved.engine.saved_rebuild(true);
         if result.is_err() {
-            let _ = saved.engine.command("abort");
+            let _ = saved.engine.command(Transaction::Abort);
         }
         result?;
-        let mut stats = if success && !self.rebuild_failed {
-            saved
-                .engine
-                .request(json!({"operation":"storage","method":"stats"}))?
+        let storage = if committed {
+            let stats = saved.engine.storage_stats()?;
+            *self.published.write().unwrap() = Some(saved.engine.published()?);
+            stats
         } else {
             attempted
         };
-        stats["modules"] = json!(self.rebuild_modules);
-        if let Some(error) = finish_error {
-            stats["error"] = json!(error.to_string());
-        }
-        stats["barriers"] = json!(self.rebuild_barriers);
-        stats["memo_hits"] = json!(self.rebuild_memo_hits);
-        stats["committed"] = json!(success && !self.rebuild_failed);
-        if success && !self.rebuild_failed {
-            *self.published.write().unwrap() = Some(saved.engine.published()?);
-        }
-        Ok(stats)
+        Ok(RebuildOutcome {
+            storage,
+            modules: std::mem::take(&mut self.rebuild_modules),
+            barriers: self.rebuild_barriers,
+            memo_hits: self.rebuild_memo_hits,
+            committed,
+            error: finish_error,
+        })
     }
     fn refresh(
         &mut self,
@@ -924,12 +1059,12 @@ impl State {
                 if started.elapsed() >= std::time::Duration::from_millis(3) {
                     break;
                 }
-                let (session, options, builder, answer) = self.bindings.pop_front().unwrap();
+                let (session, builder, answer) = self.bindings.pop_front().unwrap();
                 if !self.saved_available() {
-                    self.bindings.push_back((session, options, builder, answer));
+                    self.bindings.push_back((session, builder, answer));
                     continue;
                 }
-                self.bind_engine(session, options, builder, answer);
+                self.bind_engine(session, builder, answer);
                 progress = true;
             }
             for _ in 0..self.pending.len() {
@@ -954,7 +1089,7 @@ impl State {
                         break;
                     }
                     let call = batch.calls.pop_front().unwrap();
-                    let reply = self.dispatch(batch.session, call.clone());
+                    let reply = self.dispatch(batch.session, call);
                     budget -= 1;
                     quantum -= 1;
                     batch.replies.push(reply);
@@ -969,39 +1104,38 @@ impl State {
         }
         self.collect();
     }
-    fn dispatch(&mut self, session: u64, packet: Call) -> Reply {
+    fn dispatch(&mut self, session: u64, packet: IncomingCall) -> Reply {
         let start = Instant::now();
         self.calls += 1;
-        let key = format!(
-            "{}:{}",
-            packet.call["operation"].as_str().unwrap_or(""),
-            packet.call["method"].as_str().unwrap_or("")
-        );
         let engine = packet.engine;
         let measured = self.rebuilding
             && packet.session == session
-            && packet.engine == 1
+            && engine == 1
             && self
                 .sessions
                 .get(&session)
                 .is_some_and(|entry| entry.handshake && entry.builder && entry.engine == Some(1));
-        let barrier = packet.call.get("_construction_barrier") == Some(&json!(true));
-        if measured && barrier {
+        if measured && packet.barrier {
             self.rebuild_barriers += 1;
         }
         let trace = std::env::var_os("TYPEQL_STORAGE_TRACE").is_some();
-        let result = self.execute(session, packet);
-        if measured
-            && key == "storage:exported_call_start"
-            && result.as_ref().is_ok_and(|value| value["hit"] == true)
-        {
-            self.rebuild_memo_hits += 1;
-        }
+        let IncomingCall {
+            session: claimed,
+            notification,
+            label,
+            request,
+            ..
+        } = packet;
+        let result = if claimed == session {
+            self.execute(session, engine, notification, request, measured)
+        } else {
+            Err("engine session mismatch".into())
+        };
         let ns = start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         if trace && ns >= 100_000_000 {
-            eprintln!("typeql-call: engine={engine} method={key} elapsed_ns={ns}");
+            eprintln!("typeql-call: engine={engine} method={label} elapsed_ns={ns}");
         }
-        let entry = self.methods.entry(key).or_default();
+        let entry = self.methods.entry(label).or_default();
         entry.0 += 1;
         entry.1 += ns;
         let mut reply = match result {
@@ -1015,340 +1149,269 @@ impl State {
             .unwrap_or(0);
         reply
     }
-    fn execute(&mut self, session: u64, packet: Call) -> Result<Value, CoreError> {
-        if packet.session != session {
-            return Err("engine session mismatch".into());
-        }
+
+    fn execute(
+        &mut self,
+        session: u64,
+        engine_id: u64,
+        notification: bool,
+        incoming: Result<IncomingRequest, CoreError>,
+        measured: bool,
+    ) -> Result<Value, CoreError> {
         let entry = self
             .sessions
             .get_mut(&session)
             .ok_or("engine session disconnected")?;
-        let call = packet.call;
-        if call["operation"] == "transport" && call["method"] == "handshake" {
-            if call["version"] != VERSION
-                || call
-                    .get("engine_hash")
+        if let Ok(IncomingRequest::Transport(TransportRequest::Handshake {
+            version,
+            engine_hash,
+            encoding,
+        })) = &incoming
+        {
+            if *version != VERSION
+                || engine_hash
+                    .as_deref()
                     .is_some_and(|hash| hash != typeql_core::ENGINE_HASH)
             {
                 return Err("incompatible engine transport version".into());
             }
             entry.handshake = true;
-            return Ok(
-                json!({"version":VERSION,"encoding":if call["encoding"]=="msgpack" {"msgpack"}else{"json"}}),
-            );
+            let encoding = if encoding.as_deref() == Some("msgpack") {
+                "msgpack"
+            } else {
+                "json"
+            };
+            return Ok(json!({"version": VERSION, "encoding": encoding}));
         }
-        if !entry.handshake || entry.engine != Some(packet.engine) {
+        if !entry.handshake || entry.engine != Some(engine_id) {
             return Err("unbound engine session".into());
         }
-        if call["operation"] == "transport"
-            && matches!(
-                call["method"].as_str(),
-                Some(
-                    "module_executing"
-                        | "module_finished"
-                        | "factory_executing"
-                        | "factory_finished"
-                )
-            )
-        {
-            if !entry.builder || !self.rebuilding {
-                return Err("declaration execution outside saved rebuild".into());
-            }
-            let method = call["method"].as_str().unwrap();
-            let engine = &self.engines[&1].engine;
-            if method.ends_with("_executing") {
-                let factory = method == "factory_executing";
-                let name = if factory {
-                    self.workspace.entrypoint.clone()
-                } else {
-                    call["name"]
-                        .as_str()
-                        .ok_or("missing module name")?
-                        .to_owned()
-                };
-                if !factory {
-                    self.rebuild_modules.push(name.clone());
-                }
-                engine
-                    .saved_name_scope(&name, factory, true)
-                    .map_err(|e| e.to_string())?;
-                self.name_scopes.push((name, factory));
-            } else {
-                let factory = method == "factory_finished";
-                let owner = self
-                    .name_scopes
-                    .last()
-                    .filter(|owner| {
-                        self.name_scopes.len() > 1
-                            && owner.1 == factory
-                            && (factory || call["name"] == owner.0)
-                    })
-                    .cloned()
-                    .ok_or("unbalanced declaration execution")?;
-                self.name_scopes.pop();
-                if call["success"] == false {
-                    engine
-                        .saved_name_failure(&owner.0, owner.1)
-                        .map_err(|e| e.to_string())?;
-                } else {
-                    engine
-                        .saved_name_scope_finish(&owner.0, owner.1)
-                        .map_err(|e| e.to_string())?;
-                }
-                let previous = self
-                    .name_scopes
-                    .last()
-                    .ok_or("missing saved declaration owner")?;
-                engine
-                    .saved_name_scope(&previous.0, previous.1, false)
-                    .map_err(|e| e.to_string())?;
-            }
-            return Ok(json!(true));
+        if let Ok(IncomingRequest::Transport(request)) = incoming {
+            let builder = entry.builder;
+            return self.declaration_scope(builder, request);
         }
-        let boundary = call["operation"] == "storage";
-        if boundary
-            && matches!(
-                call["method"].as_str(),
-                Some("file" | "file_bytes" | "lua_code_file")
-            )
-        {
-            if let Some(path) = call["path"].as_str() {
-                use sha2::{Digest, Sha256};
-                let bytes = call["method"] == "file_bytes";
-                if bytes
-                    || entry
-                        .file_modes
-                        .get(path)
-                        .is_none_or(|mode| mode != "bytes")
-                {
-                    let source = if bytes {
-                        None
-                    } else {
-                        call["loaded_source"].as_str()
-                    };
-                    let content = source
-                        .map(|s| s.as_bytes().to_vec())
-                        .or_else(|| std::fs::read(path).ok());
-                    let mode = if bytes { "bytes" } else { "source" };
-                    // Reuse tokenization only for identical observed bytes.
-                    // File reads and the core's commit guard still validate
-                    // inputs; this retains digests rather than source buffers.
-                    let raw = content
-                        .as_ref()
-                        .map(|content| format!("{:x}", Sha256::digest(content)));
-                    let digest_key = (path.to_owned(), bytes);
-                    let hash = if let Some((_, hash)) = self
-                        .source_digests
-                        .get(&digest_key)
-                        .filter(|(previous, _)| previous == &raw)
-                    {
-                        hash.clone()
-                    } else {
-                        content.map(|content| {
-                            if !bytes && path.ends_with(".lua") {
-                                typeql_protocol::lua::fingerprint(&String::from_utf8_lossy(
-                                    &content,
-                                ))
-                            } else {
-                                raw.clone().unwrap()
-                            }
-                        })
-                    };
-                    self.source_digests.insert(digest_key, (raw, hash.clone()));
-                    entry.files.insert(path.into(), hash);
-                    entry.file_modes.insert(path.into(), mode.into());
+        let transaction = match &incoming {
+            Ok(IncomingRequest::Lua(LuaRequest::Storage(request))) => match request {
+                StorageRequest::Begin { script_path } => {
+                    Some((Transaction::Begin, script_path.as_deref()))
                 }
-            }
-        }
-        if boundary && call["method"] == "environment" {
-            if let Some(name) = call["name"].as_str() {
-                entry.environment.insert(
-                    name.into(),
-                    if call.get("hash").is_some() {
-                        call["hash"].as_str().map(str::to_owned)
-                    } else {
-                        self.engines
-                            .get(&packet.engine)
-                            .and_then(|engine| engine.engine.input_environment_hash(name))
-                    },
-                );
+                StorageRequest::Commit {} => Some((Transaction::Commit, None)),
+                StorageRequest::Abort {} => Some((Transaction::Abort, None)),
+                _ => None,
+            },
+            _ => None,
+        };
+        // Input observations also feed the executor's ordinary dependency
+        // inventory, even when reading the semantic store fails.
+        if let Ok(IncomingRequest::Lua(LuaRequest::Storage(request))) = &incoming {
+            match request {
+                StorageRequest::File {
+                    path,
+                    loaded_source,
+                } => entry.observe_source(
+                    &mut self.source_digests,
+                    path,
+                    CodeFileMode::Source,
+                    loaded_source.as_deref(),
+                ),
+                StorageRequest::FileBytes { path } => {
+                    entry.observe_source(&mut self.source_digests, path, CodeFileMode::Bytes, None)
+                }
+                StorageRequest::LuaCodeFile { path } => {
+                    entry.observe_source(&mut self.source_digests, path, CodeFileMode::Source, None)
+                }
+                StorageRequest::Environment { name, hash } => {
+                    let digest = match hash {
+                        EnvironmentObservation::Digest(digest) => digest.clone(),
+                        EnvironmentObservation::Current => self
+                            .engines
+                            .get(&engine_id)
+                            .and_then(|engine| engine.engine.input_environment_hash(name)),
+                    };
+                    entry.environment.insert(name.clone(), digest);
+                }
+                _ => {}
             }
         }
         if entry.aborted
-            && !(boundary && matches!(call["method"].as_str(), Some("begin" | "abort")))
+            && !transaction.is_some_and(|(command, _)| {
+                matches!(command, Transaction::Begin | Transaction::Abort)
+            })
         {
-            return Err(CoreError::Invalid(
-                "session was aborted; explicit begin required".into(),
-            ));
+            return Err("session was aborted; explicit begin required".into());
         }
-        if boundary && call["method"] == "begin" {
+        if transaction.is_some_and(|(command, _)| command == Transaction::Begin) {
             entry.aborted = false;
         }
-        let engine = self
-            .engines
-            .get_mut(&packet.engine)
-            .ok_or("unknown engine")?;
+        let engine = self.engines.get_mut(&engine_id).ok_or("unknown engine")?;
         if engine.owner.is_none() && engine.executor_session != Some(session) {
             engine.engine.reset_query_runtime();
             engine.executor_session = Some(session);
         }
-        let method = call["method"].as_str().unwrap_or("");
-        if call["operation"] == "storage" && matches!(method, "begin" | "commit" | "abort") {
-            let script = call["script_path"].as_str();
-            if script.is_some() && (method != "begin" || !entry.script) {
+        if let Some((command, script)) = transaction {
+            if script.is_some() && !entry.script {
                 return Err("script execution context requires a script session".into());
             }
-            if packet.engine == 1 && self.rebuilding {
-                return match method {
-                    "begin" => {
-                        entry.aborted = false;
-                        engine.owner = Some(session);
-                        Ok(json!(true))
-                    }
-                    "commit" => {
-                        engine
-                            .engine
-                            .request(json!({"operation":"storage","method":"flush"}))?;
+            if engine_id == 1 && self.rebuilding {
+                match command {
+                    Transaction::Begin => engine.owner = Some(session),
+                    Transaction::Commit => {
+                        engine.engine.flush()?;
                         engine.owner = None;
-                        Ok(json!(true))
                     }
-                    "abort" => {
+                    Transaction::Abort => {
                         engine.engine.abort_unit_names();
                         entry.aborted = true;
                         engine.owner = None;
-                        Ok(json!(true))
                     }
-                    _ => unreachable!(),
-                };
+                }
+                return Ok(Value::Bool(true));
             }
             // Imports can observe source files before the explicit Lua command.
-            if method == "begin" && engine.owner == Some(session) {
+            if command == Transaction::Begin && engine.owner == Some(session) {
                 if let Some(path) = script {
                     engine.engine.script_module_begin(path)?;
                 }
-                return Ok(json!(true));
+                return Ok(Value::Bool(true));
             }
-            if method != "begin" && method != "abort" && engine.owner != Some(session) {
+            if command == Transaction::Commit && engine.owner != Some(session) {
                 return Err("command belongs to another session".into());
             }
-            if method == "abort" && engine.owner.is_none() {
+            if command == Transaction::Abort && engine.owner.is_none() {
                 entry.aborted = true;
-                return Ok(json!(true));
+                return Ok(Value::Bool(true));
             }
-            let result = engine.engine.command(method).and_then(|()| {
-                if method == "begin" {
-                    if let Some(path) = script {
-                        engine.engine.script_module_begin(path)?;
-                    }
+            let result = engine.engine.command(command).and_then(|()| {
+                if let Some(path) = script {
+                    engine.engine.script_module_begin(path)?;
                 }
                 Ok(())
             });
-            if method == "begin" && result.is_ok() {
-                engine.owner = Some(session);
-            } else if method != "begin" {
+            if command == Transaction::Begin {
+                if result.is_ok() {
+                    engine.owner = Some(session);
+                }
+            } else {
                 if result.is_err() {
-                    let _ = engine.engine.command("abort");
+                    let _ = engine.engine.command(Transaction::Abort);
                 }
                 engine.owner = None;
-                entry.aborted = method == "abort" || result.is_err();
+                entry.aborted = command == Transaction::Abort || result.is_err();
                 engine.engine.saved_names_end();
-                if method == "commit" && result.is_ok() {
+                if command == Transaction::Commit && result.is_ok() {
                     self.commits += 1;
+                    *self.published.write().unwrap() = Some(engine.engine.published()?);
                 } else {
                     self.aborts += 1;
                 }
             }
-            if method == "commit" && result.is_ok() {
-                let engine = &self.engines[&packet.engine];
-                *self.published.write().unwrap() = Some(engine.engine.published()?);
-            }
-            return result.map(|()| json!(true));
+            return result.map(acknowledge);
         }
-        // Command counters can be read after commit without opening a new
-        // implicit command and resetting the just-completed request's stats.
-        if engine.owner.is_none() && call["operation"] == "storage" && call["method"] == "stats" {
-            return engine.engine.request(call);
+        // Reading command counters after commit must leave that command's stats intact.
+        if engine.owner.is_none()
+            && matches!(
+                incoming,
+                Ok(IncomingRequest::Lua(LuaRequest::Storage(
+                    StorageRequest::Stats {}
+                )))
+            )
+        {
+            return wire_value(engine.engine.storage_stats()?);
         }
         if engine.owner.is_none() {
             if !self.rebuilding {
-                engine.engine.command("begin")?;
+                engine.engine.command(Transaction::Begin)?;
             }
             engine.owner = Some(session);
         }
-        if boundary && method == "module_get" {
-            let name = call["name"].as_str().ok_or("missing module name")?;
-            let path = call["path"].as_str().ok_or("missing module path")?;
-            return engine.engine.module_get(name, path).map(|info| json!(info));
-        }
-        if boundary && method == "module_save" {
-            let result = serde_json::from_value(call)
-                .map_err(|error| CoreError::Invalid(error.to_string()))?;
-            return engine
-                .engine
-                .save_module_return(result)
-                .map(|output| json!(output));
-        }
-        if boundary && method == "module_callable" {
-            let key = serde_json::from_value(call["key"].clone())
-                .map_err(|error| CoreError::Invalid(error.to_string()))?;
-            return engine.engine.module_callable(&key).map(|code| json!(code));
-        }
-        if boundary && method == "module_work" {
-            let request = serde_json::from_value(call)
-                .map_err(|error| CoreError::Invalid(error.to_string()))?;
-            return engine.engine.module_work(request).map(|work| json!(work));
-        }
-        if boundary && method == "exported_call_start" {
-            let request = serde_json::from_value(call)
-                .map_err(|error| CoreError::Invalid(error.to_string()))?;
-            return engine
-                .engine
-                .start_exported_call(request)
-                .map(|result| json!(result));
-        }
-        if boundary && method == "exported_call_cancel" {
-            let key = call["key"].as_str().ok_or("missing exported call key")?;
-            return engine
-                .engine
-                .cancel_exported_call(key)
-                .map(|()| json!(true));
-        }
-        if boundary && method == "exported_call_finish" {
-            let request = serde_json::from_value(call)
-                .map_err(|error| CoreError::Invalid(error.to_string()))?;
-            return engine
-                .engine
-                .finish_exported_call(request)
-                .map(|()| json!(true));
-        }
-        if boundary && method == "namespace_callable" {
-            let namespace = call["namespace"].as_str().ok_or("missing namespace")?;
-            let name = call["name"].as_str().ok_or("missing callable name")?;
-            return engine
-                .engine
-                .namespace_callable(namespace, name)
-                .map(|key| json!(key));
-        }
-        if call["operation"] == "module_graph" && method == "append" {
-            let batch = match serde_json::from_value(call) {
-                Ok(batch) => batch,
-                Err(error) => {
-                    let error = CoreError::Invalid(error.to_string());
-                    if packet.notification {
-                        engine.engine.notification_failed(error.clone());
-                    }
-                    return Err(error);
+        let result = match incoming {
+            Ok(IncomingRequest::Lua(LuaRequest::Storage(StorageRequest::ExportedCallStart(
+                request,
+            )))) => engine.engine.start_exported_call(request).and_then(|memo| {
+                if measured && matches!(memo, CallMemo::Hit { .. }) {
+                    self.rebuild_memo_hits += 1;
                 }
-            };
-            engine.engine.name_facts(batch, packet.notification)?;
-            return Ok(json!(true));
+                wire_value(memo)
+            }),
+            Ok(IncomingRequest::Lua(request)) => execute_lua(&engine.engine, request),
+            Ok(IncomingRequest::Transport(_)) => unreachable!("transport handled at ingress"),
+            Err(error) => Err(error),
+        };
+        if notification {
+            if let Err(error) = &result {
+                engine.engine.notification_failed(error.clone());
+            }
         }
-        if packet.notification {
-            engine.engine.notification(call)
-        } else {
-            engine.engine.request(call)
-        }
+        result
     }
+
+    fn declaration_scope(
+        &mut self,
+        builder: bool,
+        request: TransportRequest,
+    ) -> Result<Value, CoreError> {
+        if !builder || !self.rebuilding {
+            return Err("declaration execution outside saved rebuild".into());
+        }
+        match request {
+            TransportRequest::ModuleExecuting { name, .. } => {
+                self.enter_declaration_scope(name, false)?
+            }
+            TransportRequest::FactoryExecuting {} => {
+                self.enter_declaration_scope(self.workspace.entrypoint.clone(), true)?
+            }
+            TransportRequest::ModuleFinished { name, success } => {
+                self.leave_declaration_scope(Some(&name), success)?
+            }
+            TransportRequest::FactoryFinished { success } => {
+                self.leave_declaration_scope(None, success)?
+            }
+            TransportRequest::Handshake { .. } => unreachable!("handshake handled before binding"),
+        }
+        Ok(Value::Bool(true))
+    }
+
+    fn enter_declaration_scope(&mut self, name: String, factory: bool) -> Result<(), CoreError> {
+        if !factory {
+            self.rebuild_modules.push(name.clone());
+        }
+        self.engines[&1]
+            .engine
+            .saved_name_scope(&name, factory, true)?;
+        self.name_scopes.push((name, factory));
+        Ok(())
+    }
+
+    fn leave_declaration_scope(
+        &mut self,
+        name: Option<&str>,
+        success: Option<bool>,
+    ) -> Result<(), CoreError> {
+        let factory = name.is_none();
+        let owner = self
+            .name_scopes
+            .last()
+            .filter(|owner| {
+                self.name_scopes.len() > 1
+                    && owner.1 == factory
+                    && name.is_none_or(|name| name == owner.0)
+            })
+            .cloned()
+            .ok_or("unbalanced declaration execution")?;
+        self.name_scopes.pop();
+        let engine = &self.engines[&1].engine;
+        if success == Some(false) {
+            engine.saved_name_failure(&owner.0, owner.1)?;
+        } else {
+            engine.saved_name_scope_finish(&owner.0, owner.1)?;
+        }
+        let previous = self
+            .name_scopes
+            .last()
+            .ok_or("missing saved declaration owner")?;
+        engine.saved_name_scope(&previous.0, previous.1, false)
+    }
+
     fn stats(&self) -> Value {
         json!({"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"database_opens":self.engines.values().map(|e|e.engine.database_opens()).sum::<u64>(),"saved_database_opens":self.engines[&1].engine.database_opens(),"methods":self.methods})
     }
@@ -1404,6 +1467,85 @@ fn private_pipe(path: &str) -> Result<tokio::net::windows::named_pipe::NamedPipe
         result
     }
 }
+fn acknowledge(_: ()) -> Value {
+    Value::Bool(true)
+}
+
+fn wire_value(value: impl serde::Serialize) -> Result<Value, CoreError> {
+    serde_json::to_value(value).map_err(|error| CoreError::Internal(error.to_string()))
+}
+
+fn execute_lua(engine: &Engine, request: LuaRequest) -> Result<Value, CoreError> {
+    match request {
+        LuaRequest::Allocate {} => wire_value(engine.allocate_id()?),
+        LuaRequest::Diagnostics { enabled } => wire_value(engine.engine_diagnostics(enabled)?),
+        LuaRequest::Storage(request) => match request {
+            StorageRequest::File {
+                path,
+                loaded_source,
+            } => engine
+                .observe_file(&path, loaded_source.as_deref())
+                .map(acknowledge),
+            StorageRequest::FileBytes { path } => engine
+                .observe_code_file(&path, CodeFileMode::Bytes)
+                .map(acknowledge),
+            StorageRequest::LuaCodeFile { path } => engine
+                .observe_code_file(&path, CodeFileMode::Source)
+                .map(acknowledge),
+            StorageRequest::Environment { name, hash } => {
+                engine.observe_environment(&name, hash).map(acknowledge)
+            }
+            StorageRequest::RuntimeSource { path, source } => {
+                engine.runtime_source(path, source).map(acknowledge)
+            }
+            StorageRequest::SyntaxState { path } => match engine.syntax_state(&path)? {
+                Some(state) => wire_value(state),
+                None => Ok(json!({})),
+            },
+            StorageRequest::InputVersions {} => wire_value(engine.input_versions()?),
+            StorageRequest::ModuleRequire { name } => {
+                engine.observe_require(&name).map(acknowledge)
+            }
+            StorageRequest::ModuleGet { name, path } => {
+                wire_value(engine.module_get(&name, &path)?)
+            }
+            StorageRequest::ModuleSave(request) => wire_value(engine.save_module_return(request)?),
+            StorageRequest::ModuleWork(request) => wire_value(engine.module_work(request)?),
+            StorageRequest::ModuleCallable { key } => wire_value(engine.module_callable(&key)?),
+            StorageRequest::NamespaceCallable { namespace, name } => {
+                wire_value(engine.namespace_callable(&namespace, &name)?)
+            }
+            StorageRequest::ExportedCallCancel { key } => {
+                engine.cancel_exported_call(&key).map(acknowledge)
+            }
+            StorageRequest::ExportedCallFinish(request) => {
+                engine.finish_exported_call(request).map(acknowledge)
+            }
+            StorageRequest::Flush {} => engine.flush().map(acknowledge),
+            StorageRequest::Stats {} => wire_value(engine.storage_stats()?),
+            StorageRequest::Begin { .. }
+            | StorageRequest::Commit {}
+            | StorageRequest::Abort {}
+            | StorageRequest::ExportedCallStart(_) => {
+                unreachable!("coordinated by the engine owner")
+            }
+        },
+        LuaRequest::ModuleGraph(request) => match request {
+            GraphRequest::Append(batch) => engine.name_facts(batch, false).map(acknowledge),
+            GraphRequest::NamesBegin {} => engine.begin_names().map(acknowledge),
+            GraphRequest::NamesFinish {} => engine.finish_names().map(acknowledge),
+            GraphRequest::ModuleFailure(failure) => engine.module_failure(failure).map(acknowledge),
+            GraphRequest::Diagnostics { path, all } => {
+                wire_value(engine.declaration_diagnostics(path.as_deref(), all)?)
+            }
+            GraphRequest::Validate {} => engine.validate_declarations().map(acknowledge),
+            GraphRequest::Check { references } => {
+                engine.check_references(&references).map(acknowledge)
+            }
+        },
+    }
+}
+
 async fn frame(input: &mut (impl AsyncRead + Unpin)) -> Result<Option<(Codec, Vec<Call>)>, String> {
     let mut header = Vec::new();
     let mut byte = [0u8; 1];
@@ -1500,7 +1642,7 @@ async fn connection(
         };
         let (answer, result) = tokio::sync::oneshot::channel();
         let notifications = calls.iter().map(|call| call.notification).collect();
-        if sender.send(Message::Batch(session, calls, answer)).is_err()
+        if sender.send(Message::Batch(session, calls.into_iter().map(IncomingCall::from).collect(), answer)).is_err()
             || responses.send((codec, notifications, result)).is_err()
         {
             break;

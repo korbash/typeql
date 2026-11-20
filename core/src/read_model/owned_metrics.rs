@@ -555,7 +555,7 @@ mod tests {
             },
         ));
         let cell=owner.with(|| {
-            owner.0.command("begin").unwrap();
+            owner.0.command(crate::Transaction::Begin).unwrap();
             let declared=owner.0.store.cell_put(&CellFormula{ operation: Operation::Fixture("domain-fixture".into(), crate::storage::cell_operation::Datum::String("sample.Input".into())), inputs:vec![] }).unwrap();
             owner.0.store.cell_complete(&declared,&Completed::new(OwnedValue::Set{plan:crate::semantic_plan::values::SetPlan::Static(domain_type.clone()),source:None},StaticType::Set(domain_type.clone())).unwrap()).unwrap();
             owner.0.store.cell_bind("sample","Input",&CellName{source:None,cell:declared,metadata:json!({"definition":{"path":"/sample.lua","line":3}})}).unwrap();
@@ -564,7 +564,7 @@ mod tests {
             owner.0.store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:domain_type.clone()},formula:expression.clone(),expression,properties:crate::metric_properties::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:domain_type.clone(),result:number.clone()})).unwrap()).unwrap();
             for name in ["first","second"] {owner.0.store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata:json!({"doc":name,"definition":{"path":"/sample.lua","line":1}})}).unwrap();}
             let scope=crate::scope::FileScope::default();let formula=CellFormula{operation: Operation::Scope(scope.clone()), inputs: vec![]};let scope_cell=owner.0.store.cell_put(&formula).unwrap();owner.0.store.cell_complete(&scope_cell,&Completed::new(OwnedValue::Scope(scope),StaticType::Scope).unwrap()).unwrap();owner.0.store.cell_bind(crate::scope::FILE_SCOPES,"/sample.lua",&CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
-            owner.0.command("commit").unwrap();cell
+            owner.0.command(crate::Transaction::Commit).unwrap();cell
         });
         let reader = Store::reader(&owner.published().unwrap()).unwrap();
         let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
@@ -631,13 +631,13 @@ mod tests {
                 );
             }
             let after = reader.stats();
-            for key in ["object_writes", "record_write_bytes", "cells_created"] {
-                assert_eq!(before[key], after[key], "read changed {key}");
-            }
+            assert_eq!(before.object_writes, after.object_writes);
+            assert_eq!(before.record_write_bytes, after.record_write_bytes);
+            assert_eq!(before.cells_created, after.cells_created);
         });
 
         owner.with(|| {
-            owner.0.command("begin").unwrap();
+            owner.0.command(crate::Transaction::Begin).unwrap();
             let other = Type::Base(BaseIdentity::Declared(
                 crate::semantic_plan::identity::NominalDeclKey {
                     namespace: "sample".into(),
@@ -684,7 +684,7 @@ mod tests {
                     },
                 )
                 .unwrap();
-            owner.0.command("commit").unwrap();
+            owner.0.command(crate::Transaction::Commit).unwrap();
         });
         let retargeted = Store::reader(&owner.published().unwrap()).unwrap();
         let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(

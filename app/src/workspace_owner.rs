@@ -689,7 +689,7 @@ fn handle(
         "stats" => model.host.stats(),
 
         "module_failures" => model.module_failures().map(|failures| json!(failures)),
-        "environment_names" => model.host.environment_names(),
+        "environment_names" => model.host.environment_names().map(|names| json!(names)),
         "observed" => model.host.observed_inputs(session),
         "script" => {
             let environment = params["environment"].clone();

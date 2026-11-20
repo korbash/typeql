@@ -177,6 +177,15 @@ for _,v in ipairs(invalid) do
  local ok,e=pcall(N.request,{operation='storage',method='syntax_state',path=path,extra=v})
  assert(not ok and N.error_code(e)=='invalid-request',tostring(e))
 end
+for _,request in ipairs({
+ {operation='storage',method='syntax_state',path=path,extra='unexpected'},
+ {operation='allocate',extra='unexpected'},
+ {operation='module_graph',method='names_begin',extra='unexpected'},
+ {operation='storage',method='module_callable',key={module='missing',selector='absent',extra='unexpected'}},
+}) do
+ local ok,e=pcall(N.request,request)
+ assert(not ok and N.error_code(e)=='invalid-request' and tostring(e):find('unknown field',1,true),tostring(e))
+end
 local value={a=N.request{operation='storage',method='syntax_state',path=path}.errors,
  o=N.request{operation='diagnostics'}.requests,
  n=N.request{operation='storage',method='module_callable',key={module='missing',selector='absent'}}}

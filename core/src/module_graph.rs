@@ -39,7 +39,6 @@ impl AddressValue {
 mod cell_facades;
 mod dimensions;
 mod executor;
-pub(crate) use executor::advance_saved_wave;
 mod fields;
 mod project;
 mod references;
@@ -47,5 +46,5 @@ mod references;
 mod tests;
 use cell_facades::*;
 pub(crate) use cell_facades::cell_evaluator;
-pub(crate) use executor::execute;
+pub(crate) use executor::{advance_saved_wave, finish_names, module_failure};
 pub(crate) use references::check_references;

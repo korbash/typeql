@@ -3,10 +3,9 @@ pub(super) fn reference(graph: &Graph, value: &Value) -> Result<CellId> {
     let input = serde_json::from_value(value.clone()).map_err(|error| CoreError::Invalid(error.to_string()))?;
     graph.syntax_cell(input)
 }
-pub(super) fn append_fixture(engine: &crate::Engine, packet: Value) -> Result<Value> {
-    let batch = serde_json::from_value(packet).map_err(|error| CoreError::Invalid(error.to_string()))?;
-    engine.name_facts(batch, false)?;
-    Ok(json!(true))
+pub(super) fn append_fixture(engine: &crate::Engine, payload: Value) -> Result<()> {
+    let batch = serde_json::from_value(payload).map_err(|error| CoreError::Invalid(error.to_string()))?;
+    engine.name_facts(batch, false)
 }
 
 pub(super) fn proven_fixture(mut value:Value) -> Value {
@@ -44,8 +43,8 @@ pub(super) fn proven_fixture(mut value:Value) -> Value {
 fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
     use crate::semantic_plan::{identity::{BaseIdentity,BuiltinKind},values::{StaticType,Value as OwnedValue}};
     let boolean="boolean";
-    let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
-    append_fixture(&engine,proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    let mut engine=crate::Engine::memory().unwrap();engine.command(crate::Transaction::Begin).unwrap();
+    append_fixture(&engine,proven_fixture(json!({"records":[
         {"kind":"project","ref":"@typeql:p","model":true,
             "builtins":[{"input":"number","name":"Number"},{"input":"string","name":"String"},{"input":"null","name":"Null"},{"input":"record","name":"Record"},{"input":boolean,"name":"Bool"}]},
         {"kind":"dimension","ref":"@typeql:row","project":"@typeql:p","name":"ConditionalRow","representation":"number"},
@@ -127,7 +126,7 @@ fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<(c
             "declared_by":format!("models.{module}"),"location":{"path":format!("models/{module}.lua"),"line":line+1}}),
         );
     }
-    append_fixture(engine, proven_fixture(json!({"operation":"module_graph","method":"append","records":records})))
+    append_fixture(engine, proven_fixture(json!({"records":records})))
         .unwrap();
     engine.with(|| crate::context::with(|context| {
         let graph = context.module_graph.borrow();
@@ -146,7 +145,7 @@ fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<(c
 #[test]
 fn independent_runs_and_positions_preserve_cell_identity() {
     let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
+    engine.command(crate::Transaction::Begin).unwrap();
     let before = declarations(&mut engine, 1, false);
     assert_ne!(before[0].0, before[2].0);
     assert_ne!(before[0].1, before[2].1);
@@ -161,7 +160,7 @@ fn independent_runs_and_positions_preserve_cell_identity() {
     });
     // Cell identity and its name binding are independent of declaration order.
     let mut other = crate::Engine::memory().unwrap();
-    other.command("begin").unwrap();
+    other.command(crate::Transaction::Begin).unwrap();
     let fresh = declarations(&mut other, 100, true);
     for (old, new) in before.iter().zip(fresh) {
         assert_eq!(old, &new);
@@ -182,7 +181,7 @@ fn independent_runs_and_positions_preserve_cell_identity() {
 #[test]
 fn nominal_type_hash_uses_namespace_and_not_a_native_key() {
     let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
+    engine.command(crate::Transaction::Begin).unwrap();
     engine.with(|| {
         let dtype = |namespace:&str| crate::semantic_plan::Type::Base(
             crate::semantic_plan::identity::BaseIdentity::Declared(
@@ -205,7 +204,7 @@ fn nominal_type_hash_uses_namespace_and_not_a_native_key() {
 #[test]
 fn inference_shape_reuses_input_types_after_formula_changes() {
     let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
+    engine.command(crate::Transaction::Begin).unwrap();
     engine.with(|| {
         let dtype=crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Number);
         let number=type_cell_for(&dtype,&mut complete).unwrap();
@@ -233,7 +232,7 @@ fn inference_shape_reuses_input_types_after_formula_changes() {
 #[test]
 fn shared_error_cells_preserve_each_references_original_cause() {
     let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
+    engine.command(crate::Transaction::Begin).unwrap();
     // Rejections are emitted during saved module execution, as in production.
     engine.saved_names_begin("errors").unwrap();
     engine.with(|| crate::context::with(|c| {
@@ -243,7 +242,7 @@ fn shared_error_cells_preserve_each_references_original_cause() {
         }
         Ok::<_, CoreError>(())
     })).unwrap();
-    append_fixture(&engine,json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,json!({"records":[
         {"kind":"member","ref":"@typeql:first-member","receiver":"@typeql:first","name":"value","location":{"path":"errors.lua","line":3}},
         {"kind":"member","ref":"@typeql:second-member","receiver":"@typeql:second","name":"value","location":{"path":"errors.lua","line":4}},
         {"kind":"member","ref":"@typeql:first-dependent","receiver":"@typeql:first-member","name":"next","location":{"path":"errors.lua","line":5}},
@@ -254,7 +253,7 @@ fn shared_error_cells_preserve_each_references_original_cause() {
         ("first-dependent", "missing-first"),
         ("second-dependent", "missing-second"),
     ] {
-        let failure = engine.request(json!({"operation":"module_graph","method":"check","references":[format!("@typeql:{reference}")]})).unwrap_err();
+        let failure = engine.check_references(&[format!("@typeql:{reference}")]).unwrap_err();
         assert!(failure.to_string().contains(cause), "{failure}");
     }
 }
@@ -262,7 +261,7 @@ fn shared_error_cells_preserve_each_references_original_cause() {
 #[test]
 fn error_results_distinguish_causes_and_ignore_declaration_locations() {
     let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
+    engine.command(crate::Transaction::Begin).unwrap();
     // Source locations are presentation; the executing module owns the errors.
     engine.saved_names_begin("errors").unwrap();
     engine
@@ -291,7 +290,7 @@ fn error_results_distinguish_causes_and_ignore_declaration_locations() {
     engine.saved_names_finish().unwrap();
     for (reference, message) in [("@typeql:a", "first cause"), ("@typeql:b", "second cause")] {
         let error = engine
-            .request(json!({"operation":"module_graph","method":"check","references":[reference]}))
+            .check_references(&[reference.into()])
             .unwrap_err();
         assert_eq!(error.to_string(), message);
     }
@@ -300,8 +299,8 @@ fn error_results_distinguish_causes_and_ignore_declaration_locations() {
 #[test]
 fn changed_binary_formulas_keep_the_descendants_type_hash() {
     let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
-    append_fixture(&engine,proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    engine.command(crate::Transaction::Begin).unwrap();
+    append_fixture(&engine,proven_fixture(json!({"records":[
         {"kind":"project","ref":"@typeql:p","model":true,
             "builtins":[{"input":"number","name":"Number"},{"input":"integer","name":"Integer"},
                 {"input":"null","name":"Null"},{"input":"record","name":"Record"},
@@ -311,12 +310,12 @@ fn changed_binary_formulas_keep_the_descendants_type_hash() {
         {"kind":"binary","ref":"@typeql:old","left":{"reference":"@typeql:field"},"right":{"kind":"number","value":2},"operator":"*"},
         {"kind":"binary","ref":"@typeql:old-child","left":{"reference":"@typeql:old"},"right":{"reference":"@typeql:field"},"operator":"+"}
     ] }))).unwrap();
-    append_fixture(&engine,proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,proven_fixture(json!({"records":[
         {"kind":"binary","ref":"@typeql:new","left":{"reference":"@typeql:field"},"right":{"kind":"number","value":3},"operator":"*"},
         {"kind":"binary","ref":"@typeql:new-child","left":{"reference":"@typeql:new"},"right":{"reference":"@typeql:field"},"operator":"+"}
     ] }))).unwrap();
     engine
-        .request(json!({"operation":"module_graph","method":"validate"}))
+        .validate_declarations()
         .unwrap();
     engine
         .with(|| {
@@ -334,11 +333,11 @@ fn changed_binary_formulas_keep_the_descendants_type_hash() {
 
 #[test]
 fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
-    let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
+    let mut engine=crate::Engine::memory().unwrap();engine.command(crate::Transaction::Begin).unwrap();
     engine.saved_names_begin("entry").unwrap();engine.saved_name_scope("one",false,true).unwrap();
     declarations(&mut engine,1,false);
     engine.saved_name_scope("two",false,true).unwrap();
-    append_fixture(&engine,proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,proven_fixture(json!({"records":[
         {"kind":"field","ref":"@typeql:extra","project":"@typeql:p","domain":"@typeql:a","namespace":"models.a","name":"extra","returns":"number","location":{"path":"models/extra.lua","line":1}}
     ]}))).unwrap();
     engine.with(||crate::context::with(|c| {
@@ -352,9 +351,9 @@ fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
             assert!(c.store.cell_candidates(&key.namespace,&key.name)?.is_empty(),"an object key cannot address a metric");
         }
         assert!(c.store.cell_candidates("models.a","*")?.is_empty());
-        let writes=c.store.stats()["writes"].clone();
+        let writes=c.store.stats().writes;
         for _ in 0..2 {let names=c.store.cell_selector_bindings(&crate::storage::CellNameKey{domain:None,namespace:"models.a".into(),name:"*".into()})?;assert!(names.iter().any(|binding|crate::storage::CellNameKey::stored("models.a",&binding.name)==value_key));assert!(names.iter().any(|binding|crate::storage::CellNameKey::stored("models.a",&binding.name)==extra_key));}
-        assert_eq!(c.store.stats()["writes"],writes,"range reads create no catalogue or copied roots");
+        assert_eq!(c.store.stats().writes,writes,"range reads create no catalogue or copied roots");
         Ok::<(),CoreError>(())
     })).unwrap();
 }

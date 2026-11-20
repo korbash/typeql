@@ -85,7 +85,7 @@ fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
             test_value(&db.cell_result_required(&cell).unwrap().value),
             json!(1)
         );
-        assert_eq!(db.stats()["write_transactions"], 0);
+        assert_eq!(db.stats().write_transactions, 0);
         db.abort().unwrap();
     }
     std::fs::remove_file(path).unwrap();
@@ -214,10 +214,11 @@ fn one_declaration_edit_has_ten_record_mutations_without_membership_copies() {
     db.cell_collect_garbage().unwrap();
     db.commit().unwrap();
     let stats = db.stats();
-    assert_eq!(stats["writes"], 10, "{stats}");
+    assert_eq!(stats.writes, 10, "{stats:?}");
     assert_eq!(
-        stats["write_tables"],
-        json!({"cells.formulas":2,"cells.results":2,"cells.users":2,"cells.refcount":2,"names":1,"meta":1})
+        stats.write_tables,
+        ["cells.formulas", "cells.results", "cells.users", "cells.refcount", "names", "meta"]
+            .into_iter().zip([2, 2, 2, 2, 1, 1]).map(|(table, writes)| (table.into(), writes)).collect()
     );
     {
         let database = db.database.borrow();

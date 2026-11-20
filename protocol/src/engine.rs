@@ -50,6 +50,7 @@ impl Codec {
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Call {
     pub session: u64,
     pub engine: u64,

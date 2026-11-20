@@ -1,4 +1,3 @@
-use serde_json::json;
 use std::fs;
 use typeql_core::{Engine, EngineInputs};
 #[test]
@@ -15,9 +14,9 @@ fn one_owner_retains_the_database_until_explicit_drop() {
         })
         .unwrap();
     for _ in 0..3 {
-        engine.command("begin").unwrap();
-        engine.request(json!({"operation":"allocate"})).unwrap();
-        engine.command("commit").unwrap();
+        engine.command(typeql_core::Transaction::Begin).unwrap();
+        engine.allocate_id().unwrap();
+        engine.command(typeql_core::Transaction::Commit).unwrap();
     }
     assert_eq!(engine.database_opens(), 1);
     assert!(Engine::open(&path).is_err());

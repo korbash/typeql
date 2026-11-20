@@ -106,6 +106,7 @@ pub(crate) struct ExecutedScope {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeclarationBatch {
     pub(crate) records: Vec<NameUpdate>,
     pub(crate) builtin_context: Option<SdkSeed>,
@@ -561,12 +562,14 @@ pub(crate) struct CallableDeclaration {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModulePath {
     pub(crate) name: String,
     pub(crate) path: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModuleWorkRequest {
     pub(crate) modules: Option<Vec<ModulePath>>,
     #[serde(default)]
@@ -595,6 +598,7 @@ pub struct ModuleInfo {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModuleSave {
     pub(crate) name: String,
     pub(crate) path: String,
@@ -624,6 +628,7 @@ pub enum CallOutput {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CallFinish {
     pub(crate) key: String,
     pub(crate) results: Vec<CallOutput>,
@@ -640,6 +645,7 @@ pub enum CallArgument {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CallStart {
     pub(crate) code: CallableKey,
     pub(crate) arguments: Vec<CallArgument>,
@@ -710,6 +716,7 @@ pub struct DisplayScope {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CallableKey {
     pub(crate) module: String,
     pub(crate) selector: String,
@@ -749,6 +756,7 @@ fn present_lua_default<'de, D: serde::Deserializer<'de>>(de: D)
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CallableCode {
     pub(crate) path: String,
     pub(crate) line: u64,
@@ -811,4 +819,90 @@ mod declaration_tests {
         extra["records"][0]["values"][0]["value"]["other"] = json!(true);
         assert!(serde_json::from_value::<DeclarationBatch>(extra).is_err());
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeFileMode {
+    Bytes,
+    Source,
+}
+
+#[derive(Default)]
+pub enum EnvironmentObservation {
+    #[default]
+    Current,
+    /// An explicitly observed digest, including an explicitly unset variable.
+    Digest(Option<String>),
+}
+
+impl<'de> Deserialize<'de> for EnvironmentObservation {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Option::<String>::deserialize(deserializer).map(Self::Digest)
+    }
+}
+
+#[derive(Serialize)]
+pub struct SyntaxState {
+    pub source: Option<String>,
+    pub errors: Vec<typeql_protocol::lua::SyntaxError>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleFailure {
+    pub path: String,
+    pub name: Option<String>,
+    pub message: Option<String>,
+    pub code: Option<String>,
+    pub dependency: Option<String>,
+}
+
+/// Operations on the Lua executor wire. The app consumes these at ingress
+/// and calls the typed engine methods.
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LuaRequest {
+    Allocate {},
+    Diagnostics { enabled: Option<bool> },
+    Storage(StorageRequest),
+    ModuleGraph(GraphRequest),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StorageRequest {
+    Begin { script_path: Option<String> },
+    Commit {},
+    Abort {},
+    Flush {},
+    Stats {},
+    File { path: String, loaded_source: Option<String> },
+    FileBytes { path: String },
+    LuaCodeFile { path: String },
+    Environment { name: String, #[serde(default)] hash: EnvironmentObservation },
+    RuntimeSource { path: String, source: String },
+    SyntaxState { path: String },
+    InputVersions {},
+    ModuleRequire { name: String },
+    ModuleGet { name: String, path: String },
+    ModuleSave(ModuleSave),
+    ModuleWork(ModuleWorkRequest),
+    ModuleCallable { key: CallableKey },
+    NamespaceCallable { namespace: String, name: String },
+    ExportedCallStart(CallStart),
+    ExportedCallCancel { key: String },
+    ExportedCallFinish(CallFinish),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphRequest {
+    Append(DeclarationBatch),
+    NamesBegin {},
+    NamesFinish {},
+    ModuleFailure(ModuleFailure),
+    Diagnostics { path: Option<String>, #[serde(default)] all: bool },
+    Validate {},
+    Check { references: Vec<String> },
 }
