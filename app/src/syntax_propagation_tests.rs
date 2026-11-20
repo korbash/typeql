@@ -4,15 +4,18 @@ use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use typeql_lsp::{
+    model_builder::ModelBuilder,
     platform::file_uri,
     saved::{EditorOperation, EditorRead, SavedRequest},
     syntax::{self, Position},
     worker::Worker,
+    workspace::Workspace,
 };
 
-struct Fixture(PathBuf);
+struct Fixture(PathBuf, Arc<ModelBuilder>);
 impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!(
@@ -33,16 +36,18 @@ impl Fixture {
         )
         .unwrap();
         fs::write(root.join("lua/sample/models.lua"), MODELS).unwrap();
-        Self(root)
+        let model = ModelBuilder::owned(Workspace::load(&root).unwrap()).unwrap();
+        Self(root, model)
+    }
+    fn worker(&self) -> Worker {
+        let mut worker = Worker::default();
+        worker.attach(self.1.clone());
+        worker
     }
     fn save(&self, text: &str) {
         let path = self.0.join("lua/sample/models.lua");
         fs::write(&path, text).unwrap();
-        typeql_lsp::model_builder::ModelBuilder::shared(
-            typeql_lsp::workspace::Workspace::load(&self.0).unwrap(),
-        )
-        .unwrap()
-        .did_save(&path);
+        self.1.did_save(&path).unwrap();
     }
     /// Queries read only the model (architecture §7): hover the published metric
     /// at its namespace assignment; local return values are not editor bindings.
@@ -67,15 +72,12 @@ impl Fixture {
             .unwrap()
     }
     fn counts(&self) -> Value {
-        let runtime = typeql_lsp::model_builder::ModelBuilder::shared(
-            typeql_lsp::workspace::Workspace::load(&self.0).unwrap(),
-        )
-        .unwrap();
-        runtime.report().unwrap()["attempt"].clone()
+        self.1.report().unwrap()["attempt"].clone()
     }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
+        self.1.shutdown();
         if std::thread::panicking() {
             eprintln!("syntax fixture retained at {}", self.0.display());
         } else {
@@ -91,7 +93,7 @@ fn another_declaration_in_the_changed_file_is_current_after_saved_rebuild() {
     let path = fixture.0.join("lua/sample/models.lua");
     let source = "local tq=require('typeql');tq.use('left');tq.use('right')\nlocal function left(p)\n local Left=tq.dimension(tq.Number);local l=tq.namespace('left');l.Left=Left;local lfield=Left.with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw\n return Left\nend\nlocal function right(p)\n local Right=tq.dimension(tq.Number);local r=tq.namespace('right');r.Right=Right;local rfield=Right.with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw\n return Right\nend\nreturn {left=left,right=right}\n";
     fs::write(&path, source).unwrap();
-    let mut writer = Worker::default();
+    let mut writer = fixture.worker();
     current(&fixture.hover(&mut writer, "Right"), "String");
     let host = writer.read_handle().unwrap();
     let query = |source: &str| {
@@ -113,12 +115,8 @@ fn another_declaration_in_the_changed_file_is_current_after_saved_rebuild() {
     assert_eq!(before["kind"], "metric", "{before}");
     let edited = source.replacen("tq.String", "tq.Bool", 1);
     fs::write(&path, &edited).unwrap();
-    let runtime = typeql_lsp::model_builder::ModelBuilder::shared(
-        typeql_lsp::workspace::Workspace::load(&fixture.0).unwrap(),
-    )
-    .unwrap();
-    runtime.did_save(&path);
-    runtime.wait(|| false).unwrap();
+    fixture.1.did_save(&path).unwrap();
+    fixture.1.wait(|| false).unwrap();
     let result = host
         .published()
         .unwrap()
@@ -140,7 +138,7 @@ fn current(value: &Value, expected: &str) {
 #[test]
 fn a_broken_constructor_invalidates_the_whole_module_without_replay() {
     let fixture = Fixture::new();
-    let mut worker = Worker::default();
+    let mut worker = fixture.worker();
     current(&fixture.hover(&mut worker, "Right"), "String");
     let broken = MODELS
         .replace("lfield.field=lfield.raw", "lfield.field=foo.")
@@ -181,7 +179,7 @@ fn a_broken_constructor_invalidates_the_whole_module_without_replay() {
 #[test]
 fn an_unclosed_comment_replaces_the_previous_module_result_with_an_error() {
     let fixture = Fixture::new();
-    let mut worker = Worker::default();
+    let mut worker = fixture.worker();
     current(&fixture.hover(&mut worker, "Right"), "String");
     fixture.save(&format!("{MODELS}--[[ unfinished"));
     assert!(fixture.hover(&mut worker, "Right").is_null());

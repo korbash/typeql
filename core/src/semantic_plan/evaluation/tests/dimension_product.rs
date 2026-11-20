@@ -17,9 +17,9 @@ fn project(e: &mut Evaluator, cells: &mut Cells, parent: &CellId, name: &str) ->
     let value=evaluate(e,&f,cells);insert(cells,f,value)
 }
 fn compile(cells: &Cells, id: &CellId, table: &str) -> String {
-    let graph=crate::semantic_plan::presentation::graph(id,"value","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value(json!({
+    let graph=sql_fixture::dimension(&cells, id, "value",|_,_|serde_json::from_value(json!({
         "id":0,"tag":"table","name":"items","table":table,"identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":table,"column":"id"}}]
-    })).unwrap())).unwrap();
+    })).unwrap()).unwrap();
     crate::sql::compile_graph(graph).unwrap().sql
 }
 #[test]
@@ -129,10 +129,10 @@ fn null_components_remain_tuple_facts_and_false_zero_empty_are_bound_values() {
     let prefix=project(&mut e,&mut cells,&all,"left");let null=project(&mut e,&mut cells,&prefix,"left");
     let StaticType::Metric(dtype)=&cells[&null].1.r#type else {panic!("null projection")};
     assert_eq!(dtype.result.hash().unwrap(),types["Null"].hash().unwrap());
-    let graph=crate::semantic_plan::presentation::graph(&prefix,"tuple","snowflake",|id|Ok(cells[id].clone()),|owner,_| {
+    let graph=sql_fixture::dimension(&cells, &prefix, "tuple",|owner,_| {
         let Operation::Fixture(_, value) = &cells[owner].0.operation else { panic!("finite binding") };
         let value = Json::from(value.clone());
-        Ok(serde_json::from_value(json!({"id":0,"tag":"values","identity":"value","schema":[{"name":"value","kind":if value.is_boolean(){"boolean"}else if value.is_number(){"number"}else{"string"},"nullable":value.is_null()}],"rows":[{"value":value}]})).unwrap())
+        serde_json::from_value(json!({"id":0,"tag":"values","identity":"value","schema":[{"name":"value","kind":if value.is_boolean(){"boolean"}else if value.is_number(){"number"}else{"string"},"nullable":value.is_null()}],"rows":[{"value":value}]})).unwrap()
     }).unwrap();
     let sql=crate::sql::compile_graph(graph).unwrap().sql;
     assert!(sql.contains("FALSE") && sql.contains("NULL") && sql.contains("''") && sql.contains("0"),"{sql}");

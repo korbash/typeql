@@ -11,7 +11,7 @@ use std::{
 };
 use typeql_core::CoreError;
 
-pub const ABI: u64 = 7;
+pub const ABI: u64 = 8;
 type Channel = Rc<RefCell<Transport>>;
 // A C boundary retains a tail-calling Lua frame while reading its source.
 // No source positions, block identity or local values enter this fact.
@@ -30,11 +30,17 @@ fn file_fact(lua:&Lua,callback:Function,top_level:bool,namespace_address:bool)->
                 let Some((what,path))=caller else {return Err(mlua::Error::runtime("missing access file"));};
                 if top_level && what!="main" {return Err(mlua::Error::runtime("tq.use must be called at file top level"));}
                 let address = if !namespace_address { path } else {
+                    let suffix = match arguments.pop_front() {
+                        Some(LuaValue::String(suffix)) => Some(suffix),
+                        None | Some(LuaValue::Nil) => None,
+                        Some(_) => return Err(mlua::Error::runtime("file namespace name must be a string")),
+                    };
+                    let suffix = suffix.as_ref().map(mlua::String::to_str).transpose()?;
                     let cwd = std::env::current_dir().map_err(mlua::Error::external)?;
                     let absolute = |path: &Path| crate::platform::normalized(&if path.is_absolute() {path.to_path_buf()} else {cwd.join(path)});
                     let path = absolute(Path::new(&path));
                     let root = absolute(Path::new(&std::env::var("TYPEQL_ROOT").unwrap_or_else(|_| ".".into())));
-                    typeql_core::file_namespace_name(&path, &root)
+                    typeql_core::file_namespace_name(&path, &root, suffix.as_ref().map(|suffix| suffix.as_ref()))
                 };
                 arguments.push_front(LuaValue::String(lua.create_string(address)?));
                 callback.call::<MultiValue>(arguments)
@@ -398,6 +404,7 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
                         )
                     ))
                     && request["operation"] != "module_graph"
+                    && !(request["operation"] == "storage" && request["method"] == "namespace_callable_used")
                 {
                     return failure(
                         lua,
@@ -468,16 +475,17 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
                     return Ok(values);
                 }
                 let _guard = CommandGuard(active.clone());
-                if let Err(error) = channel
-                    .borrow_mut()
-                    .begin_command()
-                {
-                    let mut values = failure(lua, error)?;
-                    values.pop_front();
-                    values.push_front(LuaValue::Boolean(false));
-                    return Ok(values);
-                }
-                let result = command_pcall.call::<MultiValue>(function);
+                let started = channel.borrow_mut().begin_command();
+                let exports = match started {
+                    Ok(value) => to_lua(lua, &value)?,
+                    Err(error) => {
+                        let mut values = failure(lua, error)?;
+                        values.pop_front();
+                        values.push_front(LuaValue::Boolean(false));
+                        return Ok(values);
+                    }
+                };
+                let result = command_pcall.call::<MultiValue>((function, exports));
                 let success = result
                     .as_ref()
                     .is_ok_and(|values| values.front() == Some(&LuaValue::Boolean(true)))

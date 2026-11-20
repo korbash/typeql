@@ -5,7 +5,7 @@ use super::{
 use crate::{
     protocol::Explorer,
     requests::{self, evaluate_request},
-    saved::{EditorOperation, SavedRequest},
+    saved::{EditorOperation, FailureReason, RequestFailure, SavedRequest},
     syntax::Position,
     worker::{file_uri, Worker},
 };
@@ -40,16 +40,14 @@ impl Contexts {
             .map_err(worker_error)?;
         requests::explorer_wire(contract, reply)
             .map(super::address::decorate)
-            .map_err(worker_error)
+            .map_err(|error| worker_error(error.into()))
     }
 }
-fn worker_error(error: String) -> ApiError {
-    if error == crate::worker::INPUTS_CHANGED {
-        ApiError::new(409, "Входы изменились во время запроса. Повторите запрос.")
-    } else if error == "Lua worker timed out" {
-        ApiError::new(504, "LSP не успел ответить. Повторите запрос.")
-    } else {
-        ApiError::new(422, error)
+fn worker_error(error: RequestFailure) -> ApiError {
+    match error.reason {
+        FailureReason::InputsChanged => ApiError::new(409, "Входы изменились во время запроса. Повторите запрос."),
+        FailureReason::TimedOut => ApiError::new(504, "LSP не успел ответить. Повторите запрос."),
+        _ => ApiError::new(422, error.message),
     }
 }
 pub fn path(root: &Path, value: &Value) -> ApiResult<PathBuf> {

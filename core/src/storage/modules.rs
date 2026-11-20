@@ -15,8 +15,6 @@ pub(super) struct ModuleRecord {
     pub requires: Vec<String>,
     pub conservative: Vec<String>,
     pub exports: Vec<CellNameKey>,
-    pub deleted: bool,
-    #[serde(default)]
     pub(super) syntax_origin: Option<String>,
     pub(super) inputs: CodeInputs,
 }
@@ -618,12 +616,21 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn namespace_callable(&self, namespace: &str, name: &str) -> Result<Option<CallableKey>> {
-        let Some(binding) = self.cell_get_name(&CellNameKey::object(namespace, name))? else { return Ok(None); };
-        let Some(formula) = self.cell_formula(&binding.cell)? else { return Ok(None); };
-        let crate::storage::cell_operation::Operation::CodeExport(key) = formula.operation else { return Ok(None) };
-        self.observe_namespace_callable(&key)?;
-        Ok(Some(key))
+    /// Execution metadata for the ordinary Lua functions visible when a
+    /// command begins. No cell value or type crosses this boundary.
+    pub(crate) fn namespace_callables(&self) -> Result<Vec<crate::lua_boundary::NamespaceCallable>> {
+        use crate::storage::{cell_operation::Operation, NameNamespace};
+        use crate::lua_boundary::NamespaceCallable;
+        let mut result = Vec::new();
+        for (address, binding) in self.cell_namespace_functions()? {
+            let CellNameKey::Object { namespace: NameNamespace::Public(namespace), name } = address else { continue };
+            let Some(formula) = self.cell_formula(&binding.cell)? else { continue };
+            let Operation::CodeExport(key) = formula.operation else { continue };
+            if let Some(code) = self.module_callable(&key)? {
+                result.push(NamespaceCallable { namespace, name, owner: binding.metadata.owner().into(), key, code });
+            }
+        }
+        Ok(result)
     }
 
     pub(crate) fn module_callable(&self, key: &CallableKey) -> Result<Option<CallableCode>> {
@@ -660,11 +667,11 @@ impl Store {
     }
 
     pub(super) fn module_export_names(&self, name: &str) -> Result<Vec<CellNameKey>> {
-        Ok(self.module_record(name)?.map(|row| row.exports).unwrap_or_default())
+        Ok(self.module_definition(name)?.map(|row| row.exports).unwrap_or_default())
     }
 
     pub(super) fn module_save_exports(&self, name: &str, exports: Vec<CellNameKey>) -> Result<()> {
-        if let Some(mut row) = self.module_record(name)? {
+        if let Some(mut row) = self.module_definition(name)? {
             if row.exports != exports {
                 row.exports = exports;
                 self.save_module(&row)?;
@@ -673,7 +680,7 @@ impl Store {
         Ok(())
     }
 
-    fn module_record(&self, name: &str) -> Result<Option<ModuleRecord>> {
+    pub(super) fn module_definition(&self, name: &str) -> Result<Option<ModuleRecord>> {
         read!(self, tx, {
             tx.open_table(MODULES).map_err(|error| CoreError::Storage(error.to_string()))?
                 .get(name).map_err(|error| CoreError::Storage(error.to_string()))?
@@ -681,13 +688,9 @@ impl Store {
         })
     }
 
-    pub(super) fn module_definition(&self, name: &str) -> Result<Option<ModuleRecord>> {
-        Ok(self.module_record(name)?.filter(|row| !row.deleted))
-    }
-
     pub(super) fn save_module(&self, module: &ModuleRecord) -> Result<()> {
         self.ensure_project()?;
-        if self.module_record(&module.name)?.as_ref() == Some(module) {
+        if self.module_definition(&module.name)?.as_ref() == Some(module) {
             return Ok(());
         }
         let data = encode(module)?;
@@ -705,10 +708,20 @@ impl Store {
     }
 
     pub(super) fn delete_module(&self, name: &str) -> Result<()> {
-        if let Some(mut row) = self.module_definition(name)? {
-            row.deleted = true;
-            self.save_module(&row)?;
+        if self.module_definition(name)?.is_none() {
+            return Ok(());
         }
+        self.ensure_project()?;
+        self.saved_name_failure(name, false)?;
+        self.clear_module_attempt_errors(name)?;
+        self.write(|tx| {
+            tx.open_table(MODULES).map_err(|error| CoreError::Storage(error.to_string()))?
+                .remove(name).map_err(|error| CoreError::Storage(error.to_string()))?;
+            Ok(())
+        })?;
+        self.module_changes.borrow_mut().insert(name.into());
+        self.project.borrow_mut().as_mut().unwrap().semantic_revision += 1;
+        self.changed.set(true);
         Ok(())
     }
 
@@ -719,11 +732,9 @@ impl Store {
             for row in table.iter().map_err(|error| CoreError::Storage(error.to_string()))? {
                 let (_, data) = row.map_err(|error| CoreError::Storage(error.to_string()))?;
                 let module: ModuleRecord = decode(data.value())?;
-                if !module.deleted {
-                    result.push(ModuleInventory {
-                        name: module.name, path: module.path, requires: module.requires, conservative: module.conservative,
-                    });
-                }
+                result.push(ModuleInventory {
+                    name: module.name, path: module.path, requires: module.requires, conservative: module.conservative,
+                });
             }
             Ok(result)
         })
@@ -856,7 +867,7 @@ mod code_observation_tests {
         db.delete_module("fixture")?;
         assert!(db.module_definition("fixture")?.is_none());
         assert!(db.module_inventory()?.is_empty());
-        assert_eq!(db.module_export_names("fixture")?,vec![export]);
+        assert!(db.module_export_names("fixture")?.is_empty());
         db.abort()?;db.begin()?;assert!(db.module_definition("fixture")?.is_some());
         Ok(())
     }

@@ -219,6 +219,13 @@ pub(super) struct ReportedNameMetadata<'a> {
 }
 
 impl NameMetadata {
+    pub(crate) fn is_function(&self) -> bool {
+        let mut provenance = &self.provenance;
+        while let NameProvenance::CallResult { declaration: Some(declaration) } = provenance {
+            provenance = declaration;
+        }
+        matches!(provenance, NameProvenance::Export { kind: NameKind::Function, .. })
+    }
     /// The published build report predates the graph's provenance enum.
     pub(super) fn report(&self) -> ReportedNameMetadata<'_> {
         let mut provenance = &self.provenance;

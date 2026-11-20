@@ -323,3 +323,16 @@ fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
     );
     lsp.stop();
 }
+
+#[test]
+fn failed_notifications_leave_lsp_requests_available() {
+    let mut lsp = Lsp::new(0.0);
+    lsp.open(SOURCE);
+    lsp.send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":"not-a-file-uri"}}}));
+    lsp.send(json!({"method":"workspace/didRenameFiles","params":{"files":[{"oldUri":"not-a-file-uri"}]}}));
+    lsp.send(json!({"id":31,"method":"textDocument/hover","params":{"textDocument":{"uri":lsp.uri()},"position":{"line":999,"character":0}}}));
+    let invalid = lsp.response(31);
+    assert_eq!(invalid["error"]["code"], -32602, "{invalid}");
+    string_hover(&lsp.hover_ready(32));
+    lsp.stop();
+}

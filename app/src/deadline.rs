@@ -60,6 +60,9 @@ impl Deadline {
             _ => Budget::Worker,
         })
     }
+    pub fn failure(self) -> crate::saved::RequestFailure {
+        crate::saved::RequestFailure::new(crate::saved::FailureReason::TimedOut, self.reason)
+    }
     pub fn expired(self) -> bool {
         Instant::now() >= self.at
     }

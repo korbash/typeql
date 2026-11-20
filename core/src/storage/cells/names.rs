@@ -707,6 +707,34 @@ impl Store {
         Ok(names.into_iter().collect())
     }
 
+    pub(in crate::storage) fn cell_namespace_functions(&self) -> Result<Vec<(NameKey, Name)>> {
+        let mut functions = read!(self, tx, {
+            let table = tx.open_table(CELL_NAMES).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let mut functions = BTreeMap::new();
+            for row in table.range::<&[u8]>(NameNamespace::public_storage_range()).map_err(|e| crate::CoreError::Storage(e.to_string()))? {
+                let (key, data) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                let key = NameKey::read_storage_key(key.value())?;
+                if matches!(key, NameKey::Object { .. }) {
+                    let value = codec::read_candidate(data.value())?;
+                    if value.metadata.is_function() { functions.insert(key, value); }
+                }
+            }
+            Ok(functions)
+        })?;
+        if let Some(draft) = self.name_draft.borrow().as_ref() {
+            for (key, value) in &draft.names {
+                if matches!(key, NameKey::Object { namespace: NameNamespace::Public(_), .. }) {
+                    if let Some(value) = value.as_ref().filter(|value| value.metadata.is_function()) {
+                        functions.insert(key.clone(), value.clone());
+                    } else {
+                        functions.remove(key);
+                    }
+                }
+            }
+        }
+        Ok(functions.into_iter().collect())
+    }
+
     pub(crate) fn cell_names(&self) -> Result<Vec<(NameKey, Name)>> {
         self.cell_name_prefix(&[])
     }

@@ -84,7 +84,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     append_fixture(&engine,super::identity_tests::proven_fixture(json!({"records":[
 
             {"kind":"dimension","ref":"@typeql:d","name":"Row","representation":"number","location":{"path":"/virtual/cell-model.lua","line":1}},
-            {"kind":"field","ref":"@typeql:f","domain":"@typeql:d","name":"value","returns":"number","null":"null","location":{"path":"/virtual/cell-model.lua","line":2}}
+            {"kind":"field","ref":"@typeql:f","domain":"@typeql:d","name":"value","returns":"number","location":{"path":"/virtual/cell-model.lua","line":2}}
         ]}))).unwrap();
     let both=engine.with(||crate::context::with(|c| {
         let graph=c.module_graph.borrow();
@@ -94,7 +94,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         type_cell_for(&dtype.union(&null)?,&mut complete)
     })).unwrap();
     append_fixture(&engine,super::identity_tests::proven_fixture(json!({"records":[
-        {"kind":"field","ref":"@typeql:compound","domain":{"$typeql_cell":both},"name":"compound","returns":"number","null":"null"}
+        {"kind":"field","ref":"@typeql:compound","domain":{"$typeql_cell":both},"name":"compound","returns":"number"}
     ]}))).unwrap();
     let compound_key = engine.with(|| crate::context::with(|c| -> Result<crate::storage::CellNameKey> {
         let domain = both.clone();
@@ -207,6 +207,13 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
         {"kind":"sdk","name":"pair","ref":"@typeql:pair","values":[
             {"value":{"kind":"number","value":0}},{"value":{"kind":"boolean","value":false}}]}
     ]})).unwrap();
+    let unit = engine.with(|| crate::context::with(|c| -> Result<_> {
+        let cell = reference(&c.module_graph.borrow(), &json!({"$typeql_builtin":"Unit"}))?;
+        c.store.cell_bind("fixtures", "Unit", &CellName {
+            source: None, cell, metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
+        })?;
+        Ok(cell)
+    })).unwrap();
     let entries=engine.with(||crate::context::with(|c| -> Result<_> {
         let graph=c.module_graph.borrow();
         ["tuple", "pair"].into_iter().map(|name| {
@@ -257,10 +264,8 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
                     assert_eq!(dtype.result.named_path(name, &null).unwrap().unwrap(), path);
                 }
 
-                let graph = crate::semantic_plan::presentation::graph(
-                    &cell, "tuple", "snowflake",
-                    |id| Ok((store.cell_formula(id)?.ok_or("missing saved SQL formula")?, store.cell_result_required(id)?)),
-                    |_, _| Err("a Unit tuple does not require a physical binding".into()),
+                let graph = crate::semantic_plan::presentation::dimension(
+                    &store, &unit, vec![("tuple".into(), cell)],
                 ).unwrap();
                 let query = crate::sql::compile_graph(graph).unwrap();
                 let sql = query.sql;

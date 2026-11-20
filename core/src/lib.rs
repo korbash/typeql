@@ -6,9 +6,13 @@ pub use diagnostics::EngineDiagnostics;
 pub use storage::{CellDiagnostic, ModulePath, ModulePlan, ModuleStep, SavedFiles, StorageStats};
 /// Pure address normalization shared by the Lua file-context bridge and readers.
 /// This addresses a Name; it does not create a namespace or import its exports.
-pub fn file_namespace_name(path: &str, root: &str) -> String {
+pub fn file_namespace_name(path: &str, root: &str, suffix: Option<&str>) -> String {
     let path = storage::canonical_project_path(path, Some(root));
-    format!("file:{}", path.strip_suffix(".lua").unwrap_or(&path))
+    let base = format!("file:{}", path.strip_suffix(".lua").unwrap_or(&path));
+    match suffix {
+        Some(suffix) => typeql_protocol::lua::named_file_namespace(&base, suffix),
+        None => base,
+    }
 }
 pub mod read_model;
 mod dimension_display;
@@ -95,8 +99,12 @@ impl Engine {
             graph.namespace_names(namespace, views)
         })
     }
-    pub fn namespace_callable(&self, namespace: &str, name: &str) -> Result<Option<lua_boundary::CallableKey>, CoreError> {
-        self.0.store.namespace_callable(namespace, name)
+    pub fn namespace_callables(&self) -> Result<Vec<lua_boundary::NamespaceCallable>, CoreError> {
+        self.0.store.namespace_callables()
+    }
+
+    pub fn observe_namespace_callable(&self, key: &lua_boundary::CallableKey) -> Result<(), CoreError> {
+        self.0.store.observe_namespace_callable(key)
     }
     pub fn plan_modules(&self, root: Option<ModulePath>) -> Result<ModulePlan, CoreError> {
         self.with(|| ModulePlan::new(&self.0.store, root))
@@ -302,9 +310,6 @@ impl Engine {
         })
     }
 
-    pub fn syntax_state(&self, path: &str) -> Result<Option<lua_boundary::SyntaxState>, CoreError> {
-        self.attempt("storage:syntax_state", || self.0.store.syntax_state(path))
-    }
 
     pub fn input_versions(&self) -> Result<BTreeMap<String, Option<String>>, CoreError> {
         self.attempt("storage:input_versions", || self.0.store.input_versions())

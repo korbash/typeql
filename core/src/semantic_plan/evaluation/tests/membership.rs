@@ -303,12 +303,8 @@ fn fixed_finite_set_check_and_its_not_complement_lower_to_total_sql_with_an_expl
     assert_eq!(negative_result.type_hash, cells[&positive].1.type_hash);
     let negative = insert(&mut cells, negative, negative_result);
     for (cell, complement) in [(&positive, false), (&negative, true)] {
-        let graph = crate::semantic_plan::presentation::graph(
-            cell,
-            "checked",
-            "snowflake",
-            |id| Ok(cells[id].clone()),
-            |_, _| Ok(serde_json::from_value::<crate::model::Plan>(json!({"id":0,"tag":"values","name":"Anchor","identity":"id","schema":[{"name":"id","kind":"number"}],"rows":[{"id":1}]})).unwrap()),
+        let graph = sql_fixture::dimension(&cells, cell, "checked",
+            |_, _| serde_json::from_value::<crate::model::Plan>(json!({"id":0,"tag":"values","name":"Anchor","identity":"id","schema":[{"name":"id","kind":"number"}],"rows":[{"id":1}]})).unwrap(),
         )
         .unwrap();
         let sql = crate::sql::compile_graph(graph).unwrap().sql;

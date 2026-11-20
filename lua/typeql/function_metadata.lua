@@ -14,8 +14,12 @@ function M.has_fallback(fn, name)
   if saved and saved.restored then return saved.fallbacks[name]==true end
   local info = debug.getinfo(fn, "S")
   if info.source:sub(1, 1) ~= "@" then return false end
-  -- SDK source metadata observes saved syntax, not user byte I/O.
-  local source = require('typeql.native').request{operation='storage',method='syntax_state',path=info.source:sub(2)}.source
+  local path=info.source:sub(2)
+  local source=definitions and definitions.loaded_source(path)
+  if not source then
+    local input=require('typeql.native').source_open(path,'rb')
+    if input then source=input:read('*a');input:close() end
+  end
   if type(source) ~= 'string' then return false end
   local lines, index = {}, 0
   for line in (source .. "\n"):gmatch("([^\n]*)\n") do

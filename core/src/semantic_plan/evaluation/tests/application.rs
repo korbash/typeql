@@ -98,12 +98,25 @@ fn metric_plan(value: &Completed) -> &MetricPlan {
     };
     plan
 }
+fn bound_plan(graph: &crate::sql::Graph, dtype: &Type) -> usize {
+    let Type::Base(base) = dtype else { panic!("expected a bound base fact type") };
+    let key = base.key().unwrap();
+    graph.plans.iter().find(|plan| plan.fact_domain.as_deref() == Some(&key)).unwrap().id
+}
+fn assert_exact_fact_join(sql: &str, dtype: &Type) {
+    let Type::Base(base) = dtype else { panic!("expected one nominal fact carrier") };
+    let key = base.key().unwrap();
+    assert_eq!(sql.matches("LEFT JOIN").count(), 1, "{sql}");
+    assert!(sql.contains(&format!("ARRAY_CONSTRUCT('{key}', ")), "{sql}");
+    assert!(sql.lines().any(|line| line.contains("LEFT JOIN") &&
+        line.ends_with(&format!(".\"{}\"", crate::model::FACT_IDENTITY))), "{sql}");
+}
 fn graph(cells: &Cells, cell: &CellId) -> crate::sql::Graph {
-    crate::semantic_plan::presentation::graph(cell,"value","snowflake",|id|Ok(cells[id].clone()),|_,dtype| {
+    sql_fixture::dimension(&cells, cell, "value",|_,dtype| {
         let name=match dtype {Type::Base(BaseIdentity::Declared(key))=>key.name.clone(),Type::OpaqueSubset {declaration,..}=>declaration.name.clone(),_=>"data".into()};
         let table=format!("fixture.{name}");
         let schema=["key_alias","user","site","amount","label"].into_iter().map(|column|json!({"name":column,"kind":if column=="label" {"string"}else{"number"},"unique":column=="key_alias","physical":{"table":table,"column":if column=="key_alias" {"id"}else{column}}})).collect::<Vec<_>>();
-        Ok(serde_json::from_value(json!({"id":0,"tag":"table","name":name,"table":table,"identity":"key_alias","schema":schema})).unwrap())
+        serde_json::from_value(json!({"id":0,"tag":"table","name":name,"table":table,"identity":"key_alias","schema":schema})).unwrap()
     }).unwrap()
 }
 #[test]
@@ -209,14 +222,14 @@ fn relation_chain_pullback_uses_selected_fields_identity_and_strict_constant_gua
     );
     let f = member(&buyer, &user_site);
     let result = evaluate(&mut e, &f, &cells);
-    let user_site = insert(&mut cells, f, result);
-    let f = member(&user_site, &site_label);
+    let applied_site = insert(&mut cells, f, result);
+    let f = member(&applied_site, &site_label);
     let result = evaluate(&mut e, &f, &cells);
     let StaticType::Metric(dtype) = &result.r#type else {
         panic!("chain")
     };
     assert_eq!(dtype.domain.hash().unwrap(), deal.hash().unwrap());
-    assert!(matches!(&metric_plan(&result).source,Source::Input(id) if id==&user_site));
+    assert!(matches!(&metric_plan(&result).source,Source::Input(id) if id==&applied_site));
     let chain = insert(&mut cells, f, result);
     let g = graph(&cells, &chain);
     let sql = crate::sql::compile_graph(g.clone()).unwrap().sql;
@@ -236,8 +249,8 @@ fn relation_chain_pullback_uses_selected_fields_identity_and_strict_constant_gua
         .filter(|node| node["tag"] == "property")
         .collect::<Vec<_>>();
     assert_eq!(properties.len(), 2);
-    assert!(properties.iter().any(|node| node["name"] == "site"));
-    assert!(properties.iter().any(|node| node["name"] == "label"));
+    assert!(properties.iter().any(|node| node["name"] == format!("metric_{user_site}")));
+    assert!(properties.iter().any(|node| node["name"] == format!("metric_{site_label}")));
     let identity = field(&mut cells, &users, &user, &user, "id", true, false);
     let f = member(&buyer, &identity);
     let result = evaluate(&mut e, &f, &cells);
@@ -373,11 +386,12 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
     };
     let (mut f, mut completed) = cells[&label].clone();
     f.operation = Operation::Fixture("filtered-label".into(), cell_operation::Datum::Null);
-    f.inputs.push(CellInput::Cell(amount.clone()));
+    f.inputs.extend([CellInput::Cell(amount), CellInput::Cell(label)]);
     let Value::Metric(plan) = &mut completed.value else {
         panic!("label")
     };
     plan.source = source.clone();
+    plan.expression = Expr::Input(label);
     let filtered = insert(&mut cells, f, completed);
     let f = member(&buyer, &filtered);
     let result = evaluate(&mut e, &f, &cells);
@@ -394,16 +408,13 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
     );
     let applied = insert(&mut cells, f, result);
     let g = graph(&cells, &applied);
+    let user_plan = bound_plan(&g, &user);
     let mut unbound = g.clone();
-    for plan in &mut unbound.plans {
-        if plan.name == "User" {
-            plan.identity = None;
-        }
-    }
-    assert!(crate::sql::compile_graph(unbound)
-        .unwrap_err()
-        .to_string()
-        .contains("logical fact has no bound identity"));
+    let selected = unbound.plans.iter_mut().find(|plan| plan.id == user_plan).unwrap();
+    let identity = selected.identity.take().expect("the user binding has an inverse");
+    let error = crate::sql::compile_graph(unbound).unwrap_err().to_string();
+    assert!(error.contains("logical fact has no bound identity")
+        || error.contains("requires a unique non-null identity"), "{error}");
     let sql = crate::sql::compile_graph(g).unwrap().sql;
     assert!(
         sql.contains("CASE WHEN")
@@ -412,10 +423,8 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
             && sql.contains("LEFT JOIN"),
         "{sql}"
     );
-    assert!(
-        sql.contains("key_alias") && !sql.contains("__typeql_fact_identity"),
-        "{sql}"
-    );
+    assert!(sql.contains(&identity), "{sql}");
+    assert_exact_fact_join(&sql, &user);
     // A receiver already on the same exact filtered population needs no added
     // nullability or population query, and retains the original predicate.
     let filtered_set = insert(
@@ -480,7 +489,7 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     let result = evaluate(&mut e, &f, &cells);
     let applied = insert(&mut cells, f, result);
     let g = graph(&cells, &applied);
-    let user_plan = g.plans.iter().find(|plan| plan.name == "User").unwrap().id;
+    let user_plan = bound_plan(&g, &user);
     let nodes = serde_json::to_value(&g.expressions).unwrap();
     for node in nodes["nodes"]
         .as_object()
@@ -505,6 +514,7 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     let Value::Metric(plan) = &mut result.value else {
         panic!("amount")
     };
+    plan.expression = Expr::Input(amount);
     plan.source = Source::Filter {
         input: Box::new(Source::Input(users.clone())),
         predicate: Expr::Node(Box::new(Expression { meta: Metadata::default(), kind: ExpressionKind::Compare {
@@ -531,7 +541,7 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
             && sql.contains("LEFT JOIN"),
         "{sql}"
     );
-    assert!(!sql.contains("__typeql_fact_identity"), "{sql}");
+    assert_exact_fact_join(&sql, &user);
 }
 
 #[test]

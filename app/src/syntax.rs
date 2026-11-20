@@ -151,12 +151,12 @@ fn range(source: &str, node: Node<'_>) -> Range {
     }
 }
 
-pub fn byte_offset(source: &str, position: Position) -> Result<usize, String> {
+pub fn byte_offset(source: &str, position: Position) -> Result<usize, crate::saved::RequestFailure> {
     let mut line_start = 0;
     for _ in 0..position.line {
         let relative = source[line_start..]
             .find('\n')
-            .ok_or_else(|| "position line is outside the document".to_string())?;
+            .ok_or_else(|| crate::saved::RequestFailure::invalid("position line is outside the document"))?;
         line_start += relative + 1;
     }
     let line_end = source[line_start..]
@@ -170,13 +170,13 @@ pub fn byte_offset(source: &str, position: Position) -> Result<usize, String> {
         }
         utf16_units += character.len_utf16();
         if utf16_units > position.character {
-            return Err("position splits a UTF-16 surrogate pair".to_string());
+            return Err(crate::saved::RequestFailure::invalid("position splits a UTF-16 surrogate pair"));
         }
     }
     if utf16_units == position.character {
         Ok(line_end)
     } else {
-        Err("position character is outside the line".to_string())
+        Err(crate::saved::RequestFailure::invalid("position character is outside the line"))
     }
 }
 
@@ -890,7 +890,7 @@ fn model_name_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSyn
     })
 }
 
-pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, String> {
+pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, crate::saved::RequestFailure> {
     let offset = byte_offset(source, position)?;
     let tree = parse(source)?;
     let root = tree.root_node();
@@ -1028,7 +1028,7 @@ fn find_sentinel_identifier<'tree>(source: &str, node: Node<'tree>) -> Option<No
     None
 }
 
-pub fn completion(source: &str, position: Position) -> Result<Option<CompletionSyntax>, String> {
+pub fn completion(source: &str, position: Position) -> Result<Option<CompletionSyntax>, crate::saved::RequestFailure> {
     let offset = byte_offset(source, position)?;
     let mut access = offset;
     while access > 0

@@ -27,7 +27,7 @@ impl ReadSnapshot {
             tables: Default::default(),
         };
         macro_rules! normal {
-            ($definition:expr $(, $effect:ident, $reset:ident)?) => {
+            ($definition:expr ) => {
                 match snapshot.transaction.open_table($definition) {
                     Ok(table) => {
                         snapshot
@@ -40,7 +40,7 @@ impl ReadSnapshot {
             };
         }
         macro_rules! multi {
-            ($definition:expr $(, $effect:ident, $reset:ident)?) => {
+            ($definition:expr ) => {
                 match snapshot.transaction.open_multimap_table($definition) {
                     Ok(table) => {
                         snapshot
@@ -1018,12 +1018,12 @@ fn publish_staged(
     }
     let tx = disk(raw);
     macro_rules! normal {
-        ($d:expr $(,$e:ident,$r:ident)?) => {
+        ($d:expr ) => {
             apply_normal(&tx, $d, layer)?;
         };
     }
     macro_rules! multi {
-        ($d:expr $(,$e:ident,$r:ident)?) => {
+        ($d:expr ) => {
             apply_multi(&tx, $d, layer)?;
         };
     }

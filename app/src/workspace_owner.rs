@@ -1,5 +1,6 @@
 //! The only process allowed to open the semantic database of a workspace.
 //! Clients hold a connection, not a PID lease. EOF releases their engine sessions.
+use crate::saved::{FailureReason, RequestFailure};
 use crate::{model_builder::ModelBuilder, protocol, workspace::Workspace};
 use serde_json::{json, Value};
 use std::{
@@ -15,7 +16,7 @@ use std::{
 
 use crate::local_transport::{self, Listener, Stream};
 
-const PROTOCOL: u32 = 2;
+const PROTOCOL: u32 = 3;
 fn compatibility(workspace: &Workspace) -> Value {
     json!([
         PROTOCOL,
@@ -36,8 +37,12 @@ fn write(stream: &Stream, value: &Value) -> Result<(), String> {
     protocol::write_message(&mut &*stream, value)
 }
 fn result(value: Value) -> Result<Value, String> {
+    operation_result(value).map_err(String::from)
+}
+fn operation_result(value: Value) -> Result<Value, RequestFailure> {
     if let Some(error) = value["error"].as_str() {
-        Err(error.into())
+        let reason = serde_json::from_value(value["reason"].clone()).unwrap_or(FailureReason::Internal);
+        Err(RequestFailure::new(reason, error))
     } else {
         Ok(value["result"].clone())
     }
@@ -266,53 +271,35 @@ impl Client {
     ) -> Result<Value, String> {
         self.call_until(method, params, || {
             cancel.load(std::sync::atomic::Ordering::Acquire)
-        })
+        }).map_err(String::from)
     }
     pub(crate) fn call_until(
         &self,
         method: &str,
         params: Value,
         cancel: impl Fn() -> bool,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, RequestFailure> {
         let stream = self.open(method, params)?;
         stream.set_nonblocking(true).map_err(|e| e.to_string())?;
         loop {
             if cancel() {
-                return Err(crate::worker::REQUEST_CANCELLED.into());
+                return Err(RequestFailure::cancelled());
             }
             match local_transport::peek(&stream, &mut [0]) {
                 Ok(0) => return Err("Workspace owner disconnected".into()),
                 Ok(_) => {
                     stream.set_nonblocking(false).map_err(|e| e.to_string())?;
-                    return result(read(&stream)?);
+                    return operation_result(read(&stream)?);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(2))
                 }
-                Err(error) => return Err(error.to_string()),
+                Err(error) => return Err(error.to_string().into()),
             }
         }
     }
-    pub fn wait(&self, cancel: impl Fn() -> bool) -> Result<(), String> {
-        let stream = self.open("wait", Value::Null)?;
-        stream.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let mut byte = [0];
-        loop {
-            if cancel() {
-                return Err(crate::worker::REQUEST_CANCELLED.into());
-            }
-            match local_transport::peek(&stream, &mut byte) {
-                Ok(0) => return Err("Workspace owner disconnected".into()),
-                Ok(_) => {
-                    stream.set_nonblocking(false).map_err(|e| e.to_string())?;
-                    return result(read(&stream)?).map(|_| ());
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5))
-                }
-                Err(e) => return Err(e.to_string()),
-            }
-        }
+    pub fn wait(&self, cancel: impl Fn() -> bool) -> Result<(), RequestFailure> {
+        self.call_until("wait", Value::Null, cancel).map(|_| ())
     }
     pub fn endpoint(&self) -> Result<crate::engine_host::Endpoint, String> {
         self.endpoint_cancellable(|| false)
@@ -582,14 +569,14 @@ fn handle(
             &json!({"error":"Engine session belongs to another client"}),
         );
     }
-    let answer: Result<Value, String> = (|| match method {
+    let answer: Result<Value, RequestFailure> = (|| match method {
         "execute_saved" => {
             let request =
                 serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
             let peer = PeerWatch::start(&stream, &model)?;
-            crate::saved::wire(model.execute_saved(request, || peer.gone())?)
+            Ok(crate::saved::wire(model.execute_saved(request, || peer.gone())?)?)
         }
-        "report" => model.report(),
+        "report" => Ok(model.report()?),
         "rebuild" => model.rebuild(|| false),
         "explorer" => {
             let mut web = service.web.lock().unwrap();
@@ -600,7 +587,7 @@ fn handle(
                 *web = Some(crate::web::owned::Service::start(&workspace.root)?);
             }
             web.as_ref().unwrap().ensure_current(&workspace.root)?;
-            serde_json::to_value(&web.as_ref().unwrap().explorer).map_err(|e| e.to_string())
+            serde_json::to_value(&web.as_ref().unwrap().explorer).map_err(|e| e.to_string().into())
         }
         "connect" => {
             let endpoint = model.host.connect()?;
@@ -643,29 +630,26 @@ fn handle(
         }
         "saved" => {
             let paths: Vec<std::path::PathBuf> = serde_json::from_value(params["paths"].clone())
-                .map_err(|_| "Missing saved file paths")?;
+                .map_err(|_| RequestFailure::invalid("Missing saved file paths"))?;
             if paths.iter().any(|path| !path.starts_with(&workspace.root)) {
-                return Err("Saved file is outside workspace".into());
+                return Err(RequestFailure::invalid("Saved file is outside workspace"));
             }
             if params["discover"] == true {
-                model.did_change_files(paths);
+                model.did_change_files(paths)?;
             } else {
-                model.record_saved(paths);
+                model.record_saved(paths)?;
             }
             Ok(Value::Null)
         }
-        "stats" => model.host.stats(),
+        "stats" => Ok(model.host.stats()?),
 
-        "environment_names" => model.host.environment_names().map(|names| json!(names)),
+        "environment_names" => Ok(json!(model.host.environment_names()?)),
         "script" => {
             let environment = params["environment"].clone();
-            model
-                .host
-                .bind_script_context(session, environment)
-                .map(|id| json!(id))
+            Ok(json!(model.host.bind_script_context(session, environment)?))
         }
-        "inputs" => model.input_version().map(|value| json!(value)),
-        _ => Err(format!("Unknown workspace owner operation: {method}")),
+        "inputs" => Ok(json!(model.input_version()?)),
+        _ => Err(format!("Unknown workspace owner operation: {method}").into()),
     })();
     if method == "connect" && answer.is_ok() {
         return Ok(());
@@ -674,7 +658,7 @@ fn handle(
         &stream,
         &match answer {
             Ok(value) => json!({"result":value}),
-            Err(error) => json!({"error":error}),
+            Err(error) => json!({"error":error.message,"reason":error.reason}),
         },
     )
 }

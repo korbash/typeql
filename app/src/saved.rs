@@ -8,6 +8,63 @@ use typeql_core::read_model::{
 };
 use typeql_protocol::lua::{SyntaxPosition, SyntaxRange};
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FailureReason {
+    InvalidParameters,
+    Cancelled,
+    InputsChanged,
+    TimedOut,
+    Internal,
+}
+
+#[derive(Clone, Debug)]
+pub struct RequestFailure {
+    pub(crate) reason: FailureReason,
+    pub(crate) message: String,
+}
+impl RequestFailure {
+    pub(crate) fn new(reason: FailureReason, message: impl Into<String>) -> Self {
+        Self { reason, message: message.into() }
+    }
+    pub(crate) fn invalid(message: impl Into<String>) -> Self {
+        Self::new(FailureReason::InvalidParameters, message)
+    }
+    pub(crate) fn cancelled() -> Self {
+        Self::new(FailureReason::Cancelled, crate::worker::REQUEST_CANCELLED)
+    }
+}
+impl std::fmt::Display for RequestFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for RequestFailure {}
+impl From<&str> for RequestFailure {
+    fn from(message: &str) -> Self {
+        Self::new(FailureReason::Internal, message)
+    }
+}
+impl From<String> for RequestFailure {
+    fn from(message: String) -> Self {
+        Self::new(FailureReason::Internal, message)
+    }
+}
+impl From<RequestFailure> for String {
+    fn from(failure: RequestFailure) -> Self {
+        failure.message
+    }
+}
+impl From<typeql_core::CoreError> for RequestFailure {
+    fn from(error: typeql_core::CoreError) -> Self {
+        if matches!(error, typeql_core::CoreError::InputConflict(_)) {
+            Self::new(FailureReason::InputsChanged, error.to_string())
+        } else {
+            Self::from(error.to_string())
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(
     tag = "operation",
@@ -26,7 +83,7 @@ pub(crate) enum SavedRequest {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SavedReply {
     Editor(Value),
     Diagnostic(DiagnosticReport),

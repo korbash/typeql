@@ -429,8 +429,9 @@ error('inspection must never execute this file')
     assert!(model.command(&["owner", "stop"]).status.success());
     let engine = Engine::open(model.0.join(".typeql/model.redb")).unwrap();
     let read_code = |name| {
-        let key = engine.namespace_callable("CallableInspection", name).unwrap().unwrap();
-        serde_json::to_value(engine.module_callable(&key).unwrap().unwrap()).unwrap()
+        let export = engine.namespace_callables().unwrap().into_iter()
+            .find(|entry| entry.namespace == "CallableInspection" && entry.name == name).unwrap();
+        serde_json::to_value(export.code).unwrap()
     };
     let original = read_code("add");
     assert_eq!(original["parameters"], json!(["left", "right"]));
@@ -691,4 +692,36 @@ return first.Product
     let unchanged = model.rebuild();
     assert_eq!(unchanged["attempt"]["modules_executed"], 0);
     assert_eq!(unchanged["attempt"]["new_cells"], 0);
+}
+
+#[test]
+fn saved_namespace_functions_remain_callable_and_reuse_memo_after_a_require_hit() {
+    let provider = r#"local tq=require('typeql')
+local ns=tq.namespace('Functions')
+local function add(value)
+  local marker=assert(io.open('function-invocations','ab'))
+  marker:write('x');marker:close()
+  return value+1
+end
+ns.add=add
+ns.also_add=add
+return true
+"#;
+    let root = r#"require('demo.provider')
+local tq=require('typeql')
+local ns=tq.namespace('Functions')
+assert(ns.add==ns.also_add)
+assert(ns.add(3)==4)
+return true
+"#;
+    let model = Model::new(&[("demo/model.lua", root), ("demo/provider.lua", provider)]);
+    let first = model.rebuild();
+    assert_eq!(first["errors"], json!([]), "{first}");
+    let marker = model.0.join("function-invocations");
+    assert_eq!(fs::read(&marker).unwrap(), b"x");
+    let second = model.save("demo/model.lua", &root.replace("return true", "return false"));
+    assert_eq!(second["errors"], json!([]), "{second}");
+    assert_eq!(second["attempt"]["barriers"], 0);
+    assert_eq!(second["attempt"]["memo_hits"], 1, "{second}");
+    assert_eq!(fs::read(&marker).unwrap(), b"x");
 }

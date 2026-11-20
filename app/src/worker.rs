@@ -21,13 +21,12 @@ use std::{
     time::{Duration, Instant},
 };
 pub const REQUEST_CANCELLED: &str = "TypeQL request cancelled";
-pub const INPUTS_CHANGED: &str = "TypeQL inputs changed during request";
 #[cfg(test)]
 #[path = "worker/editor_snapshot_tests.rs"]
 mod editor_snapshot_tests;
 
 use crate::saved::{
-    CliRequest, DiagnosticItem, DiagnosticReport, EditorRead, SavedReply, SavedRequest,
+    CliRequest, DiagnosticItem, DiagnosticReport, EditorRead, FailureReason, RequestFailure, SavedReply, SavedRequest,
 };
 use typeql_core::read_model::{ExpressionRead, Namespace, Reference};
 use typeql_core::{ModulePath, ModuleStep};
@@ -67,10 +66,10 @@ fn receive_reply(
     output: &mpsc::Receiver<Result<Option<Value>, String>>,
     cancellation: Option<&Arc<AtomicBool>>,
     deadline: Option<Deadline>,
-) -> Result<Value, String> {
+) -> Result<Value, RequestFailure> {
     loop {
         if cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-            return Err(REQUEST_CANCELLED.into());
+            return Err(RequestFailure::cancelled());
         }
         let wait = deadline.map_or(Duration::from_millis(2), |deadline| {
             deadline.remaining().min(Duration::from_millis(2))
@@ -80,13 +79,13 @@ fn receive_reply(
         match output.recv_timeout(wait) {
             Ok(Ok(Some(value))) => return Ok(value),
             Ok(Ok(None)) => return Err("Lua worker exited without a response".into()),
-            Ok(Err(error)) => return Err(error),
+            Ok(Err(error)) => return Err(error.into()),
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err("Lua worker response channel closed".into())
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(deadline) = deadline.filter(|d| d.expired()) {
-                    return Err(deadline.reason.into());
+                    return Err(deadline.failure());
                 }
             }
         }
@@ -130,7 +129,7 @@ impl Process {
         cancellation: Option<&Arc<AtomicBool>>,
         deadline: Option<Deadline>,
         environment: Option<&Value>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, RequestFailure> {
         let resources = resources(workspace)?;
         let endpoint = host
             .connect_cancellable(|| {
@@ -141,9 +140,11 @@ impl Process {
                 if deadline.is_some_and(Deadline::expired)
                     && !cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
                 {
-                    deadline.unwrap().reason.to_owned()
+                    deadline.unwrap().failure()
+                } else if cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                    RequestFailure::cancelled()
                 } else {
-                    error
+                    error.into()
                 }
             })?;
         let mut command = Command::new(crate::platform::worker_binary()?);
@@ -269,6 +270,13 @@ pub fn run_remote(
     } else {
         Host::start(workspace.clone())?
     };
+    run_remote_with_host(&host, command)
+}
+
+pub(crate) fn run_remote_with_host(
+    host: &Host,
+    command: &mut Command,
+) -> Result<std::process::ExitStatus, String> {
     let endpoint = host.connect()?;
     command.env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string());
     inherit_mode(command, &endpoint, false)?;
@@ -324,14 +332,14 @@ pub(crate) struct BuildStats {
     pub(crate) constructor_calls: u64,
 }
 
-fn module_result(response: &Value) -> Result<Option<String>, String> {
+fn module_result(response: &Value) -> Result<Option<String>, RequestFailure> {
     if response["ok"] == true {
         return Ok(None);
     }
     let message = response["error"].as_str().unwrap_or("Module calculation failed");
     match response["code"].as_str() {
         Some("resource-limit") => Err(message.into()),
-        Some("input-conflict") => Err(INPUTS_CHANGED.into()),
+        Some("input-conflict") => Err(RequestFailure::new(FailureReason::InputsChanged, message)),
         _ => Ok(Some(message.into())),
     }
 }
@@ -418,7 +426,7 @@ impl Worker {
         &mut self,
         workspace: &Workspace,
         host: &Host,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, RequestFailure> {
         if let Some(process) = &self.process {
             if process.project != workspace.root
                 || process.entrypoint != workspace.entrypoint
@@ -444,11 +452,11 @@ impl Worker {
         }
         Ok(fresh)
     }
-    pub(crate) fn build_model(&mut self, workspace: &Workspace) -> Result<BuildStats, String> {
+    pub(crate) fn build_model(&mut self, workspace: &Workspace) -> Result<BuildStats, RequestFailure> {
         self.wave_begin(workspace);
         let previous = self.deadline;
         self.deadline = Some(previous.unwrap_or_else(|| Deadline::new(Budget::Rebuild)));
-        let result = (|| {
+        let result: Result<BuildStats, RequestFailure> = (|| {
             let host = self.builder_host.as_ref().unwrap().clone();
             let path = crate::scheduler::module_path(workspace, &workspace.entrypoint)
                 .unwrap_or_else(|| workspace.root.join(workspace.entrypoint.replace('.', "/") + ".lua"));
@@ -457,10 +465,10 @@ impl Worker {
             let deadline = self.deadline.unwrap();
             let check = || {
                 if cancellation.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                    return Err(REQUEST_CANCELLED.into());
+                    return Err(RequestFailure::cancelled());
                 }
                 if Instant::now() >= deadline.at {
-                    return Err(deadline.reason.into());
+                    return Err(deadline.failure());
                 }
                 Ok(())
             };
@@ -500,16 +508,16 @@ impl Worker {
         self.deadline = previous;
         self.wave_end(workspace);
         if let Err(error) = &result {
-            crate::journal::event(&workspace.root, "wave.failed", json!({"reason":error}));
+            crate::journal::event(&workspace.root, "wave.failed", json!({"reason":error.reason,"message":error.message}));
         }
         result
     }
-    fn saved_runtime(&mut self, root: &Path) -> Result<Arc<ModelBuilder>, String> {
+    fn saved_runtime(&mut self, root: &Path) -> Result<Arc<ModelBuilder>, RequestFailure> {
         let workspace = Workspace::load(root)?;
         workspace.verify()?;
         let runtime = self.runtime(&workspace)?;
         if self.cancelled() {
-            return Err(REQUEST_CANCELLED.into());
+            return Err(RequestFailure::cancelled());
         }
         Ok(runtime)
     }
@@ -518,7 +526,7 @@ impl Worker {
         &mut self,
         root: &Path,
         request: SavedRequest,
-    ) -> Result<SavedReply, String> {
+    ) -> Result<SavedReply, RequestFailure> {
         self.saved_runtime(root)?
             .execute_saved(request, || self.cancelled())
     }
@@ -527,16 +535,16 @@ impl Worker {
         &mut self,
         workspace: &Workspace,
         request: SavedRequest,
-    ) -> Result<SavedReply, String> {
+    ) -> Result<SavedReply, RequestFailure> {
         let host = self
             .builder_host
             .as_ref()
             .ok_or("Only the workspace executor can run saved operations")?
             .clone();
-        let core_error = |error: typeql_core::CoreError| error.to_string();
+        let core_error = RequestFailure::from;
         match request {
             SavedRequest::Editor(request) => {
-                read_editor(&host, workspace, request).map(SavedReply::Editor)
+                read_editor(&host, workspace, request).map(SavedReply::Editor).map_err(RequestFailure::from)
             }
             SavedRequest::Diagnostic { path } => {
                 let (source, errors) = host
@@ -589,7 +597,7 @@ impl Worker {
         workspace: &Workspace,
         host: &Host,
         request: CliRequest,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, RequestFailure> {
         let request = match request {
             CliRequest::Request { client, request } => json!({"client":client,"request":request}),
             CliRequest::Close { client } => json!({"client":client,"close":true}),
@@ -619,7 +627,7 @@ impl Worker {
         operation: &str,
         request: Value,
         builder: bool,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, RequestFailure> {
         let previous = self.deadline;
         let policy = Deadline::for_operation(operation);
         self.deadline =
@@ -645,7 +653,7 @@ impl Worker {
         operation: &str,
         request: Value,
         builder: bool,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, RequestFailure> {
         let unit_started = Instant::now();
         crate::journal::event(
             &workspace.root,
@@ -653,7 +661,7 @@ impl Worker {
             json!({"operation":operation}),
         );
         if self.cancelled() {
-            return Err(REQUEST_CANCELLED.into());
+            return Err(RequestFailure::cancelled());
         }
         self.warm(workspace, host)?;
         let mut process = self.process.take().unwrap();
@@ -663,15 +671,15 @@ impl Worker {
         let result = (|| {
             let engine = loop {
                 if self.cancelled() {
-                    return Err(REQUEST_CANCELLED.into());
+                    return Err(RequestFailure::cancelled());
                 }
                 if self.budget_expired() {
-                    return Err(self.deadline.unwrap().reason.into());
+                    return Err(self.deadline.unwrap().failure());
                 }
                 match binding.recv_timeout(Duration::from_millis(2)) {
                     Ok(result) => break result?,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(e) => return Err(e.to_string()),
+                    Err(e) => return Err(e.to_string().into()),
                 }
             };
             write_message(
@@ -698,7 +706,7 @@ impl Worker {
         crate::journal::event(
             &workspace.root,
             "worker.stop",
-            json!({"operation":operation,"elapsed_ms":unit_started.elapsed().as_millis(),"reason":match &result {Ok(v) if v["ok"]==true=>"completed",Ok(_)=>"calculation error",Err(e)=>e.as_str()},"storage":result.as_ref().ok().map(|v|&v["storage"])}),
+            json!({"operation":operation,"elapsed_ms":unit_started.elapsed().as_millis(),"reason":match &result {Ok(v) if v["ok"]==true=>"completed",Ok(_)=>"calculation error",Err(e)=>e.message.as_str()},"storage":result.as_ref().ok().map(|v|&v["storage"])}),
         );
         if let Ok(value) = &result {
             for module in value["module_events"].as_array().into_iter().flatten() {
@@ -843,6 +851,13 @@ mod tests {
     }
 
     impl Fixture {
+        fn worker(&self) -> Worker {
+            let workspace = Workspace::load(&self.root).unwrap();
+            let mut worker = Worker::default();
+            worker.attach(ModelBuilder::owned(workspace).unwrap());
+            worker
+        }
+
         fn new() -> Self {
             let root = std::env::temp_dir().join(format!(
                 "typeql-worker-test-{}-{}",
@@ -901,7 +916,7 @@ return true
                     let path = crate::platform::uri_path(uri).unwrap();
                     fs::write(&path, source).unwrap();
                     if let Some(runtime) = &worker.runtime {
-                        runtime.did_save(&path);
+                        runtime.did_save(&path).unwrap();
                     }
                 }
             }
@@ -911,7 +926,7 @@ return true
             if fs::read_to_string(&path).ok().as_deref() != Some(source) {
                 fs::write(&path, source).unwrap();
                 if let Some(runtime) = &worker.runtime {
-                    runtime.did_save(&path);
+                    runtime.did_save(&path).unwrap();
                 }
             }
             self.model_hover()
@@ -979,7 +994,7 @@ return true
         let path = fixture.root.join(file);
         let source = "local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.Number)\nlocal Row=ns.Model.with_namespace(ns);Row:declare('raw',tq.String);local metric=Row.raw\n--- First export\nRow.first=metric\n--- Second export\nRow.second=metric\n--- Source fallback\nRow:declare('explicit',tq.Bool,{doc='Explicit parameter'})\nRow:declare('base',tq.Number)\ntq.use(ns)\nlocal calculated=ns.Model.base+1\n--- Calculated export\nRow.calculated=calculated\n--- Calculation alias\nRow.calculated_alias=calculated\n--- Multiline export\nRow:declare('multiline',\n tq.Number\n)\nfor i=1,2 do Row:declare(\"dynamic_\"..i,tq.String,{doc=\"Dynamic \"..i}) end\nRow.applied=ns.Model.first\nlocal explicit_doc=ns.Model.explicit\nreturn true\n";
         fs::write(&path, source).unwrap();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         let explorer = Explorer {
             url: "http://localhost:4311".into(),
             directory: String::new(),
@@ -1200,7 +1215,7 @@ return true
             directory: String::new(),
             access_token: None,
         };
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         let mut addresses = Vec::new();
         for (name, needle) in [
             ("first", "first=metric"),
@@ -1278,20 +1293,20 @@ return true
         assert!(
             crate::requests::evaluate_explorer(&mut worker, &fixture.root, &old)
                 .unwrap_err()
-                .contains("временно недоступны")
+                .message.contains("временно недоступны")
         );
         let ambiguous = json!({"args":["--explorer",json!({"method":"open","selector":{"saved":addresses[0],"path":"fixture.first"}}).to_string()]});
         assert!(
             crate::requests::evaluate_explorer(&mut worker, &fixture.root, &ambiguous)
                 .unwrap_err()
-                .contains("Неоднозначная ссылка")
+                .message.contains("Неоднозначная ссылка")
         );
         let compile =
             json!({"args":["--compile",json!({"selector":{"saved":addresses[0]}}).to_string()]});
         assert!(
             crate::requests::evaluate_explorer(&mut worker, &fixture.root, &compile)
                 .unwrap_err()
-                .contains("SQL")
+                .message.contains("SQL")
         );
         fs::write(fixture.root.join("consumer.lua"), source).unwrap();
         assert!(fixture
@@ -1313,7 +1328,7 @@ return true
             &open(&addresses[0])
         )
         .unwrap_err()
-        .contains("удалено или изменено"));
+        .message.contains("удалено или изменено"));
         assert_eq!(
             crate::requests::evaluate_explorer(&mut worker, &fixture.root, &open(&addresses[1]))
                 .unwrap()["document"]["typeLabel"],
@@ -1325,8 +1340,8 @@ return true
 
     fn publish_saved_change(worker: &Worker, path: &Path) -> Result<(), String> {
         let runtime = worker.runtime.as_ref().expect("initialized saved builder");
-        runtime.did_save(path);
-        runtime.wait(|| false)
+        runtime.did_save(path).unwrap();
+        Ok(runtime.wait(|| false)?)
     }
 
     fn save_and_rebuild(
@@ -1338,13 +1353,13 @@ return true
             let path = crate::platform::uri_path(uri)?;
             fs::write(&path, &document.text).map_err(|e| e.to_string())?;
             if let Some(runtime) = &worker.runtime {
-                runtime.did_save(&path);
+                runtime.did_save(&path).unwrap();
             }
         }
         worker
             .saved_runtime(root)
             .and_then(|runtime| runtime.rebuild(|| worker.cancelled()))
-            .map(|_| ())
+            .map(|_| ()).map_err(String::from)
     }
     fn rebuild_report(worker: &Worker) -> Value {
         worker.runtime.as_ref().unwrap().report().unwrap()["attempt"].clone()
@@ -1375,14 +1390,14 @@ return true
                     reason: "budget"
                 })
             )
-            .unwrap_err(),
+            .unwrap_err().message,
             "budget"
         );
         send.send(Ok(Some(json!({"ok":true})))).unwrap();
         let cancel = Arc::new(AtomicBool::new(true));
         assert_eq!(
-            receive_reply(&receive, Some(&cancel), None).unwrap_err(),
-            REQUEST_CANCELLED
+            receive_reply(&receive, Some(&cancel), None).unwrap_err().reason,
+            FailureReason::Cancelled
         );
     }
 
@@ -1406,7 +1421,7 @@ return true
             reason: "Lua worker timed out",
         });
         assert_eq!(
-            worker.build_model(&workspace).unwrap_err(),
+            worker.build_model(&workspace).unwrap_err().message,
             "Lua worker timed out"
         );
         host.rebuild_finish(false, Default::default()).unwrap();
@@ -1435,7 +1450,7 @@ return true
             let path = fixture.root.join("lua/sample/project.lua");
             let valid = "local count=assert(io.open('builds','a'));count:write('x');count:close()\nlocal tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.String)\nlocal Row=ns.Model.with_namespace(ns);Row:declare('field',tq.String)\nRow.applied=ns.Model.field\ntq.use(ns)\ntq.use(ns,{only={'field'}})\nreturn true\n";
             fs::write(&path, valid).unwrap();
-            let mut worker = Worker::default();
+            let mut worker = fixture.worker();
             let initial = fixture.hover_at(
                 &mut worker,
                 "lua/sample/project.lua",
@@ -1488,7 +1503,7 @@ return true
     #[test]
     fn repaired_disk_module_is_not_poisoned_by_previous_wave_failure() {
         let fixture = Fixture::new();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         fixture.hover(&mut worker, SOURCE, json!([]));
         let path = fixture.root.join("external.lua");
         fs::write(&path, "error('broken module')").unwrap();
@@ -1533,7 +1548,7 @@ return true
             fixture.root.join("lua/sample/project.lua"),
             "require('sample.z_independent'); return require('sample.consumer')",
         ).unwrap();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         let hover = fixture.hover_at(&mut worker, "lua/sample/z_independent.lua", "observed=ns.Row.field");
         assert!(hover.to_string().contains("String"), "{hover}");
 
@@ -1562,7 +1577,7 @@ return true
         let path = fixture.root.join("lua/sample/project.lua");
         let source = "local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.Number)\ntq.use(ns)\nlocal model=ns.Model.with_namespace(ns)\nmodel:declare('field',tq.String)\nns.View=model:filter(model.field:eq('x'))\nlocal value=ns.View.field\nreturn ns.View\n";
         fs::write(&path, source).unwrap();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         for (needle, expected) in [
             ("Model=tq.dimension", "**dimension:**"),
             ("field\nreturn", "**Binding:** [`fixture.field`]"),
@@ -1593,7 +1608,7 @@ return true
     #[test]
     fn ready_declarations_and_dependency_edits_invalidate_presentations() {
         let fixture = Fixture::new();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         let request = fixture.model_hover();
         let expected = request
             .clone()
@@ -1642,7 +1657,7 @@ return true
     #[test]
     fn cancellation_kills_only_the_request_and_preserves_the_saved_engine() {
         let fixture = Fixture::new();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         fixture.hover(&mut worker, SOURCE, json!([]));
         let model = worker.runtime.as_ref().unwrap().clone();
         let before = model.host.published().unwrap();
@@ -1676,7 +1691,7 @@ return true
     #[test]
     fn reuses_transport_and_module_functions_without_rebuilding_model() {
         let fixture = Fixture::new();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         worker.prepare(&fixture.root);
         worker.runtime.as_ref().unwrap().wait(|| false).unwrap();
         let request = fixture.model_hover();
@@ -1703,7 +1718,7 @@ return true
     #[test]
     fn consumer_edits_and_unrelated_lua_changes_do_not_rebuild_the_saved_model() {
         let fixture = Fixture::new();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         fs::write(fixture.root.join("unused.lua"), "return 1").unwrap();
         fixture.hover(&mut worker, SOURCE, json!([]));
         assert_eq!(fixture.builds(), 1);
@@ -1725,7 +1740,7 @@ return true
     #[test]
     fn modules_loaded_before_the_model_keep_their_dependency_in_the_registry() {
         let fixture = Fixture::new();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         let source = format!("local preload=require('external');{SOURCE}");
         assert!(
             fixture.hover(&mut worker, &source, json!([]))["contents"]["value"]
@@ -1760,7 +1775,7 @@ return true
         .unwrap();
         let workspace = crate::workspace::Workspace::load(&fixture.root).unwrap();
         workspace.lock(false).unwrap();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         let original = fixture.hover(&mut worker, SOURCE, json!([]));
         fs::write(fixture.root.join("typeql.lock"), "{}").unwrap();
         let position = Position {
@@ -1784,7 +1799,7 @@ return true
     #[test]
     fn reuses_project_and_invalidates_disk_dependencies_even_at_the_same_length() {
         let fixture = Fixture::new();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         for _ in 0..3 {
             let result = fixture.hover(&mut worker, SOURCE, json!([]));
             assert!(result["contents"]["value"]
@@ -1815,7 +1830,7 @@ return true
             "local f=assert(io.open('external.lua','r'));local field_type=f:read('*a'):match(\"'(%w+)'\");f:close()",
         );
         fs::write(&path, source).unwrap();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         let first = fixture.hover(&mut worker, SOURCE, json!([]));
         assert!(first["contents"]["value"]
             .as_str()
@@ -1839,7 +1854,7 @@ return true
             if directory == "sample" {
                 fs::rename(fixture.root.join("lua/sample"), fixture.root.join("sample")).unwrap();
             }
-            let mut worker = Worker::default();
+            let mut worker = fixture.worker();
             fixture.hover(&mut worker, SOURCE, json!([]));
             assert_eq!(fixture.builds(), 1);
 
@@ -1874,7 +1889,7 @@ return true
         let fixture = Fixture::new();
         let path = fixture.root.join("lua/sample/project.lua");
         let source = fs::read_to_string(&path).unwrap();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         worker
             .saved_runtime(&fixture.root)
             .and_then(|runtime| runtime.rebuild(|| worker.cancelled()))
@@ -1922,7 +1937,7 @@ return true
         }
         fs::write(fixture.root.join("lua/sample/project.lua"), factory).unwrap();
         let module = format!("lua/sample/m{}.lua", modules - 1);
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         let initial = fixture.hover_at(&mut worker, &module, "field99 -- hover99");
         assert!(
             initial["contents"]["value"]
@@ -1936,7 +1951,7 @@ return true
         let original = fs::read_to_string(&path).unwrap();
         let edited = original.replace("declare('field99',tq.String)", "declare('field99',tq.Bool)");
         fs::write(&path, &edited).unwrap();
-        worker.runtime.as_ref().unwrap().did_save(&path);
+        worker.runtime.as_ref().unwrap().did_save(&path).unwrap();
         let started = Instant::now();
         let updated = fixture.hover_at(&mut worker, &module, "field99 -- hover99");
         let elapsed = started.elapsed();
@@ -1975,7 +1990,7 @@ return true
             "require('sample.first');return true\n",
         )
         .unwrap();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         let first = fixture.hover_at(&mut worker, "lua/sample/first.lua", "field\nreturn");
         assert!(
             first["contents"]["value"]
@@ -2035,7 +2050,7 @@ return true
         fs::write(&first_path, first).unwrap();
         fs::write(fixture.root.join("lua/sample/second.lua"), "local tq=require('typeql')\nreturn function() local ns=tq.namespace('second');ns.Row=tq.dimension(tq.String);local Row=ns.Row.with_namespace(ns);Row:declare('raw',tq.String);Row.field=Row.raw;return Row.field end\n").unwrap();
         fs::write(fixture.root.join("lua/sample/project.lua"), "local first=require('sample.first');local second=require('sample.second');first();second();return true\n").unwrap();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         let initial = fixture.hover_at(&mut worker, "lua/sample/first.lua", ".field=Row.raw");
         assert!(
             initial["contents"]["value"]
@@ -2072,7 +2087,7 @@ return true
     #[test]
     fn a_failed_generation_is_not_retained_after_the_dependency_is_repaired() {
         let fixture = Fixture::new();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         fixture.hover(&mut worker, SOURCE, json!([]));
         let external = fixture.root.join("external.lua");
         fs::write(&external, "error('broken dependency')").unwrap();
@@ -2097,7 +2112,7 @@ return true
     #[test]
     fn explorer_keeps_sources_when_parent_pwd_is_another_workspace() {
         let fixture = Fixture::new();
-        let mut worker = Worker::default();
+        let mut worker = fixture.worker();
         let path = fixture.root.join("lua/sample/project.lua");
         let report = worker
             .saved_runtime(&fixture.root)

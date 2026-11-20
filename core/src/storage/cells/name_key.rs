@@ -49,6 +49,9 @@ impl NameNamespace {
         }
     }
 
+    pub(super) fn public_storage_range() -> std::ops::Range<&'static [u8]> {
+        &[1, 0]..&[1, 1]
+    }
     fn storage_prefix(&self) -> Vec<u8> {
         let mut key = vec![1];
         match self {

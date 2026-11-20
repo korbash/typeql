@@ -106,10 +106,9 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
     assert_eq!(cube_domain(&cells, &buyer_level).hash().unwrap(), user.hash().unwrap());
     assert_eq!(cube_domain(&cells, &total_level).hash().unwrap(), types["Unit"].hash().unwrap());
     let compile = |id: &CellId| {
-        let graph = crate::semantic_plan::presentation::graph(id, "fact", "snowflake",
-            |id| Ok(cells[id].clone()), |_, _| Ok(serde_json::from_value::<crate::model::Plan>(json!({
+        let graph = sql_fixture::dimension(&cells, id, "fact", |_, _| serde_json::from_value::<crate::model::Plan>(json!({
                 "id":0,"tag":"values","name":"empty_deals","schema":[],"rows":[]
-            })).unwrap())).unwrap();
+            })).unwrap()).unwrap();
         let result = crate::sql::compile_graph(graph).unwrap();
         result.sql
     };
@@ -652,7 +651,7 @@ fn aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_counts(
     let pair_result = evaluate(&mut evaluator, &pair, &cells);
     let pair = insert(&mut cells, pair, pair_result);
     let compile = |cells: &Cells, id: &CellId| {
-        let graph=crate::semantic_plan::presentation::graph(id,"total","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value::<crate::model::Plan>(json!({"id":0,"tag":"table","name":"facts","table":"db.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"db.facts","column":"id"}},{"name":"amount","kind":"number","physical":{"table":"db.facts","column":"amount"}},{"name":"buyer","kind":"string","nullable":true,"physical":{"table":"db.facts","column":"buyer"}},{"name":"flag","kind":"boolean","physical":{"table":"db.facts","column":"flag"}}]})).unwrap())).unwrap();
+        let graph=sql_fixture::dimension(&cells, id, "total",|_,_|serde_json::from_value::<crate::model::Plan>(json!({"id":0,"tag":"table","name":"facts","table":"db.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"db.facts","column":"id"}},{"name":"amount","kind":"number","physical":{"table":"db.facts","column":"amount"}},{"name":"buyer","kind":"string","nullable":true,"physical":{"table":"db.facts","column":"buyer"}},{"name":"flag","kind":"boolean","physical":{"table":"db.facts","column":"flag"}}]})).unwrap()).unwrap();
         crate::sql::compile_graph(graph).unwrap().sql
     };
     for (receiver, method, wanted) in [

@@ -402,12 +402,6 @@ mod propagation_tests {
 }
 
 impl Store {
-    pub(crate) fn syntax_state(&self, path: &str) -> Result<Option<crate::lua_boundary::SyntaxState>> {
-        Ok(self.source_record(path)?.map(|file| crate::lua_boundary::SyntaxState {
-            source: file.source,
-            errors: file.syntax,
-        }))
-    }
 }
 
 impl PositionMap {

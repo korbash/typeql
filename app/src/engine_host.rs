@@ -1,5 +1,5 @@
 //! Semantic state belongs to this thread, never to a disposable Lua process.
-use crate::{protocol, workspace::Workspace};
+use crate::{protocol, saved::RequestFailure, workspace::Workspace};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
@@ -19,12 +19,13 @@ use typeql_core::{CoreError, Engine, EngineInputs, ModulePath, ModulePlan, Modul
 use typeql_protocol::engine::{Call, Codec, Reply, VERSION};
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EngineBinding {
     pub engine: u64,
     pub reset: bool,
 }
 
-type Answer<T> = mpsc::Sender<Result<T, String>>;
+type Answer<T, E = String> = mpsc::Sender<Result<T, E>>;
 type Published = Arc<RwLock<Option<typeql_core::PublishedModel>>>;
 fn normalized_workspace(mut workspace: Workspace) -> Workspace {
     workspace.root = PathBuf::from(crate::platform::normalized(&workspace.root));
@@ -39,10 +40,10 @@ enum Message {
     Disconnect(u64),
     Quiesce(u64, Answer<()>),
     RebuildBegin(Answer<()>),
-    PlanModules(ModulePath, Answer<(ModulePlan, ModuleStep)>),
-    ModuleFinished(ModulePlan, ModuleCompletion, Answer<(ModulePlan, ModuleStep)>),
+    PlanModules(ModulePath, Answer<(ModulePlan, ModuleStep), RequestFailure>),
+    ModuleFinished(ModulePlan, ModuleCompletion, Answer<(ModulePlan, ModuleStep), RequestFailure>),
     RebuildFinish(bool, BTreeMap<String, Option<String>>, Answer<RebuildOutcome>),
-    Refresh(Workspace, crate::inputs::Snapshot, Answer<()>),
+    Refresh(Workspace, crate::inputs::Snapshot, Answer<(), RequestFailure>),
     Stats(Answer<Value>),
     EnvironmentNames(Answer<BTreeSet<String>>),
     Stop,
@@ -89,9 +90,6 @@ impl Host {
         self.saved_files.clone()
     }
     pub fn start(workspace: Workspace) -> Result<Self, String> {
-        if cfg!(test) {
-            return Self::start_owned(workspace);
-        }
         Ok(Self::remote(crate::workspace_owner::Client::connect(
             &workspace,
         )?))
@@ -169,11 +167,11 @@ impl Host {
                                     let step = engine.advance_modules(&mut plan, false)?;
                                     Ok((plan, step))
                                 });
-                                let _ = answer.send(result.map_err(module_error));
+                                let _ = answer.send(result.map_err(RequestFailure::from));
                             }
                             Some(Message::ModuleFinished(mut plan, completion, answer)) => {
                                 let engine = &state.engines[&1].engine;
-                                let result = (|| {
+                                let result: Result<_, CoreError> = (|| {
                                     let project = match completion {
                                         ModuleCompletion::Executed => false,
                                         ModuleCompletion::ProjectLoaded => true,
@@ -185,7 +183,7 @@ impl Host {
                                     let step = engine.advance_modules(&mut plan, project)?;
                                     Ok((plan, step))
                                 })();
-                                let _ = answer.send(result.map_err(module_error));
+                                let _ = answer.send(result.map_err(RequestFailure::from));
                             }
                             Some(Message::RebuildFinish(success,pending,answer)) => {let result=state.rebuild_finish(success,pending);let _=answer.send(result.map_err(|e|e.to_string()));}
                             Some(Message::Refresh(workspace, snapshot, answer)) => {
@@ -241,15 +239,15 @@ impl Host {
     pub(crate) fn run_module_plan(
         &self,
         root: ModulePath,
-        check: impl Fn() -> Result<(), String>,
-        mut execute: impl FnMut(ModuleStep) -> Result<ModuleCompletion, String>,
-    ) -> Result<(), String> {
-        let wait = |receive: mpsc::Receiver<Result<(ModulePlan, ModuleStep), String>>| loop {
+        check: impl Fn() -> Result<(), crate::saved::RequestFailure>,
+        mut execute: impl FnMut(ModuleStep) -> Result<ModuleCompletion, crate::saved::RequestFailure>,
+    ) -> Result<(), crate::saved::RequestFailure> {
+        let wait = |receive: mpsc::Receiver<Result<(ModulePlan, ModuleStep), RequestFailure>>| loop {
             check()?;
             match receive.recv_timeout(std::time::Duration::from_millis(2)) {
                 Ok(result) => break result,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(error) => break Err(error.to_string()),
+                Err(error) => break Err(error.to_string().into()),
             }
         };
         let (send, receive) = mpsc::channel();
@@ -397,7 +395,7 @@ impl Host {
             let _ = self.sender.send(Message::Quiesce(session, send));
         }
     }
-    pub fn refresh(&self, workspace: Workspace) -> mpsc::Receiver<Result<(), String>> {
+    pub fn refresh(&self, workspace: Workspace) -> mpsc::Receiver<Result<(), RequestFailure>> {
         let (send, receive) = mpsc::channel();
         let sender = self.sender.clone();
         std::thread::spawn(move || {
@@ -412,7 +410,7 @@ impl Host {
                     let _ = sender.send(Message::Refresh(workspace, snapshot, send));
                 }
                 Err(error) => {
-                    let _ = send.send(Err(error));
+                    let _ = send.send(Err(error.into()));
                 }
             }
         });
@@ -588,7 +586,7 @@ struct State {
     methods: BTreeMap<String, (u64, u64)>,
     engine_hash: String,
     snapshot: crate::inputs::Snapshot,
-    refreshes: VecDeque<(Workspace, crate::inputs::Snapshot, Answer<()>)>,
+    refreshes: VecDeque<(Workspace, crate::inputs::Snapshot, Answer<(), RequestFailure>)>,
     scripts: VecDeque<(u64, ScriptEnvironment, Answer<u64>)>,
     rebuilding: bool,
     rebuild_failed: bool,
@@ -963,14 +961,14 @@ impl State {
         let inputs = self.inputs();
         let snapshot = self.snapshot.clone();
         if self.rebuilding {
+            self.engines[&1]
+                .engine
+                .saved_names_begin(&self.workspace.entrypoint)?;
             self.engines
                 .get_mut(&1)
                 .unwrap()
                 .engine
                 .configure_rebuild(inputs, snapshot)?;
-            self.engines[&1]
-                .engine
-                .saved_names_begin(&self.workspace.entrypoint)?;
             self.name_scopes = vec![(self.workspace.entrypoint.clone(), true)];
         } else {
             self.engines
@@ -1007,7 +1005,7 @@ impl State {
             if self.saved_available() {
                 if let Some((workspace, snapshot, answer)) = self.refreshes.pop_front() {
                     let result = self.refresh(workspace.clone(), snapshot.clone());
-                    let _ = answer.send(result.map_err(|e| e.to_string()));
+                    let _ = answer.send(result.map_err(RequestFailure::from));
                     progress = true;
                 }
             }
@@ -1188,14 +1186,18 @@ impl State {
                         engine.owner = None;
                     }
                 }
-                return Ok(Value::Bool(true));
+                return if command == Transaction::Begin {
+                    wire_value(engine.engine.namespace_callables()?)
+                } else {
+                    Ok(Value::Bool(true))
+                };
             }
             // Imports can observe source files before the explicit Lua command.
             if command == Transaction::Begin && engine.owner == Some(session) {
                 if let Some(path) = script {
                     engine.engine.script_module_begin(path)?;
                 }
-                return Ok(Value::Bool(true));
+                return wire_value(engine.engine.namespace_callables()?);
             }
             if command == Transaction::Commit && engine.owner != Some(session) {
                 return Err("command belongs to another session".into());
@@ -1228,7 +1230,12 @@ impl State {
                     self.aborts += 1;
                 }
             }
-            return result.map(acknowledge);
+            result?;
+            return if command == Transaction::Begin {
+                wire_value(engine.engine.namespace_callables()?)
+            } else {
+                Ok(Value::Bool(true))
+            };
         }
         // Reading command counters after commit must leave that command's stats intact.
         if engine.owner.is_none()
@@ -1389,14 +1396,6 @@ fn private_pipe(path: &str) -> Result<tokio::net::windows::named_pipe::NamedPipe
         result
     }
 }
-fn module_error(error: CoreError) -> String {
-    if matches!(error, CoreError::InputConflict(_)) {
-        crate::worker::INPUTS_CHANGED.into()
-    } else {
-        error.to_string()
-    }
-}
-
 fn acknowledge(_: ()) -> Value {
     Value::Bool(true)
 }
@@ -1427,10 +1426,6 @@ fn execute_lua(engine: &Engine, request: LuaRequest) -> Result<Value, CoreError>
             StorageRequest::RuntimeSource { path, source } => {
                 engine.runtime_source(path, source).map(acknowledge)
             }
-            StorageRequest::SyntaxState { path } => match engine.syntax_state(&path)? {
-                Some(state) => wire_value(state),
-                None => Ok(json!({})),
-            },
             StorageRequest::InputVersions {} => wire_value(engine.input_versions()?),
             StorageRequest::ModuleRequire { name } => {
                 engine.observe_require(&name).map(acknowledge)
@@ -1440,9 +1435,7 @@ fn execute_lua(engine: &Engine, request: LuaRequest) -> Result<Value, CoreError>
             }
             StorageRequest::ModuleSave(request) => wire_value(engine.save_module_return(request)?),
             StorageRequest::ModuleCallable { key } => wire_value(engine.module_callable(&key)?),
-            StorageRequest::NamespaceCallable { namespace, name } => {
-                wire_value(engine.namespace_callable(&namespace, &name)?)
-            }
+            StorageRequest::NamespaceCallableUsed { key } => engine.observe_namespace_callable(&key).map(acknowledge),
             StorageRequest::ExportedCallCancel { key } => {
                 engine.cancel_exported_call(&key).map(acknowledge)
             }
@@ -1636,7 +1629,7 @@ mod tests {
             .parent()
             .unwrap()
             .to_owned();
-        let host = Host::start(Workspace {
+        let host = Host::start_owned(Workspace {
             root: root.clone(),
             library,
             entrypoint: "project".into(),
@@ -1763,7 +1756,7 @@ mod tests {
     #[test]
     fn failed_write_is_reported_at_its_boundary_and_rolls_back_the_callback() {
         for synchronous in [true, false] {
-            let (root, baseline) = fixture();
+            let (root, host) = fixture();
             let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
                 .unwrap()
@@ -1785,12 +1778,11 @@ assert(pcall(SYNCHRONOUS and N.request or N.emit,invalid)==not SYNCHRONOUS,'only
 assert(pcall(N.request,{operation='storage',method='input_versions'})==not SYNCHRONOUS)
 local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
     "#.replace("SYNCHRONOUS", if synchronous { "true" } else { "false" })).unwrap();
-            let mut probe = Client::new(&baseline);
+            let mut probe = Client::new(&host);
             probe.command("begin");
             assert!(probe.call(json!({"operation":"storage","method":"input_versions"})).ok);
             probe.command("abort");
             drop(probe);
-            drop(baseline);
             let mut command = std::process::Command::new(crate::platform::worker_binary().unwrap());
             workspace.configure(&mut command);
             command
@@ -1800,10 +1792,9 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::inherit());
-            let status = crate::worker::run_remote(&workspace, &mut command).unwrap();
+            let status = crate::worker::run_remote_with_host(&host, &mut command).unwrap();
             assert!(!status.success());
             assert!(root.join("callback-completed").is_file());
-            let host = Host::start(workspace).unwrap();
             let mut client = Client::new(&host);
             client.command("begin");
             assert!(client.call(json!({"operation":"storage","method":"input_versions"})).ok);
@@ -1850,13 +1841,16 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         let (root, host) = fixture();
         let mut c = Client::new(&host);
         let path = root.join("large.lua");
-        std::fs::write(&path, format!("return {:?}", "x".repeat(6 * 1024 * 1024))).unwrap();
+        std::fs::write(&path, "return true").unwrap();
         c.command("begin");
         assert!(
             c.call(json!({"operation":"storage","method":"file","path":path}))
                 .ok
         );
-        let request = json!({"operation":"storage","method":"syntax_state","path":path});
+        let output = "x".repeat(6 * 1024 * 1024);
+        assert!(c.call(json!({"operation":"storage","method":"module_save","name":"large",
+            "path":path,"output":{"kind":"Scalar","value":output},"callables":{},"requires":[],"conservative":[]})).ok);
+        let request = json!({"operation":"storage","method":"module_get","name":"large","path":path});
         assert!(c.call(request.clone()).ok);
         // A batch can exceed the frame bound even though each reply fits.
         let calls = vec![request; 3];

@@ -96,7 +96,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 53; // Typed model graph representation.
+const SCHEMA_VERSION: u32 = 54; // Module removal deletes its execution record.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 24; // Prove registration on exact metric domains.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -106,23 +106,14 @@ const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
 #[derive(Clone, Serialize, Deserialize)]
 struct Project {
     schema_version: u32,
-    #[serde(default)]
     codec_hash: String,
-    #[serde(default)]
     storage_revision: u64,
-    #[serde(default)]
     semantic_revision: u64,
-    #[serde(default)]
     sdk_semantics_hash: String,
-    #[serde(default)]
     database_id: String,
-    #[serde(default)]
     root: String,
-    #[serde(default)]
     engine_hash: String,
-    #[serde(default)]
     input_tree_hash: String,
-    #[serde(default)]
     environment: std::collections::BTreeMap<String, Option<String>>,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -130,16 +121,11 @@ struct FileRecord {
     path: String,
     disk_hash: Option<String>,
     active_hash: Option<String>,
-    #[serde(default)]
     semantic_hash: Option<String>,
-    #[serde(default)]
     // Only code consumers prepare this source-version analysis; engine changes invalidate it.
     constructor: Option<typeql_protocol::lua::ModulePolicy>,
-    #[serde(default)]
     source: Option<String>,
-    #[serde(default)]
     locations_source: Option<String>,
-    #[serde(default)]
     syntax: Vec<typeql_protocol::lua::SyntaxError>,
 }
 fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
@@ -430,13 +416,13 @@ impl Store {
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             }
             macro_rules! normal {
-                ($table:expr, $effect:ident, $reset:ident) => {
+                ($table:expr) => {
                     tx.open_table($table)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 };
             }
             macro_rules! multi {
-                ($table:expr, $effect:ident, $reset:ident) => {
+                ($table:expr) => {
                     tx.open_multimap_table($table)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 };
@@ -914,11 +900,6 @@ pub(crate) fn commit(&self) -> Result<()> {
             }
         }
         let input_tree_hash = snapshot.layout_hash.clone();
-        let hard_reset = {
-            let project = self.project.borrow();
-            let project = project.as_ref().unwrap();
-            project.schema_version < SCHEMA_VERSION || project.codec_hash != codec_hash()
-        };
         let environment_updates = self
             .project
             .borrow()
@@ -934,19 +915,12 @@ pub(crate) fn commit(&self) -> Result<()> {
         let incompatible = {
             let project = self.project.borrow();
             let project = project.as_ref().unwrap();
-            if project.schema_version > SCHEMA_VERSION {
-                return Err(crate::CoreError::Storage(
-                    "semantic database has a newer schema".into(),
-                ));
-            }
             if !root.is_empty() && !project.root.is_empty() && project.root != root {
                 return Err(crate::CoreError::Storage(
                     "semantic database belongs to another project".into(),
                 ));
             }
-            project.schema_version < SCHEMA_VERSION
-                || project.codec_hash != codec_hash()
-                || !project.input_tree_hash.is_empty() && project.input_tree_hash != input_tree_hash
+            !project.input_tree_hash.is_empty() && project.input_tree_hash != input_tree_hash
         };
         if incompatible && std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
             let project = self.project.borrow();
@@ -962,8 +936,7 @@ pub(crate) fn commit(&self) -> Result<()> {
                 project.input_tree_hash != input_tree_hash,
                 !engine_hash.is_empty() && !project.engine_hash.is_empty() && project.engine_hash != engine_hash);
         }
-        let policy_changed = hard_reset
-            || !engine_hash.is_empty()
+        let policy_changed = !engine_hash.is_empty()
                 && self.project.borrow().as_ref().unwrap().engine_hash != engine_hash;
         let mut changed = incompatible;
         let mut source_changed = false;
@@ -1000,7 +973,7 @@ pub(crate) fn commit(&self) -> Result<()> {
             } else {
                 source
                     .as_deref()
-                    .map(|text| semantic_tokens.as_ref().map(|tokens| tokens.hash.clone()).unwrap_or_else(|| typeql_protocol::lua::fingerprint(text)))
+                    .map(|text| semantic_tokens.as_ref().map(|tokens| tokens.hash.clone()).unwrap_or_else(|| typeql_protocol::lua::invalid_fingerprint(text)))
                     .or_else(|| active_hash.clone())
             };
             if file.semantic_hash != semantic_hash {
@@ -1058,95 +1031,37 @@ pub(crate) fn commit(&self) -> Result<()> {
                 }
             }
         }
-        if !changed {
-            if !file_updates.is_empty() {
-                self.write(|tx| {
-                    let mut table = tx
-                        .open_table(FILES)
+        if !file_updates.is_empty() {
+            self.write(|tx| {
+                let mut table = tx
+                    .open_table(FILES)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                for file in &file_updates {
+                    table
+                        .insert(file.path.as_str(), encode(file)?.as_slice())
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    for file in &file_updates {
-                        table
-                            .insert(file.path.as_str(), encode(file)?.as_slice())
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    }
-                    Ok(())
-                })?;
-                self.changed.set(true);
-            }
-            if source_changed {
-                self.project
-                    .borrow_mut()
-                    .as_mut()
-                    .unwrap()
-                    .semantic_revision += 1;
-                self.changed.set(true);
-            }
+                }
+                Ok(())
+            })?;
+            self.changed.set(true);
         }
-        // New saved files are recorded when execution observes them. Sources
-        // already observed above retain their immutable semantic identity.
+        if source_changed || changed {
+            self.project.borrow_mut().as_mut().unwrap().semantic_revision += 1;
+            self.changed.set(true);
+        }
         if changed {
-            if hard_reset {
-                self.write(|tx| {
-                    macro_rules! normal {
-                        ($table:path, $effect:ident, retain) => {};
-                        ($table:path, $effect:ident, reset) => {
-                            tx.delete_table($table)
-                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                            tx.open_table($table)
-                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                        };
-                    }
-                    macro_rules! multi {
-                        ($table:path, $effect:ident, $reset:ident) => {
-                            tx.delete_multimap_table($table)
-                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                            tx.open_multimap_table($table)
-                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                        };
-                    }
-                    tables!(normal, multi);
-                    let mut table = tx
-                        .open_table(FILES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    for file in &file_updates {
-                        table
-                            .insert(file.path.as_str(), encode(file)?.as_slice())
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    }
-                    Ok(())
-                })?;
-            } else {
-                self.write(|tx| {
-                    let mut table = tx
-                        .open_table(FILES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    for file in &file_updates {
-                        table
-                            .insert(file.path.as_str(), encode(file)?.as_slice())
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    }
-                    Ok(())
-                })?;
-            }
-            let mut project = self.project.borrow_mut();
-            let project = project.as_mut().unwrap();
-            project.semantic_revision += 1;
-            project.environment.clear();
+            self.project.borrow_mut().as_mut().unwrap().environment.clear();
         }
         {
             let mut project = self.project.borrow_mut();
             let project = project.as_mut().unwrap();
             if changed
-                || project.schema_version != SCHEMA_VERSION
-                || project.codec_hash != codec_hash()
                 || project.input_tree_hash != input_tree_hash
                 || !root.is_empty() && project.root != root
                 || !engine_hash.is_empty() && project.engine_hash != engine_hash
             {
                 self.changed.set(true);
             }
-            project.schema_version = SCHEMA_VERSION;
-            project.codec_hash = codec_hash();
             project.input_tree_hash = input_tree_hash;
             project.sdk_semantics_hash = sdk_semantics_hash;
             if !root.is_empty() {
@@ -1165,9 +1080,16 @@ pub(crate) fn commit(&self) -> Result<()> {
                 .environment
                 .insert(name, hash);
         }
-        for file in current.iter().filter(|file| file.active_hash.is_none() && file.path.ends_with(".lua")) {
-            for module in self.module_inventory()? {
-                if module.path == file.path { self.delete_module(&module.name)?; }
+        if self.name_draft.borrow().is_some() {
+            let missing: HashSet<_> = current.iter()
+                .filter(|file| file.active_hash.is_none() && file.path.ends_with(".lua"))
+                .map(|file| file.path.as_str()).collect();
+            if !missing.is_empty() {
+                for module in self.module_inventory()? {
+                    if missing.contains(module.path.as_str()) {
+                        self.delete_module(&module.name)?;
+                    }
+                }
             }
         }
         // Descriptor changes affect module resolution even when Lua text did
@@ -1244,14 +1166,19 @@ pub(crate) fn commit(&self) -> Result<()> {
         } else {
             None
         };
-        let semantic_hash =
+        let (semantic_hash, syntax) =
             if let Some(file) = old.as_ref().filter(|file| file.active_hash == active_hash) {
-                file.semantic_hash.clone()
+                (file.semantic_hash.clone(), file.syntax.clone())
+            } else if let Some(source) = source.as_deref() {
+                match typeql_protocol::lua::Tokens::parse(source) {
+                    Some(tokens) => (Some(tokens.hash), Vec::new()),
+                    None => (
+                        Some(typeql_protocol::lua::invalid_fingerprint(source)),
+                        typeql_protocol::lua::syntax_errors(source),
+                    ),
+                }
             } else {
-                source
-                    .as_deref()
-                    .map(typeql_protocol::lua::fingerprint)
-                    .or_else(|| active_hash.clone())
+                (active_hash.clone(), Vec::new())
             };
         let changed = old
             .as_ref()
@@ -1264,8 +1191,6 @@ pub(crate) fn commit(&self) -> Result<()> {
                 "source changed during a semantic command; restart its owner ({path})"
             )));
         }
-        let syntax = source.as_deref().filter(|_| semantic_hash.as_deref().is_some_and(|hash| hash.starts_with("invalid:")))
-            .map(typeql_protocol::lua::syntax_errors).unwrap_or_default();
         let file = FileRecord {
             path: path.clone(),
             disk_hash,

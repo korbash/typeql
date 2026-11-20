@@ -55,7 +55,7 @@ fn public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells(
         assert_eq!(dtype.result.hash().unwrap(), types["Integer"].hash().unwrap());
         // Presentation resolves PairElement through the preceding projection.
         let nested = insert(&mut cells, f, nested);
-        let graph = crate::semantic_plan::presentation::graph(&nested,"projected","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap())).unwrap();
+        let graph = sql_fixture::dimension(&cells, &nested, "projected",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap()).unwrap();
         let sql = crate::sql::compile_graph(graph).unwrap().sql;
         assert!(sql.contains("22"), "{sql}");
     }
@@ -89,7 +89,7 @@ fn selected_nullable_pair_projection_preserves_whole_parent_guard_original_error
     let Value::Metric(plan)=&left.value else {panic!("{left:?}")};
     assert!(plan.properties.nullable);
     let left = insert(&mut cells,f,left);
-    let graph = crate::semantic_plan::presentation::graph(&left,"prefix","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap())).unwrap();
+    let graph = sql_fixture::dimension(&cells, &left, "prefix",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap()).unwrap();
     let sql=crate::sql::compile_graph(graph).unwrap().sql;
     assert!(sql.contains("GET(CASE WHEN") && sql.contains("ARRAY_CONSTRUCT") && sql.contains("IS NOT NULL"),"{sql}");
     let (f,_) = projection(&mut e,&mut cells,&left,"right");

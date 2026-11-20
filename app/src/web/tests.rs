@@ -116,6 +116,10 @@ return Item
         json!({"library":repository,"entrypoint":"model"}).to_string(),
     )
     .unwrap();
+    let model = crate::model_builder::ModelBuilder::owned(
+        crate::workspace::Workspace::load(&directory.0).unwrap(),
+    ).unwrap();
+    model.register_owner();
     let selector = json!({"path":"model.lua"});
     let settings =
         Settings::with_environment(&directory.0, std::collections::HashMap::new()).unwrap();
@@ -237,15 +241,16 @@ async fn http_request_after_recorded_save_does_not_share_older_work() {
     )
     .unwrap();
     let settings = Settings::with_environment(root, Default::default()).unwrap();
+    let model = crate::model_builder::ModelBuilder::owned(
+        crate::workspace::Workspace::load(root).unwrap(),
+    )
+    .unwrap();
+    model.register_owner();
     let app = App::new(
         settings,
         Arc::new(Fixture),
         4310,
         ACCESS.into(),
-    )
-    .unwrap();
-    let model = crate::model_builder::ModelBuilder::shared(
-        crate::workspace::Workspace::load(root).unwrap(),
     )
     .unwrap();
     let before = model.report().unwrap();
@@ -265,7 +270,7 @@ async fn http_request_after_recorded_save_does_not_share_older_work() {
     });
     started.recv().await.unwrap();
     fs::write(&path,"local tq=require('typeql');tq.namespace('fixture').changed=tq.Number;return true").unwrap();
-    model.did_save(&path);
+    model.did_save(&path).unwrap();
     let new_key = app.request_key("same expression").unwrap();
     let mut second = Box::pin(app.queue.run(new_key, |_| Ok(json!("new"))));
     tokio::select! {biased; result=&mut second=>panic!("queued request completed before release: {result:?}"), _=async{}=>{}}

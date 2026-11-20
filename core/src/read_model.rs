@@ -269,12 +269,7 @@ impl PublishedModel {
                 }
             }
             match read_expression(store, engine, &request) {
-                Err(CoreError::Invalid(message))
-                    if message.starts_with("stale ")
-                        || message.starts_with("missing SDK definition") =>
-                {
-                    Ok(None)
-                }
+                Err(CoreError::UnavailableReference(_)) => Ok(None),
                 result => result,
             }
         })
@@ -621,14 +616,9 @@ fn namespace_address(
         Namespace::Sdk => Some("@sdk".into()),
         Namespace::Global(name) => Some(name.clone()),
         Namespace::Module(module) => store.saved_namespace_return(module)?,
-        Namespace::File(suffix) => {
-            let base = crate::file_namespace_name(&store.canonical_file_path(path), "");
-            // This is the historical public namespace key.
-            Some(suffix.as_ref().map_or_else(
-                || base.clone(),
-                |suffix| format!("file-named:{}", json!([base, suffix])),
-            ))
-        }
+        Namespace::File(suffix) => Some(crate::file_namespace_name(
+            &store.canonical_file_path(path), "", suffix.as_deref(),
+        )),
     })
 }
 

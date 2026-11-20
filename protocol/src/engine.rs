@@ -61,11 +61,13 @@ pub struct Call {
     pub call: Value,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Failure {
     pub code: String,
     pub message: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Reply {
     pub ok: bool,
     pub value: Value,

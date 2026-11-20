@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 pub(crate) const FILE_SCOPES: &str = "@project/file-scopes";
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct View {
     #[serde(default)] pub only: Option<BTreeSet<String>>,
     #[serde(default)] pub hide: BTreeSet<String>,
@@ -32,6 +33,7 @@ impl View {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Import {pub namespace:NameNamespace, #[serde(default)] pub views:Vec<View>}
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FileScope {pub imports:Vec<Import>}

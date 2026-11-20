@@ -79,16 +79,12 @@ fn ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filteri
         assert!(matches!(&plan.source,Source::Input(id) if id==&rows));
         let id = insert(&mut cells, f, result);
         let compile = |table: &str| {
-            let graph = crate::semantic_plan::presentation::graph(
-                &id,
-                "choice",
-                "snowflake",
-                |id| Ok(cells[id].clone()),
+            let graph = sql_fixture::dimension(&cells, &id, "choice",
                 |_, _| {
-                    Ok(serde_json::from_value(
+                    serde_json::from_value(
                         json!({"id":0,"tag":"table","name":"items","table":table,"schema":[]}),
                     )
-                    .unwrap())
+                    .unwrap()
                 },
             )
             .unwrap();

@@ -6,11 +6,20 @@ local declarations=require('typeql.runtime.declarations')
 local spaces=setmetatable({}, {__mode='k'})
 local views=setmetatable({}, {__mode='k'})
 local registry={}
+local callable_exports={}
 local file_imports={}
 local methods={}
 local function D() return require('typeql.dimensions.core') end
 local function copy(t) local out={};for k,v in pairs(t or {}) do out[k]=v end;return out end
 function M.begin_request() file_imports={};registry={} end
+function M.saved_callables(exports)
+  callable_exports={}
+  for _,export in ipairs(exports) do
+    local entries=callable_exports[export.namespace]
+    if not entries then entries={};callable_exports[export.namespace]=entries end
+    entries[export.name]=export
+  end
+end
 function M.begin_file(path)
   path=require('typeql.paths').absolute(path);file_imports[path]=J.array();declarations.file_scope(path,file_imports[path])
 end
@@ -25,8 +34,13 @@ function M.restore(state)
       if type(key)~='string' then return nil end
       local published=ns.published[key]
       if published~=true then
-        local result=require('typeql.native').request{operation='storage',method='namespace_callable',namespace=ns.name,name=key}
-        if result~=J.null then return require('typeql.runtime.definitions').namespace_function(result,published) end
+        local definitions=require('typeql.runtime.definitions')
+        if published then return definitions.namespace_function(published) end
+        local exports=callable_exports[ns.name]
+        local saved=exports and exports[key]
+        if saved and saved.owner~=definitions.executing_module() then
+          return definitions.namespace_function(nil,saved)
+        end
       end
       return declarations.returned_dimension{ Name={namespace=ns.name,name=key} }
     end,
@@ -54,9 +68,9 @@ local function namespace(name,borrowed)
   return value
 end
 function M.namespace(name) return namespace(name,false) end
+-- The native wrapper combines path and optional name into the address.
 M.file_namespace=require('typeql.native').file_context(function(path,name)
-  assert(name==nil or type(name)=='string','file namespace name must be a string')
-  return M.namespace(name==nil and path or 'file-named:'..J.encode(J.array{path,name}))
+  return M.namespace(path)
 end)
 M.set_default_namespace=require('typeql.native').file_use(function(path,ns)
   assert(spaces[ns],'default requires an original namespace')

@@ -11,18 +11,31 @@ local functions=setmetatable({}, {__mode='k'})
 local module_wrappers={}
 local named_functions=setmetatable({}, {__mode="k"})
 local executing_module
+local loaded_sources={}
+function M.executing_module() return executing_module and executing_module.name end
+function M.loaded_source(path) return loaded_sources[path] end
+
+local uncacheable={}
+local function unsupported(message) error({[uncacheable]=message},0) end
+local function encode_optional(encode,...)
+  local result=table.pack(pcall(encode,...))
+  if result[1] then return table.unpack(result,2,result.n) end
+  local failure=result[2]
+  if type(failure)=='table' and failure[uncacheable] then return nil,failure[uncacheable] end
+  error(failure,0)
+end
 local function traceback(err)
   if type(err)=='table' then err.message=debug.traceback(tostring(err),2);return err end
   return debug.traceback(tostring(err),2)
 end
 function M.begin_request()
-  module_wrappers={}
+  module_wrappers={};loaded_sources={}
   NS.begin_request();require('typeql.runtime.declarations').begin_request();D.scope.begin_request()
 end
 -- Weak facade metadata belongs to its live object (including CLI transport
 -- handles); command environments and registries must not retain those objects.
 function M.end_request()
-  module_wrappers={};module_loader=nil
+  module_wrappers={};loaded_sources={};module_loader=nil
   D.scope.end_request()
 end
 local function execute_code(fn,...)
@@ -33,7 +46,7 @@ end
 M.execute_code=execute_code
 function M.execute_module(chunk,name,path,source)
   local previous=executing_module
-  executing_module={name=name,source=source}
+  executing_module={name=name,source=source};loaded_sources[path]=source
   local values=table.pack(pcall(execute_code,chunk,name,path))
   executing_module=previous
   if not values[1] then error(values[2],0) end
@@ -93,17 +106,24 @@ function M.declare_namespace_function(namespace,name,fn)
   if executing_module then module_function(key,code,fn,executing_module.source) end
   return {key=key,code=code}
 end
-function M.namespace_function(key,target)
-  if target then
-    local actual=named_functions[target] or functions[target] and functions[target].code
-    if actual and actual.module==key.module and actual.selector==key.selector and
-      (key.module=="" or executing_module and executing_module.name==key.module) then return target end
+local function observe_callable(key)
+  N.emit{operation='storage',method='namespace_callable_used',key=key}
+end
+function M.namespace_function(target,saved)
+  if not target then
+    observe_callable(saved.key)
+    local wrappers=module_wrappers[saved.key.module]
+    local bound=wrappers and wrappers[saved.key.selector]
+    return bound or module_function(saved.key,saved.code)
   end
+  local key=assert(M.callable_key(target),'missing namespace callable key')
+  if key.module=="" or key.module==M.executing_module() then return target end
+  observe_callable(key)
   return module_function(key)
 end
 
 local function module_key(name)
-  assert(type(name)=='string' or type(name)=='number','module exports require string or numeric table keys')
+  if type(name)~='string' and type(name)~='number' then unsupported('module exports require string or numeric table keys') end
   return type(name)=='string' and {String=name} or {Number=tostring(name)}
 end
 
@@ -146,7 +166,7 @@ function M.module_output(value,name,source)
   local function encode(value,path)
     local kind=type(value)
     if kind=='boolean' or kind=='number' or kind=='string' then
-      assert(kind~='number' or value==value and value~=math.huge and value~=-math.huge,'uncacheable Lua number')
+      if kind=='number' and (value~=value or value==math.huge or value==-math.huge) then unsupported('uncacheable Lua number') end
       return {kind='Scalar',value=value}
     end
     local symbolic=logical_output(value)
@@ -163,13 +183,14 @@ function M.module_output(value,name,source)
       local old=functions[value]
       local key=old and old.code or named_functions[value] or bound[value]
       if not key then
+        if debug.getinfo(value,'S').source:sub(1,1)~='@' then unsupported('native functions cannot be cached') end
         key={module=name,selector=J.encode(path)}
         callables[key.selector]=callable_record(value)
         bound[value]=key
       end
       return {kind='Callable',value=key}
     end
-    assert(require('typeql.util').is_plain(value),'uncacheable Lua module result')
+    if not require('typeql.util').is_plain(value) then unsupported('uncacheable Lua module result') end
     if seen[value] then return {kind='Alias',value=seen[value]} end
     local id=#tables+1;tables[id]=value;seen[value]=id
     local entries=J.array()
@@ -181,7 +202,8 @@ function M.module_output(value,name,source)
     end
     return {kind='Container',value={id=id,entries=entries}}
   end
-  local output=encode(value,J.array())
+  local output,reason=encode_optional(encode,value,J.array())
+  if not output then return nil,reason end
   return output,callables,function(saved)
     for fn,key in pairs(bound) do module_function(key,callables[key.selector],fn,source) end
     return M.module_result(saved,tables)
@@ -243,16 +265,18 @@ local function memo_codec(mode,args)
     local plain=require('typeql.util').is_plain(input)
     if mode=='argument' then
       local mt=getmetatable(input)
-      assert(kind=='table' and (plain or type(mt)=='table' and mt.__typeql_json_kind),
-        'runtime arguments need a fresh callable invocation')
-      assert(not active[input],'cyclic callable arguments');active[input]=true
+      if kind~='table' or not (plain or type(mt)=='table' and mt.__typeql_json_kind) then
+        unsupported('runtime arguments need a fresh callable invocation')
+      end
+      if active[input] then unsupported('cyclic callable arguments') end
+      active[input]=true
       local array=#input>0 or mt and mt.__typeql_json_kind=='array'
       local result=array and J.array() or J.object()
       for key in pairs(input) do
         if array then
-          assert(type(key)=='number' and key%1==0 and key>=1 and key<=#input,'mixed table arguments need a fresh invocation')
+          if type(key)~='number' or key%1~=0 or key<1 or key>#input then unsupported('mixed table arguments need a fresh invocation') end
         else
-          assert(type(key)=='string','callable option names must be strings')
+          if type(key)~='string' then unsupported('callable option names must be strings') end
         end
       end
       if array then
@@ -264,7 +288,7 @@ local function memo_codec(mode,args)
       return {kind=array and 'List' or 'Map',value=result}
     end
     if D.is_value(input) then return {kind='Fact',value=fact_output(input)} end
-    assert(plain,'uncacheable Lua return value')
+    if not plain then unsupported('uncacheable Lua return value') end
     if seen[input] then return {kind='Alias',value=seen[input]} end
     seen[input]=path
     local entries=J.array()
@@ -292,11 +316,14 @@ function M.invoke(fn,...)
   local args=table.pack(...)
   local arguments=J.array()
   local argument=memo_codec('argument')
-  local serializable=pcall(function() for i=1,args.n do arguments[i]=argument(args[i]) end end)
+  local _,reason=encode_optional(function()
+    for i=1,args.n do arguments[i]=argument(args[i]) end
+    return arguments
+  end)
   local name=assert(clean(spec.module_name),'missing callable module')
   assert(module_loader,'module loader is unavailable')(name);spec=assert(functions[fn])
   local memo=N.request{operation='storage',method='exported_call_start',code=assert(spec.code),arguments=arguments,
-    reason=not serializable and 'closure or unsupported argument' or nil}
+    reason=reason}
   if memo.hit then
     local values={}
     M.constructor_memo_hits=(M.constructor_memo_hits or 0)+1
@@ -319,8 +346,8 @@ function M.invoke(fn,...)
       return D.scope.with_origin(spec.path,spec.line,target,...)
     end,table.unpack(args,1,args.n)))
     if memo.key then
-      local cacheable,results=pcall(call_outputs,values)
-      if cacheable then
+      local results=encode_optional(call_outputs,values)
+      if results then
         N.request{operation='storage',method='exported_call_finish',key=memo.key,results=results}
       else
         N.request{operation='storage',method='exported_call_cancel',key=memo.key}
@@ -329,7 +356,15 @@ function M.invoke(fn,...)
     return table.unpack(values,1,values.n)
   end,function(failure) return failure end))
   if not outcome[1] then
-    if memo.key then pcall(N.request,{operation='storage',method='exported_call_cancel',key=memo.key}) end
+    if memo.key then
+      local cancelled,cancel_failure=pcall(N.request,{operation='storage',method='exported_call_cancel',key=memo.key})
+      if not cancelled then
+        local failure=outcome[2]
+        local message=tostring(failure)..'\nUnable to cancel exported call: '..tostring(cancel_failure)
+        if type(failure)=='table' then failure.message=message else failure=message end
+        error(failure,0)
+      end
+    end
     error(outcome[2],0)
   end
   return table.unpack(outcome,2,outcome.n)

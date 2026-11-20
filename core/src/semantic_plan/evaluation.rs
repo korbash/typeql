@@ -232,6 +232,7 @@ impl Evaluator {
 
 #[cfg(test)]
 mod tests {
+    mod sql_fixture;
     mod aggregate;
     mod application;
     mod projection;
@@ -449,9 +450,9 @@ mod tests {
             let type_hash=result.type_hash.clone();
             let total=insert(&mut cells,formula.clone(),result);
             let compile=|table:&str| {
-                let graph=crate::semantic_plan::presentation::graph(&total,"fallback","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value::<crate::model::Plan>(json!({
+                let graph=sql_fixture::dimension(&cells, &total, "fallback",|_,_|serde_json::from_value::<crate::model::Plan>(json!({
                     "id":0,"tag":"table","name":"items","table":table,"schema":[]
-                })).unwrap())).unwrap();
+                })).unwrap()).unwrap();
                 crate::sql::compile_graph(graph).unwrap().sql
             };
             assert_ne!(compile("one.items"),compile("two.items"));
@@ -685,11 +686,12 @@ mod tests {
         plan.expression=expression;plan.source=Source::Input(a.clone());
         let flat=insert(&mut cells,CellFormula{ operation: Operation::Fixture("owned-flat".into(), Datum::Null), inputs:vec![CellInput::Cell(a),CellInput::Cell(b),CellInput::Cell(e)] },flat);
         let compile=|id:&CellId,table:&str| {
-            let graph=crate::semantic_plan::presentation::graph(id,"total","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value::<crate::model::Plan>(json!({
+            let graph=sql_fixture::dimension(&cells, id, "total",|_,_|serde_json::from_value::<crate::model::Plan>(json!({
                 "id":0,"tag":"table","name":"items","table":table,"identity":"id","schema":[
                     {"name":"a","kind":"number","physical":{"table":table,"column":"a"}},{"name":"b","kind":"number","physical":{"table":table,"column":"b"}},{"name":"e","kind":"number","physical":{"table":table,"column":"e"}}
-                ]})).unwrap())).unwrap();
-            assert_eq!(graph.plans.len(),1,"same immutable nominal source is shared only in this closed view");
+                ]})).unwrap()).unwrap();
+            assert_eq!(graph.plans.len(), 2, "one representation and one recovery share the nominal source");
+            assert_eq!(graph.plans.iter().filter(|plan| plan.tag == crate::model::PlanKind::Table).count(), 1);
             crate::sql::compile_graph(graph).unwrap().sql
         };
         assert_eq!(compile(&d,"one.items"),compile(&flat,"one.items"));
@@ -781,7 +783,7 @@ mod tests {
         assert_eq!(dtype.domain.hash().unwrap(),any.hash().unwrap());assert_eq!(dtype.result.hash().unwrap(),types["Null"].hash().unwrap());
         assert!(matches!(&result.value,Value::Metric(plan) if matches!(plan.source,Source::Unit)));
         let constant=insert(&mut cells,formula.clone(),result);
-        let graph=crate::semantic_plan::presentation::graph(&constant,"missing","snowflake",|id|Ok(cells[id].clone()),|_,_|Err("null constant must not need a physical source".into())).unwrap();
+        let graph=sql_fixture::dimension(&cells, &constant, "missing",|_,_|panic!("null constant must not need a physical source")).unwrap();
         assert!(graph.plans.is_empty());assert_eq!(graph.source.tag,crate::model::SourceKind::Unit);
         let domain=domain(&mut cells,&item);
         for (value,carrier) in [(json!(false),"Bool"),(json!(0),"Integer"),(json!(""),"String"),(Json::Null,"Null")] {

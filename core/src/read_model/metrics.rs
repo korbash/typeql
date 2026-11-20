@@ -438,7 +438,7 @@ impl Reader<'_> {
 
     fn namespace(&self, namespace: &Namespace) -> Result<String, CoreError> {
         namespace_address(self.store, self.path, namespace)?
-            .ok_or_else(|| "stale module namespace".into())
+            .ok_or_else(|| CoreError::UnavailableReference("stale module namespace".into()))
     }
 
     fn chain(

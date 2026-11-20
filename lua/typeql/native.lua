@@ -3,7 +3,7 @@ assert(_VERSION == 'Lua 5.4', 'TypeQL requires Lua 5.4')
 local json = require('typeql.json')
 local paths = require('typeql.paths')
 local native=require('typeql._host')
-assert(native.abi==7, 'incompatible TypeQL SDK ABI; rebuild the SDK')
+assert(native.abi==8, 'incompatible TypeQL SDK ABI; rebuild the SDK')
 local M={library=paths.normalize(assert(package.searchpath('typeql.native',package.path)))}
 local function failure(message,code)
   if not code then return message end
@@ -43,7 +43,8 @@ function M.request(request)
 end
 function M.command(fn,...)
   local args=table.pack(...)
-  local function body()
+  local function body(callables)
+    require('typeql.namespaces').saved_callables(callables)
     for name in pairs(package.loaded) do
       local path=package.searchpath(name,package.path)
       if path then M.observe(path) end
@@ -59,6 +60,8 @@ function M.command(fn,...)
   end
   local result
   result=table.pack(native.command(body))
+  local namespaces=package.loaded['typeql.namespaces']
+  if namespaces then namespaces.saved_callables({}) end
   if not result[1] then error(failure(result[2],result[3]),0) end
   return table.unpack(result,2,result.n)
 end

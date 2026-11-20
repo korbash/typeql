@@ -3,7 +3,8 @@ use crate::{
     model_builder::ModelBuilder,
     protocol::{self, Explorer},
     requests, syntax,
-    worker::{Worker, REQUEST_CANCELLED},
+    saved::{FailureReason, RequestFailure},
+    worker::Worker,
     workspace::Workspace,
 };
 use serde_json::{json, Value};
@@ -28,6 +29,19 @@ fn response(id: Value, result: Value) -> Value {
 }
 fn error(id: Value, code: i64, message: impl Into<String>) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message.into()}})
+}
+fn request_error(id: Value, failure: RequestFailure) -> Value {
+    let code = match failure.reason {
+        FailureReason::Cancelled => -32800,
+        FailureReason::InvalidParameters => -32602,
+        _ => -32603,
+    };
+    error(id, code, failure.message)
+}
+fn record_notification_failure(root: &Path, method: &str, failure: RequestFailure) {
+    crate::journal::event(root, "lsp.notification.failed",
+        json!({"method":method,"reason":failure.reason,"message":failure.message}));
+    eprintln!("typeql: {method}: {failure}");
 }
 fn configured_explorer(root: &Path) -> Option<Explorer> {
     Some(Explorer {
@@ -76,7 +90,7 @@ pub fn serve<W: Write + Send + 'static>(
                 continue;
             }
             worker.set_cancellation(job.cancel.clone());
-            let result = (|| {
+            let result: Result<Value, RequestFailure> = (|| {
                 let runtime = ModelBuilder::shared(Workspace::load(&job_root)?)?;
                 *job_model.lock().unwrap() = Some(runtime.clone());
                 worker.attach(runtime.clone());
@@ -86,12 +100,12 @@ pub fn serve<W: Write + Send + 'static>(
                     }
                     "typeql/inspect" => {
                         let target = serde_json::from_value(job.params.clone())
-                            .map_err(|error| error.to_string())?;
-                        runtime
+                            .map_err(|error| RequestFailure::invalid(error.to_string()))?;
+                        Ok(runtime
                             .execute_saved(crate::saved::SavedRequest::Inspect(target), || {
                                 job.cancel.load(Ordering::Acquire)
                             })?
-                            .wire()
+                            .wire()?)
                     }
                     "typeql/explorer" => {
                         requests::evaluate_explorer(&mut worker, &job_root, &job.params)
@@ -132,9 +146,9 @@ pub fn serve<W: Write + Send + 'static>(
                         let source = std::fs::read_to_string(crate::platform::uri_path(uri)?)
                             .map_err(|e| e.to_string())?;
                         if job.method == "textDocument/documentSymbol" {
-                            syntax::document_symbols(&source)
+                            Ok(syntax::document_symbols(&source)?)
                         } else {
-                            syntax::semantic_tokens(&source)
+                            Ok(syntax::semantic_tokens(&source)?)
                         }
                     }
                     method => {
@@ -161,19 +175,7 @@ pub fn serve<W: Write + Send + 'static>(
             }
             let reply = match result {
                 Ok(value) => response(job.id, value),
-                Err(reason) => error(
-                    job.id,
-                    if reason == REQUEST_CANCELLED {
-                        -32800
-                    } else if reason.starts_with("position ")
-                        || reason.contains("request does not contain")
-                    {
-                        -32602
-                    } else {
-                        -32603
-                    },
-                    reason,
-                ),
+                Err(failure) => request_error(job.id, failure),
             };
             if protocol::write_message(&mut *job_output.lock().unwrap(), &reply).is_err() {
                 break;
@@ -202,6 +204,8 @@ pub fn serve<W: Write + Send + 'static>(
                     &mut *output.lock().unwrap(),
                     &error(id, -32602, "Expected object parameters"),
                 )?;
+            } else {
+                record_notification_failure(&root, method, RequestFailure::invalid("Expected object parameters"));
             }
             continue;
         }
@@ -246,39 +250,59 @@ pub fn serve<W: Write + Send + 'static>(
                     reply = Some(error(id, -32600, "Server is shutting down"));
                 }
             }
-            "textDocument/didSave" => {
-                if let Some(uri) = params["textDocument"]["uri"].as_str() {
-                    let runtime = ModelBuilder::shared(Workspace::load(&root)?)?;
-                    *model.lock().unwrap() = Some(runtime.clone());
-                    runtime.did_save(&crate::platform::uri_path(uri)?);
-                    protocol::write_message(
-                        &mut *output.lock().unwrap(),
-                        &json!({"jsonrpc":"2.0","method":"typeql/saved","params":{"uri":uri}}),
-                    )?;
-                }
-            }
-            "workspace/didCreateFiles"
+            "textDocument/didSave"
+            | "workspace/didCreateFiles"
             | "workspace/didDeleteFiles"
             | "workspace/didRenameFiles"
             | "workspace/didChangeWatchedFiles" => {
-                let runtime = ModelBuilder::shared(Workspace::load(&root)?)?;
-                let entries = params["files"].as_array().or(params["changes"].as_array());
-                let paths = entries
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|entry| [&entry["uri"], &entry["oldUri"], &entry["newUri"]])
-                    .filter_map(Value::as_str)
-                    .filter_map(|uri| crate::platform::uri_path(uri).ok())
-                    .filter(|path| path.starts_with(&root))
-                    .collect();
-                runtime.did_change_files(paths);
-                *model.lock().unwrap() = Some(runtime);
+                let record = || -> Result<Option<Value>, RequestFailure> {
+                    let runtime = ModelBuilder::shared(Workspace::load(&root)?)?;
+                    let acknowledgement = if method == "textDocument/didSave" {
+                        let uri = params["textDocument"]["uri"].as_str()
+                            .ok_or_else(|| RequestFailure::invalid("Missing document URI"))?;
+                        let path = crate::platform::uri_path(uri).map_err(RequestFailure::invalid)?;
+                        runtime.did_save(&path)?;
+                        Some(json!({"jsonrpc":"2.0","method":"typeql/saved","params":{"uri":uri}}))
+                    } else {
+                        let entries = params["files"].as_array().or(params["changes"].as_array())
+                            .ok_or_else(|| RequestFailure::invalid("Missing changed file list"))?;
+                        let mut paths = Vec::new();
+                        for uri in entries.iter()
+                            .flat_map(|entry| [&entry["uri"], &entry["oldUri"], &entry["newUri"]])
+                            .filter_map(Value::as_str)
+                        {
+                            match crate::platform::uri_path(uri) {
+                                Ok(path) if path.starts_with(&root) => paths.push(path),
+                                Ok(_) => (),
+                                Err(error) => record_notification_failure(&root, method, RequestFailure::invalid(error)),
+                            }
+                        }
+                        runtime.did_change_files(paths)?;
+                        None
+                    };
+                    *model.lock().unwrap() = Some(runtime);
+                    Ok(acknowledgement)
+                };
+                match record() {
+                    Ok(Some(acknowledgement)) => protocol::write_message(
+                        &mut *output.lock().unwrap(), &acknowledgement,
+                    )?,
+                    Ok(None) => (),
+                    Err(failure) => record_notification_failure(&root, method, failure),
+                }
             }
             "typeql/rebuildReport" => {
                 if let Some(id) = id {
-                    let runtime = ModelBuilder::shared(Workspace::load(&root)?)?;
-                    reply = Some(response(id, runtime.report()?));
-                    *model.lock().unwrap() = Some(runtime);
+                    let report = (|| {
+                        let runtime = ModelBuilder::shared(Workspace::load(&root)?)?;
+                        let result = runtime.report()?;
+                        *model.lock().unwrap() = Some(runtime);
+                        Ok(result)
+                    })();
+                    reply = Some(match report {
+                        Ok(value) => response(id, value),
+                        Err(failure) => request_error(id, failure),
+                    });
                 }
             }
             "textDocument/hover"

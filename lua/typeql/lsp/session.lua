@@ -68,9 +68,9 @@ function M.new(read_only)
     local executing=false
     local recorded=false
     local ok,result=pcall(function()
-      local syntax=native.request{operation='storage',method='syntax_state',path=path}
-      local source=syntax.source
-      if type(source)~='string' then local input=assert(source_open(path,'rb'));source=input:read('*a');input:close() end
+      local input=assert(source_open(path,'rb'))
+      local source=input:read('*a');input:close()
+      assert(source,'unable to read module '..path)
       native.observe(path,source)
       local environment=self.environment()
       local chunk=assert(load(source,'@'..path,'t',environment))
@@ -81,8 +81,8 @@ function M.new(read_only)
       declarations.flush()
       if value==nil then value=true end
       if not self.read_only then
-        local cacheable,output,callables,bind=pcall(definitions.module_output,value,name,source)
-        if cacheable then
+        local output,callables,bind=definitions.module_output(value,name,source)
+        if output then
           local saved=native.request{operation='storage',method='module_save',name=name,path=path,output=output,callables=callables,
             conservative=info.policy.conservative,requires=info.policy.imports}
           value=bind(saved);recorded=true

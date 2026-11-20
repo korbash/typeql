@@ -1,22 +1,22 @@
-//! The complete semantic schema. Initialization, reset and snapshot handles
+//! The complete semantic schema. Initialization and snapshot handles
 //! consume this registry; table lists must not be copied into callers.
 macro_rules! tables {
     ($normal:ident, $multi:ident) => {
-        $normal!(crate::storage::META, Other, retain);
-        $normal!(crate::storage::FILE_PENDING, Other, reset);
-        $normal!(crate::storage::cells::CELLS, Other, reset);
-        $normal!(crate::storage::cells::RESULTS, Other, reset);
-        $normal!(crate::storage::cells::users::REFCOUNT, Other, reset);
-        $multi!(crate::storage::cells::users::CELL_USERS, Other, reset);
-        $multi!(crate::storage::cells::users::NAME_USERS, Other, reset);
-        $normal!(crate::storage::cells::CELL_NAMES, Other, reset);
-        $normal!(crate::storage::cells::FILE_SCOPES, Other, reset);
-        $normal!(crate::storage::calls::CALLS, Other, reset);
-        $normal!(crate::storage::bindings::BINDINGS, Other, reset);
-        $normal!(crate::storage::source::REGIONS, Other, reset);
-        $multi!(crate::storage::source::REGION_FILES, Other, reset);
-        $normal!(crate::storage::FILES, Other, retain);
-        $normal!(crate::storage::modules::MODULES, Other, reset);
+        $normal!(crate::storage::META);
+        $normal!(crate::storage::FILE_PENDING);
+        $normal!(crate::storage::cells::CELLS);
+        $normal!(crate::storage::cells::RESULTS);
+        $normal!(crate::storage::cells::users::REFCOUNT);
+        $multi!(crate::storage::cells::users::CELL_USERS);
+        $multi!(crate::storage::cells::users::NAME_USERS);
+        $normal!(crate::storage::cells::CELL_NAMES);
+        $normal!(crate::storage::cells::FILE_SCOPES);
+        $normal!(crate::storage::calls::CALLS);
+        $normal!(crate::storage::bindings::BINDINGS);
+        $normal!(crate::storage::source::REGIONS);
+        $multi!(crate::storage::source::REGION_FILES);
+        $normal!(crate::storage::FILES);
+        $normal!(crate::storage::modules::MODULES);
     };
 }
 

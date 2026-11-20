@@ -6,7 +6,7 @@ pub use crate::scope::{Import as NamespaceView, View as ViewOptions};
 pub use crate::storage::{CellId, CellInput, CellNameKey};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum DimensionInput {
     Name {
         #[serde(rename = "$typeql_name")]
@@ -93,6 +93,7 @@ pub struct DeclarationLocation {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ImportFact {
     #[serde(flatten)]
     pub(crate) view: NamespaceView,
@@ -114,7 +115,7 @@ pub struct DeclarationBatch {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum NameFact {
     Dimension(DimensionDeclaration),
     Binary(BinaryConstruction),
@@ -139,6 +140,7 @@ pub(crate) struct ExpressionSite {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct MemberConstruction {
     #[serde(flatten)]
     pub(crate) site: ExpressionSite,
@@ -150,6 +152,7 @@ pub(crate) struct MemberConstruction {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CallConstruction {
     #[serde(flatten)]
     pub(crate) site: ExpressionSite,
@@ -351,6 +354,7 @@ fn physical_rows<'de, D: serde::Deserializer<'de>>(deserializer: D)
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct BinaryConstruction {
     #[serde(flatten)]
     pub(crate) site: ExpressionSite,
@@ -360,6 +364,7 @@ pub(crate) struct BinaryConstruction {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct UnaryConstruction {
     #[serde(flatten)]
     pub(crate) site: ExpressionSite,
@@ -368,7 +373,7 @@ pub(crate) struct UnaryConstruction {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub(crate) enum ArithmeticOperand {
     Reference { reference: DimensionInput },
     Scalar(ScalarSyntax),
@@ -450,6 +455,7 @@ pub(crate) struct MetricPublication {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct FieldPublication {
     #[serde(flatten)]
     pub(crate) declaration: MetricPublication,
@@ -467,6 +473,7 @@ pub(crate) struct FieldPublication {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct FormulaPublication {
     #[serde(flatten)]
     pub(crate) declaration: MetricPublication,
@@ -549,7 +556,7 @@ pub enum OutputKey {
 /// Values crossing the exported-call boundary. Arguments, saved results and
 /// projected hits differ in how they resolve symbolic references.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(tag = "kind", content = "value")]
+#[serde(tag = "kind", content = "value", deny_unknown_fields)]
 pub enum MemoValue<Input> {
     Literal(Option<LuaScalar>),
     Symbolic { input: Input, shape: LogicalShape, view: Option<NamespaceView> },
@@ -578,7 +585,7 @@ pub struct CallStart {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum ArgumentKey {
     Index(usize),
     Field(String),
@@ -609,13 +616,14 @@ pub enum LogicalShape {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum PhysicalInput {
     Key { #[serde(rename = "$typeql_binding")] key: String },
     Address(String),
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct DisplayScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) path: Option<String>,
@@ -644,6 +652,7 @@ pub enum LuaDatum {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CallableDescription {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -652,6 +661,7 @@ pub struct CallableDescription {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CallableParameter {
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
@@ -683,7 +693,7 @@ pub struct CallableCode {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "kind", content = "value")]
+#[serde(tag = "kind", content = "value", deny_unknown_fields)]
 pub enum ModuleInput {
     Scalar(LuaScalar),
     Symbolic { input: DimensionInput, shape: LogicalShape, view: Option<NamespaceView> },
@@ -696,7 +706,7 @@ pub enum ModuleInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(tag = "kind", content = "value")]
+#[serde(tag = "kind", content = "value", deny_unknown_fields)]
 pub enum ModuleOutput {
     Scalar(LuaScalar),
     Symbolic { input: CellInput, shape: LogicalShape, view: Option<NamespaceView> },
@@ -754,10 +764,13 @@ impl<'de> Deserialize<'de> for EnvironmentObservation {
     }
 }
 
-#[derive(Serialize)]
-pub struct SyntaxState {
-    pub source: Option<String>,
-    pub errors: Vec<typeql_protocol::lua::SyntaxError>,
+#[derive(Clone, Debug, Serialize)]
+pub struct NamespaceCallable {
+    pub namespace: String,
+    pub name: String,
+    pub owner: String,
+    pub key: CallableKey,
+    pub code: CallableCode,
 }
 
 /// Operations on the Lua executor wire. The app consumes these at ingress
@@ -782,13 +795,12 @@ pub enum StorageRequest {
     LuaCodeFile { path: String },
     Environment { name: String, #[serde(default)] hash: EnvironmentObservation },
     RuntimeSource { path: String, source: String },
-    SyntaxState { path: String },
     InputVersions {},
     ModuleRequire { name: String },
     ModuleGet { name: String, path: String },
     ModuleSave(ModuleSave),
     ModuleCallable { key: CallableKey },
-    NamespaceCallable { namespace: String, name: String },
+    NamespaceCallableUsed { key: CallableKey },
     ExportedCallStart(CallStart),
     ExportedCallCancel { key: String },
     ExportedCallFinish(CallFinish),

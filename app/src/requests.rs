@@ -1,6 +1,6 @@
 use crate::{
     protocol::Explorer,
-    saved::{self, DiagnosticReport, EditorOperation, EditorRead, SavedReply, SavedRequest},
+    saved::{self, DiagnosticReport, EditorOperation, EditorRead, FailureReason, RequestFailure, SavedReply, SavedRequest},
     syntax::{self, Position},
     worker::Worker,
 };
@@ -29,35 +29,35 @@ pub(crate) fn diagnostic_report(
     worker: &mut Worker,
     root: &Path,
     parameters: &Value,
-) -> Result<DiagnosticReport, String> {
+) -> Result<DiagnosticReport, RequestFailure> {
     let uri = request_uri(parameters)?;
     let path = crate::platform::normalized(&locator_path(root, uri)?);
     match worker.evaluate_saved(root, SavedRequest::Diagnostic { path }) {
         Ok(SavedReply::Diagnostic(report)) => Ok(report),
         Ok(_) => Err("Unexpected diagnostic response".into()),
-        Err(failure) if failure == crate::worker::REQUEST_CANCELLED => Err(failure),
-        Err(failure) => Ok(DiagnosticReport::failure(failure)),
+        Err(failure) if failure.reason == FailureReason::Cancelled => Err(failure),
+        Err(failure) => Ok(DiagnosticReport::failure(failure.message)),
     }
 }
 
-fn request_position(parameters: &Value) -> Result<Position, String> {
+fn request_position(parameters: &Value) -> Result<Position, RequestFailure> {
     serde_json::from_value(
         parameters
             .get("position")
             .cloned()
-            .ok_or_else(|| "request does not contain a position".to_string())?,
+            .ok_or_else(|| RequestFailure::invalid("request does not contain a position"))?,
     )
-    .map_err(|failure| failure.to_string())
+    .map_err(|failure| RequestFailure::invalid(failure.to_string()))
 }
 
-fn request_uri(parameters: &Value) -> Result<&str, String> {
+fn request_uri(parameters: &Value) -> Result<&str, RequestFailure> {
     parameters
         .pointer("/textDocument/uri")
         .and_then(Value::as_str)
-        .ok_or_else(|| "request does not contain a document URI".to_string())
+        .ok_or_else(|| RequestFailure::invalid("request does not contain a document URI"))
 }
 
-pub(crate) fn editor_position(parameters: &Value) -> Result<(&str, Position), String> {
+pub(crate) fn editor_position(parameters: &Value) -> Result<(&str, Position), RequestFailure> {
     Ok((request_uri(parameters)?, request_position(parameters)?))
 }
 
@@ -68,7 +68,7 @@ pub(crate) fn evaluate_request(
     uri: &str,
     position: Position,
     explorer: Option<&Explorer>,
-) -> Result<Value, String> {
+) -> Result<Value, RequestFailure> {
     let path = locator_path(root, uri)?;
     let source = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
     let (request, local_definition) = match operation {
@@ -128,7 +128,7 @@ pub(crate) fn evaluate_explorer(
     worker: &mut Worker,
     root: &Path,
     parameters: &Value,
-) -> Result<Value, String> {
+) -> Result<Value, RequestFailure> {
     let args: Vec<String> = serde_json::from_value(
         parameters
             .get("args")
@@ -139,7 +139,7 @@ pub(crate) fn evaluate_explorer(
     let request = explorer_args(&args)?;
     let contract = explorer_contract(&request);
     let reply = worker.evaluate_saved(root, SavedRequest::Explorer(Box::new(request)))?;
-    explorer_wire(contract, reply)
+    Ok(explorer_wire(contract, reply)?)
 }
 
 pub(crate) fn explorer_contract(request: &ExplorerRequest) -> Option<&'static str> {

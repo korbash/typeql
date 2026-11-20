@@ -136,7 +136,14 @@ impl Tokens {
 pub fn fingerprint(source: &str) -> String {
     Tokens::parse(source)
         .map(|t| t.hash)
-        .unwrap_or_else(|| format!("invalid:{:x}", Sha256::digest(source.as_bytes())))
+        .unwrap_or_else(|| invalid_fingerprint(source))
+}
+pub fn invalid_fingerprint(source: &str) -> String {
+    format!("invalid:{:x}", Sha256::digest(source.as_bytes()))
+}
+/// Canonical wire spelling of a file namespace with an explicit suffix.
+pub fn named_file_namespace(base: &str, suffix: &str) -> String {
+    format!("file-named:{}", serde_json::json!([base, suffix]))
 }
 pub fn equivalent(before: &str, after: &str) -> bool {
     match (Tokens::parse(before), Tokens::parse(after)) {

@@ -68,7 +68,7 @@ assert(not caught)
 assert(N.request{operation='storage',method='module_callable',key={module='transport_fixture',selector='absent'}}==J.null)
 assert(J.encode(J.array())=='[]' and J.encode(J.object())=='{}')
 local cyclic={};cyclic.self=cyclic
-ok,err=pcall(N.request,{operation='storage',method='syntax_state',path=path,extra=cyclic})
+ok,err=pcall(N.request,{operation='storage',method='module_get',name='transport_probe',path=path,extra=cyclic})
 assert(not ok and N.error_code(err)=='invalid-request')
 assert(arg[0]=='script.lua' and arg[1]=='argument with spaces')
 io.write('embedded-ready\n')
@@ -171,11 +171,11 @@ local path=debug.getinfo(1,'S').source:sub(2)
 local invalid={{1,2,name='x'},{1,nil,3},{[1]=1,[2]=2,[4]=4},0/0,math.huge,-math.huge,J.object{[1]=1}}
 local deep={};local t=deep;for i=1,130 do t.next={};t=t.next end;invalid[#invalid+1]=deep
 for _,v in ipairs(invalid) do
- local ok,e=pcall(N.request,{operation='storage',method='syntax_state',path=path,extra=v})
+ local ok,e=pcall(N.request,{operation='storage',method='module_get',name='transport_probe',path=path,extra=v})
  assert(not ok and N.error_code(e)=='invalid-request',tostring(e))
 end
 for _,request in ipairs({
- {operation='storage',method='syntax_state',path=path,extra='unexpected'},
+ {operation='storage',method='module_get',name='transport_probe',path=path,extra='unexpected'},
  {operation='diagnostics',extra='unexpected'},
  {operation='module_graph',method='validate',extra='unexpected'},
  {operation='storage',method='module_callable',key={module='missing',selector='absent',extra='unexpected'}},
@@ -183,7 +183,7 @@ for _,request in ipairs({
  local ok,e=pcall(N.request,request)
  assert(not ok and N.error_code(e)=='invalid-request' and tostring(e):find('unknown field',1,true),tostring(e))
 end
-local value={a=N.request{operation='storage',method='syntax_state',path=path}.errors,
+local value={a=N.request{operation='module_graph',method='diagnostics',path=path},
  o=N.request{operation='diagnostics'}.requests,
  n=N.request{operation='storage',method='module_callable',key={module='missing',selector='absent'}}}
 assert(type(value.n)=='table' and #value.n==0 and next(value.n)==nil)

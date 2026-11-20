@@ -28,15 +28,14 @@ describe('Rust core boundary',function()
     local result=native.request{operation='storage',method='module_save',name='spec_transport_markers',path=path,
       output=body,callables=json.object(),requires=json.array(),conservative=json.array()}
     expect.equal(result.value.entries[1][2].value,false)
-    expect.equal(native.request{operation='storage',method='syntax_state',path=path}.errors[1],nil)
     expect.equal(json.encode(json.array()),'[]');expect.equal(json.encode(json.object()),'{}')
     expect.equal(native.request{operation='storage',method='module_callable',key={module='spec_transport_markers',selector='absent'}},json.null)
-    local plain=setmetatable({operation='storage',method='syntax_state',path=path},{__index=function() error('transport executed a metamethod') end})
+    local plain=setmetatable({operation='storage',method='module_get',name='transport_probe',path=path},{__index=function() error('transport executed a metamethod') end})
     expect.truthy(native.request(plain))
     local cyclic={};cyclic.self=cyclic
-    local ok,message=pcall(native.request,{operation='storage',method='syntax_state',path=path,extra=cyclic})
+    local ok,message=pcall(native.request,{operation='storage',method='module_get',name='transport_probe',path=path,extra=cyclic})
     expect.equal(ok,false);expect.contains(message,'cyclic')
-    ok=pcall(native.request,{operation='storage',method='syntax_state',path=path,extra={callback=function() end}})
+    ok=pcall(native.request,{operation='storage',method='module_get',name='transport_probe',path=path,extra={callback=function() end}})
     expect.equal(ok,false)
   end)
   it('snapshots module returns before the caller mutates its Lua tables',function()

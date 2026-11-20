@@ -8,6 +8,7 @@ impl View<'_> {
         domain: &Type,
         plan: usize,
         name: String,
+        identity: bool,
     ) -> Result<usize> {
         let key = Source::Nominal {
             domain: domain.clone(),
@@ -20,6 +21,11 @@ impl View<'_> {
             .find(|pullback| pullback.from == key)
             .map(|pullback| (pullback.parent, pullback.row, pullback.source.clone()))
         {
+            // The receiver already denotes this fact. A physical column may
+            // decode its identity for a row scan, but a pullback has that key.
+            if identity && !row && self.plans[plan - 1].identity.as_deref() == Some(name.as_str()) {
+                return Ok(parent);
+            }
             if !row || source.plan() != Some(plan) {
                 return self.allocate(crate::formula::Expression { meta: crate::formula::Metadata {
                         target_plan: Some(plan),
@@ -80,9 +86,7 @@ impl View<'_> {
                 ..Default::default()
             });
         }
-        let store = self
-            .physical
-            .ok_or("implementation reads require request-time physical bindings")?;
+        let store = self.physical;
         let binding = store
             .physical_binding(key)?
             .ok_or("selected physical source no longer exists")?;
@@ -147,9 +151,7 @@ impl View<'_> {
                 ..Default::default()
             }));
         }
-        let store = self
-            .physical
-            .ok_or("SQL source requires explicit bindings")?;
+        let store = self.physical;
         let mut candidates = Vec::new();
         for (key, binding) in store.physical_bindings()? {
             if let Contract::Recovery(recovery) = binding.contract {
