@@ -75,6 +75,9 @@ impl Graph {
             CubeLevel { value } => self.sdk_source(site, name, Operation::CubeLevel, value),
             Defined { value } => self.sdk_source(site, name, Operation::Defined, value),
             Fact { value } => self.sdk_source(site, name, Operation::Fact, value),
+            GroupKey { value, index } => {
+                self.sdk_source(site, name, Operation::GroupKey(index), value)
+            }
             Witness { value } => self.sdk_source(site, name, Operation::Witness, value),
         }
     }

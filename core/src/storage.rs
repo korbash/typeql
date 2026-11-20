@@ -99,7 +99,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 54; // Module removal deletes its execution record.
+const SCHEMA_VERSION: u32 = 55; // Group key projections replace the public fact builder.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 24; // Prove registration on exact metric domains.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");

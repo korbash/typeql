@@ -374,6 +374,9 @@ function M.product(name,...)
   end
   return node('sdk',{name=name,values=values,named=named,scope=file_scope_context()})
 end
+function M.group_key(value,index)
+  return node('sdk',{name='group_key',value=M.reference(value),index=index,scope=file_scope_context()})
+end
 function M.support(name,value)
   return node('sdk',{name=name,value=M.reference(value),dimension_result=name=='defined',scope=file_scope_context()})
 end

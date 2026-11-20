@@ -73,6 +73,7 @@ pub(crate) enum Operation {
     },
     Defined,
     Fact,
+    GroupKey(usize),
     Witness,
     CubePopulation(Argument),
     CubeAxis(String),

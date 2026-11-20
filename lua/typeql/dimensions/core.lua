@@ -63,12 +63,6 @@ M.unit=setmetatable({},fact_mt)
 facts[M.unit]={type=sets.Unit,value='unit'}
 
 local methods={}
-function methods:keys(names)
-  assert(type(names)=='table','keys expects a map of names to 1-based group key positions')
-  for name in pairs(names) do assert(not methods[name],'group key conflicts with operation '..name) end
-  local records=require('typeql.runtime.declarations')
-  return records.call(records.member(self,'keys'),names)
-end
 function methods:filter(predicate)
   return require('typeql.runtime.declarations').builtin(self,'filter',{predicate})
 end
@@ -93,6 +87,24 @@ end)
 local publish=require('typeql.native').file_access(function(path,receiver,name,value)
   local q=qualified[receiver];local domain=q and q.receiver or receiver
   return require('typeql.runtime.declarations').publish_metric(domain,name,value,q and q.namespace,path)
+end)
+methods.keys=require('typeql.native').file_access(function(path,receiver,names)
+  assert(type(names)=='table','keys expects a map of names to 1-based group key positions')
+  local fields={}
+  for name,index in pairs(names) do
+    assert(type(name)=='string' and name:match('^[%a_][%w_]*$'),'invalid group key name')
+    assert(not methods[name],'group key conflicts with operation '..name)
+    assert(math.type(index)=='integer' and index>=1,'group key position must be a positive integer')
+    fields[#fields+1]=name
+  end
+  table.sort(fields)
+  local q=qualified[receiver]
+  local domain=q and q.receiver or receiver
+  local declarations=require('typeql.runtime.declarations')
+  for _,name in ipairs(fields) do
+    declarations.publish_metric(domain,name,declarations.group_key(domain,names[name]),q and q.namespace,path)
+  end
+  return receiver
 end)
 local declare=require('typeql.native').file_access(function(path,receiver,name,dtype,options)
   local q=qualified[receiver];local domain=q and q.receiver or receiver

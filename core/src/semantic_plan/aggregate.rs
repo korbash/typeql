@@ -207,7 +207,7 @@ pub(super) fn arguments(
     match value {
         None => {}
         Some(value) if value.is_null() => {}
-        Some(Argument::Input(index)) => out.push((None, *index)),
+        Some(Argument::Input(index) | Argument::Dimension(index)) => out.push((None, *index)),
         Some(Argument::Table(entries))
             if entries.keys().any(|key| matches!(key, TableKey::Name(_))) =>
         {

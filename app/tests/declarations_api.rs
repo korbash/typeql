@@ -474,6 +474,7 @@ return out
 
 include!("support/domain_selection.rs");
 include!("support/aggregate_rows.rs");
+include!("support/metric_sql.rs");
 include!("support/cubes.rs");
 include!("support/windows.rs");
 include!("support/top.rs");
@@ -1795,15 +1796,18 @@ fn h_execution_local_row_identity_cannot_be_a_user_identity_value() {
     let source = r#"local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.String);local Item=ns.Item;local item=Item.with_namespace(ns)
 item:declare('id',Item,{inverse=true});item:declare('amount',tq.Number)
 local source=item:materialized_as{database='main',table='items'};local decoded=tq.file_namespace('decoded')
-item:from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=read:fact();out.amount=raw.amount;return out end,{identity='id'})
+item:from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=read;out.amount=raw.amount;return out end,{identity='id'})
 return item"#;
     for identity in [
-        "read:fact()",
         "read",
-        "tq.defined(read):fact()",
-        "tq.one_of{read,read}:fact()",
+        "tq.defined(read)",
+        "tq.one_of{read,read}",
+        "read:count{by=read}",
     ] {
-        let model = Model::new(&[("demo/model.lua", &source.replace("read:fact()", identity))]);
+        let model = Model::new(&[(
+            "demo/model.lua",
+            &source.replace("out.id=read", &format!("out.id={identity}")),
+        )]);
         let report = model.rebuild();
         assert!(
             report["errors"]
@@ -1822,7 +1826,7 @@ return item"#;
         "structural row projection: {}",
         report["errors"]
     );
-    let positive=source.replace("out.id=read:fact()","out.id=raw.id").replace("return item","local shown=tq.file_namespace('shown');local out=Item.with_namespace(shown);out.id=item.id;out.fact=Item:fact();return out");
+    let positive=source.replace("out.id=read","out.id=raw.id").replace("return item","local shown=tq.file_namespace('shown');local out=Item.with_namespace(shown);out.id=item.id;out.fact=item.id;return out");
     let model = Model::new(&[("demo/model.lua", &positive)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
@@ -1967,7 +1971,7 @@ return flag"#;
 fn h_catalog_duplicates_are_preserved_until_an_explicit_grouped_decoder() {
     let source = r#"local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.String);local item=ns.Item.with_namespace(ns);item:declare('id',tq.String,{inverse=true});item:declare('copies',tq.Number)
 local source=tq.catalog{schema=item,rows={{id='same',copies=1},{id='same',copies=1},{id='',copies=1}}};local decoded=tq.file_namespace('decoded')
-item:from(source,function(read) local raw=read.with_namespace(source.columns);local copies=read:count{by=raw.id};local rows=tq.defined(copies);local out=rows.with_namespace(decoded);out.id=rows:fact();out.copies=copies;return out end,{identity='id'});return item"#;
+item:from(source,function(read) local raw=read.with_namespace(source.columns);local copies=read:count{by=raw.id};local rows=tq.defined(copies);local out=rows.with_namespace(decoded):keys{id=1};out.copies=copies;return out end,{identity='id'});return item"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);

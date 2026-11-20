@@ -194,6 +194,75 @@ impl Evaluator {
         )
     }
 
+    pub(super) fn group_key(
+        &mut self,
+        formula: &CellFormula,
+        index: usize,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Completed> {
+        let inputs = self.check_inputs(formula, fetch)?;
+        let input = inputs.first().ok_or("keys needs a grouped dimension")?;
+        let (
+            Value::Set {
+                source: Some(source),
+                ..
+            },
+            StaticType::Set(domain),
+        ) = (&input.value.value, &input.value.r#type)
+        else {
+            return Err("keys requires a grouped dimension".into());
+        };
+        let resolved = super::super::values::resolve_source(source, &input.formula, &mut *fetch)?;
+        let mut group = &resolved;
+        while let Source::Filter { input, .. } = group {
+            group = input;
+        }
+        let Source::Group { dimensions, .. } = group else {
+            return Err("keys requires an ordinary grouped dimension".into());
+        };
+        let count = dimensions.len();
+        if !(1..=count).contains(&index) {
+            return Err(format!("group key position {index} is outside 1..={count}").into());
+        }
+        let source = Source::Input(input.cell.clone());
+        let mut expression = Expr::Node(Box::new(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Field {
+                plan: source.clone(),
+                name: crate::model::FACT_IDENTITY.into(),
+            },
+        }));
+        let path = std::iter::repeat_n("left".into(), count - index)
+            .chain((index > 1).then(|| "right".into()))
+            .collect::<Vec<_>>();
+        let mut returns = domain.clone();
+        if !path.is_empty() {
+            (expression, returns) = super::super::product::project(
+                expression,
+                domain,
+                &path,
+                self.builtins.require("Null")?,
+            )?;
+        }
+        Completed::new(
+            Value::Metric(MetricPlan {
+                shape: crate::model::MetricShape::Scalar,
+                source,
+                expression,
+                properties: crate::metric_properties::Properties {
+                    nullable: false,
+                    unused: false,
+                    unused_origins: None,
+                },
+                unique: count == 1,
+            }),
+            StaticType::Metric(MetricType {
+                domain: domain.clone(),
+                result: returns,
+            }),
+        )
+    }
+
     pub(super) fn aggregate(
         &mut self,
         formula: &CellFormula,
@@ -265,6 +334,7 @@ impl Evaluator {
             let input = inputs.get(index).ok_or("aggregation lost a key input")?;
             let mut key = self.aggregate_input(input, fetch)?;
             if matches!(input.value.r#type, StaticType::Set(_)) {
+                self.require_public_fact(&input.cell, &input.value, fetch)?;
                 key.shape = crate::model::MetricShape::Scalar;
             }
             if let crate::model::MetricShape::Pair {

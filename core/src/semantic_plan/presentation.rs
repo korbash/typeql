@@ -401,22 +401,7 @@ impl View<'_> {
                                 .ok_or("filter source lost its input")?;
                         }
                         if population.tag == model::SourceKind::Group {
-                            return match population.dimensions.as_slice() {
-                                [key] => Ok(*key),
-                                keys if !keys.is_empty() => {
-                                    self.allocate(crate::formula::Expression {
-                                        meta: Default::default(),
-                                        kind: ExpressionKind::Call {
-                                            name: "tuple".into(),
-                                            arguments: keys.to_vec(),
-                                        },
-                                    })
-                                }
-                                _ => self.allocate(crate::formula::Expression {
-                                    meta: Default::default(),
-                                    kind: ExpressionKind::Literal { value: 1.into() },
-                                }),
-                            };
+                            return self.group_identity(&population.dimensions);
                         }
                     }
                 }
@@ -971,17 +956,7 @@ impl View<'_> {
                     .as_deref()
                     .ok_or("filter source lost its input")?;
             }
-            let key = match grouped.dimensions.as_slice() {
-                [key] => *key,
-                keys if !keys.is_empty() => self.allocate(crate::formula::Expression {
-                    meta: Default::default(),
-                    kind: ExpressionKind::Call {
-                        name: "tuple".into(),
-                        arguments: keys.to_vec(),
-                    },
-                })?,
-                _ => self.unit_value()?,
-            };
+            let key = self.group_identity(&grouped.dimensions)?;
             let value = self.independent(|view| view.function_component(function, component))?;
             return self.allocate(crate::formula::Expression {
                 meta: Default::default(),
@@ -1002,6 +977,21 @@ impl View<'_> {
         let result = self.function_component(function, component);
         self.pullbacks.pop();
         result
+    }
+    fn group_identity(&mut self, keys: &[usize]) -> Result<usize> {
+        let Some((&first, rest)) = keys.split_first() else {
+            return self.unit_value();
+        };
+        // Keep the same left-associated product as the declared group type.
+        rest.iter().try_fold(first, |left, &right| {
+            self.allocate(crate::formula::Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Call {
+                    name: "tuple".into(),
+                    arguments: vec![left, right],
+                },
+            })
+        })
     }
     fn source_key(&mut self, source: &Source, formula: &CellFormula) -> Result<String> {
         use sha2::{Digest, Sha256};
