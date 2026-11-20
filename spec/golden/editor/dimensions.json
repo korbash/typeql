@@ -10418,7 +10418,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `false | true`\n\nDeclared at [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Binding:** [`typeql.Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `semantic_subtype()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `fact()`, `from()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `false | true`\n\nDeclared at [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Binding:** [`typeql.Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `fact()`, `from()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -26751,7 +26751,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Null | false | true`\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → `Null | false | true`\n\nDeclared at [`confirmed`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)\n\n**Binding:** [`file-named:[\"file:examples/dimensions/storage\",\"users\"].confirmed`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/storage.lua`](file://$SDK_ROOT/examples/dimensions/storage.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `semantic_subtype()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `Null | false | true`\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → `Null | false | true`\n\nDeclared at [`confirmed`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)\n\n**Binding:** [`file-named:[\"file:examples/dimensions/storage\",\"users\"].confirmed`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/storage.lua`](file://$SDK_ROOT/examples/dimensions/storage.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -26773,7 +26773,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Null | false | true`\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → `Null | false | true`\n\nDeclared at [`confirmed`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)\n\n**Binding:** [`file-named:[\"file:examples/dimensions/storage\",\"users\"].confirmed`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `semantic_subtype()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `Null | false | true`\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → `Null | false | true`\n\nDeclared at [`confirmed`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)\n\n**Binding:** [`file-named:[\"file:examples/dimensions/storage\",\"users\"].confirmed`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -27365,7 +27365,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Null | false | true`\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → `Null | false | true`\n\nDeclared at [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Binding:** [`core.confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/storage.lua`](file://$SDK_ROOT/examples/dimensions/storage.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `semantic_subtype()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `Null | false | true`\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → `Null | false | true`\n\nDeclared at [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Binding:** [`core.confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/storage.lua`](file://$SDK_ROOT/examples/dimensions/storage.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -36477,7 +36477,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Null | false | true`\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → `Null | false | true`\n\nDeclared at [`confirmed`](file://$SDK_ROOT/examples/dimensions/storage.lua#L21)\n\n**Binding:** [`file-named:[\"file:examples/dimensions/storage\",\"decoded_users\"].confirmed`](file://$SDK_ROOT/examples/dimensions/storage.lua#L21)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `semantic_subtype()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `Null | false | true`\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → `Null | false | true`\n\nDeclared at [`confirmed`](file://$SDK_ROOT/examples/dimensions/storage.lua#L21)\n\n**Binding:** [`file-named:[\"file:examples/dimensions/storage\",\"decoded_users\"].confirmed`](file://$SDK_ROOT/examples/dimensions/storage.lua#L21)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -50561,7 +50561,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Null | false | true`\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → `Null | false | true`\n\nDeclared at [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Binding:** [`core.confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/main.lua`](file://$SDK_ROOT/examples/dimensions/main.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `semantic_subtype()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `Null | false | true`\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → `Null | false | true`\n\nDeclared at [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Binding:** [`core.confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/main.lua`](file://$SDK_ROOT/examples/dimensions/main.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -51653,7 +51653,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`false | true`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`false | true`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\nDeclared at [`confirmed`](file://$SDK_ROOT/examples/dimensions/main.lua#L19)\n\n**Binding:** [`dimension_query.confirmed.confirmed`](file://$SDK_ROOT/examples/dimensions/main.lua#L19)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `semantic_subtype()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`false | true`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`false | true`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\nDeclared at [`confirmed`](file://$SDK_ROOT/examples/dimensions/main.lua#L19)\n\n**Binding:** [`dimension_query.confirmed.confirmed`](file://$SDK_ROOT/examples/dimensions/main.lua#L19)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -51797,7 +51797,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Null | false | true`\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → `Null | false | true`\n\nDeclared at [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Binding:** [`core.confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/main.lua`](file://$SDK_ROOT/examples/dimensions/main.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `semantic_subtype()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `Null | false | true`\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → `Null | false | true`\n\nDeclared at [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Binding:** [`core.confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/main.lua`](file://$SDK_ROOT/examples/dimensions/main.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -59222,7 +59222,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`false | true`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`false | true`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\nDeclared at [`present`](file://$SDK_ROOT/examples/dimensions/main.lua#L29)\n\n**Binding:** [`dimension_query.membership.present`](file://$SDK_ROOT/examples/dimensions/main.lua#L29)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `semantic_subtype()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`false | true`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`false | true`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\nDeclared at [`present`](file://$SDK_ROOT/examples/dimensions/main.lua#L29)\n\n**Binding:** [`dimension_query.membership.present`](file://$SDK_ROOT/examples/dimensions/main.lua#L29)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -60044,7 +60044,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`false | true`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`false | true`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\nDeclared at [`email_is_null`](file://$SDK_ROOT/examples/dimensions/main.lua#L29)\n\n**Binding:** [`dimension_query.membership.email_is_null`](file://$SDK_ROOT/examples/dimensions/main.lua#L29)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `semantic_subtype()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`false | true`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`false | true`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\nDeclared at [`email_is_null`](file://$SDK_ROOT/examples/dimensions/main.lua#L29)\n\n**Binding:** [`dimension_query.membership.email_is_null`](file://$SDK_ROOT/examples/dimensions/main.lua#L29)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {

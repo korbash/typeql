@@ -2,38 +2,23 @@
 //! Load the directory once, then only write explicitly changed seed metadata.
 use super::*;
 
+#[derive(Default)]
 pub(super) struct Metadata {
-    entries: BTreeMap<String, (crate::semantic_plan::Type, Value)>,
-    semantics: Value,
-}
-impl Metadata {
-    fn refresh(&mut self) -> Result<()> {
-        let keys = self
-            .entries
-            .iter()
-            .map(|(name, (dtype, _))| Ok((name.clone(), json!(dtype.wire_key()?))))
-            .collect::<Result<serde_json::Map<_, _>>>()?;
-        self.semantics =
-            json!({"method":"scalar_result","null":keys.get("Null"),"builtins":keys,"known":[]});
-        Ok(())
-    }
+    types: crate::temporal::Types,
+    entries: BTreeMap<String, Value>,
 }
 impl Graph {
     fn load_builtins(&self) -> Result<()> {
         if self.builtins.borrow().is_none() {
             use crate::semantic_plan::values::StaticType;
-            let mut entries = BTreeMap::new();
+            let mut metadata = Metadata::default();
             for (name, binding) in crate::context::with(|c| c.store.cell_members("@sdk"))? {
                 let value = crate::context::with(|c| c.store.cell_result_required(&binding.cell))?;
                 if let StaticType::Set(dtype) = value.r#type {
-                    entries.insert(name, (dtype, binding.metadata));
+                    metadata.types.insert(name.clone(), dtype);
+                    metadata.entries.insert(name, binding.metadata);
                 }
             }
-            let mut metadata = Metadata {
-                entries,
-                semantics: Value::Null,
-            };
-            metadata.refresh()?;
             *self.builtins.borrow_mut() = Some(metadata);
         }
         Ok(())
@@ -45,14 +30,13 @@ impl Graph {
         self.load_builtins()?;
         let mut cached = self.builtins.borrow_mut();
         let metadata = cached.as_mut().unwrap();
-        let mut changed = false;
         for declaration in entries {
             let name = declaration.name.as_str();
             if name.is_empty() { continue; }
-            let dtype = crate::sets::TypeWire.dtype(&declaration.key)?;
+            let dtype = self.declared_type(declaration.input)?;
             let entry = json!({"name":declaration.name,"definition":declaration.definition,"description":declaration.description});
-            if metadata.entries.get(name).is_some_and(|(old, meta)| old == &dtype && meta == &entry) { continue; }
-            let cell = type_cell(&declaration.key, &self.named_types)?;
+            if metadata.types.get(name) == Some(&dtype) && metadata.entries.get(name) == Some(&entry) { continue; }
+            let cell = type_cell_for(&dtype, &mut complete)?;
             crate::context::with(|c| {
                 c.store.cell_bind(
                     "@sdk",
@@ -63,16 +47,17 @@ impl Graph {
                     },
                 )
             })?;
-            metadata.entries.insert(name.into(), (dtype, entry));
-            changed = true;
-        }
-        if changed {
-            metadata.refresh()?;
+            metadata.types.insert(name.into(), dtype);
+            metadata.entries.insert(name.into(), entry);
         }
         Ok(())
     }
-    pub(super) fn semantics(&self) -> Result<Value> {
+    pub(super) fn builtin_type(&self, name: &str) -> Result<crate::semantic_plan::Type> {
+        use crate::temporal::Builtins;
+        self.with_builtin_types(|types| types.require(name).cloned())
+    }
+    pub(super) fn with_builtin_types<T>(&self, use_types: impl FnOnce(&crate::temporal::Types) -> Result<T>) -> Result<T> {
         self.load_builtins()?;
-        Ok(self.builtins.borrow().as_ref().unwrap().semantics.clone())
+        use_types(&self.builtins.borrow().as_ref().unwrap().types)
     }
 }

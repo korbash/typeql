@@ -488,6 +488,16 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn namespace_callable(&self, namespace: &str, name: &str) -> Result<Option<CallableKey>> {
+        let Some(binding) = self.cell_name(namespace, name)? else { return Ok(None); };
+        let Some(formula) = self.cell_formula(&binding.cell)? else { return Ok(None); };
+        if formula.operation != "code-export" { return Ok(None); }
+        let key = serde_json::from_value(formula.literals)
+            .map_err(|error| CoreError::Internal(error.to_string()))?;
+        self.observe_namespace_callable(&key)?;
+        Ok(Some(key))
+    }
+
     pub(crate) fn module_callable(&self, key: &CallableKey) -> Result<Option<CallableCode>> {
         let mut code = self.module_definition(&key.module)?.and_then(|mut module| module.callables.remove(&key.selector));
         if let Some(code) = &mut code { self.position_callable(code, false)?; }

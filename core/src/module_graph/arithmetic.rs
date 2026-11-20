@@ -11,7 +11,7 @@ impl Graph {
             for operand in [syntax.left, syntax.right] {
                 match operand {
                     ArithmeticOperand::Reference { reference } => {
-                        inputs.push(CellInput::Cell(graph.formula_operand(reference)?));
+                        inputs.push(CellInput::Cell(graph.syntax_cell(reference)?));
                         literals.push(Value::Null);
                     }
                     ArithmeticOperand::Scalar(value) if value.dtype.is_some() || value.duration_unit.is_some() => {
@@ -30,7 +30,7 @@ impl Graph {
     pub(super) fn unary(&mut self, syntax: UnaryConstruction, foreign: bool) -> Result<()> {
         self.arithmetic(syntax.site, foreign, |graph| Ok(CellFormula {
             operation: "unary".into(),
-            inputs: vec![CellInput::Cell(graph.formula_operand(syntax.value)?)],
+            inputs: vec![CellInput::Cell(graph.syntax_cell(syntax.value)?)],
             literals: json!(syntax.operator),
         }))
     }

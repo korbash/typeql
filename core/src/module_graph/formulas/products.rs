@@ -4,7 +4,7 @@ impl Graph {
     /// Decode the Lua call once at the boundary. Saved case formulas contain
     /// only ordered receiver/condition/value/default Cell inputs.
     pub(super) fn scalar_argument(&self, argument: &crate::lua_boundary::LuaArgument) -> Result<CellId> {
-        if let Some(reference) = argument.reference() { return self.formula_operand(reference.clone()); }
+        if let Some(reference) = argument.reference() { return self.syntax_cell(reference.clone()); }
         if let Some(dimension) = argument.dimension() { return self.syntax_cell(dimension.clone()); }
         let scalar = argument.scalar().ok_or("expected a scalar value or metric expression")?;
         self.literal_cell(scalar, true)
@@ -35,7 +35,7 @@ impl Graph {
         &mut self, site: &crate::lua_boundary::ExpressionSite, name: &str, alternatives: Vec<crate::lua_boundary::DimensionInput>,
     ) -> Result<()> {
         if alternatives.len() < 2 { return Err("tq.one_of expects an array of at least two dimensions".into()); }
-        let mut inputs = alternatives.into_iter().map(|input| self.formula_operand(input).map(crate::storage::CellInput::Cell)).collect::<Result<Vec<_>>>()?;
+        let mut inputs = alternatives.into_iter().map(|input| self.syntax_cell(input).map(crate::storage::CellInput::Cell)).collect::<Result<Vec<_>>>()?;
         inputs.sort_by(|a,b|match (a,b) {(crate::storage::CellInput::Cell(a),crate::storage::CellInput::Cell(b))=>a.cmp(b),_=>std::cmp::Ordering::Equal});inputs.dedup();
         self.complete_expression(site, name, CellFormula { operation: "one-of".into(), inputs, literals: Value::Null })
     }

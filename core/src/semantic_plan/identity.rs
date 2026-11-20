@@ -2,7 +2,7 @@
 //! allocation handles cannot establish identity.
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) enum BuiltinKind {
+pub enum BuiltinKind {
     String,
     Number,
     Bool,
@@ -101,51 +101,6 @@ impl BaseIdentity {
             .map_err(|e| crate::CoreError::Invalid(format!("invalid nominal identity: {e}")))
     }
 }
-
-pub(crate) fn construct(
-    wire: &crate::sets::TypeWire,
-    declaration: crate::lua_boundary::TypeNodeDeclaration,
-) -> Result<String> {
-    use crate::lua_boundary::TypeNodeDeclaration::*;
-    use crate::sets::TypeWire;
-    use super::Type;
-    match declaration {
-        NominalDimension { name, module, primitive, builtin } => {
-            if let Some(kind) = builtin {
-                if name != kind.name() {
-                    return Err("builtin kind and declaration disagree".into());
-                }
-                Type::builtin(kind).wire_key()
-            } else {
-                if name.is_empty() {
-                    return Err("nominal declaration has no name".into());
-                }
-                let namespace = module.filter(|module| !module.is_empty()).ok_or("nominal declaration has no module namespace")?;
-                let dtype = Type::Base(BaseIdentity::Declared(NominalDeclKey { namespace, name }));
-                TypeWire::present(&dtype, "", primitive.as_deref().unwrap_or(""))
-            }
-        }
-        Refinement { name, module, parent, predicate, temporal, unit, step } => {
-            let parent = wire.dtype(&parent)?;
-            let mut node = Type::syntax("refinement");
-            node.predicate = predicate.unwrap_or_default();
-            node.temporal = temporal.unwrap_or_default();
-            node.unit = unit.unwrap_or_default();
-            node.step = step;
-            node.base_union = true;
-            if node.predicate.is_empty() && node.temporal.is_empty() && node.unit.is_empty() && step.is_none() {
-                if name.is_empty() {
-                    return Err("anonymous opaque refinement has no declaration key".into());
-                }
-                let namespace = module.filter(|module| !module.is_empty()).ok_or("opaque refinement has no module namespace")?;
-                return Type::OpaqueSubset { declaration: NominalDeclKey { namespace, name }, parent: Box::new(parent) }.wire_key();
-            }
-            node.parent = parent;
-            Type::from(node).wire_key()
-        }
-    }
-}
-
 
 impl MetricDeclKey {
  pub(crate) fn name_key(&self)->crate::storage::CellNameKey {crate::storage::CellNameKey{namespace:self.namespace.clone(),name:self.name.clone(),domain:Some(self.domain.clone())}}

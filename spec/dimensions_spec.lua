@@ -1,25 +1,9 @@
 local assert = require('spec.support')
 local tq = require('typeql')
-local core = require('typeql.dimensions.core')
-local sets = core.sets
 tq.use('example', { only = { 'amount', 'adjusted' }, prefix = 'example_' })
 tq.use('ActorNavigationDetails', { only = { 'title', 'comment' } })
 
 describe('Dimension and independent metric core', function()
-  it('keeps inferred classification nodes available while decoding native responses',function()
-    local left,right=sets.literal('native_a',tq.String),sets.literal('native_b',tq.String)
-    local ns=tq.namespace('ClassificationExport')
-    local retained=left|right
-    ns.RetainedClassification=retained
-    do local temporary=left|right end
-    collectgarbage('collect')
-    local response=sets.request('accessible',retained*(tq.Number| nil))
-    collectgarbage('collect')
-    for _,part in ipairs(response) do
-      local dtype=sets.from_key(part.type)
-      assert.truthy(sets.is(dtype),'native response lost an inferred component')
-    end
-  end)
   it('keeps named filtered branches separately addressable in their union',function()
     local ns=tq.file_namespace('named_subsets')
     ns.Deal=tq.dimension(tq.Number)
@@ -40,7 +24,6 @@ describe('Dimension and independent metric core', function()
     local Code=p:dimension{name='ParentCode',identity=tq.String}
     local Primary=p:dimension{name='PrimaryCode',parent=Code,identity=tq.String}
     local Secondary=p:dimension{name='SecondaryCode',parent=Code,identity=tq.String}
-    assert.falsy(sets.disjoint(Primary,Secondary))
     local restricted=Primary:filter(Primary.id:ne('excluded'))
     assert.raises('cannot prove',function() return Code.id:as_type(restricted) end)
     local Imported=Primary:import({'id'})

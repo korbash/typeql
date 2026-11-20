@@ -3,15 +3,6 @@ local sets = require('typeql.dimensions.set')
 local scope = require('typeql.dimensions.scope')
 require('typeql.types')
 local M = {sets=sets,scope=scope}
-local builtin_types,builtin_keys
-local function builtin_inputs()
-  if not builtin_types then
-    builtin_types,builtin_keys={},{}
-    for name,t in pairs(sets) do if sets.is(t) then builtin_types[#builtin_types+1]=t;builtin_keys[name]=sets.state(t).key end end
-  end
-  return builtin_types,builtin_keys
-end
-
 local ds=setmetatable({}, {__mode='k'})
 local es=setmetatable({}, {__mode='k'})
 local facts=setmetatable({}, {__mode='k'})
@@ -52,15 +43,6 @@ function M.product(raw_fields)
 end
 local fact_mt={__newindex=function() error('facts are immutable',2) end}
 fact_mt.__tostring=function(x) return rawequal(x,M.unit) and 'unit' or (sets.name(facts[x].type)..'('..tostring(facts[x].value)..')') end
-fact_mt.__eq=function(a,b)
-  if not facts[a] or not facts[b] then return false end
-  require('typeql.native').require_inspection()
-  local types,builtins=builtin_inputs()
-  local left,right=facts[a],facts[b]
-  return sets.request('fact_equal',left.type,right.type,{types=types,builtins=builtins,
-    value=left.value,annotated=left.annotated,other_value=right.value,other_annotated=right.annotated})
-end
-
 function M.value(dtype,value)
   assert(sets.is(dtype),'value expects a dimension')
   if rawequal(dtype,sets.Unit) and value=='unit' then return M.unit end

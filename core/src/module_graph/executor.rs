@@ -72,10 +72,6 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
         }
     })
 }
-pub(crate) fn single(request: Value) -> Result<Value> {
-    let request = crate::context::with(|c| c.module_graph.borrow().resolve(&request))?;
-    crate::execute_operation(&request)
-}
 impl Graph {
     pub(crate) fn saved_cell_wave(&mut self)->Result<crate::storage::CellWave> {
         let evaluator=std::cell::RefCell::new(cell_evaluator()?);

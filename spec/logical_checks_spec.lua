@@ -1,5 +1,5 @@
 local tq=require('typeql')
-local expect=require('spec.native_support')
+local expect=require('spec.support')
 local ns=tq.namespace('LogicalChecks')
 tq.use(ns)
 describe('Logical membership checks',function()

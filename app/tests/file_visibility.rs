@@ -399,7 +399,7 @@ fn outside_model_editor_reads_explicit_saved_names_and_sdk_without_executing_use
 
 #[test]
 fn saved_builtin_inspection_is_read_only_and_callable_aliases_keep_code_metadata() {
-    use typeql_core::{lua_boundary::NamespaceObject, Engine};
+    use typeql_core::Engine;
     let provider = r#"local tq=require('typeql')
 local ns=tq.namespace('CallableInspection')
 local function add(left,right) return left+right end
@@ -419,7 +419,7 @@ error('inspection must never execute this file')
     let builtin = hover_type(&model, "view.lua", view, "tq.Bool");
     assert_eq!(builtin.0, "false | true");
     assert!(builtin.1.starts_with("**dimension:**"), "{}", builtin.1);
-    for retired in ["isin", "is_null", "is_not_null", "in_", "not_in", "interface", "metrics", "storage_fields", "members", "operations", "descriptions"] {
+    for retired in ["isin", "is_null", "is_not_null", "semantic_subtype", "in_", "not_in", "interface", "metrics", "storage_fields", "members", "operations", "descriptions"] {
         assert!(!builtin.1.contains(&format!("`{retired}()`")), "{}", builtin.1);
     }
     let (_, contract) = hover_type(&model, "view.lua", view, "tq.returns");
@@ -432,9 +432,7 @@ error('inspection must never execute this file')
     assert!(model.command(&["owner", "stop"]).status.success());
     let engine = Engine::open(model.0.join(".typeql/model.redb")).unwrap();
     let read_code = |name| {
-        let NamespaceObject::Callable(key) = engine.namespace_object("CallableInspection", name).unwrap() else {
-            panic!("missing saved callable {name}");
-        };
+        let key = engine.namespace_callable("CallableInspection", name).unwrap().unwrap();
         serde_json::to_value(engine.module_callable(&key).unwrap().unwrap()).unwrap()
     };
     let original = read_code("add");
@@ -658,4 +656,42 @@ fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change
     let changed=model.save("demo/provider.lua",&provider.replace("(core.Row).with_namespace(second):declare('two',tq.Number)","(core.Row).with_namespace(second):declare('two',tq.String)").replace("return true","core.Row.with_namespace(second).three=core.Row.with_namespace(second).two;return true"));let alias=published_body(&model,model.rpc("typeql/inspect",json!({"cell":named(&changed,"second","three")})));assert!(alias["formula"]["inputs"].as_array().unwrap().iter().any(|i|i["Cell"]==named(&changed,"second","two")),"{alias}");assert_ne!(named(&grown,"out","two"),named(&changed,"out","two"));
     for (report,module) in [(&expanded,"demo.provider"),(&switched,"demo.bridge"),(&grown,"demo.provider"),(&changed,"demo.provider")] {assert_eq!(report["attempt"]["modules_executed"],1,"{}",report["attempt"]);assert_eq!(report["attempt"]["modules"],json!([module]));assert_eq!(named(report,"core","Row"),named(&first,"core","Row"));}
     assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x");
+}
+
+#[test]
+fn saved_namespace_objects_share_structural_cells_without_a_lua_catalog_read() {
+    let source = r#"local tq = require('typeql')
+local first = tq.namespace('first')
+local second = tq.namespace('second')
+first.Code = tq.String
+second.Code = tq.String
+second.Alias = first.Code
+first.Product = tq.product{code=tq.String,time=tq.Time}
+second.Product = tq.product{{'time',tq.Time},{'code',tq.String}}
+first.A = tq.dimension(tq.Number)
+first.B = tq.dimension(tq.Number)
+second.Combined = first.A | first.B
+second.Expanded = second.Combined | first.A
+return first.Product
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(report["attempt"]["barriers"], 0);
+    let cell = |namespace, name| named(&report, namespace, name);
+    assert_eq!(cell("first", "Code"), cell("second", "Code"));
+    assert_eq!(cell("first", "Code"), cell("second", "Alias"));
+    assert_eq!(cell("first", "Product"), cell("second", "Product"));
+    assert_ne!(cell("first", "A"), cell("first", "B"));
+    let inspect = |id| model.rpc("typeql/inspect", json!({"cell":id}));
+    let product = inspect(cell("first", "Product"));
+    assert!(product["users"].as_array().unwrap().iter().any(|user| {
+        user["Name"]["key"]["namespace"] == "first" && user["Name"]["key"]["name"] == "Product"
+    }));
+    let combined = inspect(cell("second", "Combined"));
+    let expanded = inspect(cell("second", "Expanded"));
+    assert_eq!(combined["result"]["type"], expanded["result"]["type"]);
+    let unchanged = model.rebuild();
+    assert_eq!(unchanged["attempt"]["modules_executed"], 0);
+    assert_eq!(unchanged["attempt"]["new_cells"], 0);
 }

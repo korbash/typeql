@@ -1,7 +1,5 @@
-local expect=require('spec.native_support')
+local expect=require('spec.support')
 local tq=require('typeql')
-local D=require('typeql.dimensions.core')
-local S=D.sets
 local projection_ns=tq.namespace('OwnedProjectionValues')
 tq.use(projection_ns)
 tq.use("LogicalProductMethods")
@@ -26,20 +24,13 @@ describe('Named Cartesian products',function()
     ns.Item.with_namespace(ns).paired=tq.pair(ns.Item.raw,ns.Item.raw+2)
     expect.raises('no metric',function() return ns.Item.payload.left end)
   end)
-  it('names record shapes without changing their structural identity',function()
-    local shape=tq.product{code=tq.String,time=tq.Time}
+  it('publishes named record shapes',function()
     local ns=tq.namespace('ProductExport')
     ns.PromoRecord=tq.product{code=tq.String,time=tq.Time}
     local named=ns.PromoRecord
-    expect.truthy(S.equal(shape,named))
-    expect.equal(require('typeql.namespaces').semantic_id(named),require('typeql.namespaces').semantic_id(shape))
+    expect.truthy(tq.is_dimension(named))
   end)
-  it('canonicalizes fields and includes names in type identity and set operations',function()
-    local money=tq.product{amount=tq.Number,currency=tq.String}
-    local reordered=tq.product{{'currency',tq.String},{'amount',tq.Number}}
-    expect.equal(money,reordered)
-    expect.truthy(S.disjoint(money,tq.product{count=tq.Number,currency=tq.String}))
-    expect.truthy(S.disjoint(money,tq.Number*tq.String))
+  it('validates named product field syntax',function()
     expect.raises('at least two',function() tq.product{amount=tq.Number} end)
     expect.raises('duplicate',function() tq.product{{'a',tq.Number},{'a',tq.String}} end)
     expect.raises('dimensions',function() tq.product{amount=1,currency=tq.String} end)

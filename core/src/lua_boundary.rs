@@ -16,6 +16,16 @@ pub enum DimensionInput {
         cell: CellId,
     },
     Set(Box<SetSyntax>),
+    Builtin {
+        #[serde(rename = "$typeql_builtin")]
+        builtin: BuiltinName,
+    },
+    Refinement(Box<RefinementSyntax>),
+    Bound { #[serde(rename = "$typeql_bound")] bound: SetBound },
+    Literal {
+        #[serde(rename = "$typeql_literal")]
+        literal: Box<ScalarSyntax>,
+    },
     Address(String),
 }
 
@@ -25,9 +35,23 @@ pub struct SetSyntax {
     pub(crate) operator: SetOperator,
     pub(crate) left: DimensionInput,
     pub(crate) right: Option<DimensionInput>,
-    pub(crate) null: Option<String>,
     #[serde(default)]
     pub(crate) fields: Vec<SetField>,
+}
+
+pub use crate::semantic_plan::identity::BuiltinKind as BuiltinName;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum SetBound { Empty, Any }
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct RefinementSyntax {
+    #[serde(rename = "$typeql_refinement")]
+    pub(crate) parent: DimensionInput,
+    pub(crate) predicate: Option<String>,
+    pub(crate) temporal: Option<String>,
+    pub(crate) unit: Option<String>,
+    pub(crate) step: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -55,49 +79,6 @@ pub enum LuaScalar {
     Integer(i64),
     Number(f64),
     String(String),
-}
-
-#[derive(Deserialize)]
-pub struct TypeNodeRequest {
-    #[serde(flatten)]
-    pub(crate) declaration: TypeNodeDeclaration,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", content = "parts", rename_all = "kebab-case")]
-pub(crate) enum TypeNodeDeclaration {
-    NominalDimension {
-        name: String,
-        module: Option<String>,
-        primitive: Option<String>,
-        builtin: Option<crate::semantic_plan::identity::BuiltinKind>,
-    },
-    Refinement {
-        name: String,
-        module: Option<String>,
-        parent: String,
-        predicate: Option<String>,
-        temporal: Option<String>,
-        unit: Option<String>,
-        step: Option<f64>,
-    },
-}
-
-impl TypeNodeDeclaration {
-    pub(crate) fn source(&mut self) -> &mut Option<String> {
-        match self {
-            Self::NominalDimension { module, .. } | Self::Refinement { module, .. } => module,
-        }
-    }
-}
-
-/// Shape declared by an object publication, without evaluating a formula.
-#[derive(Debug, Serialize)]
-#[serde(tag = "kind", content = "value")]
-pub enum NamespaceObject {
-    Missing,
-    Dimension(CellNameKey),
-    Callable(CallableKey),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -184,15 +165,8 @@ pub(crate) struct CallConstruction {
     pub(crate) callee: DimensionInput,
     pub(crate) arguments: Vec<LuaArgument>,
     pub(crate) builtin: Option<String>,
-    pub(crate) options: Option<BuiltinOptions>,
     #[serde(default)]
     pub(crate) receiver_argument_normalized: bool,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct BuiltinOptions {
-    pub(crate) call: Option<String>,
-    pub(crate) returns: Option<DimensionInput>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -428,7 +402,7 @@ impl ScalarKind {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct ScalarSyntax {
+pub struct ScalarSyntax {
     pub(crate) kind: ScalarKind,
     pub(crate) value: Option<LuaDatum>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -475,7 +449,7 @@ fn true_flag() -> bool { true }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct BuiltinDeclaration {
-    pub(crate) key: String,
+    pub(crate) input: DimensionInput,
     pub(crate) name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) definition: Option<DeclarationLocation>,
@@ -559,20 +533,6 @@ pub(crate) struct ExportDeclaration {
 pub(crate) struct CallableDeclaration {
     pub(crate) key: CallableKey,
     pub(crate) code: Option<CallableCode>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct NamespaceExports {
-    pub(crate) value: Option<DimensionInput>,
-    pub(crate) callable: Option<CallableKey>,
-}
-
-#[derive(Serialize)]
-pub struct PublishedExport {
-    pub(crate) namespace: String,
-    pub(crate) name: String,
-    pub(crate) path: String,
-    pub(crate) definition: Option<DeclarationLocation>,
 }
 
 #[derive(Debug, Deserialize)]

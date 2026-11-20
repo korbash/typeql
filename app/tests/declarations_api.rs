@@ -543,25 +543,33 @@ return out
 
 #[test]
 fn f1_ordinary_byte_input_reexecutes_its_module_and_scalar_consumer() {
+    let initial = "return 4\n";
+    let whitespace = "-- extra bytes, same code\nreturn 4\n";
+    let changed = "return 5\n";
     let model = Model::new(&[
         ("demo/model.lua", "require('demo.consumer');return true"),
-        ("demo/value.lua", "local f=assert(io.open('input.txt','rb'));local value=f:read('*a');f:close();return tonumber(value)"),
-        ("demo/consumer.lua", "local tq=require('typeql');local value=require('demo.value');local out=tq.Unit.with_namespace(tq.file_namespace());out.answer=value;return out"),
-        ("input.txt", "4"),
+        ("demo/value.lua", "local f=assert(io.open('input.lua','rb'));local value=f:read('*a');f:close();return #value"),
+        ("demo/code.lua", "return assert(loadfile('input.lua','t',{}))()"),
+        ("demo/consumer.lua", "local tq=require('typeql');local value=require('demo.value');local code=require('demo.code');local out=tq.Unit.with_namespace(tq.file_namespace());out.bytes=value;out.answer=code;return out"),
+        ("input.lua", initial),
     ]);
-    let check = |answer| {
+    let check = |source: &str, answer| {
         let query = aggregate_sql(&model, "demo/consumer.lua");
-        let fixture = json!({"tables":[],"queries":[{"name":"ordinary byte input",
-            "sql":query["sql"],"parameters":query["parameters"],"expected":[{"answer":answer}]}]});
+        let fixture = json!({"tables":[],"queries":[{"name":"ordinary byte and Lua code inputs",
+            "sql":query["sql"],"parameters":query["parameters"],"expected":[{"bytes":source.len(),"answer":answer}]}]});
         assert_eq!(sql_execution::check(&fixture, false), 1);
     };
-    let initial = model.rebuild();
-    assert_eq!(initial["errors"], json!([]), "{initial}");
-    check(4);
-    let updated = model.save("input.txt", "5");
+    let first = model.rebuild();
+    assert_eq!(first["errors"], json!([]), "{first}");
+    check(initial, 4);
+    let updated = model.save("input.lua", whitespace);
     assert_eq!(updated["errors"], json!([]), "{updated}");
     assert_eq!(updated["attempt"]["modules"], json!(["demo.value","demo.consumer"]));
-    check(5);
+    check(whitespace, 4);
+    let updated = model.save("input.lua", changed);
+    assert_eq!(updated["errors"], json!([]), "{updated}");
+    assert!(updated["attempt"]["modules"].as_array().unwrap().contains(&json!("demo.code")));
+    check(changed, 5);
 }
 
 #[test]

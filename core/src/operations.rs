@@ -30,7 +30,6 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
         "typeql.boolean",
         true,
         &[
-            "semantic_subtype",
             "and_",
             "or_",
             "not_",
@@ -134,67 +133,38 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
     ),
     ("typeql.pair", false, &[]),
 ];
-fn applicable(request: &Value) -> Result<Vec<&str>, crate::CoreError> {
-    let shape = request["shape"].as_str().ok_or("missing metric shape")?;
-    let mut result = Vec::new();
-    for group in request["groups"]
-        .as_array()
-        .ok_or("missing operation groups")?
-    {
-        let name = group.as_str().ok_or("invalid operation group")?;
-        if !GROUPS.iter().any(|g| g.0 == name) {
-            return Err(format!("unknown builtin group {name}").into());
-        }
-        let target = match name {
-            "typeql.symbol" => "any",
-            "typeql.record" | "typeql.row_transform" => "row",
-            "typeql.pair" => "pair",
-            _ => "scalar",
-        };
-        if (target == "any" || target == shape) && !result.contains(&name) {
-            result.push(name);
-        }
-    }
-    Ok(result)
+pub(crate) struct Methods<'a> {
+    pub(crate) groups: &'a [String],
+    pub(crate) shape: crate::model::MetricShape,
+    pub(crate) storage: &'a str,
+    pub(crate) dimension: bool,
+    pub(crate) temporal: Option<crate::temporal::Kind>,
 }
-pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
-    let mut descriptors = BTreeMap::<String, Value>::new();
-    for group in applicable(request)? {
-        let (_, specific, names) = GROUPS.iter().find(|g| g.0 == group).unwrap();
-        for name in *names {
-            let entry = descriptors.entry((*name).into()).or_insert_with(|| {
-                json!({"name":name,"kind":"function",
-                "capability":group,"capabilities":[],"binding":group,"specific":specific})
-            });
-            entry["capabilities"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!(group));
-            if *specific {
-                entry["specific"] = json!(true);
-                entry["capability"] = json!(group);
-                entry["binding"] = json!(group);
-            }
-        }
+
+#[derive(Clone, Copy)]
+struct MethodGroup {
+    name: &'static str,
+    specific: bool,
+    methods: &'static [&'static str],
+}
+
+impl Methods<'_> {
+    fn groups(&self) -> impl Iterator<Item = MethodGroup> + '_ {
+        use crate::model::MetricShape::*;
+        self.groups.iter().filter_map(|group| {
+            let &(name, specific, methods) = GROUPS.iter().find(|g| g.0 == group)?;
+            let applicable = match name {
+                "typeql.symbol" => true,
+                "typeql.record" | "typeql.row_transform" => self.shape == Row,
+                "typeql.pair" => self.shape == Pair,
+                _ => self.shape == Scalar,
+            };
+            applicable.then_some(MethodGroup { name, specific, methods })
+        })
     }
-    // Null is the false path of the existing Bool choice kernel. Preserve that
-    // method on a pure Null expression as well as nullable Bool expressions.
-    if request["shape"] == "scalar" && request["kind"] == "null" {
-        descriptors.insert("choose".into(),json!({"name":"choose","kind":"function",
-            "capability":"typeql.boolean","capabilities":["typeql.boolean"],"binding":"typeql.boolean","specific":true}));
-    }
-    if request["shape"] == "scalar" {
-        let names: &[&str] = match request["kind"].as_str() {
-            Some("number") => &["+", "-", "*", "/", "unary -"],
-            Some("string") => &[".."],
-            _ => &[],
-        };
-        for name in names {
-            descriptors.insert((*name).into(),json!({"name":name,"kind":"operator","capability":"typeql.operator","capabilities":["typeql.operator"],"specific":false}));
-        }
-    }
-    if let Some(kind) = request["dimension_kind"].as_str() {
-        let common: &[&str] = if kind == "dimension" {
+
+    fn common(&self) -> &'static [&'static str] {
+        let common = if self.dimension {
             &[
                 "declare",
                 "with_namespace",
@@ -217,13 +187,12 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 "is_not",
             ]
         };
-        for name in common {
-            descriptors.entry((*name).into()).or_insert_with(||json!({"name":name,"kind":"function","capability":"typeql.dimensions","capabilities":["typeql.dimensions"],"specific":false}));
-        }
-        descriptors.get_mut("declare").unwrap()["signature"]=json!({"result":"metric","min_arguments":2,"max_arguments":3});
-        descriptors.get_mut("with_namespace").unwrap()["signature"]=json!({"result":"receiver","min_arguments":1,"max_arguments":1});
-        let temporal: &[&str] = match request["temporal_kind"].as_str() {
-            Some("instant") => &[
+        common
+    }
+
+    fn temporal(&self) -> &'static [&'static str] {
+        let temporal: &[&str] = match self.temporal {
+            Some(crate::temporal::Kind::Instant) => &[
                 "to_second",
                 "to_minute",
                 "to_hour",
@@ -235,32 +204,80 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 "to_datetime",
                 "to_date",
             ],
-            Some("duration") => &["in_seconds"],
-            Some("calendar_duration") => &["in_months"],
+            Some(crate::temporal::Kind::Duration) => &["in_seconds"],
             _ => &[],
         };
-        for name in temporal {
-            descriptors.entry((*name).into()).or_insert_with(||json!({"name":name,"kind":"function","capability":"typeql.temporal","capabilities":["typeql.temporal"],"description":"Preserves temporal precision.","specific":true}));
-        }
+        temporal
     }
-    let (mut functions, mut common) = (Vec::new(), Vec::new());
-    for (_, mut item) in descriptors {
-        if let Ok((result, min, max)) = call_signature(item["name"].as_str().unwrap_or("")) {
-            // Method arity excludes the receiver passed to the scalar call.
-            item["signature"] = json!({
-                "result": result,
-                "min_arguments": min.saturating_sub(1),
-                "max_arguments": if max == usize::MAX { None } else { Some(max.saturating_sub(1)) }
-            });
-        }
-        let specific = item.as_object_mut().unwrap().remove("specific") == Some(json!(true));
-        if specific {
-            functions.push(item)
-        } else {
-            common.push(item)
-        }
+
+    fn null_choice(&self) -> bool {
+        self.shape == crate::model::MetricShape::Scalar && self.storage == "null"
     }
-    Ok(json!({"functions":functions,"common_functions":common}))
+
+    pub(crate) fn includes(&self, name: &str) -> bool {
+        self.groups().any(|group| group.methods.contains(&name))
+            || self.common().contains(&name)
+            || self.temporal().contains(&name)
+            || (name == "choose" && self.null_choice())
+    }
+
+    pub(crate) fn describe(&self) -> Value {
+        let mut descriptors = BTreeMap::<&str, Value>::new();
+        for MethodGroup { name: group, specific, methods } in self.groups() {
+            for &name in methods {
+                let entry = descriptors.entry(name).or_insert_with(|| {
+                    json!({"name":name,"kind":"function",
+                        "capability":group,"capabilities":[],"binding":group,"specific":specific})
+                });
+                entry["capabilities"].as_array_mut().unwrap().push(json!(group));
+                if specific {
+                    entry["specific"] = json!(true);
+                    entry["capability"] = json!(group);
+                    entry["binding"] = json!(group);
+                }
+            }
+        }
+        if self.null_choice() {
+            descriptors.insert("choose",json!({"name":"choose","kind":"function",
+                "capability":"typeql.boolean","capabilities":["typeql.boolean"],"binding":"typeql.boolean","specific":true}));
+        }
+        if self.shape == crate::model::MetricShape::Scalar {
+            let names: &[&str] = match self.storage {
+                "number" => &["+", "-", "*", "/", "unary -"],
+                "string" => &[".."],
+                _ => &[],
+            };
+            for &name in names {
+                descriptors.insert(name,json!({"name":name,"kind":"operator","capability":"typeql.operator","capabilities":["typeql.operator"],"specific":false}));
+            }
+        }
+        for &name in self.common() {
+            descriptors.entry(name).or_insert_with(||json!({"name":name,"kind":"function","capability":"typeql.dimensions","capabilities":["typeql.dimensions"],"specific":false}));
+        }
+        descriptors.get_mut("declare").unwrap()["signature"]=json!({"result":"metric","min_arguments":2,"max_arguments":3});
+        descriptors.get_mut("with_namespace").unwrap()["signature"]=json!({"result":"receiver","min_arguments":1,"max_arguments":1});
+        for &name in self.temporal() {
+            descriptors.entry(name).or_insert_with(||json!({"name":name,"kind":"function","capability":"typeql.temporal","capabilities":["typeql.temporal"],"description":"Preserves temporal precision.","specific":true}));
+        }
+        let (mut functions, mut common) = (Vec::new(), Vec::new());
+        for (_, mut item) in descriptors {
+            if let Ok((result, min, max)) = call_signature(item["name"].as_str().unwrap_or("")) {
+                // Method arity excludes the receiver passed to the scalar call.
+                item["signature"] = json!({
+                    "result": result,
+                    "min_arguments": min.saturating_sub(1),
+                    "max_arguments": if max == usize::MAX { None } else { Some(max.saturating_sub(1)) }
+                });
+            }
+            let specific = item.as_object_mut().unwrap().remove("specific") == Some(json!(true));
+            if specific {
+                functions.push(item)
+            } else {
+                common.push(item)
+            }
+        }
+        json!({"functions":functions,"common_functions":common})
+    }
 }
 
 /// Canonical result carrier and arity for the SQL scalar calls exposed by Lua.

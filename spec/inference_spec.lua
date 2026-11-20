@@ -1,4 +1,4 @@
-local expect = require('spec.native_support')
+local expect = require('spec.support')
 local tq = require('typeql')
 
 tq.use('InferenceNominalCasts')

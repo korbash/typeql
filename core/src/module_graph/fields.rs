@@ -1,6 +1,6 @@
 //! Exact-domain metric publications lower scoped declarations to immutable cells.
 use super::*;
-use crate::lua_boundary::{DimensionInput, FieldPublication, FormulaPublication, MetricPublication};
+use crate::lua_boundary::{ FieldPublication, FormulaPublication, MetricPublication};
 use crate::semantic_plan::identity::MetricDeclKey;
 use crate::storage::{CellInput, CellNameKey};
 
@@ -20,10 +20,7 @@ impl Graph {
 
     pub(super) fn publish_formula(&mut self, formula: FormulaPublication, foreign: bool) -> Result<()> {
         self.publish_metric(formula.declaration, foreign, false, |graph, _, domain| {
-            let body = match formula.formula.reference {
-                DimensionInput::Address(key) if !key.starts_with("@typeql:") => type_cell_id(&key, &graph.named_types)?,
-                reference => graph.syntax_cell(reference)?,
-            };
+            let body = graph.syntax_cell(formula.formula.reference)?;
             let mut inputs = vec![CellInput::Cell(domain), CellInput::Cell(body)];
             if let Some(returns) = formula.returns {
                 inputs.push(CellInput::Cell(graph.syntax_cell(returns)?));

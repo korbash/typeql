@@ -10412,7 +10412,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `false | true`\n\nDeclared at [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Binding:** [`typeql.Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `semantic_subtype()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `fact()`, `from()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `false | true`\n\nDeclared at [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Binding:** [`typeql.Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `fact()`, `from()`, `is()`, `is_not()`, `keys()`, `lag()`, `literal()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {

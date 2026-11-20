@@ -11,7 +11,7 @@ use std::{
 };
 use typeql_core::CoreError;
 
-pub const ABI: u64 = 5;
+pub const ABI: u64 = 6;
 type Channel = Rc<RefCell<Transport>>;
 // A C boundary retains a tail-calling Lua frame while reading its source.
 // No source positions, block identity or local values enter this fact.
@@ -357,13 +357,6 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         module.set("file_context",lua.create_function(|lua,callback:Function|file_fact(lua,callback,false,true))?)?;
         module.set("file_access",lua.create_function(|lua,callback:Function|file_fact(lua,callback,false,false))?)?;
         let construction = Rc::new(Cell::new(false));
-        let building = construction.clone();
-        module.set("require_inspection", lua.create_function(move |_, ()| {
-            if building.get() {
-                return Err(mlua::Error::runtime("computed types are available only when inspecting a built model"));
-            }
-            Ok(())
-        })?)?;
         let building = construction.clone();
         module.set(
             "model_factory",

@@ -1,4 +1,4 @@
-//! Formula cell results and native facade metadata.
+//! Formula cell results.
 use super::*;
 #[cfg(test)]
 pub(super) fn hash(value: &impl serde::Serialize) -> Result<String> {
@@ -11,9 +11,6 @@ pub(super) fn text<'a>(value: &'a Value) -> Result<&'a str> {
     value
         .as_str()
         .ok_or_else(|| "missing graph reference".into())
-}
-pub(super) fn storage(key: &str) -> Result<Value> {
-    Ok(crate::set_requests::evaluate(&json!({"method":"storage","left":key}))?["value"].clone())
 }
 /// The retained composition has one constructor for ordinary declaration
 /// publication and memo restoration. Only current Names supply metric members.
@@ -98,25 +95,6 @@ pub(super) fn shape_type_hash(formula: &CellFormula) -> Result<String> {
         .collect::<Result<Vec<_>>>()?;
     hash(&(&formula.operation, inputs, &formula.literals))
 }
-pub(super) fn type_cell(key: &str, named: &BTreeMap<String, CellId>) -> Result<CellId> {
-    type_cell_with(key, named, &mut complete)
-}
-/// Compute the same canonical formula identity without publishing any cells.
-pub(super) fn type_cell_id(key: &str, named: &BTreeMap<String, CellId>) -> Result<CellId> {
-    type_cell_with(key, named, &mut |formula| formula.id())
-}
-fn type_cell_with(
-    key: &str,
-    named: &BTreeMap<String, CellId>,
-    finish: &mut impl FnMut(CellFormula) -> Result<CellId>,
-) -> Result<CellId> {
-    if let Some(cell) = named.get(key) {
-        return Ok(cell.clone());
-    }
-    let dtype = crate::sets::with_wire(|wire| wire.dtype(key))?;
-    type_cell_for(&dtype, finish)
-}
-
 pub(super) fn type_cell_for(
     dtype: &crate::semantic_plan::Type,
     finish: &mut impl FnMut(CellFormula) -> Result<CellId>,

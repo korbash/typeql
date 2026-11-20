@@ -21,34 +21,24 @@ function M.project(value)
 end
 function M.state(value) return spaces[value] or views[value] end
 function M.is(value) return M.state(value)~=nil end
-local function request(method,ns,name)
-  return require('typeql.native').request{operation='module_graph',method=method,namespace=ns.name,name=name}
-end
 function M.restore(state)
-  state.values=state.values or {};state.definitions=state.definitions or {};state.imports=state.imports or {}
-  local declared={}
+  state.published={}
   local value=setmetatable({}, {
     __index=function(self,key)
       if methods[key] then return methods[key] end
       local ns=spaces[self]
-      if declared[key] then return declarations.returned_dimension{ Name={namespace=ns.name,name=key} } end
-      local result=request('namespace_object',ns,key)
-      if result.kind=='Dimension' then return declarations.returned_dimension{ Name=result.value } end
-      if result.kind=='Callable' then return require('typeql.runtime.definitions').namespace_function(result.value,ns.values[key]) end
+      if type(key)~='string' then return nil end
+      local published=ns.published[key]
+      if published~=true then
+        local result=require('typeql.native').request{operation='storage',method='namespace_callable',namespace=ns.name,name=key}
+        if result~=J.null then return require('typeql.runtime.definitions').namespace_function(result,published) end
+      end
+      return declarations.returned_dimension{ Name={namespace=ns.name,name=key} }
     end,
     __newindex=function(self,name,value)
       local ns=spaces[self];local where=D().scope.location()
       local valid=declarations.export(self,name,value,where)
-      if valid and type(value)=='function' then
-        if ns.values[name]==nil then ns.values[name]=value end
-      elseif valid and ns.values[name]==nil then declared[name]=true end
-    end,
-    __pairs=function(self)
-      local ns=spaces[self];local members={}
-      local names=require('typeql.native').request{operation='module_graph',method='namespace_names',namespace=ns.name,views=J.array()}
-      for _,name in ipairs(names) do members[name]=self[name] end
-      for name,value in pairs(ns.values) do if type(value)=='function' then members[name]=self[name] end end
-      return pairs(members)
+      if valid and ns.published[name]==nil then ns.published[name]=type(value)=='function' and value or true end
     end,__metatable=false})
   spaces[value]=state;M.project(state.project).spaces[state.name]=value
   return value
@@ -127,14 +117,4 @@ function methods:include(value)
   declarations.namespace_include(self,normalize(value),D().scope.location())
   return self
 end
-function M.metadata(_,value)
-  local native=require('typeql.native')
-  if type(value)=='function' then
-    local key=require('typeql.runtime.definitions').callable_key(value)
-    if not key then return J.array() end
-    return native.request{operation='module_graph',method='namespace_exports',callable=key}
-  end
-  return native.request{operation='module_graph',method='namespace_exports',value=declarations.reference(value)}
-end
-function M.semantic_id(value) return require('typeql.native').request{operation='module_graph',method='cell_identity',value=declarations.reference(value)} end
 return M

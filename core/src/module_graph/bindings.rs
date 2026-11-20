@@ -122,7 +122,6 @@ impl Graph {
         let domain = self.syntax_cell(input)?;
         let (selection, scope) = self.physical_selection(&domain, scope)?;
         let members = crate::context::with(|c| columns(&c.store, &selection))?;
-        let semantics = self.semantics()?;
         let mut types = BTreeMap::new();
         for (name, cell) in members {
             let result = crate::context::with(|c| c.store.cell_result_required(&cell))?;
@@ -139,10 +138,7 @@ impl Graph {
             }
             for (name, dtype) in &types {
                 let value = row.get(name).map_or(Value::Null, PhysicalLiteral::json);
-                let accepts = crate::sets::with_wire(|engine| {
-                    let dtype = dtype.wire_key()?;
-                    crate::membership::accepts(&engine.dtype(&dtype)?, &value, &crate::temporal::decode_builtins(engine, &semantics)?)
-                })?;
+                let accepts = self.with_builtin_types(|builtins| crate::membership::accepts(dtype, &value, builtins))?;
                 if !accepts {
                     return Err(format!("catalog value does not belong to column {name}").into());
                 }

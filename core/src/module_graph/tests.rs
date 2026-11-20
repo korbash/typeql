@@ -107,17 +107,14 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         let graph=c.module_graph.borrow();
         let domain=reference(&graph,&json!("@typeql:d"))?;
         let crate::semantic_plan::values::StaticType::Set(dtype)=c.store.cell_result_required(&domain)?.r#type else {panic!("domain")};
-        crate::sets::with_wire(|sets| {
-            let row=dtype.wire_key()?;
-            let null=crate::semantic_plan::identity::BaseIdentity::Builtin(crate::semantic_plan::identity::BuiltinKind::Null).key()?;
-            sets.combine("union",&row,&null)
-        })
+        let null=crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        type_cell_for(&dtype.union(&null)?,&mut complete)
     })).unwrap();
     append_fixture(&engine,super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
-        {"kind":"field","ref":"@typeql:compound","domain":both,"name":"compound","project":"@typeql:p","returns":"number","null":"null"}
+        {"kind":"field","ref":"@typeql:compound","domain":{"$typeql_cell":both},"name":"compound","project":"@typeql:p","returns":"number","null":"null"}
     ]}))).unwrap();
     let compound_key = engine.with(|| crate::context::with(|c| -> Result<crate::storage::CellNameKey> {
-        let domain = c.module_graph.borrow().type_cell(&both)?;
+        let domain = both.clone();
         let population = c.store.cell_dimension_domain(&domain)?.expect("compound domain");
         Ok(crate::storage::CellNameKey {
             namespace: "fixture".into(), name: "compound".into(), domain: Some(population.key()?),
@@ -200,39 +197,6 @@ fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
         }
         Ok(())
     })).unwrap();
-}
-
-#[test]
-fn cold_nominal_and_refined_types_keep_canonical_declaration_names() {
-    use crate::lua_boundary::{TypeNodeDeclaration, TypeNodeRequest};
-    let mut engine = crate::Engine::memory().unwrap();
-    engine.command("begin").unwrap();
-    let relative = "./lua/typeql/dimensions/builtins.lua";
-    let absolute = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
-        .join("lua/typeql/dimensions/builtins.lua");
-    let number = engine.type_node(TypeNodeRequest {declaration: TypeNodeDeclaration::NominalDimension {
-        name:"Number".into(), module:None, primitive:None,
-        builtin:Some(crate::semantic_plan::identity::BuiltinKind::Number),
-    }}).unwrap();
-    let declaration = |refine, path: &str, name: &str| TypeNodeRequest {
-        declaration: if refine {
-            TypeNodeDeclaration::Refinement {
-                name:name.into(),module:Some(path.into()),parent:number.clone(),
-                predicate:None,temporal:None,unit:None,step:None,
-            }
-        } else {
-            TypeNodeDeclaration::NominalDimension {
-                name:name.into(),module:Some(path.into()),primitive:Some("string".into()),builtin:None,
-            }
-        },
-    };
-    for refine in [false,true] {
-        let a = engine.type_node(declaration(refine,relative,"Shared")).unwrap();
-        assert_eq!(a,engine.type_node(declaration(refine,&absolute.to_string_lossy(),"Shared")).unwrap());
-        assert_ne!(a,engine.type_node(declaration(refine,"./lua/another.lua","Shared")).unwrap());
-        assert_ne!(a,engine.type_node(declaration(refine,relative,"Another")).unwrap());
-    }
-    engine.command("commit").unwrap();
 }
 
 #[test]

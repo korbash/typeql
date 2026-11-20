@@ -25,7 +25,7 @@ impl Graph {
                 record.access = Some(name.clone());
             }
         }
-        let receiver = self.formula_operand(record.receiver.clone())?;
+        let receiver = self.syntax_cell(record.receiver.clone())?;
         let fetch = |cell: &CellId| crate::context::with(|c| {
             Ok((c.store.cell_formula(cell)?.ok_or("missing receiver formula")?, c.store.cell_result_required(cell)?))
         });
@@ -82,16 +82,8 @@ impl Graph {
             }
         }
         let temporal = if dimension { None } else {
-            let mut request = self.semantics()?;
-            request["method"] = json!("temporal_info");
-            request["left"] = json!(dtype.wire_key()?);
-            Some(crate::set_requests::evaluate(&request)?["value"]["kind"].clone())
+            self.with_builtin_types(|types| Ok(crate::temporal::info(dtype, types)?.map(|info| info.kind)))?
         };
-        let available = crate::operations::evaluate(&json!({
-            "method":"interface", "groups":groups, "kind":kind, "shape":shape,
-            "dimension_kind":if dimension { "dimension" } else { "expression" }, "temporal_kind":temporal,
-        }))?;
-        Ok(["functions", "common_functions"].iter().flat_map(|key| available[key].as_array().into_iter().flatten())
-            .any(|operation| operation["kind"] != "operator" && operation["name"] == name))
+        Ok(crate::operations::Methods { groups: &groups, shape, storage: &kind, dimension, temporal }.includes(name))
     }
 }

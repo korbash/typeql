@@ -64,7 +64,6 @@ function M.reference(value,slot)
   if S.is(value) then
     local syntax=S.syntax(value)
     if syntax and (slot=='type' or not require('typeql.dimensions.core').stored_owner(value)) then return syntax end
-    if slot=='type' or not require('typeql.dimensions.core').stored_owner(value) then return S.state(value).key end
   end
   error('expected a symbolic TypeQL reference',2)
 end
@@ -90,10 +89,10 @@ builtins=function(export_names)
   local T=require('typeql.types');local entries,keys={},J.array()
   for name,value in pairs(S) do if S.is(value) then entries[#entries+1]={name=name,value=value} end end
   for name,value in pairs{Record=T.record,Pair=T.pair} do entries[#entries+1]={name=name,value=value} end
-  table.sort(entries,function(a,b)local x,y=S.state(a.value).key,S.state(b.value).key;return x==y and a.name<b.name or x<y end)
+  table.sort(entries,function(a,b) return a.name<b.name end)
   for i,entry in ipairs(entries) do
     local state=S.state(entry.value)
-    keys[i]={key=state.key,name=export_names and entry.name or state.name or '',definition=state.definition and location(state.definition),description=state.description}
+    keys[i]={input=S.syntax(entry.value),name=export_names and entry.name or state.name or '',definition=state.definition and location(state.definition),description=state.description}
   end
   return {builtins=keys}
 end
@@ -198,7 +197,7 @@ function M.metric(project,domain,name,returns,options,schema_field)
   local state=D.state(value);state.name=name;state.definition=loc;state.doc=options.doc
   remember(value,ref)
   append{kind='field',ref=ref,project=assert(symbols[project]),namespace=options.namespace,access_path=options.access_path,domain=M.reference(domain),name=name,
-    returns=M.reference(returns,'type'),returns_project=D.stored_owner(returns) and M.reference(D.stored_owner(returns).project),null=D.sets.state(D.sets.Null).key,
+    returns=M.reference(returns,'type'),returns_project=D.stored_owner(returns) and M.reference(D.stored_owner(returns).project),
     location=location(loc),doc=options.doc,unique=options.inverse==true or options.unique==true,
     nullable=options.nullable==true,unused=options.unused==true,identity=schema_field and options.identity==true,
     inverse_alias=schema_field and name=='id' and options.inverse==true,schema_field=schema_field==true}
@@ -452,12 +451,11 @@ function M.call(value,...)
   local project=D.state(value).project
   return node('call',project,{callee=M.reference(value),arguments=arguments,receiver_argument_normalized=first==2})
 end
-function M.builtin(value,name,values,options)
+function M.builtin(value,name,values)
   local D=require('typeql.dimensions.core')
   local state=D.state(value)
   local arguments=J.array();for i=1,values.n or #values do arguments[i]=argument(values[i]) end
-  local parameters=J.object();for key,value in pairs(options or {}) do parameters[key]=key=='returns' and M.reference(value,'type') or value end
   local dimension_result=name=='filter' and D.sets.is(value)
-  return node('call',state.project,{callee=M.reference(value),builtin=name,arguments=arguments,options=parameters,dimension_result=dimension_result,row_fields=false})
+  return node('call',state.project,{callee=M.reference(value),builtin=name,arguments=arguments,dimension_result=dimension_result,row_fields=false})
 end
 return M

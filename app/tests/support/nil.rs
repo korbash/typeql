@@ -48,3 +48,38 @@ fn undeclared_module_global_is_owned_error_and_repair_preserves_standards_requir
     assert!(isolated["errors"].to_string().contains("undeclared global declared"),"{isolated}");
     assert_eq!(model.save("demo/provider.lua",good)["errors"],json!([]));
 }
+
+#[test]
+fn omitted_nil_and_falsy_arguments_preserve_saved_expression_identity() {
+    let source = r#"local tq = require('typeql')
+local ns = tq.namespace('nil_arguments')
+ns.Row = tq.dimension(tq.Number)
+local Row = ns.Row.with_namespace(ns)
+Row:declare('amount', tq.returns(tq.Number | nil).returns)
+Row:declare('label', tq.returns(nil | tq.String).returns)
+Row.round_omitted = Row.amount:round()
+Row.round_nil = Row.amount:round(nil)
+Row.coalesce_omitted = Row.amount:coalesce()
+Row.coalesce_nil = Row.amount:coalesce(nil)
+local totals = tq.Unit.with_namespace(ns)
+totals.sum_omitted = Row.amount:sum{}
+totals.sum_nil = Row.amount:sum{by=nil,suffix=nil,default=nil,format=nil}
+return Row
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(report["attempt"]["barriers"], 0);
+    let body = |name| inspect(&model, &report, "nil_arguments", name)["formula"]["inputs"][1]["Cell"].clone();
+    assert_ne!(body("round_omitted"), body("round_nil"));
+    assert_ne!(body("coalesce_omitted"), body("coalesce_nil"));
+    assert_eq!(body("sum_omitted"), body("sum_nil"));
+    let amount = inspect(&model, &report, "nil_arguments", "amount");
+    let label = inspect(&model, &report, "nil_arguments", "label");
+    for (field, base) in [(amount, "Number"), (label, "String")] {
+        let alternatives = field["result"]["type"]["Metric"]["result"]["Set"]["parts"].as_array().unwrap();
+        for kind in [base, "Null"] {
+            assert!(alternatives.iter().any(|part| part["Base"]["Builtin"] == kind), "{field}");
+        }
+    }
+}

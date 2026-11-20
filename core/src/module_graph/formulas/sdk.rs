@@ -43,7 +43,7 @@ impl Graph {
 
     fn sdk_source(&mut self, site: &ExpressionSite, name: &str, operation: &str, input: DimensionInput, literals: Value) -> Result<()> {
         self.complete_expression(site, name, CellFormula {
-            operation: operation.into(), inputs: vec![CellInput::Cell(self.formula_operand(input)?)], literals,
+            operation: operation.into(), inputs: vec![CellInput::Cell(self.syntax_cell(input)?)], literals,
         })
     }
 
@@ -65,7 +65,7 @@ impl Graph {
     fn sdk_literal(&mut self, site: &ExpressionSite, name: &str, value: ScalarSyntax) -> Result<()> {
         let literal = self.literal_cell(&value, false)?;
         self.complete_expression(site, name, CellFormula {
-            operation: "formula".into(), inputs: vec![CellInput::Cell(self.type_cell("1")?), CellInput::Cell(literal)], literals: Value::Null,
+            operation: "formula".into(), inputs: vec![CellInput::Cell(type_cell_for(&crate::semantic_plan::Type::any(), &mut complete)?), CellInput::Cell(literal)], literals: Value::Null,
         })
     }
 

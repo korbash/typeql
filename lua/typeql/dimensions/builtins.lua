@@ -7,7 +7,7 @@ function M.define(S)
   S.Bool=S.builtin('Bool',{primitive='boolean'})
   S.Null=S.builtin('Null',{primitive='null'})
   S.Unit=S.builtin('Unit',{primitive='unit'})
-  S.state(S.Unit).singleton='unit'
+
   S.True=S.literal(true,S.Bool); S.False=S.literal(false,S.Bool)
 
   -- UTC boundaries: coarser alignment means a smaller set of timestamps.

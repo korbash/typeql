@@ -1,4 +1,4 @@
-local expect=require('spec.native_support')
+local expect=require('spec.support')
 local tq=require('typeql')
 describe('Product-valued money and inferred unions',function()
   it('keeps the fact domain through published, renamed, and hidden view metrics',function()

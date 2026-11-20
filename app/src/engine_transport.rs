@@ -288,10 +288,9 @@ impl Transport {
 fn construction_query(call: &Value) -> bool {
     match call["operation"].as_str().unwrap_or("") {
         "storage" | "transport" | "diagnostics" => false,
-        "sets" => call["method"] != "restore",
         "module_graph" => matches!(
             call["method"].as_str(),
-            Some("check" | "diagnostics" | "cell_identity" | "namespace_exports")
+            Some("check" | "diagnostics")
         ),
         _ => true,
     }

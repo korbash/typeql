@@ -92,6 +92,14 @@ fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_fac
     assert!(!contains(&types["Hour"], stamp("2026-01-01T01:01:00Z")));
     assert!(!contains(time, json!("2026-01-01")));
     assert!(!contains(&types["String"], stamp("2026-01-01")));
+
+    let exact = |dtype: &Type, value| crate::membership::fact_identity(dtype, &value, true, &e.owned_builtins).unwrap();
+    assert_eq!(exact(time, json!("2026-06-01")), exact(&types["Day"], json!("2026-06-01T00:00:00.000+00:00")));
+    assert_ne!(exact(time, json!("2026-06-01")), exact(&types["String"], json!("2026-06-01")));
+    assert_eq!(exact(&types["Number"], json!(1)), exact(&types["Number"], json!(1.0)));
+    assert!(types["Day"].subtype(&types["Hour"]).unwrap());
+    assert!(types["Day"].disjoint(&types["String"]).unwrap());
+    assert!(!types["Week"].disjoint(&types["Month"]).unwrap());
     assert!(contains(&types["Integer"], json!(0)));
     assert!(!contains(&types["Integer"], json!(0.5)));
     assert!(contains(&types["Number"].literal(&json!(0.1)).unwrap(), json!(0.1)));

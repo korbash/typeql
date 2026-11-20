@@ -1,4 +1,4 @@
-//! SDK type descriptors and transport. The owned type handles set operations.
+//! Set descriptors and their encoding for Rust read-side presentation.
 use crate::semantic_plan::Type;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -191,18 +191,6 @@ impl TypeWire {
         ))
     }
 
-    pub(crate) fn storage_kind(&self, key: &str) -> Result<String> {
-        let (dtype, display) = Self::decode(key)?;
-        if dtype == Type::Absent {
-            return Err("missing set reference".into());
-        }
-        if display.storage.is_empty() {
-            dtype.storage_kind()
-        } else {
-            Ok(display.storage)
-        }
-    }
-
     pub(crate) fn node(&self, key: &str) -> Result<Rc<Node>> {
         let (dtype, display) = Self::decode(key)?;
         if dtype == Type::Absent {
@@ -223,43 +211,6 @@ impl TypeWire {
             node.storage = display.storage;
         }
         Ok(Rc::new(node))
-    }
-
-    pub(crate) fn combine(&mut self, operation: &str, left: &str, right: &str) -> Result<String> {
-        let a = self.dtype(left)?;
-        let b = self.dtype(right)?;
-        let answer = match operation {
-            "union" => a.union(&b)?,
-            "intersection" => a.intersection(&b)?,
-            _ => return Err("unknown set operation".into()),
-        };
-        if answer == a {
-            Ok(left.into())
-        } else if answer == b {
-            Ok(right.into())
-        } else {
-            Self::encode(&answer)
-        }
-    }
-
-    pub(crate) fn negate(&mut self, key: &str) -> Result<String> {
-        Self::encode(&self.dtype(key)?.negate())
-    }
-
-    pub(crate) fn carrier(&self, key: &str) -> Result<String> {
-        let dtype = self.dtype(key)?;
-        if &dtype == dtype.carrier() {
-            return Ok(key.into());
-        }
-        Self::encode(dtype.carrier())
-    }
-
-    pub(crate) fn is_empty(&self, key: &str) -> Result<bool> {
-        self.dtype(key)?.is_empty()
-    }
-
-    pub(crate) fn accepts(&self, node: &Node, value: &Value) -> Result<bool> {
-        Ok(accepts(node, value))
     }
 
     pub(crate) fn subtype(&self, a: &str, b: &str) -> Result<bool> {

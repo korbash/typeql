@@ -49,12 +49,6 @@ impl Engine {
     pub fn saved_files(&self) -> Result<SavedFiles, CoreError> {
         self.0.store.saved_files()
     }
-    pub fn type_node(&self, mut request: lua_boundary::TypeNodeRequest) -> Result<String, CoreError> {
-        if let Some(source) = request.declaration.source() {
-            *source = self.0.store.module_namespace(source);
-        }
-        self.with(|| sets::with_wire(|sets| semantic_plan::identity::construct(sets, request.declaration)))
-    }
     pub fn module_get(&self, name: &str, path: &str) -> Result<lua_boundary::ModuleInfo, CoreError> {
         self.0.store.module_get(name, path)
     }
@@ -79,24 +73,14 @@ impl Engine {
     pub fn notification_failed(&self, error: CoreError) {
         self.0.notification_failed(error);
     }
-    pub fn cell_identity(&self, input: lua_boundary::DimensionInput) -> Result<lua_boundary::CellId, CoreError> {
-        let target = project_stores::query_target(&self.0, Some(&input))?;
-        project_stores::with_graph(&self.0, target, |graph| graph.projected_identity(input))
-    }
-    pub fn namespace_exports(&self, request: lua_boundary::NamespaceExports) -> Result<Vec<lua_boundary::PublishedExport>, CoreError> {
-        project_stores::namespace_exports(&self.0, request)
-    }
     pub fn namespace_names(&self, namespace: &str, views: Vec<lua_boundary::ViewOptions>) -> Result<Vec<String>, CoreError> {
         self.with(|| {
             let graph = self.0.module_graph.borrow();
             graph.namespace_names(namespace, views)
         })
     }
-    pub fn namespace_object(&self, namespace: &str, name: &str) -> Result<lua_boundary::NamespaceObject, CoreError> {
-        self.with(|| {
-            let graph = self.0.module_graph.borrow();
-            graph.namespace_object(namespace, name)
-        })
+    pub fn namespace_callable(&self, namespace: &str, name: &str) -> Result<Option<lua_boundary::CallableKey>, CoreError> {
+        self.0.store.namespace_callable(namespace, name)
     }
     pub fn module_work(&self, request: lua_boundary::ModuleWorkRequest) -> Result<Vec<lua_boundary::ModuleWork>, CoreError> {
         self.with(|| {
@@ -322,8 +306,6 @@ mod model;
 mod operations;
 mod scope;
 mod semantics;
-mod set_ops;
-mod set_requests;
 pub mod sets;
 pub mod sql;
 mod storage;
@@ -350,7 +332,6 @@ fn execute_operation(request: &Value) -> Result<Value, crate::CoreError> {
         }),
         "diagnostics" => diagnostics::evaluate(request),
         "allocate" => Ok(serde_json::json!(allocate()?)),
-        "sets" => set_requests::evaluate(request),
         operation => Err(format!("unknown TypeQL core operation {operation}").into()),
     }
 }

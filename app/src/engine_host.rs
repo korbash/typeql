@@ -1264,10 +1264,6 @@ impl State {
             }
             engine.owner = Some(session);
         }
-        if boundary && method == "type_node" {
-            let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
-            return engine.engine.type_node(request).map(Value::String);
-        }
         if boundary && method == "module_get" {
             let name = call["name"].as_str().ok_or("missing module name")?;
             let path = call["path"].as_str().ok_or("missing module path")?;
@@ -1297,24 +1293,10 @@ impl State {
             let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
             return engine.engine.finish_exported_call(request).map(|()| json!(true));
         }
-        if call["operation"] == "module_graph" && method == "cell_identity" {
-            let input = serde_json::from_value(call["value"].clone()).map_err(|error| CoreError::Invalid(error.to_string()))?;
-            return engine.engine.cell_identity(input).map(|cell| json!(cell));
-        }
-        if call["operation"] == "module_graph" && method == "namespace_exports" {
-            let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
-            return engine.engine.namespace_exports(request).map(|exports| json!(exports));
-        }
-        if call["operation"] == "module_graph" && method == "namespace_names" {
+        if boundary && method == "namespace_callable" {
             let namespace = call["namespace"].as_str().ok_or("missing namespace")?;
-            let views = call.get("views").cloned().map(serde_json::from_value).transpose()
-                .map_err(|error| CoreError::Invalid(error.to_string()))?.unwrap_or_default();
-            return engine.engine.namespace_names(namespace, views).map(|names| json!(names));
-        }
-        if call["operation"] == "module_graph" && method == "namespace_object" {
-            let namespace = call["namespace"].as_str().ok_or("missing namespace")?;
-            let name = call["name"].as_str().ok_or("missing object name")?;
-            return engine.engine.namespace_object(namespace, name).map(|shape| json!(shape));
+            let name = call["name"].as_str().ok_or("missing callable name")?;
+            return engine.engine.namespace_callable(namespace, name).map(|key| json!(key));
         }
         if call["operation"] == "module_graph" && method == "append" {
             let batch = match serde_json::from_value(call) {
@@ -1660,22 +1642,6 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn typed_set_declarations_accept_both_object_key_orders() {
-        let (root, host) = fixture();
-        let mut client = Client::new(&host);
-        let first:Value=serde_json::from_str(r#"{"operation":"storage","method":"type_node","kind":"nominal-dimension","parts":{"name":"String","builtin":"String"}}"#).unwrap();
-        let second:Value=serde_json::from_str(r#"{"operation":"storage","method":"type_node","kind":"nominal-dimension","parts":{"builtin":"String","name":"String"}}"#).unwrap();
-        client.command("begin");
-        let left = client.call(first);
-        let right = client.call(second);
-        assert!(left.ok && right.ok);
-        assert_eq!(left.value, right.value);
-        client.command("commit");
-        drop(client);
-        drop(host);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
     fn failed_write_is_reported_at_its_boundary_and_rolls_back_the_callback() {
         for synchronous in [true, false] {
             let (root, baseline) = fixture();
@@ -1692,7 +1658,7 @@ mod tests {
             std::fs::write(&script,r#"local N=require('typeql.native')
 local tq,J=require('typeql'),require('typeql.json')
 local ns=tq.namespace('fault_fixture');ns.Row=tq.dimension(tq.Number)
-assert(N.request{operation='module_graph',method='namespace_object',namespace='fault_fixture',name='Row'}.kind=='Dimension')
+require('typeql.runtime.declarations').flush()
 local invalid=SYNCHRONOUS and {operation='storage',method='module_save',name='fault_fixture',path=debug.getinfo(1,'S').source:sub(2),
   output={kind='Symbolic',value={shape='Dimension',input='@typeql:missing-fault-fixture'}},
   callables=J.object(),requires=J.array(),conservative=J.array()} or {operation='module_graph',method='invalid-fault-fixture'}
@@ -1722,9 +1688,10 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
             let mut client = Client::new(&host);
             client.command("begin");
             assert!(client.call(json!({"operation":"allocate"})).ok);
-            let exported = client.call(json!({"operation":"module_graph","method":"namespace_object","namespace":"fault_fixture","name":"Row"}));
-            assert!(exported.ok);
-            assert_eq!(exported.value["kind"], "Missing");
+            let published = host.published.read().unwrap();
+            let exported = published.as_ref().unwrap().query(&json!({"kind":"inspect","namespace":"fault_fixture","name":"Row"})).unwrap();
+            assert_eq!(exported, json!([]));
+            drop(published);
             client.command("commit");
             drop(client);
             drop(host);

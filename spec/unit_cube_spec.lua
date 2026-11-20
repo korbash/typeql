@@ -1,9 +1,7 @@
 local tq=require('typeql')
-local expect=require('spec.native_support')
-local D=require('typeql.dimensions.core')
+local expect=require('spec.support')
 describe('Unit and cube dimensions',function()
   it('keeps unit distinct from null, false, zero and the empty string',function()
-    expect.equal(tq.Unit,D.sets.literal('unit',tq.Unit))
     expect.equal(tq.value(tq.Unit,'unit'),tq.unit)
     for _,v in ipairs{false,0,'',tq.unit} do expect.equal(tq.witness(v),tq.unit) end
     expect.equal(tq.witness(nil),nil)

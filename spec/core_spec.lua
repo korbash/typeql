@@ -1,5 +1,5 @@
 local tq=require('typeql')
-local expect=require('spec.native_support')
+local expect=require('spec.support')
 local native=require('typeql.native')
 local saved=require('spec.saved_support')
 

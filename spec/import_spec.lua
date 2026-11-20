@@ -1,5 +1,5 @@
 local tq=require('typeql')
-local expect=require('spec.native_support')
+local expect=require('spec.support')
 describe('Explicit metric imports',function()
   -- 5.1 disposition: keeps imported metrics on identical finite sets isolated between projects.
   -- Saved catalog SQL behavior is active in declarations_api; removed data-read,

@@ -46,7 +46,9 @@ fn owned_metric_view(store:&Store, engine:&crate::Engine, types:&TypePresentatio
     let storage = editor_storage_kind(store, result_type)?;
     if kind == "dimension" && storage == "record" { shape = crate::model::MetricShape::Row; }
     let groups = crate::semantics::storage_capabilities(result_type, &storage);
-    let interface = crate::operations::evaluate(&json!({"method":"interface","shape":shape,"kind":storage,"groups":groups,"dimension_kind":kind}))?;
+    let interface = crate::operations::Methods {
+        groups: &groups, shape, storage: &storage, dimension: kind == "dimension", temporal: None,
+    }.describe();
     let mut metrics = Vec::new();
     for name in selection["response"]["value"]["names"]
         .as_array()

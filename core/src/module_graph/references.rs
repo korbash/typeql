@@ -1,6 +1,6 @@
 //! Transient syntax addresses and immutable cell references.
 use super::*;
-use crate::lua_boundary::{DimensionInput, SetOperator, SetSyntax};
+use crate::lua_boundary::{DimensionInput, SetBound, SetSyntax};
 use crate::storage::CellInput;
 pub(crate) fn check_references(references: &[Value]) -> Result<()> {
     crate::context::with(|c| {
@@ -21,6 +21,8 @@ impl Graph {
             DimensionInput::Name { key } => Ok(CellInput::Name(key)),
             DimensionInput::Cell { cell } => Ok(CellInput::Cell(cell)),
             DimensionInput::Set(syntax) => Ok(CellInput::Cell(self.set_syntax(*syntax)?)),
+            DimensionInput::Builtin { .. } | DimensionInput::Refinement(_) | DimensionInput::Literal { .. } | DimensionInput::Bound { .. } =>
+                Ok(CellInput::Cell(type_cell_for(&self.declared_type(reference)?, &mut complete)?)),
             DimensionInput::Address(address) if address.starts_with("@typeql:") => {
                 let value = self.address_value(&address)?;
                 match value {
@@ -28,7 +30,7 @@ impl Graph {
                     _ => Ok(CellInput::Cell(value.cell().ok_or("expected a logical reference")?.clone())),
                 }
             }
-            DimensionInput::Address(address) => Ok(CellInput::Cell(self.type_cell(&address)?)),
+            DimensionInput::Address(address) => Err(format!("invalid graph reference {address}").into()),
         }
     }
 
@@ -43,14 +45,7 @@ impl Graph {
         Ok(None)
     }
 
-    pub(super) fn formula_operand(&self, input: DimensionInput) -> Result<CellId> {
-        match input {
-            DimensionInput::Address(key) if !key.starts_with("@typeql:") => type_cell_id(&key, &self.named_types),
-            input => self.syntax_cell(input),
-        }
-    }
-
-    pub(super) fn syntax_cell(&self, reference: DimensionInput) -> Result<CellId> {
+    pub(crate) fn syntax_cell(&self, reference: DimensionInput) -> Result<CellId> {
         if let DimensionInput::Address(address) = &reference {
             if address.starts_with("@typeql:") {
                 return self.address_value(address)?.cell().cloned().ok_or_else(|| "expected a logical reference".into());
@@ -83,8 +78,8 @@ impl Graph {
             inputs: cells.into_iter().map(CellInput::Cell).collect(),
             literals: json!({"operator":syntax.operator,"fields":names}),
         };
-        // Pure types have the same structural identity whether Lua passed a
-        // cached type key or the syntax for constructing that type.
+        // Pure type syntax has the normalized structural identity. A set
+        // expression that depends on a Name keeps the lookup as an input.
         if structural {
             use crate::semantic_plan::values::StaticType;
             let result = cell_evaluator()?.evaluate(&formula, fetch)?;
@@ -102,9 +97,6 @@ impl Graph {
             _ => None,
         })
     }
-    pub(crate) fn type_cell(&self, key: &str) -> Result<CellId> {
-        type_cell(key, &self.named_types)
-    }
     pub(super) fn address_value(&self, key: &str) -> Result<&AddressValue> {
         if let Some(value) = self.values.get(key) {
             return Ok(value);
@@ -114,89 +106,39 @@ impl Graph {
         Err(format!("unresolved graph reference {key}").into())
     }
 
-    /// Project an already declared type for an explicit native set read.
-    /// Construction uses `syntax_cell`, which keeps symbolic Name inputs.
-    pub(super) fn project_type(&self, input: DimensionInput) -> Result<String> {
+    pub(super) fn declared_type(&self, input: DimensionInput) -> Result<crate::semantic_plan::Type> {
+        use crate::semantic_plan::Type;
         match input {
-            DimensionInput::Address(key) if !key.starts_with("@typeql:") => Ok(key),
-            DimensionInput::Set(syntax) => {
-                let SetSyntax { operator, left, right, null, fields } = *syntax;
-                let left = self.project_type(left)?;
-                let right = right.map(|input| self.project_type(input)).transpose()?;
-                let fields = fields.into_iter().map(|field| {
-                    Ok((field.name, self.project_type(field.dimension)?))
-                }).collect::<Result<Vec<_>>>()?;
-                let right = right.as_deref().unwrap_or("0");
-                crate::sets::with_wire(|engine| match operator {
-                    SetOperator::Negate => engine.negate(&left),
-                    SetOperator::Union => engine.combine("union", &left, right),
-                    SetOperator::Intersection => engine.combine("intersection", &left, right),
-                    SetOperator::PublicUnion => crate::set_ops::public_union(engine, &left, right, null.as_deref().unwrap_or("")),
-                    SetOperator::Product => crate::set_ops::product(engine, &left, right),
-                    SetOperator::NamedProduct => crate::semantics::named_product(engine, &left, &fields),
-                })
+            DimensionInput::Builtin { builtin } => Ok(Type::builtin(builtin)),
+            DimensionInput::Bound { bound: SetBound::Empty } => Ok(Type::empty()),
+            DimensionInput::Bound { bound: SetBound::Any } => Ok(Type::any()),
+            DimensionInput::Refinement(syntax) => {
+                let mut node = Type::syntax("refinement");
+                node.parent = self.declared_type(syntax.parent)?;
+                node.predicate = syntax.predicate.unwrap_or_default();
+                node.temporal = syntax.temporal.unwrap_or_default();
+                node.unit = syntax.unit.unwrap_or_default();
+                node.step = syntax.step;
+                node.base_union = true;
+                Ok(Type::from(node))
             }
-            input => {
-                let cell = match self.returned_reference(input)? {
-                    CellInput::Cell(cell) => cell,
-                    CellInput::Name(key) => crate::context::with(|c| c.store.cell_name(&key.namespace, &key.storage_name()))?
-                        .ok_or_else(|| CoreError::Invalid(format!("no namespace export {}.{}", key.namespace, key.name)))?.cell,
-                };
-                match crate::context::with(|c| c.store.cell_result_required(&cell))?.r#type {
-                    crate::semantic_plan::values::StaticType::Set(dtype) => {
-                        let kind = crate::context::with(|c| crate::read_model::editor_storage_kind(&c.store, &dtype))?;
-                        crate::sets::TypeWire::present(&dtype, "", &kind)
-                    }
-                    _ => Err("namespace type reference is not a dimension".into()),
-                }
+            DimensionInput::Literal { literal } => {
+                let carrier = self.declared_type(literal.dtype.clone().ok_or("literal has no carrier")?)?;
+                carrier.literal(&literal.datum())
             }
+            input => self.set_type_at(&self.syntax_cell(input)?),
         }
     }
 
-    pub(crate) fn projected_identity(&self, input: DimensionInput) -> Result<CellId> {
-        match input {
-            DimensionInput::Address(key) if !key.starts_with("@typeql:") => type_cell_id(&key, &self.named_types),
-            input @ DimensionInput::Set(_) => type_cell_id(&self.project_type(input)?, &self.named_types),
-            input => match self.returned_reference(input)? {
-                CellInput::Cell(cell) => Ok(cell),
-                CellInput::Name(key) => crate::context::with(|c| c.store.cell_name(&key.namespace, &key.storage_name()))?
-                    .map(|binding| binding.cell)
-                    .ok_or_else(|| CoreError::Invalid(format!("no namespace export {}.{}", key.namespace, key.name))),
+    pub(super) fn set_type_at(&self, cell: &CellId) -> Result<crate::semantic_plan::Type> {
+        let result = crate::context::with(|c| c.store.cell_result_required(cell))?;
+        match result.r#type {
+            crate::semantic_plan::values::StaticType::Set(dtype) => Ok(dtype),
+            _ => match result.value {
+                crate::semantic_plan::values::Value::Error(error) => Err(error.into()),
+                _ => Err("namespace type reference is not a dimension".into()),
             },
         }
     }
 
-    pub(crate) fn resolve(&self, value: &Value) -> Result<Value> {
-        match value {
-            Value::String(key) if key.starts_with("@typeql:") => {
-                if key.ends_with(":type") {
-                    return self.project_type(DimensionInput::Address(key.clone())).map(Value::String);
-                }
-                Ok(self.address_value(key)?.wire())
-            }
-            Value::Array(values) => values
-                .iter()
-                .map(|v| self.resolve(v))
-                .collect::<Result<Vec<_>>>()
-                .map(Value::Array),
-            Value::Object(values) => {
-                if values.contains_key("$typeql_name") || values.contains_key("$typeql_set") || values.contains_key("$typeql_cell") {
-                    let input = serde_json::from_value(value.clone())
-                        .map_err(|error| CoreError::Invalid(error.to_string()))?;
-                    return self.project_type(input).map(Value::String);
-                }
-                let mut out = serde_json::Map::new();
-                for (key, value) in values {
-                    let key = if key.starts_with("@typeql:") {
-                        self.resolve(&json!(key))?.to_string()
-                    } else {
-                        key.clone()
-                    };
-                    out.insert(key, self.resolve(value)?);
-                }
-                Ok(Value::Object(out))
-            }
-            _ => Ok(value.clone()),
-        }
-    }
 }

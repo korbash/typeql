@@ -1,7 +1,7 @@
 use super::*;
 pub(super) fn reference(graph: &Graph, value: &Value) -> Result<CellId> {
     let input = serde_json::from_value(value.clone()).map_err(|error| CoreError::Invalid(error.to_string()))?;
-    graph.formula_operand(input)
+    graph.syntax_cell(input)
 }
 pub(super) fn append_fixture(engine: &crate::Engine, packet: Value) -> Result<Value> {
     let batch = serde_json::from_value(packet).map_err(|error| CoreError::Invalid(error.to_string()))?;
@@ -10,16 +10,17 @@ pub(super) fn append_fixture(engine: &crate::Engine, packet: Value) -> Result<Va
 }
 
 pub(super) fn proven_fixture(mut value:Value) -> Value {
-    use crate::semantic_plan::identity::{BaseIdentity,BuiltinKind};
-    use crate::semantic_plan::Type;
-    let mut keys=[("string",BuiltinKind::String),("number",BuiltinKind::Number),("null",BuiltinKind::Null),("record",BuiltinKind::Record),("time",BuiltinKind::Time),("duration",BuiltinKind::Duration),("calendar",BuiltinKind::CalendarDuration)].into_iter().map(|(key,kind)|(key,BaseIdentity::Builtin(kind).key().unwrap())).collect::<BTreeMap<_,_>>();
-    let mut integer = Type::syntax("refinement");
-    integer.parent = Type::builtin(BuiltinKind::Number);
-    integer.predicate = "integer".into();
-    integer.base_union = true;
-    keys.insert("integer", Type::from(integer).wire_key().unwrap());
-    fn walk(value:&mut Value,keys:&BTreeMap<&str,String>) {
+    use crate::semantic_plan::identity::BuiltinKind;
+    let mut keys=[("string",BuiltinKind::String),("number",BuiltinKind::Number),("null",BuiltinKind::Null),
+        ("record",BuiltinKind::Record),("time",BuiltinKind::Time),("duration",BuiltinKind::Duration),
+        ("calendar",BuiltinKind::CalendarDuration),("boolean",BuiltinKind::Bool)].into_iter()
+        .map(|(key,kind)|(key,json!({"$typeql_builtin":kind}))).collect::<BTreeMap<_,_>>();
+    keys.insert("integer", json!({"$typeql_refinement":{"$typeql_builtin":"Number"},"predicate":"integer"}));
+    fn walk(value:&mut Value,keys:&BTreeMap<&str,Value>) {
         if let Some(object)=value.as_object_mut() {
+            if let Some(input) = object.get("key").and_then(Value::as_str).and_then(|key| keys.get(key)) {
+                object.insert("input".into(),input.clone());
+            }
             if matches!(object.get("kind").and_then(Value::as_str),Some("field"|"dimension"|"formula")) {object.entry("declared_by").or_insert(json!("fixture"));
                 let location=object.entry("location").or_insert(json!({}));
                 let location=location.as_object_mut().unwrap();
@@ -32,7 +33,7 @@ pub(super) fn proven_fixture(mut value:Value) -> Value {
             Value::Array(values)=>for value in values {walk(value,keys)},
             Value::Object(values)=>for (name,value) in values {
                 if matches!(name.as_str(),"key"|"parent"|"left"|"right"|"returns"|"representation"|"record_type"|"null") {
-                    if let Some(key)=value.as_str().and_then(|key|keys.get(key)) {*value=json!(key);continue;}
+                    if let Some(key)=value.as_str().and_then(|key|keys.get(key)) {*value=key.clone();continue;}
                 }
                 walk(value,keys);
             },
@@ -45,7 +46,7 @@ pub(super) fn proven_fixture(mut value:Value) -> Value {
 #[test]
 fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
     use crate::semantic_plan::{identity::{BaseIdentity,BuiltinKind},values::{StaticType,Value as OwnedValue}};
-    let boolean=BaseIdentity::Builtin(BuiltinKind::Bool).key().unwrap();
+    let boolean="boolean";
     let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
     append_fixture(&engine,proven_fixture(json!({"operation":"module_graph","method":"append","records":[
         {"kind":"project","ref":"@typeql:p","model":true,"sets":[
@@ -177,9 +178,10 @@ fn independent_runs_and_positions_preserve_cell_identity() {
     }
     for (namespace,index) in [("models.a",0),("models.b",2)] {
         let name_reference=json!({"$typeql_name":{"namespace":namespace,"name":"Status"}});
-        let actual = engine.cell_identity(serde_json::from_value(name_reference.clone()).unwrap()).unwrap();
-        assert_eq!(actual.0, before[index]["cell"]);
+
         engine.with(||crate::context::with(|c| {
+            let actual=c.store.cell_name(namespace,"Status").unwrap().unwrap();
+            assert_eq!(actual.cell.0,before[index]["cell"]);
             let graph=c.module_graph.borrow();let input=reference(&graph,&name_reference).unwrap();
             assert_ne!(input.0,before[index]["cell"].as_str().unwrap());
             assert_eq!(c.store.cell_formula(&input).unwrap().unwrap().operation,"lookup-read");
@@ -192,11 +194,14 @@ fn nominal_type_hash_uses_namespace_and_not_a_native_key() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     engine.with(|| {
-        let key = |namespace:&str| crate::semantic_plan::identity::BaseIdentity::Declared(crate::semantic_plan::identity::NominalDeclKey{namespace:namespace.into(),name:"Status".into()}).key().unwrap();
-        let named = BTreeMap::new();
-        let a = type_cell(&key("models.a"), &named).unwrap();
-        let b = type_cell(&key("models.b"), &named).unwrap();
-        let rebuilt = type_cell(&key("models.a"), &named).unwrap();
+        let dtype = |namespace:&str| crate::semantic_plan::Type::Base(
+            crate::semantic_plan::identity::BaseIdentity::Declared(
+                crate::semantic_plan::identity::NominalDeclKey { namespace:namespace.into(),name:"Status".into() }
+            ));
+        let cell = |namespace| type_cell_for(&dtype(namespace), &mut complete).unwrap();
+        let a = cell("models.a");
+        let b = cell("models.b");
+        let rebuilt = cell("models.a");
         assert_eq!(a, rebuilt);
         assert_ne!(a, b);
         assert_eq!(
@@ -212,8 +217,8 @@ fn inference_shape_reuses_input_types_after_formula_changes() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     engine.with(|| {
-        let key=crate::semantic_plan::Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(crate::semantic_plan::identity::BuiltinKind::Number)).wire_key().unwrap();
-        let number=type_cell(&key,&BTreeMap::new()).unwrap();
+        let dtype=crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Number);
+        let number=type_cell_for(&dtype,&mut complete).unwrap();
         let literal = |value| {
             complete(
                 CellFormula {

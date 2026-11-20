@@ -142,6 +142,15 @@ fn layer_check_handles_grouping_aliases_relative_imports_and_test_scopes() {
 #[test]
 fn lower_layers_do_not_import_request_routers_or_ui() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let typed_algebra_forbidden = &[
+        "context",
+        "catalog",
+        "dimensions",
+        "explorer",
+        "module_graph",
+        "read_model",
+        "sql",
+    ][..];
     for (file, forbidden) in [
         (
             "model",
@@ -162,22 +171,13 @@ fn lower_layers_do_not_import_request_routers_or_ui() {
                 "sql",
             ][..],
         ),
-        (
-            "set_ops",
-            &[
-                "context",
-                "catalog",
-                "dimensions",
-                "semantics",
-                "explorer",
-                "sql",
-            ][..],
-        ),
+        ("semantic_plan/types", typed_algebra_forbidden),
+        ("semantics", typed_algebra_forbidden),
     ] {
-        let found = dependencies(
-            file,
-            &fs::read_to_string(root.join(format!("{file}.rs"))).unwrap(),
-        );
+        let path = root.join(format!("{file}.rs"));
+        let source = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+        let found = dependencies(file, &source);
         for dependency in forbidden {
             assert!(
                 !found.contains(*dependency),

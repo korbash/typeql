@@ -3,7 +3,7 @@ assert(_VERSION == 'Lua 5.4', 'TypeQL requires Lua 5.4')
 local json = require('typeql.json')
 local paths = require('typeql.paths')
 local native=require('typeql._host')
-assert(native.abi==5, 'incompatible TypeQL SDK ABI; rebuild the SDK')
+assert(native.abi==6, 'incompatible TypeQL SDK ABI; rebuild the SDK')
 local M={library=paths.normalize(assert(package.searchpath('typeql.native',package.path)))}
 local function failure(message,code)
   if not code then return message end
@@ -31,7 +31,6 @@ M.file_use=native.file_use
 M.file_context=native.file_context
 M.file_access=native.file_access
 M.construction_scope=native.construction_scope
-M.require_inspection=native.require_inspection
 M.transmissions=native.transmissions;M.same_store=native.same_store
 M.transport_totals=native.transport_totals
 function M.emit(request)
@@ -58,10 +57,6 @@ function M.request(request)
     error(value, 2)
   end
   return response
-end
--- Rust validates and encodes declarations at the SDK boundary.
-function M.type_node(kind,parts)
-  return M.request{operation="storage",method="type_node",kind=kind,parts=parts}
 end
 function M.command(fn,...)
   local args=table.pack(...)

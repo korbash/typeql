@@ -2,13 +2,6 @@
 use crate::{semantic_plan::{identity::{BaseIdentity, BuiltinKind}, Type}, sets::TypeWire, temporal::{Builtins, Types}};
 use serde_json::Value;
 
-pub(crate) fn literal(
-    wire: &TypeWire,
-    value: &Value,
-    primitive: &str,
-) -> Result<String, crate::CoreError> {
-    wire.dtype(primitive)?.literal(value)?.wire_key()
-}
 pub(crate) fn contains(
     target: &Type,
     value: &Value,
@@ -188,7 +181,7 @@ pub(crate) fn symbolic(dtype:&Type,target:&Type,types:&Types,population:bool)->R
     if !population {
         if let (Some(target_time),Some(input_time))=(crate::temporal::info(target,types)?,crate::temporal::info(dtype,types)?) {
             if target_time.kind==input_time.kind {
-                if target_time.kind=="instant" && !target_time.unit.is_empty() {
+                if target_time.kind == crate::temporal::Kind::Instant && !target_time.unit.is_empty() {
                     let round=crate::temporal::method(dtype,&format!("to_{}",target_time.unit),types)?.ok_or("missing temporal membership rounding")?;
                     return Ok(Check::UtcAlignment(round.call));
                 } else if let Some(step)=target_time.step {return Ok(Check::Modulo(step));}

@@ -11,26 +11,25 @@ impl Graph {
                 literals: json!({"value":syntax.value, "singleton":singleton}),
             });
         }
-        let semantics = self.semantics()?;
         let carrier = syntax.kind.builtin();
         let builtin = syntax.duration_unit.as_deref().unwrap_or(carrier);
-        let key = text(&semantics["builtins"][builtin])?;
+        let dtype = self.builtin_type(builtin)?;
         let value = syntax.datum();
         if syntax.duration_unit.is_some() {
             return complete(CellFormula {
                 operation: "typed-literal".into(),
-                inputs: vec![CellInput::Cell(self.type_cell(key)?)],
+                inputs: vec![CellInput::Cell(type_cell_for(&dtype, &mut complete)?)],
                 literals: json!({"value":value, "duration":true}),
             });
         }
         let dtype = if singleton && carrier != "Null" {
-            crate::sets::with_wire(|sets| crate::membership::literal(sets, &value, key))?
+            dtype.literal(&value)?
         } else {
-            key.to_owned()
+            dtype
         };
         complete(CellFormula {
             operation: "literal".into(),
-            inputs: vec![CellInput::Cell(self.type_cell(&dtype)?)],
+            inputs: vec![CellInput::Cell(type_cell_for(&dtype, &mut complete)?)],
             literals: value,
         })
     }

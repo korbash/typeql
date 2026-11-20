@@ -3759,3 +3759,73 @@ shape DTO и `dimensions/set.lua::{prepare,decode,from_key,request}` нужны
 используются через обёртки с переменным методом. Вызовы `file_bytes` и
 `lua_code_file` передают наблюдения Rust-хоста; `storage:module_callable` и
 `exported_call_*` обслуживают дескрипторы и память обычных Lua-вызовов.
+
+### Удаление синхронных чтений из SDK
+
+SDK передаёт встроенные типы, литералы, уточнения и операции над множествами как
+синтаксис объявления. Rust создаёт те же структурные Cells через `Type`.
+Ссылки на namespace object содержат `NameKey`. Отсутствующее имя проверяется
+при разрешении ссылки в Rust. Lua сохраняет синтаксическую форму аргумента
+`tq.returns`, включая `nil`. Сравнение фактов переносится в операции TypeQL,
+а представление, каталог, литералы и методы используют общие типизированные
+правила. ABI SDK 5 → 6. Кодирование сохранённых ячеек и схема 49 сохраняются.
+
+Удалены обработчики `sets` целиком, `storage:type_node` и
+`module_graph:{cell_identity,namespace_exports,namespace_names,namespace_object}`.
+Удалены Lua-декодирование наборов, `__eq` для фактов и перечисление namespace
+через `pairs`. Остался `storage:namespace_callable` для обычной Lua-функции.
+Он возвращает только `CallableKey` или отсутствие callable, учитывает зависимость
+от исходной функции и сохраняет код и вызовы через `modules` и `calls`.
+Список имён остаётся у сохранённого Rust-редактора. Проверка `f1_ordinary_byte_input_reexecutes_its_module_and_scalar_consumer` запускает оба способа чтения. Прямой `loadfile` учитывает
+смысловые токены, `io.open` и `io.lines` учитывают байты.
+
+| Проверки прежнего пути | Решение |
+|---|---|
+| `rust_core_spec`: `reads the storage kind from the supplied type` | `storage_representation_does_not_create_semantic_inheritance` и `nullable_storage_keeps_the_declared_scalar_kind` проверяют разделение типа и представления. |
+| `rust_core_spec`: `returns union shapes for the requesting caller`, `dimensions_spec`: `keeps inferred classification nodes available while decoding native responses` | Удалены пакеты known/nodes и проверка удержания объектов декодером. Сохранённые nullable, точные варианты и поля произведений проверяют `saved_type_aliases_format_exact_nullable_and_shortest_union_covers` и `saved_product_roles_constants_and_nested_projection_types_are_exact`. |
+| `rust_core_spec`: `gives a type alias a distinct name without changing its semantic type`, `warmup_spec`: `retains caller-local display aliases for the same static type` | Сохранённые имена и исходные позиции проверяет `saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_context`. |
+| `warmup_spec`: `reads composite type exports without publishing new cells` | `saved_namespace_objects_share_structural_cells_without_a_lua_catalog_read` сравнивает Cells двух записей, проверяет точное ребро Name и повторное чтение. |
+| `warmup_spec`: `reuses known Lua types and decodes new nodes after the owner map was collected` | Удалена проверка Lua-кэша и идентичности декодированных Lua-объектов. Каноническую идентичность формул проверяет `independent_runs_and_positions_preserve_cell_identity`. |
+| `warmup_spec`: `reads positive and negative product field paths without a local result cache` | `product_roles_project_without_establishing_inclusion` сохраняет положительный и отрицательный путь, перестановку и непересечение ролей. Счётчики удалённого Lua-кэша сняты. |
+| Оставшиеся утверждения `semantic_id`, `S.equal/disjoint/is_empty`, `==` для фактов, `pairs(namespace)` и `absent == nil` | `omitted_nil_and_falsy_arguments_preserve_saved_expression_identity` сверяет Cell тела при опущенных и явных nil и тип аннотации. `saved_namespace_objects_share_structural_cells_without_a_lua_catalog_read` проверяет алиасы, номинальные типы и объединение. `literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_facts` проверяет UTC, разные носители, точные числа и перекрывающиеся календарные границы. Lua сохраняет проверки конструктора, ошибок декларации и обычных callable-алиасов. |
+| Rust `typed_set_declarations_accept_both_object_key_orders`, `cold_nominal_and_refined_types_keep_canonical_declaration_names` и `core/tests/semantics.rs` | Удалён старый формат объявления type_node и путь `refine_metrics`. Номинальные имена проверяются по точной записи Name/Cell. Типизированные `nullable_carriers_and_literal_identities_are_canonical` и `product_roles_project_without_establishing_inclusion` сохраняют проекции, Null, отсутствие правого операнда и точность больших целых. Вывод типа после ветвления проверяет `saved_types_follow_guards_and_keep_the_exact_falsy_and_null_branches`. Ошибка записи проверяется через опубликованную Rust-модель после rollback. |
+
+SDK оставляет 22 литеральные пары operation/method:
+
+- `module_graph:{append,module_failure,names_begin,names_finish}`.
+- `storage:{exported_call_cancel,exported_call_finish,exported_call_start,file,input_versions,module_callable,module_get,module_require,module_save,module_work,namespace_callable,runtime_source,stats,syntax_state}`.
+- `transport:{factory_executing,factory_finished,module_executing,module_finished}`.
+
+Rust-хост передаёт `storage:{environment,file_bytes,lua_code_file}` через
+перехват обычных входов. Выбор метода наблюдения зависит от операции Lua
+`io.open/lines` или `loadfile/dofile`. Отдельные сообщения жизненного цикла
+передают начало, завершение и откат транзакции. Тестовый интерфейс
+`module_graph:{check,diagnostics,validate}` проверяет диагностику объявлений,
+`allocate` проверяет сеансы и rollback. SDK эти методы не вызывает.
+
+Внутри Rust остаются `TypeWire` в `explorer/{mod,graph}.rs`, сериализация ключей
+в `read_model.rs` и `type_presentation.rs`, декодирование вложенного
+`$typeql_fact` в `membership::{contains,accepts}`. Вырезаны
+`Graph::project_type`, `cell_facades::storage`, `Metadata::semantics`,
+JSON-диспетчер методов и общий разбор адресов запросов. Остались типизация
+рецептов CellFormula и переход на типизированное представление литералов,
+доказательство области фильтра по факту и сохранённое пересечение dimension.
+
+Из hover удалено 36 упоминаний неподдерживаемого
+`semantic_subtype()` (builtins 12, dimensions 10, reverse 13, schema 1).
+Completion-записей с этим именем не было. Позиции, прочие значения и порог 1800 ms
+сохраняются. Непустые hover/completion dimensions 336/1044, reverse 194/611,
+builtins 358/1234. Исторический v24
+`f93976f566824a02efdc4734adef1b406290a0b51c27f69e7ebf8b941d4049f0`;
+текущий v24 `c09cf35630c04c452834f3e1dad489f6850e77aacc8efe3d4bffeea5095a26eb`.
+
+Production Rust LOC 47 751 → 46 695, test Rust LOC 24 082 → 24 075,
+Lua SDK LOC 2 783 → 2 546, ignore/skip 17 → 17. Файлов с `serde_json` в
+`core/src` 73 → 68, вызовов SDK `.request` 32 → 19 и литеральных пар
+26 → 22. Сохранены 69 активных Lua-spec и исходная отсрочка шага 6.
+153 core unit прошли, одна прежняя отсрочка сохранена, digest проверен.
+Debug-приёмка сохранила точные холодные и инкрементальные счётчики агрегатов
+и времени, исходное написание `Declared at`, сохранённые SQL-привязки и
+поведение `loadfile` и чтения байтов одного Lua-файла.
+Все 136 SQL-проверок в 16 группах прошли. Шесть проверок сборки примеров
+и куба дали 0 construction barriers.

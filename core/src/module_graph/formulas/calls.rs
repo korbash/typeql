@@ -8,7 +8,7 @@ impl Graph {
         if foreign {
             return self.constructor_error(&syntax.site, "", "value belongs to another project".into());
         }
-        let receiver = self.formula_operand(syntax.callee.clone())?;
+        let receiver = self.syntax_cell(syntax.callee.clone())?;
         let method = self.method_name(&syntax.callee)?;
         let mut arguments = syntax.arguments.iter().collect::<Vec<_>>();
         if !syntax.receiver_argument_normalized && method.is_some() {
@@ -60,26 +60,17 @@ impl Graph {
         }
         let literals = match syntax.builtin.as_deref() {
             Some("filter") => json!({"method":"filter","arguments":values}),
-            Some(builtin) => json!({"builtin":builtin,"arguments":values,"options":self.builtin_options(syntax)?}),
+            Some(builtin) => json!({"builtin":builtin,"arguments":values}),
             None => json!({"method":method,"arguments":values}),
         };
         Ok(CellFormula { operation: "call".into(), inputs: inputs.into_iter().map(CellInput::Cell).collect(), literals })
     }
 
-    fn builtin_options(&self, syntax: &CallConstruction) -> Result<Value> {
-        let Some(options) = &syntax.options else { return Ok(Value::Null); };
-        let mut value = serde_json::Map::new();
-        if let Some(call) = &options.call { value.insert("call".into(), json!(call)); }
-        if let Some(returns) = &options.returns { value.insert("returns".into(), json!(self.project_type(returns.clone())?)); }
-        Ok(Value::Object(value))
-    }
-
-
     /// Serializes literal syntax for a saved recipe and puts references in its input list.
     pub(super) fn argument_recipe(&self, argument: &LuaArgument, inputs: &mut Vec<CellId>) -> Result<Value> {
         Ok(match argument {
             LuaArgument::Reference(value) => {
-                inputs.push(self.formula_operand(value.reference.clone())?);
+                inputs.push(self.syntax_cell(value.reference.clone())?);
                 json!({"input":inputs.len()-1})
             }
             LuaArgument::Dimension(value) => {

@@ -138,44 +138,6 @@ impl Graph {
         }
         Ok(entries)
     }
-    pub(crate) fn namespace_exports(
-        &self, request: crate::lua_boundary::NamespaceExports,
-    ) -> Result<Vec<crate::lua_boundary::PublishedExport>> {
-        use crate::lua_boundary::PublishedExport;
-        let cell = match (request.value, request.callable) {
-            (Some(value), None) => self.projected_identity(value)?,
-            (None, Some(key)) => CellFormula { operation: "code-export".into(), inputs: vec![], literals: json!(key) }.id()?,
-            _ => return Err("expected a logical object or callable".into()),
-        };
-        let mut exports = Vec::new();
-        for user in crate::context::with(|c| c.store.cell_users(&cell))? {
-            let crate::storage::CellUser::Name { key, .. } = user else { continue; };
-            if key.namespace.starts_with('@') || key.name == "*" { continue; }
-            for binding in crate::context::with(|c| c.store.cell_candidates(&key.namespace, &key.storage_name()))?
-                .into_iter().filter(|binding| binding.cell == cell)
-            {
-                exports.push(PublishedExport {
-                    path: format!("namespaces.{}.{}", key.namespace, key.name),
-                    namespace: key.namespace.clone(),
-                    name: key.name.clone(),
-                    definition: serde_json::from_value(binding.metadata["definition"].clone())
-                        .map_err(|error| CoreError::Internal(error.to_string()))?,
-                });
-            }
-        }
-        Ok(exports)
-    }
-    pub(crate) fn namespace_object(&self, namespace: &str, name: &str) -> Result<crate::lua_boundary::NamespaceObject> {
-        use crate::lua_boundary::NamespaceObject::*;
-        let Some(binding) = crate::context::with(|c| c.store.cell_name(namespace, name))? else { return Ok(Missing) };
-        let formula = crate::context::with(|c| c.store.cell_formula(&binding.cell))?.ok_or("object has no formula")?;
-        if formula.operation == "code-export" {
-            let key = serde_json::from_value(formula.literals).map_err(|error| CoreError::Invalid(error.to_string()))?;
-            crate::context::with(|c| c.store.observe_namespace_callable(&key))?;
-            return Ok(Callable(key));
-        }
-        Ok(Dimension(crate::storage::CellNameKey::stored(namespace, name)))
-    }
     pub(crate) fn namespace_names(&self, namespace: &str, views: Vec<crate::scope::View>) -> Result<Vec<String>> {
         let scope = crate::scope::FileScope { imports: vec![crate::scope::Import { namespace: namespace.into(), views }] };
         let (names, _) = self.file_scope_names(&scope)?;

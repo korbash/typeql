@@ -32,15 +32,19 @@ impl Graph {
         } = declaration;
         crate::context::with(|c| c.store.cell_check_dimension_declaration(&namespace,&name,&json!(token)))?;
 
-        let representation_key = self.project_type(representation.clone())?;
         let representation_type = self.syntax_cell(representation)?;
-        let view_key = view.clone().map(|input| self.project_type(input)).transpose()?;
         let view_cell = view.map(|input| self.syntax_cell(input)).transpose()?;
-        let parent_key = parent.clone().map(|input| self.project_type(input)).transpose()?;
         let parent_cell = parent.map(|input| self.syntax_cell(input)).transpose()?;
         let identity = has_identity.then(|| identity_name.unwrap_or_else(|| "__fact".into()));
-        if let Some(parent) = &parent_key {
-            if identity.is_none() || storage(parent)?["kind"] != storage(&representation_key)?["kind"] {
+        let representation = self.set_type_at(&representation_type)?;
+        if let Some(view) = &view_cell { self.set_type_at(view)?; }
+        if let Some(parent) = &parent_cell {
+            let parent = self.set_type_at(parent)?;
+            let same_representation = crate::context::with(|c| {
+                use crate::read_model::editor_storage_kind;
+                Ok::<_, CoreError>(editor_storage_kind(&c.store, &parent)? == editor_storage_kind(&c.store, &representation)?)
+            })?;
+            if identity.is_none() || !same_representation {
                 return Err("child and parent must use the same identity representation".into());
             }
         }
@@ -53,17 +57,6 @@ impl Graph {
             },location,&Value::Null,None,&name)?,
         };
 
-        let key = if let Some(view) = &view_key {
-            view.clone()
-        } else {
-            let value = crate::context::with(|c| c.store.cell_result_required(&cell))?;
-            let crate::semantic_plan::values::StaticType::Set(dtype) = value.r#type else {
-                return Err("dimension has no static type".into());
-            };
-            let kind = storage(&representation_key)?["kind"].as_str().unwrap_or("string").to_owned();
-            crate::sets::TypeWire::present(&dtype, &name, &kind)?
-        };
-
         let doc = json!(doc);
         crate::context::with(|c| c.store.cell_bind(
             &namespace, &name, &CellName {
@@ -74,7 +67,6 @@ impl Graph {
             },
         ))?;
         self.values.insert(token, AddressValue::Cell(cell.clone()));
-        self.named_types.insert(key,cell.clone());
         let composition = compose_current_names(&cell.0, std::iter::empty())?;
         crate::context::with(|c| c.store.cell_bind_composition(
             &cell.0,

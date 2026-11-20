@@ -93,7 +93,7 @@ fn explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces() 
     let fixture=Fixture::new();
     let output=fixture.run(r#"
 local tq=require('typeql')
-local expect=require('spec.native_support')
+local expect=require('spec.support')
 local n=require('typeql.native')
 local first,second=tq.namespace('first'),tq.namespace('second')
 assert(first~=second,'independent namespace declarations must remain distinct')

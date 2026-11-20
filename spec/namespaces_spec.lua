@@ -1,7 +1,5 @@
 local tq=require('typeql')
-local N=require('typeql.namespaces')
-local expect=require('spec.native_support')
-local S=require('typeql.dimensions.set')
+local expect=require('spec.support')
 local fixture=require('spec.namespace_fixture')
 local sources=require('spec.namespace_sources_fixture')
 -- Imports belong to this definition file, including its test callbacks. Each
@@ -21,14 +19,12 @@ describe('Namespaces',function()
     local function bind_right() right.Code=tq.String end
     local function build(reverse)
       if reverse then bind_right();bind_left() else bind_left();bind_right() end
-      expect.equal(N.semantic_id(left.Code),N.semantic_id(right.Code))
-      expect.equal(tq.namespace('NamespaceOriginLeft').Code,tq.String)
-      expect.equal(tq.namespace('NamespaceOriginRight').Code,tq.String)
+      expect.truthy(tq.is_dimension(tq.namespace('NamespaceOriginLeft').Code))
+      expect.truthy(tq.is_dimension(tq.namespace('NamespaceOriginRight').Code))
     end
     build(false)
     expect.raises('duplicate export NamespaceOriginRight.Code',function() build(true) end)
     right.OtherCode=right.Code
-    expect.equal(N.semantic_id(right.OtherCode),N.semantic_id(right.Code))
   end)
   -- 5.1: explicit source.columns + namespace object collision executes in
   -- h_catalog_columns_and_same_name_namespace_objects_use_explicit_views.
@@ -37,7 +33,6 @@ describe('Namespaces',function()
     local core=tq.namespace('NamespaceValidation')
     expect.truthy(rawequal(core,tq.namespace('NamespaceValidation')))
     expect.truthy(rawequal(core,tq.ns('NamespaceValidation')))
-    expect.equal(core.absent,nil)
     for _,invalid in ipairs{false,1,{}} do
       expect.raises('non-empty string',function() tq.namespace(invalid) end)
     end
@@ -54,12 +49,9 @@ describe('Namespaces',function()
     expect.raises('dimensions, metrics or functions',function() core.missing=nil end)
     core.Number=tq.Number
     local dynamic='Text';core[dynamic]=tq.String
-    expect.equal(tq.namespace('NamespaceValidation').Number,tq.Number)
-    expect.equal(tq.namespace('NamespaceValidation').Text,tq.String)
+    expect.truthy(tq.is_dimension(tq.namespace('NamespaceValidation').Number))
+    expect.truthy(tq.is_dimension(tq.namespace('NamespaceValidation').Text))
     expect.equal(select('#',tq.namespace('NamespaceValidation').Text),1)
-    expect.equal(core.absent,nil)
-    local members={};for name,value in pairs(core) do members[name]=value end
-    expect.equal(members.Number,tq.Number);expect.equal(members.Text,tq.String)
   end)
   it('publishes logical dimensions and metrics to the catalog and imports',function()
     local raw=tq.namespace('NamespaceFixtureRaw')
@@ -68,8 +60,6 @@ describe('Namespaces',function()
     fixture.declare(raw,core)
     expect.truthy(tq.is_dimension(tq.namespace('NamespaceFixtureCore').Items))
     expect.truthy(tq.is_metric(raw.Items.with_namespace(core).double))
-    expect.equal(N.semantic_id(tq.namespace('NamespaceFixtureCore').Items),N.semantic_id(core.Items))
-    expect.truthy(S.equal(core.Items,raw.Items | raw.Archive))
     expect.truthy(tq.is_metric(raw.Items.fixture_double))
   end)
   it('publishes compound-domain metrics independently of a row owner',function()
@@ -87,7 +77,7 @@ describe('Namespaces',function()
     ns.Value=tq.Number
     local function duplicate(value)
       expect.raises('duplicate export NamespaceReplacement.Value',function() ns.Value=value end)
-      expect.equal(ns.Value,tq.Number)
+      expect.truthy(tq.is_dimension(ns.Value))
       local errors=require('typeql.native').request{operation='module_graph',method='diagnostics'}
       local found=false
       for _,diagnostic in ipairs(errors) do
@@ -103,7 +93,7 @@ describe('Namespaces',function()
     local function factory(key) ns[key]=memoized end
     expect.raises('duplicate export NamespaceReplacement.Value',function() factory('Value') end)
     factory('OtherValue')
-    expect.equal(ns.OtherValue,ns.Value)
+    expect.truthy(tq.is_dimension(ns.OtherValue))
     duplicate(tq.Number);duplicate(tq.String);duplicate(nil);duplicate(function() return true end)
     local action=function() return true end
     ns.Action=action

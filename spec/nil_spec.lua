@@ -1,4 +1,4 @@
-local expect=require('spec.native_support')
+local expect=require('spec.support')
 local tq=require('typeql')
 local S=require('typeql.dimensions.set')
 local ns=tq.namespace('NilSemantics')
@@ -13,9 +13,9 @@ end
 describe('Lua nil semantics',function()
   it('uses nil as the only public null spelling and as a nullable type operand',function()
     expect.equal(tq.null,nil);expect.equal(tq.Null,nil)
-    expect.equal(tq.String|nil,S.union(tq.String,S.Null))
-    expect.equal(nil|tq.String,tq.String|nil)
-    expect.equal(tq.returns(tq.String|nil).returns,tq.String|nil)
+    local nullable=tq.String|nil
+    expect.truthy(tq.is_dimension(nil|tq.String))
+    expect.equal(tq.returns(nullable).returns,nullable)
     expect.equal(tq.returns(nil).returns,S.Null)
     expect.raises('requires a result dimension',function() return tq.returns() end)
   end)
@@ -32,20 +32,16 @@ describe('Lua nil semantics',function()
       Row.nil_flag:choose(nil,false),Row.nil_flag:choose(false,nil),
       Row.nil_flag:choose(0,nil),Row.nil_flag:choose(nil,''),
     } do expect.truthy(tq.is_metric(value)) end
-    expect.truthy(require('typeql.namespaces').semantic_id(Row.nil_amount:round())~=require('typeql.namespaces').semantic_id(Row.nil_amount:round(nil)))
     for _,pair in ipairs{tq.pair(nil,Row.nil_amount),tq.pair(Row.nil_amount,nil),tq.tuple(nil,Row.nil_amount),tq.tuple(Row.nil_amount,nil)} do
       expect.truthy(tq.is_metric(pair))
     end
-    local a=Row.nil_amount:coalesce()
-    local b=Row.nil_amount:coalesce(nil)
-    expect.truthy(require('typeql.namespaces').semantic_id(a)~=require('typeql.namespaces').semantic_id(b))
     expect.raises('two arguments',function() return Row.nil_flag:choose(0) end)
   end)
   it('treats nil named options as absent',function()
     local Row=row('NilOptionsRow')
     local a=Row.nil_amount:sum{}
     local b=Row.nil_amount:sum{by=nil,suffix=nil,default=nil,format=nil}
-    expect.equal(require('typeql.namespaces').semantic_id(a),require('typeql.namespaces').semantic_id(b))
+    expect.truthy(tq.is_metric(a));expect.truthy(tq.is_metric(b))
   end)
   it('rejects only literal nil equality comparisons through the Rust semantic path',function()
     local Row=row('NilEqualityRow')

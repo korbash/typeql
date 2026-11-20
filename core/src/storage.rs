@@ -15,6 +15,7 @@ pub(crate) mod bindings;
 mod cells;
 pub use cells::{CellId, Input as CellInput, NameKey as CellNameKey};
 pub(crate) use cells::{Formula as CellFormula, Name as CellName, Wave as CellWave};
+#[cfg(test)]
 pub(crate) use cells::User as CellUser;
 pub(crate) use cells::{
     PROJECT_NAMESPACES,
@@ -1749,10 +1750,9 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
     fn put_test_type(engine: &crate::Engine, kind: crate::semantic_plan::identity::BuiltinKind) -> CellName {
-        use crate::semantic_plan::{Type, identity::BaseIdentity};
+        use crate::lua_boundary::DimensionInput;
         let cell = engine.with(|| {
-            let key = Type::Base(BaseIdentity::Builtin(kind)).wire_key()?;
-            engine.0.module_graph.borrow().type_cell(&key)
+            engine.0.module_graph.borrow().syntax_cell(DimensionInput::Builtin { builtin: kind })
         }).unwrap();
         CellName { source: None, cell, metadata: json!({}) }
     }

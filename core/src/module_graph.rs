@@ -18,8 +18,6 @@ mod identity_tests;
 pub(crate) struct Graph {
     builtins: std::cell::RefCell<Option<builtins::Metadata>>,
     values: BTreeMap<String, AddressValue>,
-    // Compiler references only; never persisted or included in cell identities.
-    named_types: BTreeMap<String, CellId>,
 }
 #[derive(Clone)]
 enum AddressValue {
@@ -37,13 +35,6 @@ impl AddressValue {
             _ => None,
         }
     }
-    fn wire(&self) -> Value {
-        match self {
-            Self::Cell(cell) | Self::Published { cell, .. } | Self::Method { receiver: cell, .. } | Self::Access { receiver: cell, .. } => json!({"$typeql_cell":cell}),
-            Self::Namespace(key) => json!(key),
-            Self::Physical(key) => json!({"$typeql_binding":key}),
-        }
-    }
 }
 mod cell_facades;
 mod dimensions;
@@ -56,5 +47,5 @@ mod references;
 mod tests;
 use cell_facades::*;
 pub(crate) use cell_facades::cell_evaluator;
-pub(crate) use executor::{execute, single};
+pub(crate) use executor::execute;
 pub(crate) use references::check_references;

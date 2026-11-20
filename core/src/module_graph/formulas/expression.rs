@@ -15,8 +15,7 @@ impl Graph {
         complete(formula)
     }
     pub(in crate::module_graph) fn nullable_type_input(&self,input:CellId)->Result<CellId> {
-        let null=self.semantics()?["null"].clone();
-        let null=type_cell(text(&null)?,&self.named_types)?;
+        let null=type_cell_for(&self.builtin_type("Null")?,&mut complete)?;
         complete(CellFormula{operation:"set".into(),inputs:vec![crate::storage::CellInput::Cell(input),crate::storage::CellInput::Cell(null)],literals:json!({"key":"","tag":"union","parts":[0,1],"base_union":true})})
     }
 }

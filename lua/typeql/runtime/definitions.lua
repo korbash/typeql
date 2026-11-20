@@ -18,7 +18,7 @@ local function traceback(err)
 end
 function M.begin_request()
   module_wrappers={}
-  P.begin_request();NS.begin_request();require('typeql.runtime.declarations').begin_request();S.begin_request();D.scope.begin_request()
+  P.begin_request();NS.begin_request();require('typeql.runtime.declarations').begin_request();D.scope.begin_request()
 end
 -- Weak facade metadata belongs to its live object (including CLI transport
 -- handles); command environments and registries must not retain those objects.

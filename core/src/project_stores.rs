@@ -91,36 +91,6 @@ impl Stores {
         Ok(())
     }
 }
-fn resolve(root: &Rc<CoreContext>, value: &Value) -> Result<Value> {
-    match value {
-        Value::String(name) if name.starts_with("@typeql:") => {
-            let address = root
-                .project_stores
-                .symbol(name)
-                .ok_or_else(|| CoreError::Internal(format!("unknown project reference {name}")))?;
-            let target = root.project_stores.context(root, address)?;
-            context::enter(target.clone(), || target.module_graph.borrow().resolve(value))
-        }
-        Value::Array(values) => values
-            .iter()
-            .map(|v| resolve(root, v))
-            .collect::<Result<Vec<_>>>()
-            .map(Value::Array),
-        Value::Object(values) => {
-            let mut out = serde_json::Map::new();
-            for (key, value) in values {
-                let key = if key.starts_with("@typeql:") {
-                    resolve(root, &json!(key))?.to_string()
-                } else {
-                    key.clone()
-                };
-                out.insert(key, resolve(root, value)?);
-            }
-            Ok(Value::Object(out))
-        }
-        _ => Ok(value.clone()),
-    }
-}
 fn control(request: &Value) -> bool {
     request["operation"] == "storage"
         && request["method"].as_str().is_some_and(|method| {
@@ -145,6 +115,10 @@ use crate::lua_boundary::DimensionInput;
 fn dimension_stores(stores: &Stores, reference: &DimensionInput, targets: &mut BTreeSet<u16>) {
     match reference {
         DimensionInput::Address(token) => targets.extend(stores.symbol(token)),
+        DimensionInput::Refinement(syntax) => dimension_stores(stores, &syntax.parent, targets),
+        DimensionInput::Literal { literal } => {
+            if let Some(dtype) = &literal.dtype { dimension_stores(stores, dtype, targets); }
+        }
         DimensionInput::Set(syntax) => {
             dimension_stores(stores, &syntax.left, targets);
             if let Some(right) = &syntax.right { dimension_stores(stores, right, targets); }
@@ -231,9 +205,6 @@ fn name_fact(
             for argument in &call.arguments {
                 argument.inputs(&mut |input| dimension_stores(&root.project_stores, input, &mut targets));
             }
-            if let Some(returns) = call.options.as_ref().and_then(|options| options.returns.as_ref()) {
-                dimension_stores(&root.project_stores, returns, &mut targets);
-            }
             Some(&call.site.reference)
         }
         crate::lua_boundary::NameFact::Sdk(sdk) => {
@@ -286,30 +257,6 @@ fn name_fact(
         if let Some(seed) = seed.filter(|_| update.seed_sdk && seeded.insert(address)) { graph.seed_sdk(seed)?; }
         graph.name_fact(update.fact, targets.len() > 1)
     })
-}
-
-pub(crate) fn query_target(root: &Rc<CoreContext>, value: Option<&DimensionInput>) -> Result<u16> {
-    let mut targets = BTreeSet::new();
-    if let Some(value) = value { dimension_stores(&root.project_stores, value, &mut targets); }
-    if targets.len() > 1 { return Err("value belongs to another store".into()); }
-    Ok(targets.pop_first().unwrap_or_else(|| root.project_stores.active()))
-}
-
-pub(crate) fn with_graph<T>(
-    root: &Rc<CoreContext>, target: u16, query: impl FnOnce(&crate::module_graph::Graph) -> Result<T>,
-) -> Result<T> {
-    let context = root.project_stores.context(root, target)?;
-    context::enter(context.clone(), || {
-        let graph = context.module_graph.borrow();
-        query(&graph)
-    })
-}
-
-pub(crate) fn namespace_exports(
-    root: &Rc<CoreContext>, request: crate::lua_boundary::NamespaceExports,
-) -> Result<Vec<crate::lua_boundary::PublishedExport>> {
-    let target = query_target(root, request.value.as_ref())?;
-    with_graph(root, target, |graph| graph.namespace_exports(request))
 }
 
 pub(crate) fn dispatch(request: Value) -> Result<Value> {
@@ -394,7 +341,6 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
             return Ok(json!(true));
         }
     }
-    let request = resolve(&root, &request)?;
     let address = if control(&request) || request["operation"] == "allocate" {
         0
     } else {
@@ -405,7 +351,7 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
         if request["operation"] == "module_graph" {
             crate::module_graph::execute(&request)
         } else {
-            crate::module_graph::single(request)
+            crate::execute_operation(&request)
         }
     })
 }

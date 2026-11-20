@@ -1,22 +1,21 @@
 //! UTC validation and temporal operator typing.
-use crate::{semantic_plan::Type, sets::TypeWire};
-use serde::Serialize;
-use serde_json::{json, Value};
+use crate::semantic_plan::Type;
+use serde_json::Value;
 
 const INSTANTS: &[&str] = &[
     "Year", "Quarter", "Month", "Week", "Day", "Hour", "Minute", "Second", "Time",
 ];
 const DURATIONS: &[&str] = &["Weeks", "Days", "Hours", "Minutes", "Seconds", "Duration"];
 const CALENDAR: &[&str] = &["Years", "Quarters", "Months", "CalendarDuration"];
-#[derive(Clone, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind { Instant, Duration, Calendar }
+
+#[derive(Clone)]
 pub(crate) struct Info {
-    pub kind: &'static str,
-    #[serde(rename = "type")]
+    pub kind: Kind,
     dtype: Type,
     name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub unit: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<f64>,
 }
 
@@ -33,19 +32,6 @@ impl Builtins for Types {
     }
 }
 
-pub(crate) fn decode_builtins(wire: &TypeWire, request: &Value) -> Result<Types, crate::CoreError> {
-    request["builtins"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(name, key)| {
-            Ok((
-                name.clone(),
-                wire.dtype(key.as_str().ok_or("invalid built-in type reference")?)?,
-            ))
-        })
-        .collect()
-}
 fn clean(t: &Type, request: &Types) -> Result<Type, crate::CoreError> {
     t.without_null(request.require("Null")?)
 }
@@ -55,9 +41,9 @@ pub(crate) fn info(t: &Type, request: &Types) -> Result<Option<Info>, crate::Cor
         return Ok(None);
     }
     for (kind, names) in [
-        ("instant", INSTANTS),
-        ("duration", DURATIONS),
-        ("calendar", CALENDAR),
+        (Kind::Instant, INSTANTS),
+        (Kind::Duration, DURATIONS),
+        (Kind::Calendar, CALENDAR),
     ] {
         if !t.subtype(request.require(names.last().unwrap())?)? {
             continue;
@@ -125,24 +111,6 @@ pub(crate) struct BinaryPlan {
     pub swap: bool,
     pub returns: Type,
 }
-impl BinaryPlan {
-    fn transport(self) -> Result<Value, crate::CoreError> {
-        let mut value = match self.action {
-            BinaryAction::Ordinary => json!({"action":"binary"}),
-            BinaryAction::Elapsed => json!({"action":"elapsed"}),
-            BinaryAction::Add {
-                calendar_months,
-                negate,
-                date_result,
-            } => {
-                json!({"action":"add","call":if calendar_months {"add_calendar_months"} else {"add_elapsed_seconds"},"negate":negate,"date_result":date_result})
-            }
-        };
-        value["swap"] = json!(self.swap);
-        value["type"] = json!(self.returns.wire_key()?);
-        Ok(value)
-    }
-}
 /// One temporal binary semantic body for call and saved-input adapters.
 pub(crate) fn binary(
     op: &str,
@@ -155,8 +123,8 @@ pub(crate) fn binary(
         return Ok(None);
     }
     let swap = op == "+"
-        && bi.as_ref().is_some_and(|i| i.kind == "instant")
-        && ai.as_ref().is_some_and(|i| i.kind != "instant")
+        && bi.as_ref().is_some_and(|i| i.kind == Kind::Instant)
+        && ai.as_ref().is_some_and(|i| i.kind != Kind::Instant)
         || op == "*" && ai.is_none() && bi.is_some();
     let (a, b) = if swap {
         std::mem::swap(&mut ai, &mut bi);
@@ -172,9 +140,9 @@ pub(crate) fn binary(
         }))
     };
     if let Some(ref ai) = ai {
-        if ai.kind == "instant" {
+        if ai.kind == Kind::Instant {
             if let Some(ref bi) = bi {
-                if bi.kind == "instant" && op == "-" {
+                if bi.kind == Kind::Instant && op == "-" {
                     let bound = common(&ai.dtype, &bi.dtype, &INSTANTS[3..], request)?;
                     let step = bound.node().step;
                     let mut target = request.require("Duration")?.to_owned();
@@ -191,10 +159,10 @@ pub(crate) fn binary(
             }
             let bi = bi
                 .as_ref()
-                .filter(|i| i.kind != "instant" && matches!(op, "+" | "-"))
+                .filter(|i| i.kind != Kind::Instant && matches!(op, "+" | "-"))
                 .ok_or("a timestamp accepts a duration; timestamp + timestamp is undefined")?;
             let mut target = request.require("Time")?.to_owned();
-            if bi.kind == "duration" {
+            if bi.kind == Kind::Duration {
                 for name in INSTANTS {
                     let dtype = request.require(name)?;
                     let n = dtype.node();
@@ -219,7 +187,7 @@ pub(crate) fn binary(
             let date_result = target.subtype(request.require("Day")?)?;
             return finish(
                 BinaryAction::Add {
-                    calendar_months: bi.kind == "calendar",
+                    calendar_months: bi.kind == Kind::Calendar,
                     negate: op == "-",
                     date_result,
                 },
@@ -228,14 +196,14 @@ pub(crate) fn binary(
         }
     }
     if let (Some(ref ai), Some(ref bi)) = (&ai, &bi) {
-        if ai.kind == bi.kind && ai.kind != "instant" && op == "/" {
+        if ai.kind == bi.kind && ai.kind != Kind::Instant && op == "/" {
             return finish(BinaryAction::Ordinary, request.require("Number")?);
         }
         if ai.kind == bi.kind && matches!(op, "+" | "-") {
             let t = common(
                 &ai.dtype,
                 &bi.dtype,
-                if ai.kind == "duration" {
+                if ai.kind == Kind::Duration {
                     DURATIONS
                 } else {
                     CALENDAR
@@ -246,7 +214,7 @@ pub(crate) fn binary(
         }
     }
     if let Some(ref ai) = ai {
-        if ai.kind != "instant" && bi.is_none() && matches!(op, "*" | "/") {
+        if ai.kind != Kind::Instant && bi.is_none() && matches!(op, "*" | "/") {
             if !b.subtype(request.require("Number")?)? {
                 return Err("duration scale must be numeric".into());
             }
@@ -255,7 +223,7 @@ pub(crate) fn binary(
             } else {
                 request.require("Duration")?
             };
-            if ai.kind == "calendar" && t == request.require("Duration")? {
+            if ai.kind == Kind::Calendar && t == request.require("Duration")? {
                 return Err("calendar duration requires an integer multiplier".into());
             }
             return finish(BinaryAction::Ordinary, t);
@@ -286,7 +254,7 @@ pub(crate) fn method(
             .next()
             .map(|v| v.to_uppercase().to_string() + chars.as_str())
             .unwrap_or_default();
-        if i.kind == "instant" && INSTANTS[..INSTANTS.len() - 1].contains(&name.as_str()) {
+        if i.kind == Kind::Instant && INSTANTS[..INSTANTS.len() - 1].contains(&name.as_str()) {
             let target = types.require(&name)?;
             let current = clean(input, types)?;
             return Ok(Some(if current.subtype(target)? {
@@ -306,19 +274,19 @@ pub(crate) fn method(
             }));
         }
     }
-    if i.kind == "instant" && key == "to_datetime" {
+    if i.kind == Kind::Instant && key == "to_datetime" {
         return Ok(Some(MethodPlan {
             call: None,
             returns: input.clone(),
         }));
     }
     let result = match (key, i.kind) {
-        ("in_seconds", "duration") => Some(if i.step.is_some() {
+        ("in_seconds", Kind::Duration) => Some(if i.step.is_some() {
             "Integer"
         } else {
             "Number"
         }),
-        ("in_months", "calendar") => Some("Integer"),
+        ("in_months", Kind::Calendar) => Some("Integer"),
         _ => None,
     };
     result
@@ -331,38 +299,6 @@ pub(crate) fn method(
         .transpose()
 }
 
-pub(crate) fn analyze(wire: &TypeWire, request: &Value) -> Result<Value, crate::CoreError> {
-    let a = wire.dtype(request["left"].as_str().unwrap_or("0"))?;
-    let types = decode_builtins(wire, request)?;
-    match request["method"].as_str().unwrap_or("") {
-        "temporal_info" => Ok(match info(&a, &types)? {
-            Some(info) => {
-                json!({"kind":info.kind,"type":info.dtype.wire_key()?,"name":info.name,"unit":info.unit,"step":info.step})
-            }
-            None => Value::Null,
-        }),
-        "temporal_accepts" => Ok(json!(accepts_literal(&a, &request["value"], &types)?)),
-        "temporal_operation" => {
-            let result = operation(
-                request["name"].as_str().unwrap_or(""),
-                &a,
-                &wire.dtype(request["raw_type"].as_str().unwrap_or("0"))?,
-                &types,
-            )?;
-            Ok(json!(result.as_ref().map(Type::wire_key).transpose()?))
-        }
-        "temporal_binary" => {
-            let b = wire.dtype(request["right"].as_str().unwrap_or("0"))?;
-            Ok(
-                binary(request["operator"].as_str().unwrap_or(""), &a, &b, &types)?
-                    .map(BinaryPlan::transport)
-                    .transpose()?
-                    .unwrap_or(Value::Null),
-            )
-        }
-        method => Err(format!("unknown temporal operation {method}").into()),
-    }
-}
 pub(crate) fn normalize_timestamp(value: &str) -> Option<String> {
     let p = timestamp_parts(value)?;
     let fraction = value
@@ -396,7 +332,11 @@ pub(crate) fn accepts_literal(
         return Ok(None);
     };
     let mut n = i.dtype.node().into_owned();
-    n.temporal = i.kind.into();
+    n.temporal = match i.kind {
+        Kind::Instant => "instant",
+        Kind::Duration => "duration",
+        Kind::Calendar => "calendar",
+    }.into();
     Ok(Some(crate::sets::accepts(&n, value)))
 }
 
@@ -410,10 +350,10 @@ pub(crate) fn operation(
     let Some(i) = info(input, types)? else {
         return Ok(None);
     };
-    if name == "sum" && i.kind != "instant" {
+    if name == "sum" && i.kind != Kind::Instant {
         return Ok(Some(input.clone()));
     }
-    if name == "avg" && i.kind == "duration" {
+    if name == "avg" && i.kind == Kind::Duration {
         return Ok(Some(types.require("Duration")?.clone()));
     }
     if matches!(name, "min" | "max") {
