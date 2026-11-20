@@ -1102,26 +1102,23 @@ impl State {
         let start = Instant::now();
         self.calls += 1;
         let engine = packet.engine;
-        let measured = self.rebuilding
-            && packet.session == session
-            && engine == 1
-            && self
-                .sessions
-                .get(&session)
-                .is_some_and(|entry| entry.handshake && entry.builder && entry.engine == Some(1));
+        let bound = self.sessions.get(&session).filter(|entry| {
+            packet.session == session && entry.handshake && entry.engine == Some(engine)
+        });
+        let measured = self.rebuilding && engine == 1 && bound.is_some_and(|entry| entry.builder);
+        let record_failure = packet.notification && bound.is_some();
         if measured && packet.barrier {
             self.rebuild_barriers += 1;
         }
         let trace = std::env::var_os("TYPEQL_STORAGE_TRACE").is_some();
         let IncomingCall {
             session: claimed,
-            notification,
             label,
             request,
             ..
         } = packet;
         let result = if claimed == session {
-            self.execute(session, engine, notification, request, measured)
+            self.execute(session, engine, request, measured)
         } else {
             Err("engine session mismatch".into())
         };
@@ -1134,7 +1131,16 @@ impl State {
         entry.1 += ns;
         match result {
             Ok(value) => Reply::value(value, ns),
-            Err(error) => Reply::failure(error.code(), error.to_string(), ns),
+            Err(error) => {
+                // The connection discards replies to notifications. Retain the
+                // failure so the active command cannot publish a partial result.
+                if record_failure {
+                    if let Some(engine) = self.engines.get(&engine) {
+                        engine.engine.notification_failed(error.clone());
+                    }
+                }
+                Reply::failure(error.code(), error.to_string(), ns)
+            }
         }
     }
 
@@ -1142,7 +1148,6 @@ impl State {
         &mut self,
         session: u64,
         engine_id: u64,
-        notification: bool,
         incoming: Result<IncomingRequest, CoreError>,
         measured: bool,
     ) -> Result<Value, CoreError> {
@@ -1287,7 +1292,7 @@ impl State {
             }
             engine.owner = Some(session);
         }
-        let result = match incoming {
+        match incoming {
             Ok(IncomingRequest::Lua(LuaRequest::Storage(StorageRequest::ExportedCallStart(
                 request,
             )))) => engine.engine.start_exported_call(request).and_then(|memo| {
@@ -1299,13 +1304,7 @@ impl State {
             Ok(IncomingRequest::Lua(request)) => execute_lua(&engine.engine, request),
             Ok(IncomingRequest::Transport(_)) => unreachable!("transport handled at ingress"),
             Err(error) => Err(error),
-        };
-        if notification {
-            if let Err(error) = &result {
-                engine.engine.notification_failed(error.clone());
-            }
         }
-        result
     }
 
     fn declaration_scope(
@@ -1652,6 +1651,16 @@ mod tests {
         fn call(&mut self, call: Value) -> Reply {
             self.batch(vec![call]).remove(0)
         }
+        fn notify(&mut self, call: Value) {
+            let packet = Call {
+                notification: true,
+                session: self.session,
+                engine: self.engine,
+                call,
+            };
+            protocol::write_message(&mut self.output, &serde_json::to_value([packet]).unwrap())
+                .unwrap();
+        }
         fn batch(&mut self, calls: Vec<Value>) -> Vec<Reply> {
             let calls: Vec<_> = calls
                 .into_iter()
@@ -1672,19 +1681,21 @@ mod tests {
             assert!(reply.ok, "{:?}", reply.error);
         }
     }
-    fn fixture() -> (PathBuf, Host) {
-        let root = std::env::temp_dir().join(format!("typeql-host-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
+    fn fixture_workspace(root: PathBuf) -> Workspace {
         let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
             .to_owned();
-        let host = Host::start_owned(Workspace {
-            root: root.clone(),
+        Workspace {
+            root,
             library,
             entrypoint: "project".into(),
-        })
-        .unwrap();
+        }
+    }
+    fn fixture() -> (PathBuf, Host) {
+        let root = std::env::temp_dir().join(format!("typeql-host-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let host = Host::start_owned(fixture_workspace(root.clone())).unwrap();
         (root, host)
     }
     fn save_probe(path: &std::path::Path, value: &str) -> Value {
@@ -1773,6 +1784,37 @@ mod tests {
         assert_eq!(saved.value["output"]["value"], "committed");
         third.command("commit");
         drop((third, host));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_module_notification_aborts_the_saved_rebuild() {
+        let (root, host) = fixture();
+        let mut client = Client::new(&host);
+        let start_rebuild = || {
+            host.rebuild_begin().unwrap();
+            host.refresh(fixture_workspace(root.clone()))
+                .recv()
+                .unwrap()
+                .unwrap();
+        };
+        start_rebuild();
+        client.notify(json!({
+            "operation": "transport",
+            "method": "module_finished",
+            "name": "missing",
+            "success": true,
+        }));
+        client.command("stats");
+        let error = host.rebuild_finish(true, BTreeMap::new()).unwrap_err();
+        assert_eq!(error, "unbalanced declaration execution");
+        start_rebuild();
+        assert!(
+            host.rebuild_finish(true, BTreeMap::new())
+                .unwrap()
+                .committed
+        );
+        drop((client, host));
         std::fs::remove_dir_all(root).unwrap();
     }
 
