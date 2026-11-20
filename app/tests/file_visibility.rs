@@ -627,9 +627,8 @@ fn namespace_memo_retained_second_caller_does_not_retain_the_first_nominal() {
         .unwrap()
         .iter()
         .any(|user| user["Name"]["declared_by"] == "demo.right"
-            && user["Name"]["key"]["namespace"]
-                .as_str()
-                .is_some_and(|ns| ns.starts_with("@project/calls/"))));
+            && user["Name"]["key"]["kind"] == "project"
+            && user["Name"]["key"]["value"]["kind"] == "call_output"));
     let last = model.save("demo/left.lua", &caller("left", "NumberItem"));
     assert_eq!(last["errors"], json!([]));
     assert_eq!(named(&last, "left", "a"), left);
@@ -2025,7 +2024,8 @@ return first.Product
     let inspect = |id| model.rpc("typeql/inspect", json!({"cell":id}));
     let product = inspect(cell("first", "Product"));
     assert!(product["users"].as_array().unwrap().iter().any(|user| {
-        user["Name"]["key"]["namespace"] == "first" && user["Name"]["key"]["name"] == "Product"
+        user["Name"]["key"]
+            == json!({"kind":"object","value":{"namespace":"first","name":"Product"}})
     }));
     let combined = inspect(cell("second", "Combined"));
     let expanded = inspect(cell("second", "Expanded"));

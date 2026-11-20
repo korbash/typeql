@@ -4360,3 +4360,10 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 - absent_required_references_are_errors_and_optional_metadata_stays_optional — decodes the expression without an intermediate formula map.
 - fields_and_call_names_are_not_duplicated_in_metadata_on_reload — exercises typed Serde and retains field precedence.
 - one_walk_handles_branches_named_fields_and_source_dimensions — exercises the production reference mapper and visitor instead of a test-only walker.
+
+- c2_anonymous_factory_outputs_follow_graph_rewrites_and_survive_another_memo_hit — asserts the absence of the project CallOutput variant in formula inputs.
+- c2_named_factory_outputs_keep_the_original_symbolic_name — checks the exact object-name variant and excludes the project CallOutput variant.
+- namespace_memo_retained_second_caller_does_not_retain_the_first_nominal — finds the retained caller root through the project CallOutput variant.
+- saved_namespace_objects_share_structural_cells_without_a_lua_catalog_read — finds the exact first.Product object variant in reverse users.
+- d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_lua — checks the typed MetricFamily subscription.
+- public_dimension_product_sources_and_projections_rebind_without_consumer_lua — checks the typed object-name inputs for both operands and parent.

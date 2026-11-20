@@ -28,9 +28,8 @@ fn assert_product_inputs(model: &Model, report: &Value, product: &Value, expecte
     for (operand, name) in operands.iter().zip(expected) {
         let inputs = operand["formula"]["inputs"].as_array().unwrap();
         assert!(
-            inputs
-                .iter()
-                .any(|input| input["Name"] == json!({"namespace":"core","name":name})),
+            inputs.iter().any(|input| input["Name"]
+                == json!({"kind":"object","value":{"namespace":"core","name":name}})),
             "{operand}"
         );
         assert!(
@@ -82,7 +81,8 @@ fn public_dimension_product_sources_and_projections_rebind_without_consumer_lua(
             .as_array()
             .unwrap()
             .iter()
-            .any(|input| input["Name"] == json!({"namespace":"core","name":"Product"})),
+            .any(|input| input["Name"]
+                == json!({"kind":"object","value":{"namespace":"core","name":"Product"}})),
         "{parent}"
     );
     let a = model.rpc("typeql/inspect", json!({"cell":named(&initial,"core","A")}));

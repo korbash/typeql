@@ -618,9 +618,8 @@ fn no_call_cache_name_inputs(lsp: &mut Lsp, cell: &Value) {
     let value = lsp.inspect(71, json!({"cell":cell}));
     for input in value["formula"]["inputs"].as_array().unwrap() {
         assert!(
-            !input["Name"]["namespace"]
-                .as_str()
-                .is_some_and(|ns| ns.starts_with("@project/calls/")),
+            !(input["Name"]["kind"] == "project"
+                && input["Name"]["value"]["kind"] == "call_output"),
             "memo metadata cannot affect user formula identity: {value}"
         );
     }
@@ -700,9 +699,8 @@ fn c2_named_factory_outputs_keep_the_original_symbolic_name() {
     assert_eq!(read["formula"]["operation"], "lookup-read");
     let inputs = read["formula"]["inputs"].as_array().unwrap();
     assert!(
-        inputs
-            .iter()
-            .any(|input| input["Name"]["namespace"] == "target" && input["Name"]["name"] == "a"),
+        inputs.iter().any(|input| input["Name"]
+            == json!({"kind":"object","value":{"namespace":"target","name":"a"}})),
         "{read}"
     );
     assert!(
