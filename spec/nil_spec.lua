@@ -1,5 +1,6 @@
 local expect=require('spec.support')
 local tq=require('typeql')
+local symbolic=require('typeql.dimensions.core')
 local ns=tq.namespace('NilSemantics')
 tq.use(ns)
 local function row(name)
@@ -13,8 +14,8 @@ describe('Lua nil semantics',function()
   it('uses nil as the only public null spelling and as a nullable type operand',function()
     expect.equal(tq.null,nil);expect.equal(tq.Null,nil)
     local nullable=tq.String|nil
-    expect.truthy(tq.is_dimension(nil|tq.String))
-    expect.truthy(tq.is_dimension(nullable))
+    expect.truthy(symbolic.sets.is(nil|tq.String))
+    expect.truthy(symbolic.sets.is(nullable))
   end)
   it('preserves first middle and trailing nil operands and distinguishes omitted arguments',function()
     ns.NilRow=tq.dimension(tq.Number)
@@ -28,9 +29,9 @@ describe('Lua nil semantics',function()
       Row.nil_amount:coalesce(nil,0,nil),Row.nil_amount:coalesce(nil,nil,0),
       Row.nil_flag:choose(nil,false),Row.nil_flag:choose(false,nil),
       Row.nil_flag:choose(0,nil),Row.nil_flag:choose(nil,''),
-    } do expect.truthy(tq.is_metric(value)) end
+    } do expect.truthy(symbolic.is_expr(value)) end
     for _,pair in ipairs{tq.pair(nil,Row.nil_amount),tq.pair(Row.nil_amount,nil),tq.tuple(nil,Row.nil_amount),tq.tuple(Row.nil_amount,nil)} do
-      expect.truthy(tq.is_metric(pair))
+      expect.truthy(symbolic.is_expr(pair))
     end
     expect.raises('two arguments',function() return Row.nil_flag:choose(0) end)
   end)
@@ -38,7 +39,7 @@ describe('Lua nil semantics',function()
     local Row=row('NilOptionsRow')
     local a=Row.nil_amount:sum{}
     local b=Row.nil_amount:sum{by=nil,suffix=nil,default=nil,format=nil}
-    expect.truthy(tq.is_metric(a));expect.truthy(tq.is_metric(b))
+    expect.truthy(symbolic.is_expr(a));expect.truthy(symbolic.is_expr(b))
   end)
   it('rejects only literal nil equality comparisons through the Rust semantic path',function()
     local Row=row('NilEqualityRow')

@@ -1,4 +1,5 @@
 local tq=require('typeql')
+local symbolic=require('typeql.dimensions.core')
 local expect=require('spec.support')
 local native=require('typeql.native')
 local saved=require('spec.saved_support')
@@ -10,7 +11,7 @@ describe('Canonical dimension representation',function()
     ns.Event=tq.dimension(tq.Number)
     local Event=ns.Event.with_namespace(ns)
     Event:declare('user',ns.User|nil)
-    expect.truthy(tq.is_metric(Event.user))
+    expect.truthy(symbolic.is_expr(Event.user))
   end)
 
   it('records arithmetic without synchronous exchanges',function()
@@ -41,6 +42,10 @@ describe('Canonical dimension representation',function()
 
   it('does not expose removed constructors or a compatibility entry point',function()
     for _,name in ipairs{'project','base','model','schema','types','semantic_type','semantic_relation','semantic_sum','finite_relation','bind_type','bind_relation','extend_type','register_capability','conversion','source','sources','diagnostics','type_of','is_subtype','returns','undefined'} do expect.equal(tq[name],nil,name) end
+    for _,name in ipairs{'ns','intersect_types','defined','as_type','literal','second','minute','hour','day','week','month','quarter','year','is_dimension','is_metric'} do
+      expect.equal(tq[name],nil,name)
+      expect.raises('attempt to call a nil value',function() tq[name]() end)
+    end
     expect.equal(package.searchpath('typeql.internal',package.path),nil)
     expect.equal(type(tq.namespace),'function');expect.equal(tq.import,nil);expect.equal(tq.result,nil);expect.equal(tq.metric,nil);expect.equal(type(tq.set_default_namespace),'function')
   end)

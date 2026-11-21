@@ -1,4 +1,5 @@
 local tq = require('typeql')
+tq.set_default_namespace(tq.file_namespace('group_keys'))
 local null = require('typeql.json').null
 local function model()
   local schema=tq.namespace('historical_rates')
@@ -23,9 +24,9 @@ local function model()
   end
   bind(Rate,'RateHistory','day',{'day','value'})
   bind(Event,'RateEvents','id',{'id','day'})
-  local mapping=Rate.value:min{by=Rate.day}
+  local mapping=Rate.value:min{by={day=Rate.day}}
   local empty=Rate:filter(Rate.day:lt(0)).with_namespace(schema)
-  local empty_mapping=empty.value:min{by=empty.day}
+  local empty_mapping=empty.value:min{by={empty_day=empty.day}}
   local filled=Event.with_namespace(tq.file_namespace('lookup'))
   filled.id=Event.id;filled.day=Event.day
   filled.previous=mapping:asof(Event.day)

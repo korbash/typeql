@@ -3,6 +3,7 @@ local fixture = require('support')
 local query = fixture.queries('sample')
 local schema = tq.namespace('sql.sample.schema')
 tq.use(schema)
+tq.set_default_namespace(tq.file_namespace('group_keys'))
 schema.Site = tq.dimension(tq.String)
 schema.Sensor = tq.dimension(tq.String)
 schema.Reading = tq.dimension(tq.Number)
@@ -69,8 +70,8 @@ end)
 local measures = tq.namespace('sql.sample.measures')
 tq.use(measures)
 local measured = Sensor.with_namespace(measures)
-measured.total_value = Reading.value:sum{by=Reading.sensor}
-measured.mean_value = Reading.value:avg{by=Reading.sensor}
+measured.total_value = Reading.value:sum{by={sensor=Reading.sensor}}
+measured.mean_value = Reading.value:avg{by={sensor=Reading.sensor}}
 local sensor = Reading.sensor
 local site = sensor.site
 query('join', Reading, {id=Reading.id, sensor=sensor, label=sensor.label, region=site.region, value=Reading.value})
@@ -89,7 +90,7 @@ query('sensors', tq.Unit, {value=Reading:filter(sensor.id:is(tq.String:parameter
 
 local day = Reading.timestamp:to_day()
 local key = sensor.id:coalesce('')
-local total = Reading.value:sum{by=tq.tuple{day=day,sensor=key}}
+local total = Reading.value:sum{by={period=tq.tuple{day=day,sensor=key}}}
 query('previous_calendar_day', Reading, {
   id=Reading.id, previous=total:at(tq.tuple{day=day-tq.days(1),sensor=key}),
 })

@@ -1,4 +1,5 @@
 local tq=require('typeql')
+local symbolic=require('typeql.dimensions.core')
 local D=require('typeql.dimensions.core')
 local expect=require('spec.support')
 tq.use('WarmErrorScope')
@@ -101,8 +102,9 @@ describe('Warmup caches',function()
     local ns=tq.namespace('WarmFailedFileScope')
     ns.CaptureRow=tq.dimension(tq.Number)
     ns.CaptureRow.with_namespace(ns):declare('capture_text',tq.String)
-    local text=ns.CaptureRow.capture_text
-    expect.raises('no metric sub',function() ns.capture_broken=text.sub end)
+    local text=ns.CaptureRow.with_namespace(ns).capture_text
+    expect.raises('no metric sub',function() return text.sub end)
+    expect.raises('namespace exports must be dimensions, metrics or functions',function() ns.capture_broken=text.sub end)
   end)
   -- 5.1 disposition: keeps finite set identity fields inside their population.
   -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
@@ -152,7 +154,7 @@ describe('Warmup caches',function()
     constructor('Item')
     expect.raises('duplicate export RepeatedConstructor.Item',function() constructor('Item') end)
     constructor('Other')
-    expect.truthy(tq.is_dimension(ns.Other))
+    expect.truthy(symbolic.sets.is(ns.Other))
   end)
   it('constructs public declarations and namespace exports without synchronous exchanges',function()
     local records=require('typeql.runtime.declarations')

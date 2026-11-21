@@ -31,24 +31,13 @@ enum AddressValue {
         cell: CellId,
         key: crate::storage::CellNameKey,
     },
-    Method {
-        receiver: CellId,
-        method: cell_operation::Method,
-    },
-    Access {
-        receiver: CellId,
-        name: String,
-    },
     Namespace(String),
     Physical(String),
 }
 impl AddressValue {
     fn cell(&self) -> Option<&CellId> {
         match self {
-            Self::Cell(cell)
-            | Self::Published { cell, .. }
-            | Self::Method { receiver: cell, .. }
-            | Self::Access { receiver: cell, .. } => Some(cell),
+            Self::Cell(cell) | Self::Published { cell, .. } => Some(cell),
             _ => None,
         }
     }

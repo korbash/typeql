@@ -34,7 +34,8 @@ local schema=tq.namespace('observations')
 local Observation=schema.Observation.with_namespace(schema)
 local out=schema.Group.with_namespace(tq.file_namespace('totals'))
 out.id=schema.Group.with_namespace(schema).id
-local key={by=Observation.group}
+tq.set_default_namespace(tq.file_namespace('group_keys'))
+local key={by={group=Observation.group}}
 out.total=Observation.amount:sum(key)
 out.amounts=Observation.amount:count(key)
 out.distinct_amounts=Observation.amount:uniq(key)
@@ -60,10 +61,11 @@ return out
 
 const POPULATED_GROUPS: &str = r#"
 local tq=require('typeql')
+tq.set_default_namespace(tq.file_namespace('group_keys'))
 local schema=require('demo.observations')
 local observed=schema.Observation.with_namespace(schema)
-local total=observed.amount:sum{by=observed.group}
-local out=tq.defined(total).with_namespace(tq.file_namespace('populated'))
+local total=observed.amount:sum{by={group=observed.group}}
+local out=total:defined().with_namespace(tq.file_namespace('populated'))
 out.id=schema.Group.with_namespace(schema).id
 out.total=total
 return out
@@ -200,8 +202,8 @@ fn durable_restart_rebinds_saved_asof_and_preserves_original_rows() {
         .parent()
         .unwrap();
     let fixture_source = fs::read_to_string(sdk.join("spec/asof_sql_fixtures.lua")).unwrap();
-    let provider =
-        format!("local fixture=(function()\n{fixture_source}\nend)()\nreturn fixture.model()");
+    let (definitions, _) = fixture_source.split_once("\nreturn {\n  model=model,").unwrap();
+    let provider = format!("{definitions}\nreturn model()");
     let model = Model::new(&[
         ("demo/rates.lua", &provider),
         ("demo/model.lua", "local q=require('demo.rates').queries;require('demo.renamed');require('demo.total');return q.lookup"),
@@ -324,6 +326,7 @@ return out
 fn empty_sql_cube_total_preserves_the_fact_and_has_null_observations() {
     let query = r#"
 local tq=require('typeql')
+tq.set_default_namespace(tq.file_namespace('group_keys'))
 local schema=require('demo.observations')
 local rows=schema.Observation.with_namespace(schema)
 local output=tq.file_namespace('totals')
@@ -381,7 +384,8 @@ bind(Bot.with_namespace(schema:only{'id'}),users,{'id'},true,'bot')
 bind(deal,deals,{'id','buyer','amount'},false,'deal')
 local output=tq.file_namespace('metrics')
 local bot=Bot.with_namespace(output)
-local key={by=deal.buyer}
+tq.set_default_namespace(tq.file_namespace('group_keys'))
+local key={by={buyer=deal.buyer}}
 bot.deal_count=Deal:count(key)
 bot.deal_min=deal.amount:min(key)
 local users_out=User.with_namespace(output)
@@ -413,6 +417,7 @@ return users_out
 fn asof_uses_calendar_date_buckets_with_date_keys() {
     let source = r#"
 local tq=require('typeql')
+tq.set_default_namespace(tq.file_namespace('group_keys'))
 local schema=tq.namespace('calendar')
 local Rate,Event=tq.dimension(tq.Date),tq.dimension(tq.Number)
 schema.Rate=Rate;schema.Event=Event
@@ -433,7 +438,7 @@ local function bind(target,name,field)
 end
 bind(rate,'rates','value')
 bind(event,'events','timestamp')
-local mapping=rate.value:min{by=rate.id}
+local mapping=rate.value:min{by={day=rate.id}}
 local out=Event.with_namespace(tq.file_namespace('asof'))
 out.id=event.id
 out.hour=event.timestamp:to_hour()

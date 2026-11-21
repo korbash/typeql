@@ -560,7 +560,7 @@ local slots = tq.namespace('slots')
 fn d5_one_proven_inclusion_registers_and_selects_exactly_until_email_becomes_required() {
     let setup = EXACT_DOMAINS.replace(
         "tq.one_of{User.email, User.email}",
-        "tq.defined(User.email)",
+        "User.email:defined()",
     );
     let provider = format!("{setup}
 User.with_namespace(slots).value = 1

@@ -94,7 +94,7 @@ declared:from(stored,function(read)
   out.id=raw.id;out.optional=raw.optional;out.parent=raw.parent
   return out
 end,{identity='id'})
-return tq.defined(Row.optional).with_namespace(ns:only{'id','optional'})
+return Row.optional:defined().with_namespace(ns:only{'id','optional'})
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let tables = json!([{
@@ -125,7 +125,7 @@ return tq.defined(Row.optional).with_namespace(ns:only{'id','optional'})
         false,
         json!([{"id":1,"optional":"present"}]),
     );
-    let related = source.replace("defined(Row.optional)", "defined(Row.parent.optional)");
+    let related = source.replace("Row.optional:defined()", "Row.parent.optional:defined()");
     verify(
         &model.save("demo/model.lua", &related),
         true,
@@ -150,8 +150,9 @@ Item:from(stored,function(read)
   out.id=raw.id;out.account=raw.account
   return out
 end,{identity='id'})
-local keys=tq.defined(Item:count{by=Item})
-local out=keys.with_namespace(tq.file_namespace('shown')):keys{key=1}
+local shown=tq.file_namespace('shown');tq.set_default_namespace(shown)
+local keys=Item:count{by={key=Item}}:defined()
+local out=keys.with_namespace(shown)
 return out
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);

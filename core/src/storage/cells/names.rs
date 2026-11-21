@@ -79,9 +79,7 @@ impl Store {
         domain: &CellId,
     ) -> Result<Option<Name>> {
         use crate::semantic_plan::domains::Domain;
-        let Some(domain) = self.cell_dimension_domain(domain)? else {
-            return Ok(None);
-        };
+        let domain = self.cell_dimension_domain(domain)?;
         let namespace = NameNamespace::from(key.namespace.clone());
         let mut fetch = |id: &CellId| {
             Ok((
@@ -99,6 +97,9 @@ impl Store {
             if existing == key.name_key() {
                 return Ok(Some(candidate));
             }
+            let Some(domain) = &domain else {
+                continue;
+            };
             let (formula, value) = fetch(&candidate.cell)?;
             if let Some(previous) = Domain::metric(&formula, &value, &mut fetch)? {
                 if domain.equivalent(&previous)? {

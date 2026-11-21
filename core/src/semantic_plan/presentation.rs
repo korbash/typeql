@@ -201,7 +201,7 @@ impl View<'_> {
             return Err("cycle in owned expression inputs".into());
         }
         let (formula, value) = self.load(id)?;
-        let tagged_axis = matches!(formula.operation, Operation::CubeAxis(_))
+        let tagged_axis = matches!(formula.operation, Operation::GroupKey(_))
             && matches!(&value.r#type, super::values::StaticType::Metric(dtype) if bindings::has_nominal(&dtype.result));
         let expression = match value.value {
             Value::Metric(plan)

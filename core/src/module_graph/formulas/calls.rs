@@ -1,27 +1,17 @@
 //! Symbolic calls are lowered once, with explicit method and receiver inputs.
 use super::*;
-use crate::lua_boundary::{BuiltinCall, CallConstruction, CompoundArgument, LuaArgument};
+use crate::lua_boundary::{CallConstruction, CompoundArgument, LuaArgument};
 use crate::storage::CellInput;
 use cell_operation::{Argument, Datum, Method, Scalar};
 
 impl Graph {
     pub(in crate::module_graph) fn call(&mut self, syntax: CallConstruction) -> Result<()> {
         let receiver = self.syntax_cell(syntax.callee.clone())?;
-        let method = self.method_name(&syntax.callee)?;
-        let mut arguments = syntax.arguments.iter().collect::<Vec<_>>();
-        if !syntax.receiver_argument_normalized && method.is_some() {
-            if let Some(input) = arguments
-                .first()
-                .and_then(|argument| argument.reference().or_else(|| argument.dimension()))
-            {
-                if self.syntax_cell(input.clone())? == receiver {
-                    arguments.remove(0);
-                }
-            }
-        }
-        let outcome = self.call_recipe(&syntax, receiver, method, &arguments);
+        let outcome = self
+            .call_recipe(&syntax, receiver)
+            .and_then(|recipe| self.complete_call(&syntax, recipe));
         match outcome {
-            Ok(recipe) => self.complete_expression(&syntax.site, "", recipe),
+            Ok(()) => Ok(()),
             Err(error) if !error.invalidates_command() => {
                 self.constructor_error(&syntax.site, "", error.to_string())
             }
@@ -29,33 +19,26 @@ impl Graph {
         }
     }
 
-    fn call_recipe(
-        &self,
-        syntax: &CallConstruction,
-        receiver: CellId,
-        method: Option<Method>,
-        arguments: &[&LuaArgument],
-    ) -> Result<CellFormula> {
-        let method = match (&syntax.builtin, method) {
-            (Some(BuiltinCall::Filter), _) => Method::Filter,
-            (None, Some(method)) => method,
-            (None, None) => {
-                return crate::context::with(|context| {
-                    if matches!(
-                        context.store.cell_result_required(&receiver)?.value,
-                        crate::semantic_plan::values::Value::Error(_)
-                    ) {
-                        return context
-                            .store
-                            .cell_formula(&receiver)?
-                            .ok_or_else(|| "missing failed call operand".into());
-                    }
-                    Err("metric call has been removed; apply metrics through receiver.name".into())
-                });
-            }
+    fn call_recipe(&self, syntax: &CallConstruction, receiver: CellId) -> Result<CellFormula> {
+        let Some(name) = syntax.method.as_deref() else {
+            return crate::context::with(|c| {
+                if matches!(
+                    c.store.cell_result_required(&receiver)?.value,
+                    crate::semantic_plan::values::Value::Error(_)
+                ) {
+                    return c
+                        .store
+                        .cell_formula(&receiver)?
+                        .ok_or_else(|| "missing failed call operand".into());
+                }
+                Err("metric call has been removed; apply metrics through receiver.name".into())
+            });
         };
+        let method = Method::from_name(name)
+            .ok_or_else(|| CoreError::Invalid(format!("no method {name} for receiver")))?;
+        let arguments = syntax.arguments.iter().collect::<Vec<_>>();
         if method == Method::Case {
-            return self.case_formula(receiver, arguments);
+            return self.case_formula(receiver, &arguments);
         }
         if method == Method::Literal {
             use crate::{lua_boundary::ScalarSyntax, semantic_plan::LiteralKind};

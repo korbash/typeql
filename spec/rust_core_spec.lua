@@ -1,7 +1,10 @@
 local tq=require('typeql')
+local symbolic=require('typeql.dimensions.core')
 local expect=require('spec.support')
 local native=require('typeql.native')
 local json=require('typeql.json')
+tq.set_default_namespace(tq.file_namespace('group_keys'))
+
 describe('Rust core boundary',function()
   it('shares one ordinary Lua function across namespace aliases',function()
     local identity=function(value) return value end
@@ -53,7 +56,7 @@ describe('Rust core boundary',function()
     expect.equal(value.leaf,'preserved')
   end)
 
-  it('records borrowed methods and grouped formulas without construction barriers',function()
+  it('records method calls and grouped formulas without construction barriers',function()
     local ns=tq.file_namespace('builtin_formula_input')
     ns.Item=tq.dimension(tq.Number)
     local Item=ns.Item.with_namespace(ns)
@@ -63,18 +66,14 @@ describe('Rust core boundary',function()
     expect.transport({barriers=0},function()
       local output,grouped,classified,built=native.construction_scope(function()
         local amount=Item.amount
-        local gt=amount.gt
-        local condition=gt(amount,0)
-        local choose=condition.choose
-        local classified=choose(condition,'positive','other')
-        local sum=amount.sum
-        local total=sum(amount,{by=Item.id})
+        local condition=amount:gt(0)
+        local classified=condition:choose('positive','other')
+        local total=amount:sum{by={item_id=Item.id}}
         local out=Item.with_namespace(tq.file_namespace('classification'))
         out.kind=classified
-        local literal=Item.id.literal
-        local built=literal(Item.id,'builder')
+        local built=Item.id:literal('builder')
         out.label=built
-        local grouped=tq.defined(total).with_namespace(tq.file_namespace('grouped_amount'))
+        local grouped=total:defined().with_namespace(tq.file_namespace('grouped_amount'))
         grouped.total=total
         return out,grouped,classified,built
       end)
@@ -108,7 +107,7 @@ describe('Rust core boundary',function()
     require('spec.saved_support').bind(Item,{'id','optional'},'optional_items',{{id=1,optional='present'},{id=2}})
     expect.transport({barriers=0},function()
       local selected=native.construction_scope(function()
-        return tq.defined(Item.optional).with_namespace(schema:only{'optional'})
+        return Item.optional:defined().with_namespace(schema:only{'optional'})
       end)
     end)
   end)
@@ -122,8 +121,8 @@ describe('Rust core boundary',function()
     local Input=ns.Input.with_namespace(ns)
     Input:declare('expanded',ns.Pair|c)
     Input:declare('distinct',a|c)
-    expect.truthy(tq.is_metric(Input.expanded))
-    expect.truthy(tq.is_metric(Input.distinct))
+    expect.truthy(symbolic.is_expr(Input.expanded))
+    expect.truthy(symbolic.is_expr(Input.distinct))
   end)
   -- 5.1 disposition: looks up catalogue data in Rust and preserves false values.
   -- Saved catalog SQL behavior is active in declarations_api; removed data-read,

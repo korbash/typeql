@@ -188,17 +188,17 @@ for _,name in ipairs{'First','Second'} do
 end
 local unit=tq.Unit.with_namespace(tq.namespace('observed'))
 unit.shift=shift+tq.minutes(1)
-local keys=tq.Hour.with_namespace(tq.namespace('observed'))
-keys.total=Event.duration:sum{by=hour}
-keys.avg=Event.duration:avg{by=hour}
-local count=Event:count{by=hour}
-local Rows=tq.defined(count)
+local obs=tq.namespace('observed');tq.set_default_namespace(obs)
+local keys=tq.Hour.with_namespace(obs)
+keys.total=Event.duration:sum{by={group_hour=hour}}
+keys.avg=Event.duration:avg{by={group_hour=hour}}
+local count=Event:count{by={group_hour=hour}}
+local Rows=count:defined()
 local grouped=Rows.with_namespace(tq.namespace('observed'))
-grouped:keys{group_hour=1}
 grouped.group_count=count
-grouped.group_previous=grouped.group_count:lag{order_by=hour}
+grouped.group_previous=grouped.group_count:lag{order_by={group_hour=hour}}
 grouped.group_delta=grouped.group_count-grouped.group_previous
-grouped.group_position=count:row_number{order_by=hour}
+grouped.group_position=count:row_number{order_by={group_hour=hour}}
 Event:declare('category',tq.String|nil)
 Event:declare('score',tq.Number|nil)
 out.category=Event.category:top{by=Event.score,other='Other'}
@@ -614,11 +614,9 @@ for i,check in ipairs(values) do result['check_'..i]=check end
 local code=Row.value:case{{0,'open'},default='closed'}
 result.code=code
 result.narrowed=code:case{{'open',code},default=nil}
-local condition=Row.value.gt
-local choose=condition(Row.value,0).choose
-result.borrowed=choose(condition(Row.value,0),'positive','other')
-local literal=Row.value.literal
-result.built=literal(Row.value,'builder')
+local condition=Row.value:gt(0)
+result.borrowed=condition:choose('positive','other')
+result.built=Row.value:literal('builder')
 return result
 "#,
         &[
@@ -652,6 +650,7 @@ fn saved_identity_lookups_aggregate_results_and_inverse_references_keep_exact_re
     types(
         r#"
 local tq=require('typeql')
+tq.set_default_namespace(tq.file_namespace('group_keys'))
 local ns=tq.use('input')
 ns.Calendar=tq.dimension(tq.Day)
 ns.Event=tq.dimension(tq.Number)
@@ -671,9 +670,9 @@ purchase:declare('user',ns.User|nil)
 local obs=tq.namespace('observed')
 local out=calendar.with_namespace(obs)
 local key=tq.tuple{day=event.day,code=event.key.code}
-local grouped=event.amount:sum{by=key}
+local grouped=event.amount:sum{by={event_key=key}}
 out.day=calendar.day
-out.total=event.amount:sum{by=event.day}:at(calendar.day)
+out.total=event.amount:sum{by={day=event.day}}:at(calendar.day)
 local event_out=event.with_namespace(obs)
 event_out.source=event.key.source
 event_out.code=event.key.code

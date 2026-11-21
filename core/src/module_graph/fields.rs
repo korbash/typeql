@@ -6,7 +6,7 @@ use crate::storage::{CellInput, CellNameKey};
 
 impl Graph {
     pub(super) fn publish_field(&mut self, field: FieldPublication) -> Result<()> {
-        self.publish_metric(field.declaration, true, |graph, key, domain| {
+        self.publish_metric(field.declaration, true, false, |graph, key, domain| {
             let mut result = graph.syntax_cell(field.returns)?;
             if field.nullable {
                 result = graph.nullable_type_input(result)?;
@@ -32,7 +32,7 @@ impl Graph {
     }
 
     pub(super) fn publish_formula(&mut self, formula: FormulaPublication) -> Result<()> {
-        self.publish_metric(formula.declaration, false, |graph, _, domain| {
+        self.publish_metric(formula.declaration, false, false, |graph, _, domain| {
             let body = graph.syntax_cell(formula.formula.reference)?;
             let mut inputs = vec![CellInput::Cell(domain), CellInput::Cell(body)];
             if let Some(returns) = formula.returns {
@@ -52,6 +52,7 @@ impl Graph {
         &mut self,
         declaration: MetricPublication,
         explicit_doc: bool,
+        generated: bool,
         build: impl FnOnce(&Self, &MetricDeclKey, CellId) -> Result<CellFormula>,
     ) -> Result<()> {
         let MetricPublication {
@@ -72,13 +73,45 @@ impl Graph {
                 }
             };
             let domain = self.syntax_cell(domain)?;
-            let owner = crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
-                .ok_or("metric domain must be a dimension")?;
+            let domain_key = match crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
+            {
+                Some(owner) => owner.key()?,
+                // Keep a failed generated projection subscribed to the group recipe.
+                // Names retarget it to the exact domain once the inputs resolve.
+                None if generated => domain,
+                None => return Err("metric domain must be a dimension".into()),
+            };
             let key = MetricDeclKey {
                 namespace,
                 name: name.clone(),
-                domain: owner.key()?,
+                domain: domain_key,
             };
+            if generated
+                && crate::context::with(|c| {
+                    let Some(previous) = c.store.cell_equal_metric_candidate(&key, &domain)? else {
+                        return Ok::<_, CoreError>(false);
+                    };
+                    if previous.metadata.owner() != c.store.name_owner(Some(&location))?.declared_by
+                    {
+                        return Ok(false);
+                    }
+                    let Some(formula) = c.store.cell_formula(&previous.cell)? else {
+                        return Ok(false);
+                    };
+                    let Some(CellInput::Cell(body)) = formula.inputs.get(1) else {
+                        return Ok(false);
+                    };
+                    Ok(c.store
+                        .cell_formula(body)?
+                        .is_some_and(|body| match body.operation {
+                            Operation::GroupKey(role) => role == name,
+                            Operation::CubeLevel => name == "level",
+                            _ => false,
+                        }))
+                })?
+            {
+                return Ok(None);
+            }
             if let Err(error) =
                 crate::context::with(|c| c.store.cell_check_metric_declaration(&key, &domain))
             {
@@ -118,13 +151,14 @@ impl Graph {
                 )
             })?;
             self.validate_family_at(&location, &key.namespace, Some(&name))?;
-            Ok(AddressValue::Published {
+            Ok(Some(AddressValue::Published {
                 cell,
                 key: key.name_key(),
-            })
+            }))
         };
         let value = match publish() {
-            Ok(result) => result,
+            Ok(Some(result)) => result,
+            Ok(None) => return Ok(()),
             Err(error) if !error.invalidates_command() => AddressValue::Cell(complete_at(
                 CellFormula {
                     operation: Operation::Error(error.to_string()),
@@ -140,7 +174,27 @@ impl Graph {
         Ok(())
     }
 
-    fn default_metric_namespace(&self, path: &str) -> Result<String> {
+    pub(super) fn publish_group_projection(
+        &mut self,
+        declaration: MetricPublication,
+        projection: Operation,
+    ) -> Result<()> {
+        self.publish_metric(declaration, false, true, |_, _, domain| {
+            let body = complete(CellFormula {
+                operation: projection,
+                inputs: vec![CellInput::Cell(domain)],
+            })?;
+            Ok(CellFormula {
+                operation: Operation::Formula {
+                    unique: false,
+                    cube_measure: false,
+                },
+                inputs: vec![CellInput::Cell(domain), CellInput::Cell(body)],
+            })
+        })
+    }
+
+    pub(super) fn default_metric_namespace(&self, path: &str) -> Result<String> {
         crate::context::with(|c| {
             let path = c.store.canonical_file_path(path);
             let key = CellNameKey::Project(crate::storage::ProjectName::DefaultNamespace(path));

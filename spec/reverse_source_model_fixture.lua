@@ -1,10 +1,14 @@
 -- Explicit source selection and decoder formulas. The label gives every factory
 -- invocation its own namespace keys; no declaration depends on call order.
 local tq=require('typeql')
+local group_keys=tq.file_namespace('group_keys')
+tq.set_default_namespace(group_keys)
 local Identity=tq.product{source=tq.String,native_id=tq.String}
 return function(label,mode,copies)
   assert(type(label)=='string' and label~='','decoder factory requires a namespace name')
   local schema=tq.namespace(label)
+  local current_role='current_'..label:gsub('[^%w_]','_')
+  local old_role='old_'..label:gsub('[^%w_]','_')
   local Event=tq.dimension(tq.String)
   schema.Event=Event
   local event=Event.with_namespace(schema)
@@ -39,7 +43,7 @@ return function(label,mode,copies)
     elseif mode=='archive' then
       -- A metric as a dimension means its input population. Grouping explicitly
       -- makes current native IDs the facts used by this membership check.
-      local current_keys=tq.defined(reads.current:count{by=c.event_uuid})
+      local current_keys=(reads.current:count{by={[current_role]=c.event_uuid}}):defined()
       old_rows=old_rows:filter(a.legacy_id:is(current_keys):not_())
     end
     local old_values={id=a.legacy_id,time=a.recorded_at,amount=a.units/100,comment=a.note,enabled=a.enabled}
@@ -47,13 +51,13 @@ return function(label,mode,copies)
       local raw=old_rows.with_namespace(Old.columns)
       local key=raw.legacy_id
       local function optional(value)
-        return value:count{by=key}:gt(0):choose(value:min{by=key},nil)
+        return value:count{by={[old_role]=key}}:gt(0):choose(value:min{by={[old_role]=key}},nil)
       end
-      old_rows=tq.defined(old_rows:count{by=key})
-      old_values={time=raw.recorded_at:min{by=key},amount=(raw.units/100):min{by=key},comment=optional(raw.note),enabled=optional(raw.enabled)}
+      old_rows=(old_rows:count{by={[old_role]=key}}):defined()
+      old_values={time=raw.recorded_at:min{by={[old_role]=key}},amount=(raw.units/100):min{by={[old_role]=key}},comment=optional(raw.note),enabled=optional(raw.enabled)}
     end
     local old=old_rows.with_namespace(old_decoded)
-    if copies then old:keys{group_id=1};old_values.id=old.group_id end
+    if copies then old_values.id=old_rows.with_namespace(group_keys)[old_role] end
     old.id=tq.tuple{source='old',native_id=old_values.id}
     old.source='old';old.native_id=old_values.id;old.time=old_values.time
     old.amount=old_values.amount;old.comment=old_values.comment;old.enabled=old_values.enabled

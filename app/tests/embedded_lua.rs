@@ -97,7 +97,7 @@ assert(first~=second,'independent namespace declarations must remain distinct')
 tq.use('first',{prefix='first_'});tq.use('second',{prefix='second_'})
 for _,ns in ipairs{first,second} do
  ns.Row=tq.dimension(tq.Number);local Row=ns.Row.with_namespace(ns);Row:declare('text',tq.String)
- assert(tq.is_metric(Row.text))
+ Row.upper=Row.text:upper()
 end
 io.write('script-errors-ready\n')
 "#,

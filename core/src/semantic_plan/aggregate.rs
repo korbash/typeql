@@ -21,7 +21,7 @@ pub(crate) struct Key {
     pub shape: crate::model::MetricShape,
     pub nullable: bool,
     pub source_key: super::values::ResolvedSourceKey,
-    pub role: Option<String>,
+    pub role: String,
     pub rolled: bool,
 }
 pub(crate) struct Group {
@@ -107,20 +107,10 @@ pub(crate) fn apply(
 pub(super) fn group(
     input: Source,
     source_key: &super::values::ResolvedSourceKey,
-    mut keys: Vec<Key>,
+    keys: Vec<Key>,
     types: &crate::temporal::Types,
 ) -> Result<(super::Type, Group)> {
-    let named = keys.iter().any(|key| key.role.is_some());
     let rollup = keys.iter().any(|key| key.rolled);
-    if named && !rollup {
-        return Err("cube requires at least one rollable role".into());
-    }
-    if named && keys.iter().any(|key| key.role.is_none()) || !named && rollup {
-        return Err("cube axes require distinct names".into());
-    }
-    if named {
-        keys.sort_by(|a, b| a.role.cmp(&b.role));
-    }
     let mut filter = None;
     let mut regular_axes = Vec::new();
     let mut roles = std::collections::BTreeMap::new();
@@ -131,7 +121,8 @@ pub(super) fn group(
         }
         // Population and source predicates never narrow the key type.
         let dtype = key.dtype.without_null(types.require("Null")?)?;
-        if let Some(role) = &key.role {
+        if rollup {
+            let role = &key.role;
             if role == "level" {
                 return Err("cube role level conflicts with the level metric".into());
             }
@@ -168,7 +159,7 @@ pub(super) fn group(
             });
         }
     }
-    let cube = named.then_some(super::CubeSchema { roles });
+    let cube = rollup.then_some(super::CubeSchema { roles });
     let domain = match &cube {
         Some(schema) => super::Type::Cube(schema.clone()),
         None => domain(regular_axes, types)?,
@@ -196,41 +187,31 @@ pub(super) fn domain(
     Ok(axes.fold(first, |domain, axis| domain.product(&axis)))
 }
 
-/// The by syntax has one deterministic decoding rule for original and saved
-/// calls. Named tables retain semantic roles, arrays retain positional keys.
-pub(super) fn arguments(
-    value: Option<&Argument>,
-    out: &mut Vec<(Option<String>, usize)>,
-) -> Result<()> {
-    match value {
-        None => {}
-        Some(value) if value.is_null() => {}
-        Some(Argument::Input(index) | Argument::Dimension(index)) => out.push((None, *index)),
-        Some(Argument::Table(entries))
-            if entries.keys().any(|key| matches!(key, TableKey::Name(_))) =>
-        {
-            for (role, axis) in entries {
-                let TableKey::Name(role) = role else {
-                    return Err("cube axes require nonempty role names".into());
-                };
-                if role.is_empty() || role.contains('\0') {
-                    return Err("cube axes require nonempty role names".into());
-                }
-                let input = axis.input().ok_or("a cube role requires one key metric")?;
-                out.push((Some(role.clone()), input));
+/// A stable role order keeps both the group identity and its projections fixed.
+pub(crate) fn arguments(value: Option<&Argument>) -> Result<Vec<(&str, usize)>> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let error = "aggregation by requires a table of named keys";
+    let Argument::Table(entries) = value else {
+        return Err(error.into());
+    };
+    entries
+        .iter()
+        .map(|(key, axis)| {
+            let TableKey::Name(name) = key else {
+                return Err(error.into());
+            };
+            if !crate::semantics::identifier(name) {
+                return Err(error.into());
             }
-        }
-        Some(Argument::Table(entries)) => {
-            for index in 1..=entries.len() {
-                let value = entries
-                    .get(&TableKey::Index(index))
-                    .ok_or("aggregation dimensions must be an array")?;
-                arguments(Some(value), out)?;
-            }
-        }
-        Some(_) => return Err("aggregation dimension must be a metric, pair, or array".into()),
-    }
-    Ok(())
+            let (Argument::Input(input) | Argument::Dimension(input)) = axis else {
+                return Err("a grouping key requires one scalar expression".into());
+            };
+            let input = *input;
+            Ok((name.as_str(), input))
+        })
+        .collect()
 }
 
 fn result_type(

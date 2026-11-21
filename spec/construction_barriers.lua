@@ -1,5 +1,6 @@
 -- Run each model in a fresh process: require caches must not hide construction.
 local tq=require('typeql')
+tq.set_default_namespace(tq.file_namespace('group_keys'))
 local native=require('typeql.native')
 local expect=require('spec.support')
 local name=assert(arg[1],'expected example module name')

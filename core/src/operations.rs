@@ -151,21 +151,11 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
         false,
         &[Method::Lag.name(), Method::RowNumber.name()],
     ),
-    (
-        "typeql.record",
-        false,
-        &[Method::Count.name(), "alias", "nest"],
-    ),
+    ("typeql.record", false, &[Method::Count.name()]),
     (
         "typeql.row_transform",
         false,
-        &[
-            Method::Filter.name(),
-            "assign",
-            "rename",
-            "drop",
-            "describe",
-        ],
+        &[Method::Filter.name(), "rename"],
     ),
     ("typeql.pair", false, &[]),
 ];
@@ -204,12 +194,11 @@ impl Methods<'_> {
     }
 
     fn common(&self) -> &'static [&'static str] {
-        let common = if self.dimension {
+        let common: &'static [&'static str] = if self.dimension {
             const {
                 &[
                     "declare",
                     "with_namespace",
-                    "keys",
                     "from",
                     "materialized_as",
                     Method::Is.name(),
@@ -259,13 +248,6 @@ impl Methods<'_> {
     fn null_choice(&self) -> bool {
         self.shape == crate::model::MetricShape::Scalar
             && self.storage == crate::storage_kind::StorageKind::Null
-    }
-
-    pub(crate) fn includes(&self, name: &str) -> bool {
-        self.groups().any(|group| group.methods.contains(&name))
-            || self.common().contains(&name)
-            || self.temporal().contains(&name)
-            || (name == Method::Choose.name() && self.null_choice())
     }
 
     pub(crate) fn describe(&self) -> (Vec<MethodDescription>, Vec<MethodDescription>) {

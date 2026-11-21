@@ -2,7 +2,6 @@ local dimensions = require("typeql.dimensions.core")
 local schema = require("typeql.dimensions.schema")
 local M = {
   namespace = require("typeql.namespaces").namespace,
-  ns = require("typeql.namespaces").ns,
   file_namespace = require("typeql.namespaces").file_namespace,
   tuple = dimensions.tuple,
   product = dimensions.product,
@@ -13,8 +12,6 @@ local M = {
   unit = dimensions.unit,
   witness = dimensions.witness,
   value = dimensions.value,
-  is_dimension = dimensions.sets.is,
-  is_metric = dimensions.is_expr,
   Any = dimensions.sets.any, Empty = dimensions.sets.empty,
 }
 
@@ -24,9 +21,6 @@ end
 for _, name in ipairs { "Seconds", "Minutes", "Hours", "Days", "Weeks", "Months", "Quarters", "Years" } do
   M[name:lower()] = function(value) return require("typeql.runtime.declarations").duration(name, value) end
 end
-for _, period in ipairs { "second", "minute", "hour", "day", "week", "month", "quarter", "year" } do
-  M[period] = function(value) value=dimensions.expression(value);return value["to_" .. period](value) end
-end
 
 function M.dimension(representation,options)
   return require('typeql.runtime.declarations').virtual_dimension(representation,options)
@@ -34,9 +28,5 @@ end
 M.catalog = require('typeql.native').file_access(function(path,options)
   return require('typeql.runtime.declarations').catalog(options,path)
 end)
-function M.intersect_types(left, right) return dimensions.sets.intersection(left, right) end
-function M.defined(value) return dimensions.expression(value):defined() end
-function M.as_type(value, dimension) return dimensions.expression(value):as_type(dimension) end
-function M.literal(anchor, value, dimension) return anchor:literal(value, dimension) end
 
 return require('typeql.util').freeze(M,'TypeQL API',true)

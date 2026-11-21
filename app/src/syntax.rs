@@ -817,7 +817,7 @@ pub(crate) fn saved_namespace_reference(
                         },
                     });
                 }
-                if !matches!(method.as_str(), "namespace" | "ns" | "file_namespace") {
+                if !matches!(method.as_str(), "namespace" | "file_namespace") {
                     return None;
                 }
                 if unsafe_name(source, tree.root_node(), &receiver) {
@@ -1135,21 +1135,22 @@ mod tests {
     }
 
     #[test]
-    fn saved_namespace_short_alias_uses_the_same_literal_address() {
-        for call in ["namespace", "ns"] {
-            let source = format!(
-                "local tq=require('typeql')\nlocal ns=tq.{call}('demo')\nlocal x=ns.amount:abs()\n"
-            );
-            let syntax = hover(&source, at(&source, "abs", 1)).unwrap().unwrap();
-            assert_eq!(syntax.role, HoverRole::Method);
-            assert_eq!(syntax.receiver.as_deref(), Some("ns.amount"));
-            assert!(matches!(
-                saved_namespace_reference(&source, source.find("abs").unwrap(), "ns.amount"),
-                Some(Reference::Namespace { namespace: Namespace::Global(namespace), members, qualification: None })
-                    if namespace == "demo" && members == ["amount"]
-            ));
-        }
-        let source="local tq=require('typeql')\nlocal ns=tq.ns('demo'):only{'amount'}\nlocal x=ns.amount\n";
+    fn saved_namespace_view_uses_the_same_literal_address() {
+        let source =
+            "local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nlocal x=ns.amount:abs()\n";
+        let syntax = hover(source, at(source, "abs", 1)).unwrap().unwrap();
+        assert_eq!(syntax.role, HoverRole::Method);
+        assert_eq!(syntax.receiver.as_deref(), Some("ns.amount"));
+        assert!(matches!(
+            saved_namespace_reference(source, source.find("abs").unwrap(), "ns.amount"),
+            Some(Reference::Namespace { namespace: Namespace::Global(namespace), members, qualification: None })
+                if namespace == "demo" && members == ["amount"]
+        ));
+        let removed_alias = source.replace("tq.namespace(", "tq.ns(");
+        assert!(
+            saved_namespace_reference(&removed_alias, removed_alias.len(), "ns.amount").is_none()
+        );
+        let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo'):only{'amount'}\nlocal x=ns.amount\n";
         assert!(saved_namespace_reference(source, source.len(), "ns.amount").is_none());
     }
 

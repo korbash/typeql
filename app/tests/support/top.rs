@@ -12,10 +12,9 @@ local tq=require('typeql')
 local Reading=require('demo.buckets')
 tq.use('readings',{only={'value'}})
 tq.use('reading_buckets')
-local total=Reading.value:sum{by=Reading.bucket}
-local groups=tq.defined(total)
-local out=groups.with_namespace(tq.file_namespace('output'))
-out:keys{bucket=1}
+local ns=tq.file_namespace('output');tq.set_default_namespace(ns)
+local total=Reading.value:sum{by={bucket=Reading.bucket}}
+local out=total:defined().with_namespace(ns)
 out.value=total
 require('demo.row_keys')
 require('demo.cube')
@@ -49,10 +48,9 @@ return out
 const TOP_GROUPED_INPUT: &str = r#"
 local tq=require('typeql')
 local Reading=require('demo.readings')
-local score=Reading.value:sum{by=Reading.sensor}
-local Rows=tq.defined(score)
-local out=Rows.with_namespace(tq.file_namespace('output'))
-out:keys{category=1}
+local ns=tq.file_namespace('output');tq.set_default_namespace(ns)
+local score=Reading.value:sum{by={category=Reading.sensor}}
+local out=score:defined().with_namespace(ns)
 out.score=score
 out.bucket=out.category:top{by=out.score,limit=1,other='Other'}
 return out
@@ -60,6 +58,7 @@ return out
 
 const TOP_CUBE: &str = r#"
 local tq=require('typeql')
+tq.set_default_namespace(tq.file_namespace('group_keys'))
 local Reading=require('demo.buckets')
 tq.use('readings',{only={'value'}})
 tq.use('reading_buckets')

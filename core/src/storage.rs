@@ -98,9 +98,9 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 60; // Metric keys address canonical exact populations.
+const SCHEMA_VERSION: u32 = 61; // Named group projections replace positional projections.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 25; // Direct membership narrowing and named group keys.
+pub(crate) const SEMANTICS_VERSION: u32 = 26; // Named grouping and metric/method access.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");

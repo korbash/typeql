@@ -30,12 +30,8 @@ bin/typeql --run examples/dimensions/builtins.lua
 | `Duration` | Длительности фиксированной длины, представление в секундах |
 | `CalendarDuration` | Календарные смещения, представление в месяцах |
 
-Строка с датой остаётся строкой. Для явного создания факта времени используется
-`tq.value(tq.Time, '2026-06-01')`; теперь его можно проверить через
-`tq.contains(tq.Week & tq.Month, value)`. Само преобразование проверяет дату
-и приводит её к канонической UTC-записи. `p:values(name, type, values)` делает
-такое преобразование для каждого элемента списка. Это сохраняет различие
-между фактом `String` и фактом `Time` с похожим текстовым представлением.
+Строка с датой остаётся строкой. Явный факт времени создаётся выражением
+`tq.value(tq.Time, '2026-06-01')`. Это сохраняет различие между фактом `String` и фактом `Time` с похожим текстовым представлением.
 
 Виртуальные пользовательские базы по-прежнему непересекаются. Встроенные
 уточнения типа `Integer` и `Hour` имеют общего с родителем носителя и
@@ -43,29 +39,18 @@ bin/typeql --run examples/dimensions/builtins.lua
 идентичность фактов.
 
 ```lua
-local Europe = p:values('Europe', tq.String, {'DE', 'FR', 'DE'})
-local Asia = p:values('Asia', tq.String, {'JP', 'SG'})
-local All = Europe | Asia
-local Shared = All & Europe
-local Rest = All & ~Europe
-local Grid = tq.product { country = All, channel = Channels }
-
-local report = tq.result('Страны и каналы', {
-  country = Grid.country,
-  channel = Grid.channel,
-})
+local tq = require('typeql')
+local Grid = tq.product { country = tq.String, channel = tq.String }
+return Grid
 ```
 
-`values` задаёт конечное множество скалярных фактов, проверяет принадлежность элементов
-объявленному типу, исключает `null` и повторы. Объединение сохраняет эту
-семантику. Декартово произведение компилируется в `CROSS JOIN`; `.country` и
+Декартово произведение компилируется в `CROSS JOIN`; `.country` и
 `.channel` возвращают именованные компоненты. Вложенные произведения сохраняют
 структуру: `tq.product { market = tq.product { country = A, channel = B }, region = C }`
 имеет компоненты `.market.country`, `.market.channel`, `.region`.
 
-Произведение типов используется и для ключа запроса:
-`tq.pair(day, active)` имеет тип `Day × (Bool | Null)`, если флаг nullable.
-В позиции ключа группировки `null` исключается до агрегирования.
+При группировке по дню и статусу используется `by = {day = day, active = active}`.
+Факты с `null` в любом ключе исключаются до агрегирования.
 
 ## Точность момента времени
 

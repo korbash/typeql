@@ -118,18 +118,9 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
                             arguments: Value,
                             result: &str|
                  -> Result<()> {
-                    let receiver = reference(graph, input)?;
-                    let callee = format!("{result}:method");
-                    graph.values.insert(
-                        callee.clone(),
-                        AddressValue::Method {
-                            receiver,
-                            method: cell_operation::Method::from_name(name).unwrap(),
-                        },
-                    );
                     graph.call(
                         serde_json::from_value(
-                            json!({"ref":result,"callee":callee,"arguments":arguments}),
+                            json!({"ref":result,"callee":input,"method":name,"arguments":arguments}),
                         )
                         .map_err(|error| CoreError::Invalid(error.to_string()))?,
                     )

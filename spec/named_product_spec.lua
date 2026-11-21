@@ -1,5 +1,6 @@
 local expect=require('spec.support')
 local tq=require('typeql')
+local symbolic=require('typeql.dimensions.core')
 local projection_ns=tq.namespace('OwnedProjectionValues')
 tq.use(projection_ns)
 tq.use("LogicalProductMethods")
@@ -28,7 +29,7 @@ describe('Named Cartesian products',function()
     local ns=tq.namespace('ProductExport')
     ns.PromoRecord=tq.product{code=tq.String,time=tq.Time}
     local named=ns.PromoRecord
-    expect.truthy(tq.is_dimension(named))
+    expect.truthy(symbolic.sets.is(named))
   end)
   it('validates named product field syntax',function()
     expect.raises('at least two',function() tq.product{amount=tq.Number} end)

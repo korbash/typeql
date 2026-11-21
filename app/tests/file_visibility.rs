@@ -269,7 +269,7 @@ fn file_namespace_is_an_ordinary_global_namespace_with_dynamic_exports() {
 }
 #[test]
 fn explicit_views_and_include_preserve_the_chosen_object() {
-    let source=format!("{BASE}local other=tq.namespace('other');(Item).with_namespace(other):declare('a',tq.Number);tq.use(tq.ns('demo'):only{{'a'}}:suffix('_demo'));tq.use('other',{{rename={{a='a_other'}}}});local all=tq.namespace('all');all:include(tq.ns('demo'):only{{'a'}}:prefix('shared_'));tq.use('all');Item.with_namespace(ns).one=Item.a_demo;Item.with_namespace(ns).two=Item.a_other;Item.with_namespace(ns).three=Item.shared_a");
+    let source=format!("{BASE}local other=tq.namespace('other');(Item).with_namespace(other):declare('a',tq.Number);tq.use(tq.namespace('demo'):only{{'a'}}:suffix('_demo'));tq.use('other',{{rename={{a='a_other'}}}});local all=tq.namespace('all');all:include(tq.namespace('demo'):only{{'a'}}:prefix('shared_'));tq.use('all');Item.with_namespace(ns).one=Item.a_demo;Item.with_namespace(ns).two=Item.a_other;Item.with_namespace(ns).three=Item.shared_a");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
     assert_eq!(report["errors"], json!([]));
     assert_ne!(named(&report, "demo", "a"), named(&report, "other", "a"));
@@ -335,7 +335,7 @@ fn a_helper_uses_its_definition_file_scope_including_tail_returns() {
 }
 #[test]
 fn dot_only_api_rejects_named_local_signature_brackets_and_metric_calls() {
-    let source=format!("{BASE}tq.use('demo');local ok=pcall(function() return Item[Item.a] end);assert(not ok);ok=pcall(function() return tq.metric(Item,'named',tq.Number) end);assert(not ok);local bad=Item.a(Item);assert(tq.project==nil);return true");
+    let source=format!("{BASE}tq.use('demo');local ok=pcall(function() return Item[Item.a] end);assert(not ok);ok=pcall(function() return tq.metric(Item,'named',tq.Number) end);assert(not ok);local bad=Item.a(1);local missing=Item:a();assert(tq.project==nil);return true");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
     assert_eq!(report["attempt"]["status"], "success", "{report}");
     assert!(
@@ -1028,7 +1028,7 @@ fn saved_type_aliases_format_exact_nullable_and_shortest_union_covers() {
 }
 #[test]
 fn saved_type_aliases_use_executed_include_and_metric_views() {
-    let source="local tq=require('typeql')\nlocal base=tq.namespace('base');base.Text=tq.String;base.Hidden=tq.Number\nlocal all=tq.namespace('all');all:include(tq.ns('base'):hide{'Hidden'}:rename{Text='Word'}:prefix('p_'):suffix('_s'))\ntq.use('all',{only={'p_Word_s'}})\nlocal ns=tq.namespace('demo');ns.Input=tq.dimension(tq.Number);local item=ns.Input.with_namespace(ns);item:declare('field',tq.String);item:declare('hidden',tq.Number)\nlocal value=item.field;local number=item.hidden\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal base=tq.namespace('base');base.Text=tq.String;base.Hidden=tq.Number\nlocal all=tq.namespace('all');all:include(tq.namespace('base'):hide{'Hidden'}:rename{Text='Word'}:prefix('p_'):suffix('_s'))\ntq.use('all',{only={'p_Word_s'}})\nlocal ns=tq.namespace('demo');ns.Input=tq.dimension(tq.Number);local item=ns.Input.with_namespace(ns);item:declare('field',tq.String);item:declare('hidden',tq.Number)\nlocal value=item.field;local number=item.hidden\nreturn true\n";
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     for _ in 0..3 {
@@ -1053,7 +1053,7 @@ fn editor_at(model: &Model, method: &str, path: &str, source: &str, needle: &str
 }
 #[test]
 fn selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata() {
-    let provider="local tq=require('typeql')\nlocal ns=tq.namespace('metrics')\nns.Input=tq.dimension(tq.Number)\nlocal Input=ns.Input.with_namespace(ns)\nInput:declare('score',tq.String)\nInput.alias_score=Input.score\nInput:declare('secret',tq.Number)\nlocal bridge=tq.namespace('bridge');bridge:include(tq.ns('metrics'):only{'alias_score','secret'}:suffix('_included'))\nlocal all=tq.namespace('all');all:include(tq.ns('metrics'):only{'alias_score','secret'}:suffix('_included'));all:include(tq.ns('bridge'))\nreturn true\n";
+    let provider="local tq=require('typeql')\nlocal ns=tq.namespace('metrics')\nns.Input=tq.dimension(tq.Number)\nlocal Input=ns.Input.with_namespace(ns)\nInput:declare('score',tq.String)\nInput.alias_score=Input.score\nInput:declare('secret',tq.Number)\nlocal bridge=tq.namespace('bridge');bridge:include(tq.namespace('metrics'):only{'alias_score','secret'}:suffix('_included'))\nlocal all=tq.namespace('all');all:include(tq.namespace('metrics'):only{'alias_score','secret'}:suffix('_included'));all:include(tq.namespace('bridge'))\nreturn true\n";
     let source="local tq=require('typeql')\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\ntq.use('all',{only={'alias_score_included','secret_included'},hide={'secret_included'},rename={alias_score_included='points'},prefix='p_',suffix='_s'})\nlocal input=tq.namespace('metrics').Input\nlocal ns=tq.namespace('private');(input).with_namespace(ns):declare('unimported',tq.Number)\nlocal value=input.p_points_s\nreturn true\n";
     let model = Model::new(&[
         (
@@ -1181,7 +1181,6 @@ fn outside_model_editor_reads_explicit_saved_names_and_sdk_without_executing_use
         "set_default_namespace",
         "file_namespace",
         "hours",
-        "day",
     ] {
         assert!(
             sdk["items"]
@@ -1904,7 +1903,7 @@ fn failed_module_before_late_use_keeps_its_cause_after_owner_reopen() {
 #[test]
 fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change() {
     let provider="local tq=require('typeql');local core=tq.namespace('core');core.Row=tq.dimension(tq.Number);local first=tq.namespace('first');local second=tq.namespace('second');(core.Row).with_namespace(first):declare('one',tq.Number);(core.Row).with_namespace(second):declare('two',tq.Number);return true";
-    let bridge="local tq=require('typeql');local report=tq.namespace('report');report:include(tq.ns('first'));return true";
+    let bridge="local tq=require('typeql');local report=tq.namespace('report');report:include(tq.namespace('first'));return true";
     let consumer="local tq=require('typeql');local f=assert(io.open('calls','ab'));f:write('x');f:close();tq.use('report');local Row=tq.namespace('core').Row;local out=tq.namespace('out');Row.with_namespace(out).one=Row.one;Row.with_namespace(out).two=Row.two;Row.with_namespace(out).three=Row.three;return true";
     let model = Model::new(&[
         (

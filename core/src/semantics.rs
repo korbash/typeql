@@ -69,7 +69,7 @@ pub(crate) fn scalar(
     })
 }
 
-fn identifier(value: &str) -> bool {
+pub(crate) fn identifier(value: &str) -> bool {
     let mut chars = value.chars();
     chars
         .next()

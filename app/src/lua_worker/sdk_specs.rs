@@ -126,7 +126,20 @@ fn install_assertions(
     "#,
         )
         .eval()?;
-    let pcall: Function = lua.globals().get("pcall")?;
+    let probe: Function = lua
+        .load(
+            r#"
+            return function(body)
+                local declarations = require('typeql.runtime.declarations')
+                local previous = declarations.begin_reads()
+                local ok, result = pcall(body)
+                if ok then declarations.finish_reads(previous)
+                else declarations.cancel_reads(previous) end
+                return ok, result
+            end
+        "#,
+        )
+        .eval()?;
     let tostring: Function = lua.globals().get("tostring")?;
     let transport = vm.transport.clone();
     lua.globals().set(
@@ -134,7 +147,7 @@ fn install_assertions(
         lua.create_function(move |_, (fragment, body): (Option<String>, Function)| {
             flush.call::<()>(())?;
             scopes.borrow_mut().push(Vec::new());
-            let outcome = pcall.call::<(bool, LuaValue)>(body);
+            let outcome = probe.call::<(bool, LuaValue)>(body);
             let flushed = flush.call::<()>(());
             let references = scopes.borrow_mut().pop().expect("active assertion scope");
             let (ok, failure) = outcome?;

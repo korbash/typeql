@@ -208,7 +208,7 @@ fn d3_use_options_only_transform_metrics_and_include_is_explicit() {
 }
 #[test]
 fn d4_qualified_receivers_and_file_top_level_contract() {
-    let source="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);local qualified=ns.Item.with_namespace(ns);assert(tq.is_dimension(qualified));ns.Alias=qualified;qualified:declare('a',tq.Number);qualified.total=qualified.a+1;return true";
+    let source="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);local qualified=ns.Item.with_namespace(ns);ns.Alias=qualified;qualified:declare('a',tq.Number);qualified.total=qualified.a+1;return true";
     let report = Model::new(&[("demo/model.lua", source)]).rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     metric(&report, "core", "total");
@@ -1802,9 +1802,9 @@ item:from(source,function(read) local raw=read.with_namespace(source.columns);lo
 return item"#;
     for identity in [
         "read",
-        "tq.defined(read)",
+        "read:defined()",
         "tq.one_of{read,read}",
-        "read:count{by=read}",
+        "read:count{by={row=read}}",
     ] {
         let model = Model::new(&[(
             "demo/model.lua",
@@ -1972,8 +1972,8 @@ return flag"#;
 #[test]
 fn h_catalog_duplicates_are_preserved_until_an_explicit_grouped_decoder() {
     let source = r#"local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.String);local item=ns.Item.with_namespace(ns);item:declare('id',tq.String,{inverse=true});item:declare('copies',tq.Number)
-local source=tq.catalog{schema=item,rows={{id='same',copies=1},{id='same',copies=1},{id='',copies=1}}};local decoded=tq.file_namespace('decoded')
-item:from(source,function(read) local raw=read.with_namespace(source.columns);local copies=read:count{by=raw.id};local rows=tq.defined(copies);local out=rows.with_namespace(decoded):keys{id=1};out.copies=copies;return out end,{identity='id'});return item"#;
+local source=tq.catalog{schema=item,rows={{id='same',copies=1},{id='same',copies=1},{id='',copies=1}}};local decoded=tq.file_namespace('decoded');tq.set_default_namespace(decoded)
+item:from(source,function(read) local raw=read.with_namespace(source.columns);local copies=read:count{by={id=raw.id}};local rows=copies:defined();local out=rows.with_namespace(decoded);out.copies=copies;return out end,{identity='id'});return item"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
@@ -2238,7 +2238,7 @@ fn model_code_cannot_read_inferred_types_or_semantic_proofs() {
     let method = format!("{source} local measured=Row.result:returns();return Row");
     let rejected = model.save("demo/model.lua", &method);
     assert!(
-        rejected["errors"].to_string().contains("no metric returns"),
+        rejected["errors"].to_string().contains("no method returns"),
         "{rejected}"
     );
     assert_eq!(rejected["attempt"]["barriers"], 0, "{rejected}");
@@ -2282,7 +2282,7 @@ local Item = schema.Item.with_namespace(schema)
 Item:declare('id', tq.Number, {inverse=true})
 Item:declare('amount', tq.Number)
 local sum = Item.amount:sum()
-local summary = tq.defined(sum).with_namespace(tq.file_namespace('summary'))
+local summary = sum:defined().with_namespace(tq.file_namespace('summary'))
 summary.total = sum
 local stored = summary:materialized_as{database='main', table='item_summary'}
 local decoded = tq.file_namespace('decoder')

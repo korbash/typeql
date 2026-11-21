@@ -4,6 +4,8 @@ local schema = tq.namespace('sql.nominal_identity.schema')
 tq.use(schema, {only={'bot_type','comment'}})
 tq.use('sql.nominal_identity.grouped', {only={'total'}})
 local query = fixture.queries('nominal_identity')
+local group_keys=tq.file_namespace('group_keys')
+tq.set_default_namespace(group_keys)
 
 local function catalog(name, id_type, properties, rows)
   return fixture.catalog(schema, 'sql.nominal_identity', name, id_type, properties, rows)
@@ -18,7 +20,7 @@ local actor = Actor.with_namespace(schema)
 local actor_id = Actor:case{{User,user.id},{Bot,bot.id}}
 query('actors', Actor, {kind=actor.bot_type})
 query('actor_values', Actor, {id=actor_id, kind=actor.bot_type})
-query('projected', tq.defined(actor.bot_type), {id=actor_id, kind=actor.bot_type})
+query('projected', actor.bot_type:defined(), {id=actor_id, kind=actor.bot_type})
 
 local Deal, deal = catalog('Deal', tq.Integer, {actor_id=tq.String | nil, variant=tq.String}, {
   {id=6,actor_id='shared',variant='user'},
@@ -34,9 +36,9 @@ query('references', Deal, {
   is_bot=reference:is(Bot), has_actor=reference:is_not(),
 })
 
-local total = Deal:count{by=reference}
-local grouped = tq.defined(total)
-local keys = grouped.with_namespace(tq.file_namespace('group_keys')):keys{actor=1}
+local total = Deal:count{by={actor=reference}}
+local grouped = total:defined()
+local keys = grouped.with_namespace(group_keys)
 local key = keys.actor
 query('grouped', grouped, {id=key,total=total,kind=key.bot_type})
 query('group_lookup', Deal, {id=deal.id,total=reference.total})
@@ -49,9 +51,9 @@ local alias_user = schema.UserAlias.with_namespace(schema)
 local alias_reference = alias_deal.aliased:choose(
   alias_user.id:inverse(alias_deal.actor_id), user.id:inverse(alias_deal.actor_id)
 )
-local alias_count = AliasDeal:count{by=alias_reference}
-local alias_groups = tq.defined(alias_count)
-local alias_keys = alias_groups.with_namespace(tq.file_namespace('alias_keys')):keys{id=1}
+local alias_count = AliasDeal:count{by={id=alias_reference}}
+local alias_groups = alias_count:defined()
+local alias_keys = alias_groups.with_namespace(group_keys)
 query('alias_group', alias_groups, {id=alias_keys.id,total=alias_count})
 
 local by = {buyer=reference:cube(),seller=reference:cube()}

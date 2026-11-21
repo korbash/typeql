@@ -196,10 +196,9 @@ fn view(formula: &CellFormula) -> Value {
             )
         }
         Defined => ("defined", Value::Null),
-        GroupKey(index) => ("group-key", json!(index)),
+        GroupKey(role) => ("group-key", json!(role)),
         Witness => ("witness", Value::Null),
-        CubePopulation(by) => ("cube-population", json!({"by":argument(by)})),
-        CubeAxis(role) => ("cube-axis", json!(role)),
+        GroupPopulation(by) => ("group-population", json!({"by":argument(by)})),
         CubeLevel => ("cube-level", Value::Null),
         ImplementationRead(binding) => ("implementation-read", json!({"binding":binding})),
         ImplementationColumn(column) => ("implementation-column", json!({"column":column})),

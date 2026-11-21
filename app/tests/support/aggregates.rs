@@ -3,7 +3,7 @@ use super::*;
 fn provider(value: &str, key: &str) -> String {
     format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension(tq.Number)\ncore.Deal=tq.dimension(tq.Number)\ncore.Deal.with_namespace(core):declare('base',tq.Integer)\ncore.Key={key}\ncore.Deal.with_namespace(core):declare('key',core.Key|nil)\ncore.Deal.with_namespace(core):declare('flag',tq.Bool)\ntq.use('core')\ncore.Deal.with_namespace(core).value={value}\nreturn true\n")
 }
-const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\nlocal Key=tq.namespace('core').Key\nlocal Pair=Key*tq.Bool\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nKey.with_namespace(out).total=Deal.value:sum{by=Deal.key}\nPair.with_namespace(out).paired=Deal.value:sum{by=tq.pair(Deal.key,Deal.flag)}\ntq.Unit.with_namespace(out).all=Deal:count()\nKey.with_namespace(out).values=Deal.value:count{by=Deal.key}\nKey.with_namespace(out).distinct=Deal.value:uniq{by=Deal.key}\nKey.with_namespace(out).minimum=Deal.value:min{by=Deal.key}\nKey.with_namespace(out).maximum=Deal.value:max{by=Deal.key}\nKey.with_namespace(out).average=Deal.value:avg{by=Deal.key}\nKey.with_namespace(out).flags=Deal.flag:sum{by=Deal.key}\nKey.with_namespace(out).dependent=Key.total+1\ntq.use('out',{only={'total'}})\nlocal observed_total=Key.total\nreturn true\n";
+const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\nlocal Key=tq.namespace('core').Key\nlocal Pair=Key*tq.Bool\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\ntq.set_default_namespace(tq.file_namespace('group_keys'))\nKey.with_namespace(out).total=Deal.value:sum{by={key=Deal.key}}\nPair.with_namespace(out).paired=Deal.value:sum{by={key=Deal.key,paid=Deal.flag}}\ntq.Unit.with_namespace(out).all=Deal:count()\nKey.with_namespace(out).values=Deal.value:count{by={key=Deal.key}}\nKey.with_namespace(out).distinct=Deal.value:uniq{by={key=Deal.key}}\nKey.with_namespace(out).minimum=Deal.value:min{by={key=Deal.key}}\nKey.with_namespace(out).maximum=Deal.value:max{by={key=Deal.key}}\nKey.with_namespace(out).average=Deal.value:avg{by={key=Deal.key}}\nKey.with_namespace(out).flags=Deal.flag:sum{by={key=Deal.key}}\nKey.with_namespace(out).dependent=Key.total+1\ntq.use('out',{only={'total'}})\nlocal observed_total=Key.total\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     published_body(
         model,
@@ -129,39 +129,37 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
         inspect(&model, &repaired, "total")["result"],
         keyed["result"]
     );
-    // Two explicit reads: core.Deal and out.total. Saved changes recreate
-    // only out.total; each read creation/deletion writes five graph rows.
-    counters(&first, 3, 89, 641, 0);
-    counters(&changed, 1, 29, 381, 29);
-    // The ready queue orders cells by the recipe digest. With typed NameKeys,
-    // late name selection stages four transient cells and still commits 35.
-    counters(&changed_key, 1, 39, 501, 35);
-    counters(&failed, 1, 30, 416, 30);
-    counters(&repaired, 1, 31, 416, 30);
+    // The named key projections share group recipes across all the measures.
+    // Changing the key type rekeys those Names without executing the consumer.
+    counters(&first, 3, 100, 707, 0);
+    counters(&changed, 1, 29, 383, 29);
+    counters(&changed_key, 1, 48, 617, 44);
+    counters(&failed, 1, 30, 418, 30);
+    counters(&repaired, 1, 31, 418, 30);
     assert_eq!(
         first["attempt"]["write_tables"],
         json!({
-            "cells.formulas":89,"cells.refcount":89,"cells.results":89,"cells.users":177,
-            "files":35,"meta":2,"modules":3,"names":69,"names.users":51,
-            "regions":17,"regions.by_file":17,"scopes":3
+            "cells.formulas":99,"cells.refcount":99,"cells.results":99,"cells.users":198,
+            "files":35,"meta":2,"modules":3,"names":76,"names.users":53,
+            "regions":20,"regions.by_file":20,"scopes":3
         })
     );
     assert_eq!(
         changed["attempt"]["write_tables"],
         json!({
-            "cells.formulas":58,"cells.refcount":58,"cells.results":58,"cells.users":134,
+            "cells.formulas":58,"cells.refcount":58,"cells.results":58,"cells.users":136,
             "files":1,"meta":2,"modules":1,"names":23,"names.users":46
         })
     );
     assert_eq!(
         changed_key["attempt"]["write_tables"],
         json!({
-            "cells.formulas":70,"cells.refcount":72,"cells.results":70,"cells.users":162,
-            "files":1,"meta":2,"modules":2,"names":35,"names.users":51,"regions":18,"regions.by_file":18
+            "cells.formulas":88,"cells.refcount":90,"cells.results":88,"cells.users":200,
+            "files":1,"meta":2,"modules":2,"names":43,"names.users":55,"regions":24,"regions.by_file":24
         })
     );
     let repair_tables = json!({
-        "cells.formulas":60,"cells.refcount":63,"cells.results":60,"cells.users":145,
+        "cells.formulas":60,"cells.refcount":63,"cells.results":60,"cells.users":147,
         "files":1,"meta":2,"modules":1,"names":29,"names.users":52,"regions":2,"regions.by_file":1
     });
     assert_eq!(failed["attempt"]["write_tables"], repair_tables);
@@ -340,4 +338,57 @@ fn symbolic_operation_uses_the_method_receiver_without_a_construction_read() {
         rounded["result"]["value"]["Metric"]["expression"]["Node"]["name"],
         "floor"
     );
+}
+
+#[test]
+fn unnamed_grouping_keys_and_missing_methods_have_precise_diagnostics() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.namespace('diagnostic_groups')
+tq.set_default_namespace(ns)
+ns.Row=tq.dimension(tq.Number)
+local D=ns.Row.with_namespace(ns)
+D:declare('amount',tq.Number)
+D.value=7
+local bare=D.amount:sum{by=D.amount}
+local numbered=D.amount:sum{by={D.amount}}
+local mixed=D.amount:sum{by={amount=D.amount,D.amount}}
+local missing_metric=D.filter
+local missing_method=D:value()
+return true
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    let errors = report["errors"].to_string();
+    assert_eq!(
+        errors
+            .matches("aggregation by requires a table of named keys")
+            .count(),
+        3,
+        "{errors}"
+    );
+    assert!(errors.contains("no metric filter"), "{errors}");
+    assert!(errors.contains("no method value"), "{errors}");
+}
+
+#[test]
+fn removed_builder_names_use_the_normal_missing_method_diagnostic() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.namespace('diagnostic_methods')
+ns.Row=tq.dimension(tq.Number)
+local D=ns.Row.with_namespace(ns)
+D:keys{}
+D:nest()
+D:assign()
+D:drop()
+D:describe()
+D:alias()
+return true
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let errors = model.rebuild()["errors"].to_string();
+    for name in ["keys", "nest", "assign", "drop", "describe", "alias"] {
+        assert!(errors.contains(&format!("no method {name}")), "{errors}");
+    }
 }

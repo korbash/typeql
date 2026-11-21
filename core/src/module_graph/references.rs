@@ -43,20 +43,6 @@ impl Graph {
         }
     }
 
-    pub(super) fn method_name(
-        &self,
-        input: &DimensionInput,
-    ) -> Result<Option<cell_operation::Method>> {
-        if let DimensionInput::Address(address) = input {
-            if address.starts_with("@typeql:") {
-                if let AddressValue::Method { method, .. } = self.address_value(address)? {
-                    return Ok(Some(*method));
-                }
-            }
-        }
-        Ok(None)
-    }
-
     pub(crate) fn syntax_cell(&self, reference: DimensionInput) -> Result<CellId> {
         if let DimensionInput::Address(address) = &reference {
             if address.starts_with("@typeql:") {

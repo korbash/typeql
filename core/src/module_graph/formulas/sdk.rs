@@ -57,26 +57,26 @@ impl Graph {
             OneOf { alternatives } => self.logical_union(site, name, alternatives),
             Pair { values, named } => self.sdk_product(site, name, values, true, named),
             Tuple { values, named } => self.sdk_product(site, name, values, false, named),
-            CubePopulation { by } => {
-                let mut inputs = Vec::new();
-                let by = self.argument_recipe(&by, &mut inputs)?;
-                self.complete_expression(
-                    site,
-                    name,
-                    CellFormula {
-                        operation: Operation::CubePopulation(by),
-                        inputs: inputs.into_iter().map(CellInput::Cell).collect(),
-                    },
-                )
+            CubePopulation { by, namespace } => {
+                let population = self.group_population(&by)?;
+                let result = crate::context::with(|c| c.store.cell_result_required(&population))?;
+                if let crate::semantic_plan::values::Value::Error(error) = result.value {
+                    return Err(error.into());
+                }
+                if !matches!(
+                    result.r#type,
+                    crate::semantic_plan::values::StaticType::Set(
+                        crate::semantic_plan::Type::Cube(_)
+                    )
+                ) {
+                    return Err("cube requires at least one rollable role".into());
+                }
+                self.publish_group_keys(site, population, &namespace)?;
+                self.values
+                    .insert(site.reference.clone(), AddressValue::Cell(population));
+                Ok(())
             }
-            CubeAxis { value, role } => {
-                self.sdk_source(site, name, Operation::CubeAxis(role), value)
-            }
-            CubeLevel { value } => self.sdk_source(site, name, Operation::CubeLevel, value),
             Defined { value } => self.sdk_source(site, name, Operation::Defined, value),
-            GroupKey { value, index } => {
-                self.sdk_source(site, name, Operation::GroupKey(index), value)
-            }
             Witness { value } => self.sdk_source(site, name, Operation::Witness, value),
         }
     }

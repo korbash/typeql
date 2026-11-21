@@ -66,22 +66,20 @@ return ranked
 const WINDOW_PLAIN_GROUP: &str = r#"
 local tq=require('typeql')
 local Reading=require('demo.readings')
-local total=Reading.value:sum{by=Reading.day}
-local rows=tq.defined(total)
-local out=rows.with_namespace(tq.file_namespace('output'))
-out:keys{day=1}
+local output=tq.file_namespace('output');tq.set_default_namespace(output)
+local total=Reading.value:sum{by={day=Reading.day}}
+local out=total:defined().with_namespace(output)
 local large=Reading:filter(Reading.value:gte(10)).with_namespace(tq.namespace('readings'))
-out.value=large.value:sum{by=large.day}
-return out
+out.value=large.value:sum{by={large_day=large.day}}
+return out.with_namespace(output:only{'day','value'})
 "#;
 
 const WINDOW_GROUP_MODEL: &str = r#"
 local tq=require('typeql')
 local Reading=require('demo.readings')
-local total=Reading.value:sum{by=Reading.day}
-local Rows=tq.defined(total)
-local out=Rows.with_namespace(tq.file_namespace('output'))
-out:keys{day=1}
+local output=tq.file_namespace('output');tq.set_default_namespace(output)
+local total=Reading.value:sum{by={day=Reading.day}}
+local out=total:defined().with_namespace(output)
 out.value=total
 out.previous=total:lag{order_by=Reading.day}
 out.scoped_previous=out.value:lag{order_by=out.day}
@@ -91,6 +89,7 @@ return out
 "#;
 const WINDOW_CUBE_MODEL: &str = r#"
 local tq=require('typeql')
+tq.set_default_namespace(tq.file_namespace('group_keys'))
 local Reading=require('demo.readings')
 local axes={day=Reading.day,site=Reading.site:cube()}
 local ns=tq.file_namespace('output')

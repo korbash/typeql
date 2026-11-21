@@ -389,7 +389,7 @@ fn assert_saved_basic_operation(
 fn c2_saved_conditionals_recompute_without_consumer_lua() {
     for expression in [
         "i.a:gt(0):choose(i.a,i.a)",
-        "(function() local select=i.a:gt(0).choose; return select(i.a:gt(0),i.a,i.a) end)()",
+        "(function() local condition=i.a:gt(0); return condition:choose(i.a,i.a) end)()",
     ] {
         assert_saved_basic_operation(expression, "Number", "call", json!({"tag":"case"}));
     }
@@ -399,7 +399,7 @@ fn c2_saved_conditionals_recompute_without_consumer_lua() {
 fn c2_saved_coalesce_recomputes_without_consumer_lua() {
     for expression in [
         "i.a:coalesce(0)",
-        "(function() local fallback=i.a.coalesce; return fallback(i.a,0) end)()",
+        "(function() local value=i.a; return value:coalesce(0) end)()",
     ] {
         assert_saved_basic_operation(expression, "Number", "call", json!({"tag":"coalesce"}));
     }
@@ -424,7 +424,7 @@ fn c2_saved_basic_calls_recompute_without_consumer_lua() {
             json!({"tag":"call","name":"floor"}),
         ),
         (
-            "(function() local floor=i.a.floor; return floor(i.a) end)()",
+            "(function() local value=i.a; return value:floor() end)()",
             "Integer",
             json!({"tag":"call","name":"floor"}),
         ),

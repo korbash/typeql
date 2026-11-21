@@ -167,7 +167,6 @@ pub(crate) struct MemberConstruction {
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) scope: DisplayScope,
-    pub(crate) access: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -177,15 +176,8 @@ pub(crate) struct CallConstruction {
     pub(crate) site: ExpressionSite,
     pub(crate) callee: DimensionInput,
     pub(crate) arguments: Vec<LuaArgument>,
-    pub(crate) builtin: Option<BuiltinCall>,
-    #[serde(default)]
-    pub(crate) receiver_argument_normalized: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum BuiltinCall {
-    Filter,
+    pub(crate) method: Option<String>,
+    pub(crate) access_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -302,20 +294,10 @@ pub(crate) enum SdkOperator {
     },
     CubePopulation {
         by: LuaArgument,
-    },
-    CubeAxis {
-        value: DimensionInput,
-        role: String,
-    },
-    CubeLevel {
-        value: DimensionInput,
+        namespace: String,
     },
     Defined {
         value: DimensionInput,
-    },
-    GroupKey {
-        value: DimensionInput,
-        index: usize,
     },
     Witness {
         value: DimensionInput,
@@ -359,10 +341,7 @@ impl SdkOperator {
             Self::Pair { .. } => "pair",
             Self::Tuple { .. } => "tuple",
             Self::CubePopulation { .. } => "cube_population",
-            Self::CubeAxis { .. } => "cube_axis",
-            Self::CubeLevel { .. } => "cube_level",
             Self::Defined { .. } => "defined",
-            Self::GroupKey { .. } => "group_key",
             Self::Witness { .. } => "witness",
             Self::BindingSource { .. } => "binding_source",
             Self::BindingCatalog { .. } => "binding_catalog",

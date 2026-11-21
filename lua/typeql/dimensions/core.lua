@@ -63,74 +63,53 @@ M.unit=setmetatable({},fact_mt)
 facts[M.unit]={type=sets.Unit,value='unit'}
 
 local methods={}
-function methods:filter(predicate)
-  return require('typeql.runtime.declarations').builtin(self,'filter',{predicate})
-end
 -- Normalize a metric's support, never its truthiness. Bool false is defined.
 function M.witness(value)
   if value==nil then return nil end
   if not M.is(value) then return M.unit end
   return require('typeql.runtime.declarations').support('witness',value)
 end
-function methods:defined()
-  return require('typeql.runtime.declarations').support('defined',self)
+function methods.defined(receiver,site)
+  return require('typeql.runtime.declarations').support('defined',receiver,site)
 end
-function methods:from(physical,builder,options)
-  return require("typeql.runtime.declarations").reverse(self,physical,builder,options)
+function methods.from(receiver,site,physical,builder,options)
+  return require('typeql.runtime.declarations').reverse(receiver,physical,builder,options,site)
 end
-methods.materialized_as=require('typeql.native').file_access(function(path,receiver,storage)
-  return require('typeql.runtime.declarations').materialized_as(receiver,storage,path)
-end)
+function methods.materialized_as(receiver,site,storage)
+  return require('typeql.runtime.declarations').materialized_as(receiver,storage,site)
+end
 local publish=require('typeql.native').file_access(function(path,receiver,name,value)
   local q=qualified[receiver];local domain=q and q.receiver or receiver
   return require('typeql.runtime.declarations').publish_metric(domain,name,value,q and q.namespace,path)
 end)
-methods.keys=require('typeql.native').file_access(function(path,receiver,names)
-  assert(type(names)=='table','keys expects a map of names to 1-based group key positions')
-  local fields={}
-  for name,index in pairs(names) do
-    assert(type(name)=='string' and name:match('^[%a_][%w_]*$'),'invalid group key name')
-    assert(not methods[name],'group key conflicts with operation '..name)
-    assert(math.type(index)=='integer' and index>=1,'group key position must be a positive integer')
-    fields[#fields+1]=name
-  end
-  table.sort(fields)
-  local q=qualified[receiver]
-  local domain=q and q.receiver or receiver
-  local declarations=require('typeql.runtime.declarations')
-  for _,name in ipairs(fields) do
-    declarations.publish_metric(domain,name,declarations.group_key(domain,names[name]),q and q.namespace,path)
-  end
-  return receiver
-end)
-local declare=require('typeql.native').file_access(function(path,receiver,name,dtype,options)
+function methods.declare(receiver,site,name,dtype,options)
   local q=qualified[receiver];local domain=q and q.receiver or receiver
-  return require('typeql.runtime.declarations').declare(domain,name,dtype,options,q and q.namespace,path)
-end)
-function methods:declare(name,dtype,options) return declare(self,name,dtype,options) end
+  return require('typeql.runtime.declarations').declare(domain,name,dtype,options,q and q.namespace,site)
+end
 function methods.with_namespace(receiver,namespace)
+  receiver=M.qualified_receiver(receiver) or receiver
   local NS=require('typeql.namespaces');local ns=assert(NS.state(namespace),'expected a namespace or view')
-  local q=setmetatable({}, {__index=function(_,key)
-    if key=='declare' then return methods.declare end
-    if key=='with_namespace' then return function(next) return methods.with_namespace(receiver,next) end end
-    return methods[key] or require('typeql.runtime.declarations').member(receiver,key,nil,ns)
-  end,__newindex=publish,__metatable=false})
+  local q=setmetatable({}, {__index=M.member,__newindex=publish,__metatable=false})
   qualified[q]={receiver=receiver,namespace=namespace};sets.share_reference(q,receiver);ds[q]=ds[receiver];return q
 end
 function M.publish(receiver,name,value) return publish(receiver,name,value) end
-local function member(receiver,key)
-  assert(type(key)=='string','metric application uses receiver.name; receiver[metric] has been removed')
-  if key=='with_namespace' then return function(ns) return methods.with_namespace(receiver,ns) end end
-  local state=es[receiver]
-  if state and rawget(state,'member_namespace') then
-    return require('typeql.runtime.declarations').member(state.namespace_receiver,key,state.member_namespace)
-  end
-  return methods[key]
-    or require('typeql.runtime.declarations').member(receiver,key)
+function M.member(receiver,key)
+  local namespace=M.qualified_namespace(receiver)
+  local scope=namespace and require('typeql.namespaces').state(namespace)
+  return require('typeql.runtime.declarations').member(receiver,key,scope)
 end
-sets.lookup=member
+function M.invoke_method(receiver,site,args)
+  local name=site.name
+  if name=='with_namespace' then return methods.with_namespace(receiver,args[1]) end
+  local method=methods[name]
+  if method then return method(receiver,site,table.unpack(args,1,args.n)) end
+  local set_method=sets.is(receiver) and sets.method(name)
+  if set_method then return set_method(receiver,table.unpack(args,1,args.n)) end
+  return require('typeql.runtime.declarations').builtin(receiver,site,args)
+end
+sets.lookup=M.member
 sets.apply=function() error('dimension calls have been removed; use value:is(dimension)',2) end
-expr_mt.__index=member
+expr_mt.__index=M.member
 expr_mt.__tostring=function(x)
   local state=es[x]
   local dtype=state and rawget(state,'type')
@@ -140,7 +119,7 @@ expr_mt.__eq=function(a,b)
   return rawequal(a,b)
 end
 expr_mt.__newindex=M.publish
-decl_mt.__index=member
+decl_mt.__index=M.member
 decl_mt.__tostring=function(x) return sets.name(es[x].domain)..'.'..es[x].name end
 decl_mt.__newindex=expr_mt.__newindex
 decl_mt.__eq=expr_mt.__eq

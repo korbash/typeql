@@ -1,6 +1,8 @@
 local tq = require('typeql')
 local fixture = require('support')
 local query = fixture.queries('set_union')
+local group_keys=tq.file_namespace('group_keys')
+tq.set_default_namespace(group_keys)
 
 local function base(namespace, table_name)
   local schema = tq.namespace(namespace)
@@ -41,9 +43,9 @@ query('distinct', distinct, {
 count('distinct_count', distinct)
 count('independent_count', tq.one_of{first_base,copied_base})
 
-local total = A.amount:sum{by=A.optional}
-local grouped = tq.defined(total)
-local keys = grouped.with_namespace(tq.file_namespace('group_keys')):keys{key=1}
+local total = A.amount:sum{by={key=A.optional}}
+local grouped = total:defined()
+local keys = grouped.with_namespace(group_keys)
 local groups = tq.one_of{grouped,grouped}
 query('groups', groups, {key=keys.key, total=total})
 
@@ -65,7 +67,7 @@ end, 'label')
 local grid = tq.product{item=first_base,tag=tags.Tag}
 local tagged = grid.with_namespace(tq.namespace('sql.union.tagged'))
 tagged.tag_label = grid.tag.label
-local included = tq.defined(tagged.tag_label)
+local included = tagged.tag_label:defined()
 count('product_count', tq.one_of{included,included})
 query('empty_projection', overlap, {})
 

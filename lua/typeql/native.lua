@@ -3,7 +3,7 @@ assert(_VERSION == 'Lua 5.4', 'TypeQL requires Lua 5.4')
 local json = require('typeql.json')
 local paths = require('typeql.paths')
 local native=require('typeql._host')
-assert(native.abi==10, 'incompatible TypeQL SDK ABI; rebuild the SDK')
+assert(native.abi==11, 'incompatible TypeQL SDK ABI; rebuild the SDK')
 local M={library=paths.normalize(assert(package.searchpath('typeql.native',package.path)))}
 local function failure(message,code)
   if not code then return message end
@@ -54,7 +54,7 @@ function M.command(fn,...)
     end,table.unpack(args,1,args.n)))
     if not values[1] then error(values[2],0) end
     local declarations=package.loaded['typeql.runtime.declarations']
-    if declarations then declarations.flush() end
+    if declarations then declarations.finish_reads();declarations.flush() end
     return table.unpack(values,2,values.n)
   end
   local result
@@ -71,10 +71,15 @@ package.searchers[2]=function(name)
   local loader,path=lua_searcher(name)
   if type(loader)~='function' then return loader,path end
   return function(...)
-    local values=table.pack(loader(...))
     local declarations=package.loaded['typeql.runtime.declarations']
-    if type(declarations)=='table' then declarations.flush() end
-    return table.unpack(values,1,values.n)
+    local previous=type(declarations)=='table' and declarations.begin_reads()
+    local values=table.pack(pcall(loader,...))
+    if type(declarations)=='table' then
+      if values[1] then declarations.finish_reads(previous);declarations.flush()
+      else declarations.cancel_reads(previous) end
+    end
+    if not values[1] then error(values[2],0) end
+    return table.unpack(values,2,values.n)
   end,path
 end
 return M

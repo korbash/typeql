@@ -4,6 +4,8 @@ local tq=require('typeql')
 local objects=require('examples.dimensions.builtin_schema')
 local ns=tq.namespace('builtin_schema')
 tq.use(ns)
+local keys=tq.file_namespace('group_keys')
+tq.set_default_namespace(keys)
 local function catalog(name,values)
   local dimension=objects[name];local schema=dimension.with_namespace(ns)
   local rows={};for _,value in ipairs(values) do rows[#rows+1]={value=value} end
@@ -11,8 +13,10 @@ local function catalog(name,values)
   local decoded=tq.file_namespace(name)
   schema:from(source,function(read)
     local raw=read.with_namespace(source.columns)
-    local grouped=tq.defined(read:count{by=raw.value})
-    return grouped.with_namespace(decoded):keys{value=1}
+    local grouped=read:count{by={[name]=raw.value}}:defined()
+    local output=grouped.with_namespace(decoded)
+    output.value=grouped.with_namespace(keys)[name]
+    return output
   end,{identity='value'})
   return dimension
 end
@@ -66,8 +70,8 @@ temporal.week=event.at:to_week();temporal.month=event.at:to_month();temporal.qua
 temporal.next_hour=hour+tq.hours(1);temporal.finer=hour+tq.minutes(1);temporal.next_month=event.at:to_month()+tq.months(1)
 temporal.work_seconds=(event.work+event.work):in_seconds();temporal.elapsed_seconds=((hour+tq.hours(1))-hour):in_seconds()
 temporal.optional_hour=event.optional_at:to_hour();temporal.aligned_hour=event.at:is(tq.Hour)
-local key=tq.pair(day,event.active)
-local daily_amount=event.amount:sum{by=key};local Daily=tq.defined(daily_amount);exports.daily=Daily
+local key={day=day,active=event.active}
+local daily_amount=event.amount:sum{by=key};local Daily=daily_amount:defined();exports.daily=Daily
 local daily=exports.daily.with_namespace(tq.namespace('builtin_query.daily'))
-daily:keys{day=1,active=2};daily.total=daily_amount;daily.count=Event:count{by=key}
+daily.day=Daily.with_namespace(keys).day;daily.active=Daily.with_namespace(keys).active;daily.total=daily_amount;daily.count=Event:count{by=key}
 return values

@@ -39,19 +39,11 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
     };
     let alias_value = evaluate(&mut evaluator, &alias_formula, &cells);
     let alias = insert(&mut cells, alias_formula, alias_value);
-    let aggregate = |cells: &mut Cells, evaluator: &mut Evaluator, method, first, second, named| {
-        let roles = if named {
-            [
-                TableKey::Name("buyer".into()),
-                TableKey::Name("seller".into()),
-            ]
-        } else {
-            [TableKey::Index(1), TableKey::Index(2)]
-        };
-        let keys = roles
+    let aggregate = |cells: &mut Cells, evaluator: &mut Evaluator, method, first, second| {
+        let keys = ["buyer", "seller"]
             .into_iter()
             .enumerate()
-            .map(|(index, role)| (role, Syntax::Input(index + 1)))
+            .map(|(index, role)| (TableKey::Name(role.into()), Syntax::Input(index + 1)))
             .collect();
         let formula = CellFormula {
             operation: Operation::Call {
@@ -75,7 +67,6 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
         "sum",
         buyer_rolled.clone(),
         seller_rolled.clone(),
-        true,
     );
     let average = aggregate(
         &mut cells,
@@ -83,7 +74,6 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
         "avg",
         seller_rolled.clone(),
         buyer_rolled.clone(),
-        true,
     );
     let aliased = aggregate(
         &mut cells,
@@ -91,7 +81,6 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
         "sum",
         alias,
         seller_rolled.clone(),
-        true,
     );
     let partial = aggregate(
         &mut cells,
@@ -99,7 +88,6 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
         "sum",
         buyer.clone(),
         seller_rolled.clone(),
-        true,
     );
     let other_partial = aggregate(
         &mut cells,
@@ -107,9 +95,8 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
         "sum",
         buyer_rolled.clone(),
         seller.clone(),
-        true,
     );
-    let detail = aggregate(&mut cells, &mut evaluator, "sum", buyer, seller, false);
+    let detail = aggregate(&mut cells, &mut evaluator, "sum", buyer, seller);
     let keys = [
         user.union(&types["String"]).unwrap(),
         types["String"].union(&user).unwrap(),
@@ -124,7 +111,6 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
         "sum",
         buyer_rolled.clone(),
         keys[0].clone(),
-        true,
     );
     let commuted = aggregate(
         &mut cells,
@@ -132,7 +118,6 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
         "sum",
         buyer_rolled.clone(),
         keys[1].clone(),
-        true,
     );
     let role_type_changed = aggregate(
         &mut cells,
@@ -140,7 +125,6 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
         "sum",
         keys[0].clone(),
         buyer_rolled.clone(),
-        true,
     );
     let cube_domain = |cells: &Cells, cell: &CellId| {
         let StaticType::Metric(dtype) = &cells[cell].1.r#type else {
@@ -200,7 +184,7 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
         insert(cells, formula, result)
     };
     let population = CellFormula {
-        operation: crate::storage::cell_operation::Operation::CubePopulation(
+        operation: crate::storage::cell_operation::Operation::GroupPopulation(
             crate::storage::cell_operation::Argument::Table(
                 [
                     (
@@ -226,13 +210,13 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
     let buyer_axis = project(
         &mut cells,
         &mut evaluator,
-        Operation::CubeAxis("buyer".into()),
+        Operation::GroupKey("buyer".into()),
         &rows,
     );
     let seller_axis = project(
         &mut cells,
         &mut evaluator,
-        Operation::CubeAxis("seller".into()),
+        Operation::GroupKey("seller".into()),
         &rows,
     );
     let row_level = project(&mut cells, &mut evaluator, Operation::CubeLevel, &rows);
@@ -290,7 +274,7 @@ fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
     }
 }
 #[test]
-fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inputs() {
+fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_named_inputs() {
     let (mut types, item) = setup();
     types.insert(
         "Unit".into(),
@@ -331,7 +315,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
                     TableKey::Name("by".into()),
                     Syntax::Table(
                         (1..=keys.len())
-                            .map(|i| (TableKey::Index(i), Syntax::Input(i)))
+                            .map(|i| (TableKey::Name(format!("key_{i}")), Syntax::Input(i)))
                             .collect(),
                     ),
                 )]
@@ -405,21 +389,19 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
     };
     let pair_result = evaluate(&mut evaluator, &pair, &cells);
     let pair = insert(&mut cells, pair, pair_result);
-    let paired = call(&amount, std::slice::from_ref(&pair), "sum");
-    let paired_result = evaluate(&mut evaluator, &paired, &cells);
-    paired_result.validate_inputs(&paired).unwrap();
-    assert_eq!(paired_result.type_hash, two_result.type_hash);
-    let Value::Metric(plan) = &paired_result.value else {
-        panic!("{paired_result:?}")
+    let incompatible = call(&amount, &[pair], "sum");
+    assert!(matches!(
+        evaluate(&mut evaluator, &incompatible, &cells).value,
+        Value::Error(_)
+    ));
+    let Value::Metric(plan) = &two_result.value else {
+        panic!("{two_result:?}");
     };
     let Source::Group { dimensions, .. } = &plan.source else {
-        panic!("group")
+        panic!("group");
     };
-    assert!(matches!(&dimensions[0],Expr::PairElement{input,index:0} if input==&pair));
-    assert!(matches!(&dimensions[1],Expr::PairElement{input,index:1} if input==&pair));
-    assert_eq!(
-        paired.inputs,
-        vec![CellInput::Cell(amount.clone()), CellInput::Cell(pair)]
+    assert!(
+        matches!(dimensions.as_slice(), [Expr::Input(first), Expr::Input(second)] if first == &nullable_key && second == &other)
     );
     // Different source predicates retain different exact formula/source plans
     // while the aggregate's static key/result types remain identical.
@@ -631,7 +613,7 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
                 cell_operation::TableKey::Name("by".into()),
                 cell_operation::Argument::Table(
                     [(
-                        cell_operation::TableKey::Name("bad".into()),
+                        cell_operation::TableKey::Index(1),
                         cell_operation::Argument::Input(0),
                     )]
                     .into(),
@@ -671,7 +653,11 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
         operation: Operation::Call {
             method: Method::Sum,
             arguments: vec![Syntax::Table(
-                [(TableKey::Name("by".into()), Syntax::Input(1))].into(),
+                [(
+                    TableKey::Name("by".into()),
+                    Syntax::Table([(TableKey::Name("key".into()), Syntax::Input(1))].into()),
+                )]
+                .into(),
             )],
         },
     };
@@ -756,7 +742,11 @@ fn saved_aggregate_nullable_values_empty_key_domain_and_nonnull_false_zero_empty
             method: Method::from_name(method).unwrap(),
             arguments: if key.is_some() {
                 vec![Syntax::Table(
-                    [(TableKey::Name("by".into()), Syntax::Input(1))].into(),
+                    [(
+                        TableKey::Name("by".into()),
+                        Syntax::Table([(TableKey::Name("key".into()), Syntax::Input(1))].into()),
+                    )]
+                    .into(),
                 )]
             } else {
                 vec![]
@@ -893,7 +883,7 @@ fn saved_aggregate_duration_rules_reuse_temporal_typing() {
 }
 
 #[test]
-fn aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_counts() {
+fn aggregate_presentation_preserves_pre_group_filters_named_keys_and_fact_counts() {
     let (mut types, item) = setup();
     types.insert(
         "Unit".into(),
@@ -949,25 +939,6 @@ fn aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_counts(
     let amount = field(&mut cells, "amount", &types["Integer"], false);
     let key = field(&mut cells, "buyer", &nullable, true);
     let flag = field(&mut cells, "flag", &types["Bool"], false);
-    let pair = CellFormula {
-        operation: crate::storage::cell_operation::Operation::Product {
-            pair: true,
-            named: false,
-            fields: vec![
-                crate::storage::cell_operation::Component {
-                    name: None,
-                    value: crate::storage::cell_operation::Argument::Input(0),
-                },
-                crate::storage::cell_operation::Component {
-                    name: None,
-                    value: crate::storage::cell_operation::Argument::Input(1),
-                },
-            ],
-        },
-        inputs: vec![CellInput::Cell(key.clone()), CellInput::Cell(flag)],
-    };
-    let pair_result = evaluate(&mut evaluator, &pair, &cells);
-    let pair = insert(&mut cells, pair, pair_result);
     let compile = |cells: &Cells, id: &CellId| {
         let graph=sql_fixture::dimension(&cells, id, "total",|_,_|serde_json::from_value::<crate::model::Relation>(json!({"id":0,"tag":"table","name":"facts","table":"db.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"db.facts","column":"id"}},{"name":"amount","kind":"number","physical":{"table":"db.facts","column":"amount"}},{"name":"buyer","kind":"string","nullable":true,"physical":{"table":"db.facts","column":"buyer"}},{"name":"flag","kind":"boolean","physical":{"table":"db.facts","column":"flag"}}]})).unwrap()).unwrap();
         crate::sql::compile_graph(graph).unwrap().sql
@@ -983,15 +954,22 @@ fn aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_counts(
                 method: crate::storage::cell_operation::Method::from_name(method).unwrap(),
                 arguments: vec![crate::storage::cell_operation::Argument::Table(
                     [(
-                        crate::storage::cell_operation::TableKey::Name("by".into()),
-                        crate::storage::cell_operation::Argument::Input(1),
+                        TableKey::Name("by".into()),
+                        Syntax::Table(
+                            [
+                                (TableKey::Name("buyer".into()), Syntax::Input(1)),
+                                (TableKey::Name("flag".into()), Syntax::Input(2)),
+                            ]
+                            .into(),
+                        ),
                     )]
                     .into(),
                 )],
             },
             inputs: vec![
                 CellInput::Cell(receiver.clone()),
-                CellInput::Cell(pair.clone()),
+                CellInput::Cell(key),
+                CellInput::Cell(flag),
             ],
         };
         let completed = evaluate(&mut evaluator, &formula, &cells);
@@ -1049,8 +1027,8 @@ fn aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_counts(
             method: crate::storage::cell_operation::Method::Sum,
             arguments: vec![crate::storage::cell_operation::Argument::Table(
                 [(
-                    crate::storage::cell_operation::TableKey::Name("by".into()),
-                    crate::storage::cell_operation::Argument::Input(1),
+                    TableKey::Name("by".into()),
+                    Syntax::Table([(TableKey::Name("buyer".into()), Syntax::Input(1))].into()),
                 )]
                 .into(),
             )],

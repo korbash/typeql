@@ -12,14 +12,15 @@ A:declare('amount', tq.Number)
 A:declare('backend', tq.String)
 local a = A:materialized_as{database='fixture',table='ImportAStorage'}
 local decoded = tq.file_namespace('grouped_a')
+tq.set_default_namespace(decoded)
 A:from(a, function(read)
   local raw = read.with_namespace(a.columns)
   local key = raw.id
-  local grouped = tq.defined(read:count{by=key})
-  local out = grouped.with_namespace(decoded):keys{id=1}
+  local grouped = (read:count{by={id=key}}):defined()
+  local out = grouped.with_namespace(decoded)
   -- Copies have identical values for each declared key.
-  out.amount = raw.amount:min{by=key}
-  out.backend = raw.backend:min{by=key}
+  out.amount = raw.amount:min{by={id=key}}
+  out.backend = raw.backend:min{by={id=key}}
   return out
 end, {identity='id'})
 

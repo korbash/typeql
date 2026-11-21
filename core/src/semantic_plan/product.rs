@@ -119,16 +119,3 @@ pub(crate) fn apply(
         nullable: false,
     })
 }
-
-/// Ordered component types of the existing left-associated pair product.
-pub(crate) fn component_types(dtype: &Type, count: usize) -> Result<Vec<Type>> {
-    if count == 1 {
-        return Ok(vec![dtype.clone()]);
-    }
-    let Some(crate::sets::Node::Product { left, right, .. }) = dtype.set_node() else {
-        return Err("aggregation pair has no product type".into());
-    };
-    let mut fields = component_types(left, count - 1)?;
-    fields.push(right.clone());
-    Ok(fields)
-}

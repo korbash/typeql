@@ -32,17 +32,24 @@ fn named_projection_uses_the_computed_group_key() {
     let source = r#"
 local tq=require('typeql')
 local Deal=require('demo.deals')
-local key=Deal.buyer:lower()
+local lower=tq.namespace('lower_sales');tq.set_default_namespace(lower)
+local key={email=Deal.buyer:lower()}
 local revenue=Deal.amount:sum{by=key}
-local sales=tq.defined(revenue).with_namespace(tq.namespace('lower_sales')):keys{email=1}
+local sales=revenue:defined().with_namespace(lower)
 sales.revenue=revenue;sales.deals=Deal:count{by=key}
-local alternate=Deal.amount:sum{by=Deal.buyer:upper()}
-tq.defined(alternate).with_namespace(tq.namespace('upper_sales')):keys{email=1}
+require('demo.alternate')
 local observed=sales.with_namespace(tq.file_namespace('observed'))
 observed.email=sales.email;observed.revenue=sales.revenue;observed.deals=sales.deals
 return observed
 "#;
-    let model = Model::new(&[("demo/deals.lua", DEALS), ("demo/model.lua", source)]);
+    let alternate = r#"
+local tq=require('typeql')
+local Deal=require('demo.deals')
+local upper=tq.namespace('upper_sales');tq.set_default_namespace(upper)
+local total=Deal.amount:sum{by={email=Deal.buyer:upper()}}
+return total:defined().with_namespace(upper)
+"#;
+    let model = Model::new(&[("demo/deals.lua", DEALS), ("demo/model.lua", source), ("demo/alternate.lua",alternate)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let domain_key = |space| {
@@ -85,11 +92,12 @@ fn three_aggregate_stages_share_buyer_and_country_relations() {
     let source = r#"
 local tq=require('typeql')
 local Deal=require('demo.deals')
-local by=tq.pair(Deal.country,Deal.buyer)
+local groups=tq.file_namespace('buyers');tq.set_default_namespace(groups)
+local by={country=Deal.country,buyer=Deal.buyer}
 local total=Deal.amount:sum{by=by}
-local buyers=tq.defined(total).with_namespace(tq.file_namespace('buyers')):keys{country=1,buyer=2}
+local buyers=total:defined().with_namespace(groups)
 buyers.total=total
-local mean=buyers.total:avg{by=buyers.country}
+local mean=buyers.total:avg{by={average_country=buyers.country}}
 local out=tq.Unit.with_namespace(tq.file_namespace('out'))
 out.largest=mean:max()
 out.smallest=mean:min()
@@ -165,7 +173,7 @@ return out
     assert!(
         report["errors"]
             .to_string()
-            .contains("metric call has been removed"),
+            .contains("no method fact"),
         "{report}"
     );
 }
@@ -211,7 +219,7 @@ local Deal=require('demo.deals')
 local ns=tq.namespace('metric_sql')
 local min_amt=tq.Number:parameter('min_amt','Minimum deal amount')
 local large=Deal:filter(Deal.amount:gt(min_amt)).with_namespace(ns)
-local out=tq.file_namespace('output')
+local out=tq.file_namespace('output');tq.set_default_namespace(out)
 "#;
     let rows = json!([
         {"id":1,"buyer":"a","amount":5},
@@ -229,7 +237,7 @@ local out=tq.file_namespace('output')
         ),
         (
             "grouped",
-            "local total=large.amount:sum{by=large.buyer}; local rows=tq.defined(total).with_namespace(out); rows:keys{buyer=1}; rows.total=total; return rows",
+            "local total=large.amount:sum{by={buyer=large.buyer}}; local rows=total:defined().with_namespace(out); rows.total=total; return rows",
             json!([{"buyer":"b","total":50}]),
         ),
         (
@@ -262,8 +270,9 @@ fn as_type_requires_containment_in_the_exact_target_set() {
     let source = r#"
 local tq=require('typeql')
 local Deal=require('demo.deals')
+tq.set_default_namespace(tq.file_namespace('group_keys'))
 local RuDeals=Deal:filter(Deal.country:eq('RU')).with_namespace(tq.namespace('metric_sql'))
-local RuKeys=tq.defined(RuDeals:count{by=RuDeals.country})
+local RuKeys=RuDeals:count{by={country=RuDeals.country}}:defined()
 local out=Deal.with_namespace(tq.file_namespace('output'))
 out.country=Deal.country:as_type(RuKeys)
 return out
@@ -277,4 +286,44 @@ return out
         "{}",
         report["errors"]
     );
+}
+
+#[test]
+fn two_reports_share_a_key_name_on_disjoint_domains_in_one_namespace() {
+    let source = r#"
+local tq=require('typeql')
+local Deal=require('demo.deals')
+local keys=tq.namespace('report_keys')
+tq.set_default_namespace(keys)
+tq.use(keys)
+local internal=Deal.amount:sum{by={email=Deal.amount:literal('sales@internal.test')}}
+local external=Deal.amount:sum{by={email=Deal.amount:literal('sales@external.test')}}
+local internal_sales=internal:defined()
+local external_sales=external:defined()
+local out=tq.Unit.with_namespace(tq.file_namespace('output'))
+out.internal=internal_sales.email:min()
+out.external=external_sales.email:min()
+return out
+"#;
+    let model = Model::new(&[("demo/deals.lua", DEALS), ("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
+    assert_eq!(
+        report["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row[0] == "report_keys"
+                && row[1].as_str().is_some_and(|key| key.starts_with("email\0")))
+            .count(),
+        2
+    );
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({
+        "tables":[deal_table(json!([{"id":1,"buyer":"a","amount":5}]))],
+        "queries":[{"name":"same named key on disjoint reports",
+            "sql":query["sql"],"parameters":query["parameters"],
+            "expected":[{"internal":"sales@internal.test","external":"sales@external.test"}]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 1);
 }

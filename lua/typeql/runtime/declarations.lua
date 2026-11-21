@@ -7,11 +7,20 @@ local seed_builtins=true
 local builtins
 local unbound=setmetatable({}, {__mode='k'})
 local symbols=setmetatable({}, {__mode='k'})
-local member_receivers=setmetatable({}, {__mode='k'})
+local members=setmetatable({}, {__mode='k'})
+local pending_members={}
+local function emit_member(member)
+  if not member.emitted then
+    member.emitted=true
+    return member.record
+  end
+end
 local function remember(value,ref) symbols[value]=ref end
 local generation=N.reference_generation()
 function M.begin_request()
   seed_builtins=true
+  pending_members={}
+  members=setmetatable({}, {__mode='k'})
   local current=N.reference_generation()
   if current~=generation then generation=current;symbols=setmetatable({}, {__mode='k'}) end
 end
@@ -24,7 +33,22 @@ local function append(record)
   records[#records+1]=record
   if #records>=64 then M.flush() end
 end
-function M.discard_pending() records=J.array() end
+function M.discard_pending() records=J.array();pending_members={} end
+function M.begin_reads()
+  local previous=pending_members
+  pending_members={}
+  return previous
+end
+function M.finish_reads(previous)
+  for _,member in ipairs(pending_members) do
+    if not member.called then
+      local record=emit_member(member)
+      if record then append(record) end
+    end
+  end
+  pending_members=previous or {}
+end
+function M.cancel_reads(previous) pending_members=previous end
 function M.flush()
   if #records==0 then return end
   local batch=records;records=J.array()
@@ -50,6 +74,11 @@ function M.reference(value,slot)
     if binding then return {['$typeql_name']=binding} end
     local cell=rawget(S.state(value),'cell_reference')
     if cell then return {['$typeql_cell']=cell} end
+  end
+  local member=members[value]
+  if member then
+    local record=emit_member(member)
+    if record then append(record) end
   end
   local symbol=symbols[value]
   if symbol then return symbol..(slot and ':'..slot or '') end
@@ -159,9 +188,9 @@ local function publication_namespace(namespace)
   assert(state.name,'cannot publish through a namespace view')
   return state.name
 end
-function M.declare(domain,name,returns,options,namespace,path)
+function M.declare(domain,name,returns,options,namespace,site)
   local spec={};for key,value in pairs(options or {}) do spec[key]=value end
-  spec.namespace=publication_namespace(namespace);spec.access_path=path
+  spec.namespace=publication_namespace(namespace);spec.access_path=site.scope.path;spec.definition=site.location
   return M.metric(domain,name,returns,spec)
 end
 function M.publish_metric(domain,name,value,namespace,path,cube_measure)
@@ -204,7 +233,7 @@ function M.file_scope(path,imports)
 end
 local function node(kind,fields)
   local ref=token()
-  fields.kind=kind;fields.ref=ref;fields.location=location()
+  fields.kind=kind;fields.ref=ref;fields.location=fields.location or location()
   local value
   if fields.dimension_result then
     local D=require('typeql.dimensions.core')
@@ -258,14 +287,7 @@ function M.build_cube(by,metrics,namespace,path)
   for _,name in ipairs(measures) do
     assert(by[name]==nil,'cube metric conflicts with role '..name)
   end
-  local rows=node('sdk',{name='cube_population',by=argument(by),label='CubeRow',dimension_result=true})
-  local reference=M.reference(rows)
-  for _,role in ipairs(roles) do
-    local projection=node('sdk',{name='cube_axis',value=reference,role=role})
-    M.publish_metric(rows,role,projection,namespace,path)
-  end
-  local level=node('sdk',{name='cube_level',value=reference})
-  M.publish_metric(rows,'level',level,namespace,path)
+  local rows=node('sdk',{name='cube_population',by=argument(by),namespace=publication_namespace(namespace),label='CubeRow',dimension_result=true})
   for _,name in ipairs(measures) do
     M.publish_metric(rows,name,metrics[name],namespace,path,true)
   end
@@ -290,14 +312,14 @@ local function qualified_scope(value,path)
   end
   return context
 end
-function M.materialized_as(dimension,storage,path)
+function M.materialized_as(dimension,storage,site)
   local D=require('typeql.dimensions.core')
   assert(D.sets.is(dimension),'materialized_as expects a dimension')
   assert(type(storage)=='table' and type(storage.database)=='string' and storage.database~='' and type(storage.table)=='string' and storage.table~='','materialized_as expects database and table')
   for name in pairs(storage) do assert(name=='database' or name=='table','materialized_as accepts only database and table') end
   local source=require('typeql.source').new()
   local ref=token();remember(source,ref)
-  append{kind='sdk',name='binding_source',ref=ref,domain=M.reference(dimension),storage=storage,scope=qualified_scope(dimension,path),location=location()}
+  append{kind='sdk',name='binding_source',ref=ref,domain=M.reference(dimension),storage=storage,scope=qualified_scope(dimension,site.scope.path),location=site.location}
   return source
 end
 function M.catalog(options,path)
@@ -326,7 +348,7 @@ function M.catalog(options,path)
   append{kind='sdk',name='binding_catalog',ref=ref,domain=M.reference(schema),rows=rows,label=options.name,scope=qualified_scope(schema,path),location=location()}
   return source
 end
-function M.reverse(target,physical,builder,options)
+function M.reverse(target,physical,builder,options,site)
   local D=require('typeql.dimensions.core');local Source=require('typeql.source')
   assert(D.sets.is(target),'from target must be a dimension')
   assert(type(builder)=='function','from requires an explicit builder function')
@@ -352,7 +374,7 @@ function M.reverse(target,physical,builder,options)
   end
   local decoded=builder(named and input or input[1])
   assert(D.sets.is(decoded) and D.qualified_namespace(decoded),'from builder must return a dimension qualified with its decoded namespace/view')
-  append{kind='sdk',name='binding_from',ref=token(),target=M.reference(target),target_scope=qualified_scope(target),sources=sources,decoded=M.reference(decoded),decoded_scope=qualified_scope(decoded),identity=options.identity,location=location()}
+  append{kind='sdk',name='binding_from',ref=token(),target=M.reference(target),target_scope=qualified_scope(target,site.scope.path),sources=sources,decoded=M.reference(decoded),decoded_scope=qualified_scope(decoded,site.scope.path),identity=options.identity,location=site.location}
   return target
 end
 function M.product(name,...)
@@ -370,11 +392,9 @@ function M.product(name,...)
   end
   return node('sdk',{name=name,values=values,named=named,scope=file_scope_context()})
 end
-function M.group_key(value,index)
-  return node('sdk',{name='group_key',value=M.reference(value),index=index,scope=file_scope_context()})
-end
-function M.support(name,value)
-  return node('sdk',{name=name,value=M.reference(value),dimension_result=name=='defined',scope=file_scope_context()})
+function M.support(name,value,site)
+  return node('sdk',{name=name,value=M.reference(value),dimension_result=name=='defined',
+    scope=site and site.scope or file_scope_context(),location=site and site.location})
 end
 function M.union(values,options)
   assert(type(values)=='table' and #values>=2,'tq.one_of expects an array of at least two metrics')
@@ -388,16 +408,19 @@ function M.union(values,options)
   return node('sdk',{name='one_of',alternatives=references,
     label=options.name or 'Union',dimension_result=true,scope=file_scope_context()})
 end
-function M.member(receiver,name,access,namespace)
+function M.member(receiver,name,namespace)
   assert(type(name)=='string','metric application uses receiver.name; receiver[metric] has been removed')
   local D=require('typeql.dimensions.core')
   local context=file_scope_context()
   if namespace then context.namespace=namespace.namespace or namespace.name;context.views=namespace.views;context.source=namespace.source and M.reference(namespace.source) end
-  local value=node('member',{receiver=M.reference(receiver),name=name,scope=context,access=access})
-  member_receivers[value]=receiver
-  if not access and (name=='fields' or name=='ops') then
-    local state=D.state(value);state.member_namespace=name;state.namespace_receiver=receiver
-  end
+  local value=D.symbol_expression()
+  local ref=token()
+  local member={receiver=receiver,record={
+    kind='member',ref=ref,receiver=M.reference(receiver),name=name,scope=context,location=location()
+  }}
+  remember(value,ref)
+  members[value]=member
+  pending_members[#pending_members+1]=member
   return value
 end
 function M.binary(left,right,operator)
@@ -407,18 +430,29 @@ function M.unary(value,operator)
   return node('unary',{value=M.reference(value),operator=operator})
 end
 function M.call(value,...)
-  local args=table.pack(...);local arguments=J.array()
-  local D=require('typeql.dimensions.core')
-  local receiver=member_receivers[value]
-  local self=args[1]
-  local first=receiver and rawequal(receiver,D.qualified_receiver(self) or self) and 2 or 1
-  for i=first,args.n do arguments[#arguments+1]=argument(args[i]) end
-  return node('call',{callee=M.reference(value),arguments=arguments,receiver_argument_normalized=first==2})
+  local args=table.pack(...)
+  local member=members[value]
+  if member then
+    local name=member.record.name
+    if rawequal(args[1],member.receiver) then
+      member.called=true
+      return require('typeql.dimensions.core').invoke_method(member.receiver,member.record,table.pack(table.unpack(args,2,args.n)))
+    end
+    if name=='with_namespace' and args.n==1 then
+      member.called=true
+      return require('typeql.dimensions.core').invoke_method(member.receiver,member.record,args)
+    end
+  end
+  local arguments=J.array()
+  for i=1,args.n do arguments[i]=argument(args[i]) end
+  return node('call',{callee=M.reference(value),arguments=arguments})
 end
-function M.builtin(value,name,values)
+function M.builtin(value,site,values)
   local D=require('typeql.dimensions.core')
-  local arguments=J.array();for i=1,values.n or #values do arguments[i]=argument(values[i]) end
-  local dimension_result=name=='filter' and D.sets.is(value)
-  return node('call',{callee=M.reference(value),builtin=name,arguments=arguments,dimension_result=dimension_result})
+  local arguments=J.array()
+  for i=1,values.n do arguments[i]=argument(values[i]) end
+  local dimension_result=site.name=='filter' and D.sets.is(value)
+  return node('call',{callee=M.reference(value),method=site.name,arguments=arguments,
+    access_path=site.scope.path,location=site.location,dimension_result=dimension_result})
 end
 return M

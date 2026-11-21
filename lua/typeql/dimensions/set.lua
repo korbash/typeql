@@ -97,11 +97,8 @@ end
 function methods:intersect(other) return M.intersection(self,other) end
 function methods:nullable() return M.union(self,M.Null) end
 function methods:without_null() return M.subtract(self,M.Null) end
-mt.__index=function(self,key)
-  if methods[key] then return methods[key] end
-  if M.lookup then local v=M.lookup(self,key); if v~=nil then return v end end
-  return methods[key]
-end
+function M.method(name) return methods[name] end
+mt.__index=function(self,key) return M.lookup(self,key) end
 mt.__bor=M.public_union
 mt.__band=function(a,b) local t=M.intersection(a,b);return M.on_operation and M.on_operation('intersection',t,a,b) or t end
 mt.__mul=function(a,b) local t=M.product(a,b);return M.on_operation and M.on_operation('product',t,a,b) or t end

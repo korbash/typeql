@@ -65,7 +65,7 @@ impl Evaluator {
         use Operation::*;
         let value = match &formula.operation {
             Defined | Witness => self.support(formula, &mut fetch),
-            GroupKey(index) => self.group_key(formula, *index, &mut fetch),
+            GroupKey(role) => self.group_key(formula, role, &mut fetch),
             ImplementationRead(_) | ImplementationColumn(_) => {
                 self.implementation(formula, &mut fetch)
             }
@@ -78,7 +78,8 @@ impl Evaluator {
                 named,
                 fields,
             } => self.product(formula, *pair, *named, fields, &mut fetch),
-            CubePopulation(_) | CubeAxis(_) | CubeLevel => self.cube(formula, &mut fetch),
+            GroupPopulation(by) => self.group_population(formula, by, &mut fetch),
+            CubeLevel => self.cube_level(formula, &mut fetch),
             Call { method, arguments } => match method.evaluator() {
                 Evaluation::Aggregate => self.aggregate(formula, *method, arguments, &mut fetch),
                 Evaluation::Cube => self.cube_key(formula, arguments, &mut fetch),

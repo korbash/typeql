@@ -4,6 +4,7 @@ local saved = require('spec.saved_support')
 local namespace = 'sql.compile_contracts'
 local queries = tq.namespace(namespace)
 local function scope(name) return tq.namespace(namespace .. '.' .. name) end
+tq.set_default_namespace(scope('group_keys'))
 tq.use('JoinRoleInputs', {only={'email','id'}})
 tq.use('ActorNavigationDetails', {only={'title'}})
 
@@ -262,7 +263,7 @@ do
   User:declare('id',tq.Number,{inverse=true})
   User:declare('confirmed',tq.Bool|nil)
   saved.bind(User,{'id','confirmed'},'confirmed_users')
-  local present=tq.defined(User.confirmed).with_namespace(ns:only{'id'})
+  local present=User.confirmed:defined().with_namespace(ns:only{'id'})
   queries.present = present
 end
 
@@ -334,7 +335,7 @@ do
   Event:declare('amount',tq.Number)
   saved.bind(Event,{'id','day','category','amount'},'calendar_events')
   local key=tq.tuple{day=Event.day,category=Event.category}
-  local total=Event.amount:sum{by=key}
+  local total=Event.amount:sum{by={calendar_key=key}}
   local out=Event.with_namespace(scope('shifted_amount'))
   local previous=Event.day-tq.days(1)
   local next_day=tq.days(1)+Event.day
@@ -418,7 +419,7 @@ do
   queries.runtime = Item
 end
 
--- Borrowed method calls retain their classification and grouping plans.
+-- Method calls retain their classification and grouping plans.
 do
   local ns=scope('builtin_formula_input')
   ns.Item=tq.dimension(tq.Number)
@@ -427,18 +428,14 @@ do
   Item:declare('amount',tq.Number)
   saved.bind(Item,{'id','amount'},'formula_items',{{id=1,amount=5}})
   local amount=Item.amount
-  local gt=amount.gt
-  local condition=gt(amount,0)
-  local choose=condition.choose
-  local classified=choose(condition,'positive','other')
-  local sum=amount.sum
-  local total=sum(amount,{by=Item.id})
+  local condition=amount:gt(0)
+  local classified=condition:choose('positive','other')
+  local total=amount:sum{by={item_id=Item.id}}
   local out=Item.with_namespace(scope('classification'))
   out.kind=classified
-  local literal=Item.id.literal
-  local built=literal(Item.id,'builder')
+  local built=Item.id:literal('builder')
   out.label=built
-  local grouped=tq.defined(total).with_namespace(scope('grouped_amount'))
+  local grouped=total:defined().with_namespace(scope('grouped_amount'))
   grouped.total=total
   queries.borrowed = Item
   queries.grouped = grouped
@@ -468,7 +465,7 @@ do
   Item:declare('id',tq.Number,{inverse=true})
   Item:declare('optional',tq.String|nil)
   saved.bind(Item,{'id','optional'},'optional_items',{{id=1,optional='present'},{id=2}})
-  local selected = tq.defined(Item.optional)
+  local selected = Item.optional:defined()
   queries.defined = selected
 end
 

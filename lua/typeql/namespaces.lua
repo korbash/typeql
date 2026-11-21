@@ -100,7 +100,6 @@ function M.source_columns(source)
   local object=setmetatable({}, {__index=methods,__newindex=function() error('source column views are immutable') end,__metatable=false})
   views[object]={source=source,views=J.array()};return object
 end
-M.ns=M.namespace
 local function normalize(value,options)
   local state=as_view(value)
   if options then state=as_view(view(value,options)) end

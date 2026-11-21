@@ -59,7 +59,7 @@ require('demo.empty')
 -- helper namespace scenario
 local chain_value=chain_again.renamed
 local standard_value=ns.Item
-local short=tq.ns('inputs')
+local short=tq.namespace('inputs')
 local short_value=short.Item
 if false then
   local emoji='😀';local numeric=model.number_field:abs()
@@ -68,7 +68,7 @@ if false then
   local anonymous=(function() return model.number_field end)():abs()
   local textual=file_view.saved_short_1:upper()
   local dynamic=file_view.saved_short_1:abs()
-  local missing_ns=tq.ns('missing.saved')
+  local missing_ns=tq.namespace('missing.saved')
   local missing_value=missing_ns.Item
 end
 local imported=tq.namespace('inputs').Item
@@ -91,7 +91,7 @@ return true
             },
         );
         fs::write(root.join("demo/model.lua"), &model).unwrap();
-        let source = "local s = require('demo.model')()\nlocal value = s.Model.field\nlocal tq=require('typeql')\nlocal outside=tq.ns('inputs')\nlocal ref=outside.Item\n";
+        let source = "local s = require('demo.model')()\nlocal value = s.Model.field\nlocal tq=require('typeql')\nlocal outside=tq.namespace('inputs')\nlocal ref=outside.Item\n";
         fs::write(root.join("view.lua"), source).unwrap();
         let uri = typeql_lsp::platform::file_uri(&root.join("view.lua"));
         let mut input = Vec::new();

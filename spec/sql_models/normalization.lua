@@ -50,7 +50,7 @@ query('flags', Flags, {value=flags.id,label=flags.label,enabled=flags.enabled,am
 query('partial_names', InputKind, {kind=input_kind.id,name=kind.id:inverse(input_kind.id).name})
 query('actors', Actor, {id=actor_id,kind=actor.bot_type})
 query('nested', AnyActor, {id=AnyActor:case{{User,user.id},{Bot,bot.id},{Service,service.id}},kind=AnyActor.with_namespace(derived).bot_type})
-local filtered = tq.defined(actor.bot_type)
+local filtered = actor.bot_type:defined()
 query('filtered', filtered, {id=bot.id,kind=actor.bot_type})
 query('references', Deal, {id=deal.id,kind=reference.bot_type})
 query('reference_details', Deal, {id=deal.id,name=reference.bot_type.name,comment=reference.bot_type.comment})

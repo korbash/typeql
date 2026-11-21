@@ -67,6 +67,8 @@ function M.new(read_only)
     self.loading[name]=true
     local executing=false
     local recorded=false
+    local declarations=require("typeql.runtime.declarations")
+    local previous_reads=declarations.begin_reads()
     local ok,result=pcall(function()
       local input=assert(source_open(path,'rb'))
       local source=input:read('*a');input:close()
@@ -77,7 +79,7 @@ function M.new(read_only)
       if self.builder then native.emit{operation='transport',method='module_executing',name=name,path=path};executing=true end
       require('typeql.namespaces').begin_file(path)
       local value=definitions.execute_module(chunk,name,path,source)
-      local declarations=require('typeql.runtime.declarations')
+      declarations.finish_reads(previous_reads)
       declarations.flush()
       if value==nil then value=true end
       if not self.read_only then
@@ -90,7 +92,7 @@ function M.new(read_only)
       end
       return value
     end)
-    if not ok then require('typeql.runtime.declarations').discard_pending() end
+    if not ok then declarations.discard_pending();declarations.cancel_reads(previous_reads) end
     if executing then
       local failure
       if not ok then

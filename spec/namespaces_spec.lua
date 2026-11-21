@@ -1,4 +1,5 @@
 local tq=require('typeql')
+local symbolic=require('typeql.dimensions.core')
 local expect=require('spec.support')
 local fixture=require('spec.namespace_fixture')
 local sources=require('spec.namespace_sources_fixture')
@@ -19,8 +20,8 @@ describe('Namespaces',function()
     local function bind_right() right.Code=tq.String end
     local function build(reverse)
       if reverse then bind_right();bind_left() else bind_left();bind_right() end
-      expect.truthy(tq.is_dimension(tq.namespace('NamespaceOriginLeft').Code))
-      expect.truthy(tq.is_dimension(tq.namespace('NamespaceOriginRight').Code))
+      expect.truthy(symbolic.sets.is(tq.namespace('NamespaceOriginLeft').Code))
+      expect.truthy(symbolic.sets.is(tq.namespace('NamespaceOriginRight').Code))
     end
     build(false)
     expect.raises('duplicate export NamespaceOriginRight.Code',function() build(true) end)
@@ -32,7 +33,7 @@ describe('Namespaces',function()
   it('creates stable global namespaces and validates names and values',function()
     local core=tq.namespace('NamespaceValidation')
     expect.truthy(rawequal(core,tq.namespace('NamespaceValidation')))
-    expect.truthy(rawequal(core,tq.ns('NamespaceValidation')))
+    expect.truthy(rawequal(core,tq.namespace('NamespaceValidation')))
     for _,invalid in ipairs{false,1,{}} do
       expect.raises('non-empty string',function() tq.namespace(invalid) end)
     end
@@ -49,8 +50,8 @@ describe('Namespaces',function()
     expect.raises('dimensions, metrics or functions',function() core.missing=nil end)
     core.Number=tq.Number
     local dynamic='Text';core[dynamic]=tq.String
-    expect.truthy(tq.is_dimension(tq.namespace('NamespaceValidation').Number))
-    expect.truthy(tq.is_dimension(tq.namespace('NamespaceValidation').Text))
+    expect.truthy(symbolic.sets.is(tq.namespace('NamespaceValidation').Number))
+    expect.truthy(symbolic.sets.is(tq.namespace('NamespaceValidation').Text))
     expect.equal(select('#',tq.namespace('NamespaceValidation').Text),1)
   end)
   it('publishes logical dimensions and metrics to the catalog and imports',function()
@@ -58,17 +59,17 @@ describe('Namespaces',function()
     local core=tq.namespace('NamespaceFixtureCore')
     sources.declare(raw)
     fixture.declare(raw,core)
-    expect.truthy(tq.is_dimension(tq.namespace('NamespaceFixtureCore').Items))
-    expect.truthy(tq.is_metric(raw.Items.with_namespace(core).double))
-    expect.truthy(tq.is_metric(raw.Items.fixture_double))
+    expect.truthy(symbolic.sets.is(tq.namespace('NamespaceFixtureCore').Items))
+    expect.truthy(symbolic.is_expr(raw.Items.with_namespace(core).double))
+    expect.truthy(symbolic.is_expr(raw.Items.fixture_double))
   end)
   it('publishes compound-domain metrics independently of a row owner',function()
     local ns=tq.namespace('NamespaceCompound')
     ns.Items=tq.dimension(tq.Number);ns.Archive=tq.dimension(tq.Number);ns.Other=tq.dimension(tq.Number)
     local domain=(ns.Items | ns.Archive).with_namespace(ns)
     domain:declare('amount',tq.Number)
-    expect.truthy(tq.is_metric(ns.Items.compound_amount))
-    expect.truthy(tq.is_metric(ns.Archive.compound_amount))
+    expect.truthy(symbolic.is_expr(ns.Items.compound_amount))
+    expect.truthy(symbolic.is_expr(ns.Archive.compound_amount))
     expect.raises('metric compound_amount is not applicable',function() return ns.Other.compound_amount end)
   end)
   it('shares registration with export and preserves the original binding',function()
@@ -76,13 +77,13 @@ describe('Namespaces',function()
     ns.Value=tq.Number
     local function duplicate(value)
       expect.raises('duplicate export NamespaceReplacement.Value',function() ns.Value=value end)
-      expect.truthy(tq.is_dimension(ns.Value))
+      expect.truthy(symbolic.sets.is(ns.Value))
     end
     local memoized=tq.Number
     local function factory(key) ns[key]=memoized end
     expect.raises('duplicate export NamespaceReplacement.Value',function() factory('Value') end)
     factory('OtherValue')
-    expect.truthy(tq.is_dimension(ns.OtherValue))
+    expect.truthy(symbolic.sets.is(ns.OtherValue))
     duplicate(tq.Number);duplicate(tq.String);duplicate(nil);duplicate(function() return true end)
     local action=function() return true end
     ns.Action=action
@@ -107,7 +108,7 @@ describe('Namespaces',function()
     expect.raises('no metric late_double',function() return Row.late_double end)
     Row.with_namespace(ns):declare('amount',tq.Number)
     Row.with_namespace(ns).double=Row.late_amount*2
-    expect.truthy(tq.is_metric(Row.late_double))
+    expect.truthy(symbolic.is_expr(Row.late_double))
   end)
   it('requires explicit reexports and resolves equal-domain conflicts by renamed file imports',function()
     local raw=tq.namespace('NamespaceResolutionRaw')
@@ -117,7 +118,7 @@ describe('Namespaces',function()
     local Row=raw.Row
     Row.with_namespace(raw):declare('value',tq.Number)
     Row.with_namespace(core):declare('value',tq.String)
-    report:include(tq.ns('NamespaceResolutionRaw'):only{'value'})
+    report:include(tq.namespace('NamespaceResolutionRaw'):only{'value'})
     Row.with_namespace(report).inherited=Row.with_namespace(raw).value
     -- A reexport does not acquire priority over another equal-domain candidate.
     expect.raises('ambiguous',function() return Row.conflicting_value end)
