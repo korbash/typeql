@@ -44,7 +44,7 @@ or filter existing facts. A nullable source field does not make a constant null
 or remove the row. A mixed tuple retains null in the affected component only.
 A source on a declaration must agree with the source of its metric expressions.
 
-The existing `metric:literal(value[, dimension])` and
-`tq.literal(metric, value[, dimension])` remain supported. Use them when an
+`metric:literal(value[, dimension])` remains supported; the function form
+`tq.literal` is absent. Use the method when an
 explicit anchor or a semantic type is required. A bare Lua string stays a string;
 constant conversion does not parse dates or assign nominal entity types.

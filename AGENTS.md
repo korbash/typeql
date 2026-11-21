@@ -38,6 +38,14 @@ Key rules:
 - Relations are declared only on the many side as single-valued metrics
   (`Deal.buyer`). There are no reverse collections such as `User.deals`;
   aggregate with `by` and publish the result as an ordinary metric.
+- Every `by` key is named: `by = {email = expression}`. An unnamed key is an error;
+  names are never inferred from metrics or Lua variables. The name becomes a metric
+  on the exact grouped set. There is no `:keys` method or positional key access.
+- The public API has one spelling per operation. Absent: `tq.ns`, `tq.intersect_types`,
+  the function forms `tq.defined`, `tq.as_type`, `tq.literal`, `tq.second`…`tq.year`,
+  `tq.is_dimension`, `tq.is_metric`, and the methods `nest`, `assign`, `drop`,
+  `describe`. Use `tq.namespace` and the methods `x:defined()`,
+  `x:as_type(T)`, `a:literal(v, T)`, `x:to_second()`…`x:to_year()`.
 - A cube has its own structural row dimension with named axis and aggregate
   metrics. An axis is identified by its role. Fact identity includes the schema,
   the set of present roles and their key facts. Reordering fields preserves
