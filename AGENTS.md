@@ -44,7 +44,7 @@ Key rules:
 - The public API has one spelling per operation. Absent: `tq.ns`, `tq.intersect_types`,
   the function forms `tq.defined`, `tq.as_type`, `tq.literal`, `tq.second`…`tq.year`,
   `tq.is_dimension`, `tq.is_metric`, and the methods `nest`, `assign`, `drop`,
-  `describe`. Use `tq.namespace` and the methods `x:defined()`,
+  `describe`, `alias`. Use `tq.namespace` and the methods `x:defined()`,
   `x:as_type(T)`, `a:literal(v, T)`, `x:to_second()`…`x:to_year()`.
 - A cube has its own structural row dimension with named axis and aggregate
   metrics. An axis is identified by its role. Fact identity includes the schema,

@@ -217,7 +217,7 @@ finite literal declarations) распределить по 5.1–5.4 в перв
   `methods.keys`, проекцию ключа по номеру и `keys` из подсказок.
 - Удалить `tq.ns`, `tq.intersect_types`, `tq.defined`, `tq.as_type`, `tq.literal`,
   `tq.second`…`tq.year`, `tq.is_dimension`, `tq.is_metric` и имена `nest`, `assign`,
-  `drop`, `describe` из таблицы методов редактора.
+  `drop`, `describe`, `alias` из таблицы методов редактора.
 - Перевести `examples` и `spec` на методы и именованные ключи.
 
 Приёмка: ключ без имени — ошибка; `sales.email` для вычисляемого ключа; два ключа
