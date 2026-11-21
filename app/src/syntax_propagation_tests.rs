@@ -159,9 +159,8 @@ fn a_broken_constructor_invalidates_the_whole_module_without_replay() {
         let errors = host
             .published()
             .unwrap()
-            .inspect(typeql_core::read_model::InspectTarget::Namespace {
-                namespace: format!("@error/{name}"),
-                name: None,
+            .inspect(typeql_core::read_model::InspectTarget::Diagnostics {
+                module: name.to_owned(),
             })
             .unwrap();
         let errors = serde_json::to_value(errors).unwrap();

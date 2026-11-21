@@ -10,15 +10,37 @@ pub enum CoreError {
     Semantic(SemanticError),
     Internal(String),
     Limit(String),
+    Read(ReadFailure),
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReadFailure {
+    AmbiguousMetric {
+        name: String,
+        context: AmbiguityContext,
+        candidates: Vec<crate::read_model::BindingView>,
+    },
+    SchemaDiagnostics {
+        diagnostics: Vec<crate::CellDiagnostic>,
+    },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AmbiguityContext {
+    Expression,
+    DimensionDisplay,
+}
+
 impl CoreError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::InputConflict(_) => "input-conflict",
             Self::Storage(_) => "storage",
-            Self::Invalid(_) | Self::UnavailableReference(_) | Self::Semantic(_) => {
-                "invalid-request"
-            }
+            Self::Invalid(_)
+            | Self::UnavailableReference(_)
+            | Self::Semantic(_)
+            | Self::Read(_) => "invalid-request",
             Self::Internal(_) => "internal",
             Self::Limit(_) => "resource-limit",
         }
@@ -37,7 +59,7 @@ impl CoreError {
     pub(crate) fn invalidates_command(&self) -> bool {
         !matches!(
             self,
-            Self::Invalid(_) | Self::UnavailableReference(_) | Self::Semantic(_)
+            Self::Invalid(_) | Self::UnavailableReference(_) | Self::Semantic(_) | Self::Read(_)
         )
     }
 }
@@ -55,6 +77,7 @@ impl fmt::Display for CoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Semantic(error) => f.write_str(&error.message),
+            Self::Read(error) => error.fmt(f),
             Self::InputConflict(s)
             | Self::Storage(s)
             | Self::Invalid(s)
@@ -65,6 +88,40 @@ impl fmt::Display for CoreError {
     }
 }
 impl std::error::Error for CoreError {}
+
+impl fmt::Display for ReadFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AmbiguousMetric {
+                name,
+                context,
+                candidates,
+            } => {
+                write!(f, "ambiguous metric {name}")?;
+                if *context == AmbiguityContext::DimensionDisplay {
+                    f.write_str(" in dimension display")?;
+                }
+                for (index, candidate) in candidates.iter().enumerate() {
+                    f.write_str(if index == 0 { ": " } else { ", " })?;
+                    write!(f, "{}.{}", candidate.namespace, candidate.exported_name)?;
+                    if let Some(location) = &candidate.definition {
+                        write!(f, " ({}:{})", location.path, location.line)?;
+                    }
+                }
+                Ok(())
+            }
+            Self::SchemaDiagnostics { diagnostics } => {
+                for (index, diagnostic) in diagnostics.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str("\n")?;
+                    }
+                    write!(f, "{diagnostic}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticError {

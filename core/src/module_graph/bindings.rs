@@ -148,7 +148,7 @@ impl Graph {
         &mut self,
         site: &ExpressionSite,
         input: DimensionInput,
-        rows: Vec<BTreeMap<String, PhysicalLiteral>>,
+        rows: Vec<BTreeMap<String, crate::datum::Datum>>,
         label: Option<String>,
         scope: &DisplayScope,
     ) -> Result<()> {
@@ -173,10 +173,7 @@ impl Graph {
                 }
             }
             for (name, dtype) in &types {
-                let value = row
-                    .get(name)
-                    .map(cell_operation::Datum::from)
-                    .unwrap_or_default();
+                let value = row.get(name).cloned().unwrap_or_default();
                 let accepts = self.with_builtin_types(|builtins| {
                     crate::membership::accepts(dtype, &value, builtins)
                 })?;

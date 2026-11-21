@@ -86,7 +86,7 @@ fn case_narrowing_keeps_the_receiver_domain_and_repairs_saved_names_without_cons
     saved(&model, &broken);
     assert!(!broken["errors"].as_array().unwrap().is_empty());
     assert!(
-        inspect(&model, &broken, "value")["result"]["value"]["Error"].is_string(),
+        inspect(&model, &broken, "value")["result"]["value"]["Error"]["message"].is_string(),
         "{broken}"
     );
     let repaired = model.save("demo/provider.lua", &provider(2, "Number"));

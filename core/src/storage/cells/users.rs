@@ -58,7 +58,7 @@ impl Store {
         read!(self, tx, {
             tx.open_multimap_table(NAME_USERS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get(key.storage_key().as_slice())
+                .get(canonical_key(key)?.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|r| {
                     codec::read_user(
@@ -92,7 +92,7 @@ impl Store {
                 Input::Name(key) => tx
                     .open_multimap_table(NAME_USERS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .transition(key.storage_key().as_slice(), data.as_slice(), adding),
+                    .transition(canonical_key(key)?.as_slice(), data.as_slice(), adding),
             }
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             self.row_writes.set(self.row_writes.get() + 1);

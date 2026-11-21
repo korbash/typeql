@@ -18,6 +18,13 @@ pub enum InspectTarget {
         namespace: String,
         name: Option<String>,
     },
+    Diagnostics {
+        module: String,
+    },
+    CallOutput {
+        call: String,
+        name: Option<String>,
+    },
 }
 
 /// A source position can identify a saved export for presentation.
@@ -62,15 +69,6 @@ pub enum BinaryOperator {
     Power,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Literal {
-    Number(f64),
-    String(String),
-    Boolean(bool),
-    Nil,
-}
-
 /// The conservative saved-expression grammar recognized by the editor.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -81,7 +79,7 @@ pub enum Reference {
         qualification: Option<Namespace>,
     },
     LuaGlobal(String),
-    Literal(Literal),
+    Literal(crate::datum::Datum),
     Unary {
         operand: Box<Reference>,
     },

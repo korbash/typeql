@@ -124,6 +124,20 @@ impl std::fmt::Display for Datum {
 }
 
 impl Datum {
+    pub(crate) fn scalar_builtin(&self) -> Result<&'static str, crate::CoreError> {
+        Ok(match self {
+            Self::Null => "Null",
+            Self::Boolean(_) => "Bool",
+            Self::Integer(_) | Self::Unsigned(_) | Self::Number(_) => "Number",
+            Self::String(_) => "String",
+            _ => return Err("unsupported TypeQL literal type".into()),
+        })
+    }
+
+    pub(crate) fn is_nonfinite(&self) -> bool {
+        matches!(self, Self::Number(value) if !value.is_finite())
+    }
+
     pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(value) => Some(value),
@@ -163,13 +177,6 @@ impl Datum {
     pub(crate) fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Boolean(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn get(&self, key: &str) -> Option<&Self> {
-        match self {
-            Self::Record(values) => values.get(key),
             _ => None,
         }
     }

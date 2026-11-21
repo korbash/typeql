@@ -227,7 +227,7 @@ pub(super) enum RegionOwner {
     },
 }
 pub(super) fn region_key(owner: &RegionOwner) -> Result<Vec<u8>> {
-    rmp_serde::to_vec(owner).map_err(|e| crate::CoreError::Storage(e.to_string()))
+    canonical_key(owner)
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Region {

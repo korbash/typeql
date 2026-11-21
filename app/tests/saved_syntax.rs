@@ -72,7 +72,7 @@ fn complete(lsp: &mut Lsp, id: i64) -> Value {
 }
 
 fn original_error(lsp: &mut Lsp, id: i64, line: usize) -> Value {
-    let errors = inspect(lsp, id, json!({"namespace":"@error/demo.bad"}));
+    let errors = inspect(lsp, id, json!({"module":"demo.bad"}));
     let candidates = errors
         .as_object()
         .unwrap()
@@ -143,11 +143,7 @@ fn saved_syntax_reaches_graph_users_and_editor_queries_with_the_current_span() {
             .into_iter()
             .enumerate()
         {
-            let errors = inspect(
-                &mut lsp,
-                id + 3 + offset as i64,
-                json!({"namespace":format!("@error/{module}")}),
-            );
+            let errors = inspect(&mut lsp, id + 3 + offset as i64, json!({"module":module}));
             let candidates = errors
                 .as_object()
                 .unwrap()
@@ -227,11 +223,7 @@ fn saved_syntax_reaches_graph_users_and_editor_queries_with_the_current_span() {
     .enumerate()
     {
         assert_eq!(
-            inspect(
-                &mut lsp,
-                82 + id as i64,
-                json!({"namespace":format!("@error/{module}")})
-            ),
+            inspect(&mut lsp, 82 + id as i64, json!({"module":module})),
             json!({})
         );
     }

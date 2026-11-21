@@ -125,11 +125,10 @@ fn bound_plan(graph: &crate::sql::Graph, dtype: &Type) -> usize {
     let Type::Base(base) = dtype else {
         panic!("expected a bound base fact type")
     };
-    let key = base.key().unwrap();
     graph
         .plans
         .iter()
-        .find(|plan| plan.fact_domain.as_deref() == Some(&key))
+        .find(|plan| matches!(plan.fact_domain.as_ref(), Some(crate::model::FactDomain::Nominal(identity)) if identity == base))
         .unwrap()
         .id
 }

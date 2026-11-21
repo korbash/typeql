@@ -255,12 +255,12 @@ local function argument(value)
   end
   if D.is_value(value) then
     local state=D.fact_state(value)
-    return {kind=type(state.value),value=state.value==nil and J.null or N.scalar(state.value),dtype=M.reference(state.type,'type')}
+    return {value=state.value==nil and J.null or N.scalar(state.value),dtype=M.reference(state.type,'type')}
   end
-  if value==nil then return {kind='nil',value=J.null} end
+  if value==nil then return {value=J.null} end
   local kind=type(value)
   if kind=='string' or kind=='number' or kind=='boolean' then
-    return {kind=kind,value=N.scalar(value)}
+    return {value=N.scalar(value)}
   end
   if require('typeql.util').is_plain(value) then
     local entries=J.object()
@@ -297,7 +297,7 @@ function M.literal(value)
   return node('sdk',{name='literal',value=argument(value)})
 end
 function M.duration(name,value)
-  local syntax={kind='number',value=N.scalar(value),duration_unit=name}
+  local syntax={value=N.scalar(value),duration_unit=name}
   local result=node('sdk',{name='duration',value=syntax})
   return result
 end

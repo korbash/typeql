@@ -139,7 +139,7 @@ pub(super) fn group(
         if key.nullable {
             let predicate = Expr::Node(Box::new(Expression {
                 meta: Metadata {
-                    negated: Some(true),
+                    negated: true,
                     ..Default::default()
                 },
                 kind: ExpressionKind::NullCheck {

@@ -1,28 +1,11 @@
 //! Exact names and range subscriptions share an index, with disjoint addresses.
 use super::*;
 
-const PROJECT_TAG: u8 = 3;
-const CALL_OUTPUT_TAG: u8 = 5;
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum NameNamespace {
     Public(String),
     Columns { binding: String },
-}
-
-impl Serialize for NameNamespace {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        match self {
-            Self::Public(name) => serializer.serialize_str(name),
-            // A compact MessagePack struct would otherwise become an untagged
-            // array, which cannot be decoded as the columns address.
-            Self::Columns { binding } => serializer.collect_map([("binding", binding)]),
-        }
-    }
 }
 
 impl From<String> for NameNamespace {
@@ -42,10 +25,10 @@ impl From<&str> for NameNamespace {
 }
 
 impl NameNamespace {
-    pub(crate) fn address(&self) -> std::borrow::Cow<'_, str> {
+    pub(crate) fn public(&self) -> Option<&str> {
         match self {
-            Self::Public(name) => name.as_str().into(),
-            Self::Columns { binding } => format!("@project/source-columns/{binding}").into(),
+            Self::Public(name) => Some(name),
+            Self::Columns { .. } => None,
         }
     }
 
@@ -80,18 +63,9 @@ pub enum ProjectName {
     Composition(CellId),
 }
 
-macro_rules! name_key {
-    ($($variants:tt)*) => {
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-        pub enum NameKey { $($variants)* }
-
-        #[derive(Serialize, Deserialize)]
-        #[serde(remote = "NameKey", tag = "kind", content = "value", rename_all = "snake_case")]
-        enum WireNameKey { $($variants)* }
-    };
-}
-
-name_key! {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum NameKey {
     Object {
         namespace: NameNamespace,
         name: String,
@@ -221,297 +195,65 @@ impl NameKey {
     }
 
     pub(super) fn call_output_prefix(call: &str) -> Vec<u8> {
-        let mut key = vec![PROJECT_TAG, CALL_OUTPUT_TAG];
+        let mut key = vec![3];
         push_segment(&mut key, call);
         key
     }
 
-    pub(super) fn storage_key(&self) -> Vec<u8> {
+    // redb range scans order the namespace, metric family, diagnostics and
+    // call output groups by prefix. The suffix is the ordinary serde address.
+    pub(super) fn ordered_prefix(&self) -> Vec<u8> {
         match self {
-            Self::Object { namespace, name } => {
+            Self::Object { namespace, .. } | Self::Include { namespace, .. } => {
                 let mut key = namespace.storage_prefix();
                 key.push(0);
-                push_segment(&mut key, name);
                 key
             }
             Self::Metric {
-                namespace,
-                name,
-                domain,
-            } => {
-                let mut key = Self::metric_prefix(namespace, name);
-                key.extend(domain.0);
-                key
-            }
-            Self::Include { namespace, view } => {
-                let mut key = namespace.storage_prefix();
-                key.push(2);
-                key.extend(view.0);
-                key
-            }
-            Self::Diagnostic { module, name } => {
-                let mut key = Self::diagnostic_prefix(Some(module));
-                push_segment(&mut key, name);
-                key
-            }
-            Self::Project(project) => {
-                let mut key = vec![PROJECT_TAG];
-                match project {
-                    ProjectName::Namespace(name) => {
-                        key.push(0);
-                        push_segment(&mut key, name);
-                    }
-                    ProjectName::DefaultNamespace(path) => {
-                        key.push(1);
-                        push_segment(&mut key, path);
-                    }
-                    ProjectName::Binding(name) => {
-                        key.push(2);
-                        push_segment(&mut key, name);
-                    }
-                    ProjectName::BindingInput { binding, slot } => {
-                        key.push(3);
-                        push_segment(&mut key, binding);
-                        push_segment(&mut key, slot);
-                    }
-                    ProjectName::ModuleReturn(name) => {
-                        key.push(4);
-                        push_segment(&mut key, name);
-                    }
-                    ProjectName::CallOutput { call, name } => {
-                        key.push(CALL_OUTPUT_TAG);
-                        push_segment(&mut key, call);
-                        push_segment(&mut key, name);
-                    }
-                    ProjectName::Composition(domain) => {
-                        key.push(6);
-                        key.extend(domain.0);
-                    }
-                }
-                key
-            }
-            Self::MetricValidation {
-                module,
-                namespace,
-                name,
-            } => {
-                let mut key = vec![4];
-                push_segment(&mut key, module);
-                key.extend(namespace.storage_prefix());
-                if let Some(name) = name {
-                    push_segment(&mut key, name);
-                }
-                key
-            }
-            Self::FileScope(path) => {
-                let mut key = vec![5];
-                push_segment(&mut key, path);
-                key
-            }
-            Self::QualifiedScope => vec![6],
-            Self::MetricFamily { namespace, name } => {
-                let mut key = namespace.storage_prefix();
-                key[0] = 7;
-                push_segment(&mut key, name);
-                key
-            }
-            Self::NamespaceMembers { namespace } => {
-                let mut key = namespace.storage_prefix();
-                key[0] = 8;
-                key
-            }
+                namespace, name, ..
+            } => Self::metric_prefix(namespace, name),
+            Self::Diagnostic { module, .. } => Self::diagnostic_prefix(Some(module)),
+            Self::Project(ProjectName::CallOutput { call, .. }) => Self::call_output_prefix(call),
+            _ => vec![4],
         }
     }
 
-    pub(super) fn read_storage_key(bytes: &[u8]) -> Result<Self> {
-        let mut input = Segments(bytes);
-        let key = match input.byte()? {
-            1 => {
-                let namespace = input.namespace()?;
-                match input.byte()? {
-                    0 => Self::Object {
-                        namespace,
-                        name: input.string()?,
-                    },
-                    1 => Self::Metric {
-                        namespace,
-                        name: input.string()?,
-                        domain: input.cell()?,
-                    },
-                    2 => Self::Include {
-                        namespace,
-                        view: input.cell()?,
-                    },
-                    _ => return Err("invalid member key".into()),
-                }
-            }
-            2 => Self::Diagnostic {
-                module: input.string()?,
-                name: input.string()?,
-            },
-            PROJECT_TAG => Self::Project(match input.byte()? {
-                0 => ProjectName::Namespace(input.string()?),
-                1 => ProjectName::DefaultNamespace(input.string()?),
-                2 => ProjectName::Binding(input.string()?),
-                3 => ProjectName::BindingInput {
-                    binding: input.string()?,
-                    slot: input.string()?,
-                },
-                4 => ProjectName::ModuleReturn(input.string()?),
-                CALL_OUTPUT_TAG => ProjectName::CallOutput {
-                    call: input.string()?,
-                    name: input.string()?,
-                },
-                6 => ProjectName::Composition(input.cell()?),
-                _ => return Err("invalid project key".into()),
-            }),
-            4 => {
-                let module = input.string()?;
-                if input.byte()? != 1 {
-                    return Err("invalid metric validation key".into());
-                }
-                let namespace = input.namespace()?;
-                let name = if input.0.is_empty() {
-                    None
-                } else {
-                    Some(input.string()?)
-                };
-                Self::MetricValidation {
-                    module,
-                    namespace,
-                    name,
-                }
-            }
-            5 => Self::FileScope(input.string()?),
-            6 => Self::QualifiedScope,
-            7 => Self::MetricFamily {
-                namespace: input.namespace()?,
-                name: input.string()?,
-            },
-            8 => Self::NamespaceMembers {
-                namespace: input.namespace()?,
-            },
-            _ => return Err("invalid name key".into()),
-        };
-        if !input.0.is_empty() {
-            return Err("trailing bytes in name key".into());
-        }
+    pub(super) fn storage_key(&self) -> Result<Vec<u8>> {
+        let mut key = self.ordered_prefix();
+        let offset = key.len() as u64;
+        key.extend(canonical_key(self)?);
+        key.extend(offset.to_be_bytes());
         Ok(key)
     }
 
-    /// Legacy spelling of labels in diagnostic and inspection output.
-    pub(crate) fn label(&self) -> (String, String, Option<String>) {
+    pub(super) fn read_storage_key(bytes: &[u8]) -> Result<Self> {
+        let (data, offset) = bytes
+            .split_last_chunk::<8>()
+            .ok_or("missing name key offset")?;
+        let offset =
+            usize::try_from(u64::from_be_bytes(*offset)).map_err(|_| "invalid name key offset")?;
+        decode(data.get(offset..).ok_or("invalid name key offset")?)
+    }
+}
+
+impl std::fmt::Display for NameNamespace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Object { namespace, name } => {
-                (namespace.address().into_owned(), name.clone(), None)
-            }
-            Self::Metric {
-                namespace,
-                name,
-                domain,
-            } => (
-                namespace.address().into_owned(),
-                name.clone(),
-                Some(domain.to_string()),
-            ),
-            Self::Include { namespace, view } => (
-                namespace.address().into_owned(),
-                format!("@include/{view}"),
-                None,
-            ),
-            Self::MetricFamily { namespace, name } => {
-                (namespace.address().into_owned(), name.clone(), None)
-            }
-            Self::NamespaceMembers { namespace } => {
-                (namespace.address().into_owned(), "*".into(), None)
-            }
-            Self::FileScope(path) => ("@project/file-scopes".into(), path.clone(), None),
-            Self::QualifiedScope => (
-                "@project/file-scopes".into(),
-                "@project/qualified-binding".into(),
-                None,
-            ),
-            Self::Diagnostic { module, name } => (format!("@error/{module}"), name.clone(), None),
-            Self::MetricValidation {
-                module,
-                namespace,
-                name,
-            } => (
-                format!("@metric-validation/{module}"),
-                format!("{}.{}", namespace.address(), name.as_deref().unwrap_or("*")),
-                None,
-            ),
-            Self::Project(project) => match project {
-                ProjectName::Namespace(name) => ("@project.namespaces".into(), name.clone(), None),
-                ProjectName::DefaultNamespace(path) => {
-                    ("@project/default-namespaces".into(), path.clone(), None)
-                }
-                ProjectName::Binding(name) => ("@project/bindings".into(), name.clone(), None),
-                ProjectName::BindingInput { binding, slot } => (
-                    format!("@project/binding-inputs/{binding}"),
-                    slot.clone(),
-                    None,
-                ),
-                ProjectName::ModuleReturn(name) => {
-                    ("@project/module-returns".into(), name.clone(), None)
-                }
-                ProjectName::CallOutput { call, name } => {
-                    (format!("@project/calls/{call}"), name.clone(), None)
-                }
-                ProjectName::Composition(domain) => (domain.to_string(), "*".into(), None),
-            },
+            Self::Public(name) => f.write_str(name),
+            Self::Columns { binding } => write!(f, "columns of {binding}"),
         }
     }
 }
 
 impl std::fmt::Display for NameKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (namespace, name, _) = self.label();
-        write!(f, "{namespace}.{name}")
-    }
-}
-
-impl Serialize for NameKey {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        if serializer.is_human_readable() {
-            WireNameKey::serialize(self, serializer)
-        } else {
-            serializer.serialize_bytes(&self.storage_key())
+        match self.member() {
+            Some((namespace, name)) => write!(f, "{namespace}.{name}"),
+            None => match self {
+                Self::Project(ProjectName::Binding(name)) => write!(f, "binding {name}"),
+                _ => write!(f, "{self:?}"),
+            },
         }
-    }
-}
-
-impl<'de> Deserialize<'de> for NameKey {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        struct KeyVisitor;
-        impl<'de> serde::de::Visitor<'de> for KeyVisitor {
-            type Value = NameKey;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a tagged name or a compact name key")
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                map: A,
-            ) -> std::result::Result<NameKey, A::Error> {
-                WireNameKey::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-            }
-
-            fn visit_bytes<E: serde::de::Error>(
-                self,
-                key: &[u8],
-            ) -> std::result::Result<NameKey, E> {
-                NameKey::read_storage_key(key).map_err(E::custom)
-            }
-        }
-        // Serde may buffer fields of enclosing tagged variants.
-        deserializer.deserialize_any(KeyVisitor)
     }
 }
 
@@ -520,52 +262,9 @@ fn push_segment(key: &mut Vec<u8>, value: &str) {
     key.extend(value.as_bytes());
 }
 
-struct Segments<'a>(&'a [u8]);
-
-impl<'a> Segments<'a> {
-    fn take(&mut self, count: usize) -> Result<&'a [u8]> {
-        let (segment, remainder) = self.0.split_at_checked(count).ok_or("truncated name key")?;
-        self.0 = remainder;
-        Ok(segment)
-    }
-    fn byte(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
-    }
-    fn string(&mut self) -> Result<String> {
-        let length = u64::from_be_bytes(self.take(8)?.try_into().unwrap());
-        let length = usize::try_from(length).map_err(|_| "name key exceeds address space")?;
-        Ok(std::str::from_utf8(self.take(length)?)
-            .map_err(|_| "invalid name key text")?
-            .into())
-    }
-    fn cell(&mut self) -> Result<CellId> {
-        Ok(CellId(self.take(32)?.try_into().unwrap()))
-    }
-    fn namespace(&mut self) -> Result<NameNamespace> {
-        match self.byte()? {
-            0 => Ok(NameNamespace::Public(self.string()?)),
-            1 => Ok(NameNamespace::Columns {
-                binding: self.string()?,
-            }),
-            _ => Err("invalid name namespace".into()),
-        }
-    }
-}
-
 #[cfg(test)]
 impl NameKey {
     pub(crate) fn fixture(namespace: &str, name: &str) -> Self {
-        if let Some(module) = namespace.strip_prefix("@error/") {
-            return Self::Diagnostic {
-                module: module.into(),
-                name: name.into(),
-            };
-        }
-        match namespace {
-            "@project/file-scopes" => return Self::FileScope(name.into()),
-            "@project/bindings" => return Self::Project(ProjectName::Binding(name.into())),
-            _ => {}
-        }
         match name.split_once('\0') {
             Some((name, domain)) => Self::metric(
                 namespace,
@@ -577,10 +276,10 @@ impl NameKey {
     }
 
     pub(crate) fn fixture_name(&self) -> String {
-        let (_, name, domain) = self.label();
-        match domain {
-            Some(domain) => format!("{name}\0{domain}"),
-            None => name,
+        match self {
+            Self::Metric { name, domain, .. } => format!("{name}\0{domain}"),
+            Self::Object { name, .. } => name.clone(),
+            _ => self.to_string(),
         }
     }
 }

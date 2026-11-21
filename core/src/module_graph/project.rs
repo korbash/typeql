@@ -156,7 +156,7 @@ impl Graph {
             .imports
             .iter()
             .map(|import| ImportLocation {
-                namespace: import.view.namespace.address().into_owned(),
+                namespace: import.view.namespace.clone(),
                 definition: import.definition.clone(),
             })
             .collect::<Vec<_>>();

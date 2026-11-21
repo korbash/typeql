@@ -14,7 +14,6 @@ use crate::{
     CoreError, Engine,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 type Result<T> = std::result::Result<T, CoreError>;
 
 #[derive(Deserialize, Serialize)]
@@ -98,7 +97,7 @@ pub(crate) fn returned_dimension(
     }
     if scope.namespace.is_none() {
         if let Some(view) = view {
-            scope.namespace = Some(view.namespace.address().into_owned());
+            scope.namespace = view.namespace.public().map(str::to_owned);
             scope.views = Some(view.views);
         }
     }
@@ -175,29 +174,14 @@ pub(crate) fn project(
             continue;
         }
         if best.len() != 1 {
-            let conflicts = best
-                .iter()
-                .filter_map(|candidate| selection.candidates.get(candidate.id - 1))
-                .map(|(key, cell)| {
-                    let binding = store
-                        .cell_get_name(&key)?
-                        .into_iter()
-                        .find(|binding| binding.cell == *cell)
-                        .ok_or("missing conflicting display binding")?;
-                    Ok(crate::read_model::binding_descriptor(
-                        key,
-                        cell,
-                        name,
-                        &binding.metadata,
-                        scope.path.as_deref(),
-                    ))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            return Err(format!(
-                "ambiguous metric {name} in dimension display: {}",
-                json!(conflicts)
-            )
-            .into());
+            return Err(crate::read_model::metric_ambiguity(
+                store,
+                &selection.candidates,
+                best,
+                name,
+                scope.path.as_deref(),
+                crate::AmbiguityContext::DimensionDisplay,
+            )?);
         }
         let index = best[0].id - 1;
         let (key, metric) = selection

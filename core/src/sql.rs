@@ -1,18 +1,12 @@
 //! SQL lowering over a closed graph, with plan IDs for sources and semantic targets.
-use crate::formula::{Aggregate, ExpressionKind, FormulaSource, Operator, Window};
-use crate::model::{CubeCast, CubeProjection, StorageKind};
+use crate::formula::{Aggregate, ExpressionKind, Operator, Window};
+use crate::model::{CubeCast, CubeProjection, FactDomain, StorageKind};
 use crate::operations::{ScalarCall, SqlSyntax};
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
-use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod facts;
-use facts::{has_fact_domain, FACT, KEY};
-
-pub(crate) const EXACT_KEY: &str = "__typeql_exact_key";
-pub(crate) const KEYED_VALUE: &str = "__typeql_keyed_value";
-const TOP_KEY: &str = "__typeql_top_key";
+use facts::{has_fact_domain, FactLabel, FACT, KEY};
 
 type Id = usize;
 type Result<T> = std::result::Result<T, crate::CoreError>;
@@ -24,24 +18,17 @@ pub struct Entry {
     pub name: String,
     pub expression: Id,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug)]
 pub struct Graph {
-    pub version: u32,
     pub expressions: crate::formula::Expressions,
     pub plans: Vec<Relation>,
-    #[serde(default)]
     pub entries: Vec<Entry>,
     pub source: Source,
     pub row_plan: Option<Id>,
-    #[serde(default)]
     pub export_grouping: bool,
     pub grouping: Option<Grouping>,
-    #[serde(default = "dialect")]
-    pub dialect: String,
 }
-fn dialect() -> String {
-    "snowflake".into()
-}
+
 pub fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
@@ -130,7 +117,7 @@ struct Renderer {
 
 #[derive(PartialEq, Eq, Hash)]
 struct AggregateStageKey {
-    input: Option<FormulaSource>,
+    input: Option<Box<Source>>,
     dimensions: Vec<usize>,
     filters: BTreeSet<usize>,
 }
@@ -165,20 +152,14 @@ struct Compiler {
     sql_names: HashMap<String, String>,
     plan_sql: HashMap<(Id, String), String>,
     compiling: HashSet<(Id, String)>,
-    fact_domains: HashMap<String, String>,
+    fact_domains: HashMap<FactLabel, String>,
     fact_dependencies: HashMap<Id, BTreeSet<String>>,
     unit_plan: Option<Id>,
 }
 impl Compiler {
-    fn new(graph: Graph) -> Result<Self> {
-        if graph.version != 1 {
-            return Err(format!("unsupported TypeQL graph version {}", graph.version).into());
-        }
-        if !graph.dialect.eq_ignore_ascii_case("snowflake") {
-            return Err(format!("unsupported SQL dialect {}", graph.dialect).into());
-        }
+    fn new(graph: Graph) -> Self {
         let plans = graph.plans.iter().map(|p| (p.id, p.clone())).collect();
-        Ok(Self {
+        Self {
             graph,
             plans,
             keys: HashMap::new(),
@@ -194,7 +175,7 @@ impl Compiler {
             fact_domains: HashMap::new(),
             fact_dependencies: HashMap::new(),
             unit_plan: None,
-        })
+        }
     }
     fn source_plan(&mut self, source: &Source) -> Option<Id> {
         match source {
@@ -545,7 +526,7 @@ impl Compiler {
                 meta,
                 kind: ExpressionKind::Literal { value, .. },
             } => {
-                if meta.nonfinite.unwrap_or(false) {
+                if meta.nonfinite {
                     return Err("SQL literals must be finite numbers".into());
                 }
                 literal(value)?
@@ -680,7 +661,7 @@ impl Compiler {
                     },
                 ..
             } => {
-                let source = candidate_source.source();
+                let source = candidate_source.as_ref();
                 let (value, candidate) = self.fact_keys(*value, *candidate, source)?;
                 let entries = vec![Entry {
                     name: "__value".into(),
@@ -701,13 +682,9 @@ impl Compiler {
                 let value = self.render(*value, r)?;
                 let check = format!(
                     "({value} IS {}NULL)",
-                    if meta.negated.unwrap_or(false) {
-                        "NOT "
-                    } else {
-                        ""
-                    }
+                    if meta.negated { "NOT " } else { "" }
                 );
-                if r.dimension_filter && meta.negated.unwrap_or(false) {
+                if r.dimension_filter && meta.negated {
                     if let Some(flag) = r.input_grouping.get(&self.key(value_id)?) {
                         format!("({flag} = 1 OR {check})")
                     } else {
@@ -859,6 +836,24 @@ impl Compiler {
                 ..
             } => self.top(&e, r, false)?,
             Expression {
+                kind: ExpressionKind::TopKey { ranked },
+                ..
+            } => {
+                let top = self.expr(*ranked)?;
+                self.top(&top, r, true)?
+            }
+            Expression {
+                kind: ExpressionKind::ExactKey { value },
+                ..
+            } => {
+                let exact = self.fact_key(*value)?.unwrap_or(*value);
+                self.render(exact, r)?
+            }
+            Expression {
+                kind: ExpressionKind::KeyedValue { carrier, .. },
+                ..
+            } => self.render(*carrier, r)?,
+            Expression {
                 kind: ExpressionKind::Pair { .. },
                 ..
             }
@@ -880,21 +875,6 @@ impl Compiler {
             return Err("expected a scalar SQL call".into());
         };
         let name = name.as_str();
-        if name == TOP_KEY {
-            let top = self.expr(*operands.first().ok_or("missing ranked expression")?)?;
-            return self.top(&top, r, true);
-        }
-        if matches!(name, EXACT_KEY | KEYED_VALUE) {
-            let value = *operands
-                .first()
-                .ok_or("missing value for logical fact key")?;
-            let value = if name == EXACT_KEY {
-                self.fact_key(value)?.unwrap_or(value)
-            } else {
-                value
-            };
-            return self.render(value, r);
-        }
         let args = self.render_list(operands.clone(), r)?;
         let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
         let syntax = ScalarCall::from_name(name).map_or(SqlSyntax::Function, ScalarCall::syntax);
@@ -1072,7 +1052,7 @@ impl Compiler {
             return Err("expected a computed metric relation".into());
         };
         let asof = meta.asof;
-        let source = value_source.source();
+        let source = value_source.as_ref();
         let (parent, key_expression) = if asof.is_none() {
             self.fact_keys(*parent, *key, source)?
         } else {
@@ -1147,7 +1127,7 @@ impl Compiler {
         };
         let plan = input_source
             .as_ref()
-            .and_then(|source| source.source().plan())
+            .and_then(|source| source.plan())
             .ok_or("top dimension has no row plan")?;
         let value = *value;
         let key = self.fact_key(value)?.unwrap_or(value);
@@ -1207,13 +1187,28 @@ impl Compiler {
 #[cfg(test)]
 #[test]
 fn sql_rejects_cyclic_expression_graphs() {
-    let graph = serde_json::from_value(json!({
-        "version":1,"source":{"tag":"plan","id":1},"plans":[
-            {"id":1,"tag":"values","name":"Anchor","schema":[{"name":"id","kind":"number"}],"rows":[{"id":1}]}
-        ],
-        "expressions":{"nodes":{"1":{"tag":"unary","operator":"NOT","operand":1}},"next":2},
-        "entries":[{"name":"value","expression":1}]
-    })).unwrap();
+    let mut expressions = crate::formula::Expressions::standalone();
+    let expression = expressions
+        .add(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Unary {
+                operator: Operator::Not,
+                operand: 1,
+            },
+        })
+        .unwrap();
+    let graph = Graph {
+        expressions,
+        plans: vec![],
+        entries: vec![Entry {
+            name: "value".into(),
+            expression,
+        }],
+        source: Source::Unit,
+        row_plan: None,
+        export_grouping: false,
+        grouping: None,
+    };
     assert!(compile_graph(graph)
         .unwrap_err()
         .to_string()
@@ -1226,7 +1221,6 @@ fn aggregate_stage_diagnostics_distinguish_incompatible_keys_from_missing_planne
     use crate::CoreError;
 
     let mut compiler = Compiler::new(Graph {
-        version: 1,
         expressions: crate::formula::Expressions::standalone(),
         plans: vec![],
         entries: vec![],
@@ -1234,9 +1228,7 @@ fn aggregate_stage_diagnostics_distinguish_incompatible_keys_from_missing_planne
         row_plan: None,
         export_grouping: false,
         grouping: None,
-        dialect: dialect(),
-    })
-    .unwrap();
+    });
     let mut add = |kind| {
         compiler
             .graph
@@ -1313,8 +1305,6 @@ fn aggregate_stage_diagnostics_distinguish_incompatible_keys_from_missing_planne
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Grouping {
-    // Retained in the query packet consumed by the Explorer.
-    pub branches: [(); 0],
     pub cube: CubeGrouping,
 }
 
@@ -1367,8 +1357,17 @@ pub struct CompiledQuery {
     pub grouping: Option<Grouping>,
 }
 
+fn physical_read_label(plan: &Relation) -> Result<String> {
+    let Some(FactDomain::PhysicalRead(binding)) = plan.fact_domain.as_ref() else {
+        return Err(crate::CoreError::Internal(
+            "physical read has no fact identity".into(),
+        ));
+    };
+    literal(&format!("read:{binding}").into())
+}
+
 pub(crate) fn compile_graph(graph: Graph) -> Result<CompiledQuery> {
-    let mut compiler = Compiler::new(graph)?;
+    let mut compiler = Compiler::new(graph);
     let sql = if let Some(plan) = compiler.graph.row_plan {
         compiler.compile_plan(plan, None)?
     } else {
@@ -1491,7 +1490,7 @@ impl Compiler {
                             if c.name == crate::model::READ_IDENTITY && c.physical.is_none() {
                                 columns.push(format!(
                                     "ARRAY_CONSTRUCT({}, {}) AS {}",
-                                    literal(&p.fact_domain.as_deref().into())?,
+                                    physical_read_label(&p)?,
                                     index + 1,
                                     quote(&c.name)
                                 ));
@@ -1537,7 +1536,7 @@ impl Compiler {
                         if c.name == crate::model::READ_IDENTITY && c.physical.is_none() {
                             columns.push(format!(
                                 "ARRAY_CONSTRUCT({}, ROW_NUMBER() OVER (ORDER BY NULL)) AS {}",
-                                literal(&p.fact_domain.as_deref().into())?,
+                                physical_read_label(&p)?,
                                 quote(&c.name)
                             ));
                             continue;
@@ -1731,7 +1730,7 @@ impl Compiler {
             {
                 inputs.push(metric);
                 inputs.extend(dimensions);
-                if let Some(source) = metric_source.as_ref().map(|source| source.source()) {
+                if let Some(source) = metric_source.as_deref() {
                     if source.grouping().is_some() {
                         inputs.extend(source.dimension_filter());
                         population = Some(source.clone());
@@ -1748,8 +1747,8 @@ impl Compiler {
                 ..
             } = self.expr(*id)?.kind
             {
-                if source.source().grouping().is_some() {
-                    children.extend(source.source().dimension_filter());
+                if source.grouping().is_some() {
+                    children.extend(source.dimension_filter());
                 }
             }
             for child in children {
@@ -2075,7 +2074,7 @@ impl Compiler {
                 ExpressionKind::Aggregate {
                     metric_source: Some(source),
                     ..
-                } => self.source_plan(source.source()).unwrap_or(plan),
+                } => self.source_plan(&source).unwrap_or(plan),
                 _ => plan,
             };
             let sql = self.aggregate_stages(values, branch_plan, branch, false, None)?;
@@ -2406,7 +2405,7 @@ impl Compiler {
                     ..
                 } => {
                     self.parameter_expression(*candidate, c)?;
-                    self.parameter_source(candidate_source.source(), vec![*candidate], c)?;
+                    self.parameter_source(candidate_source, vec![*candidate], c)?;
                 }
                 ExpressionKind::MetricRelation {
                     key,
@@ -2416,7 +2415,7 @@ impl Compiler {
                 } => {
                     self.parameter_expression(*key, c)?;
                     self.parameter_expression(*value, c)?;
-                    self.parameter_source(value_source.source(), vec![*key, *value], c)?;
+                    self.parameter_source(value_source, vec![*key, *value], c)?;
                 }
                 ExpressionKind::Top {
                     value,
@@ -2424,10 +2423,7 @@ impl Compiler {
                     input_source,
                     ..
                 } => {
-                    if let Some(plan) = input_source
-                        .as_ref()
-                        .and_then(|source| source.source().plan())
-                    {
+                    if let Some(plan) = input_source.as_ref().and_then(|source| source.plan()) {
                         let wanted = self.required(&[*value, *by], plan)?;
                         self.parameter_plan(plan, Some(wanted), c)?;
                     }
@@ -2526,7 +2522,7 @@ impl Parameters {
         let item = Parameter {
             name: name.into(),
             binding: format!(":{name}"),
-            value_type: meta.value_type.clone(),
+            value_type: meta.value_type.as_ref().map(ToString::to_string),
             role,
             parameter: parameter.into(),
             description: meta.description.clone(),

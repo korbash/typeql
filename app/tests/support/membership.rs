@@ -96,7 +96,7 @@ fn membership_provider_value_target_and_error_repair_recompute_without_consumer_
     saved(&model, &failed);
     assert!(failed["errors"].to_string().contains("x:is()"), "{failed}");
     assert!(
-        inspect(&model, &failed, "member")["result"]["value"]["Error"]
+        inspect(&model, &failed, "member")["result"]["value"]["Error"]["message"]
             .as_str()
             .is_some_and(|s| s.contains("x:is()"))
     );

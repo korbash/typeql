@@ -1,12 +1,12 @@
 //! Reconciliation uses declared addresses, carrier/literal identity and explicit
 //! snapshot references. Names alone never identify a local expression.
-use super::{model::*, spelling};
+use super::{key, model::*};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 fn literal_key(l: &Link, paths: &HashMap<String, String>) -> Option<String> {
-    if l.kind.as_deref() != Some("literal") {
+    if l.kind != Some(LinkKind::Literal) {
         return None;
     }
     let base = l
@@ -14,11 +14,8 @@ fn literal_key(l: &Link, paths: &HashMap<String, String>) -> Option<String> {
         .as_ref()
         .map(|p| paths.get(p).unwrap_or(p).as_str())
         .unwrap_or("");
-    let value = l
-        .literal
-        .as_ref()
-        .map_or_else(|| spelling(&l.name), spelling);
-    Some(format!("literal:{base}:{value}"))
+    let identity = l.literal.as_ref().map_or_else(|| key(&l.name), key);
+    Some(format!("literal:{}", key(&(base, identity))))
 }
 fn identity(
     l: &Link,
@@ -46,7 +43,15 @@ fn identity(
             .path
             .as_ref()
             .map(|p| paths.get(p).unwrap_or(p).clone())
-            .unwrap_or_else(|| spelling(&(&l.name, &l.kind, &l.definition)));
+            .unwrap_or_else(|| {
+                key(&(
+                    &l.name,
+                    l.kind,
+                    l.definition
+                        .as_ref()
+                        .map(|site| (source_path(&site.path), site.line)),
+                ))
+            });
     }
     let mut parts: Vec<_> = l
         .parts
@@ -56,12 +61,7 @@ fn identity(
     if matches!(l.operator.as_deref(), Some("union" | "intersection")) {
         parts.sort();
     }
-    format!(
-        "{}:{}({})",
-        l.operator.as_deref().unwrap_or("parts"),
-        spelling(&l.field_names),
-        parts.join(",")
-    )
+    key(&(l.operator.as_deref(), &l.field_names, parts))
 }
 // Generation-local IDs are never used to reconcile a focus after reset.
 // Reuse the same address/reference/literal/composite identity as snapshot merge.
@@ -89,7 +89,7 @@ pub fn restore_focus(data: &Graph, link: &Link) -> Option<String> {
             .find(|n| n.link.reference.as_ref() == Some(reference))
             .map(|n| n.id.clone());
     }
-    if link.parts.is_empty() && link.kind.as_deref() != Some("literal") {
+    if link.parts.is_empty() && link.kind != Some(LinkKind::Literal) {
         return None;
     }
     let literals = HashMap::new();
@@ -158,7 +158,7 @@ impl<'a> Merge<'a> {
         });
         if let Some(i) = matched {
             if self.nodes[i].link.path.is_some()
-                && self.nodes[i].link.kind.as_deref() == Some("literal")
+                && self.nodes[i].link.kind == Some(LinkKind::Literal)
                 && l.path.is_none()
             {
                 return self.nodes[i].id.clone();
@@ -372,7 +372,7 @@ impl<'a> Merge<'a> {
         let Some(node) = self.nodes.iter().find(|n| n.id == id).cloned() else {
             return;
         };
-        if node.link.parts.is_empty() || node.link.kind.as_deref() == Some("literal") {
+        if node.link.parts.is_empty() || node.link.kind == Some(LinkKind::Literal) {
             return;
         }
         let mut ids = Vec::new();
@@ -462,7 +462,7 @@ pub fn merge(
         for p in &n.link.parts {
             if let Some(key) = literal_key(p, &m.paths) {
                 if m.nodes.iter().any(|other| {
-                    other.link.path == n.link.path && n.link.kind.as_deref() == Some("literal")
+                    other.link.path == n.link.path && n.link.kind == Some(LinkKind::Literal)
                 }) {
                     m.literals
                         .insert(key, n.link.path.clone().unwrap_or_else(|| n.id.clone()));
@@ -524,7 +524,7 @@ pub fn groups(edges: &[Edge]) -> Vec<EdgeGroup> {
     let mut ids = HashMap::new();
     let mut result: Vec<EdgeGroup> = Vec::new();
     for edge in edges {
-        let id = format!("connection:{}", spelling(&(&edge.source, &edge.target)));
+        let id = format!("connection:{}", key(&(&edge.source, &edge.target)));
         let i = *ids.entry(id.clone()).or_insert_with(|| {
             let i = result.len();
             result.push(EdgeGroup {
@@ -629,7 +629,7 @@ pub fn counts(graph: &Graph, focus: &str) -> BTreeMap<String, Counts> {
 }
 pub fn hierarchy(data: &Graph, declared: &[Edge], doc: &Document) -> Graph {
     let mut edges = declared.to_vec();
-    if doc.link.kind.as_deref() == Some("dimension")
+    if doc.link.kind == Some(LinkKind::Dimension)
         && !edges
             .iter()
             .any(|e| e.source == data.root || e.target == data.root)

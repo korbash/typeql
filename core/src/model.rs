@@ -79,7 +79,7 @@ pub struct Column {
     #[serde(default)]
     pub unused: bool,
     pub value_type: Option<String>,
-    pub type_key: Option<String>,
+    pub(crate) type_key: Option<crate::semantic_plan::identity::BaseIdentity>,
     pub description: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -140,6 +140,13 @@ impl Plan {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub(crate) enum FactDomain {
+    Nominal(crate::semantic_plan::identity::BaseIdentity),
+    PhysicalRead(String),
+    Population(String),
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Relation {
     pub id: Id,
@@ -152,7 +159,7 @@ pub struct Relation {
     pub identity: Option<String>,
     /// A newly declared dimension has its own fact identity, even when its
     /// fields are projected from another dimension. Views leave this unset.
-    pub fact_domain: Option<String>,
+    pub(crate) fact_domain: Option<FactDomain>,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

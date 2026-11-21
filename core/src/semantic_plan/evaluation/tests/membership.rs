@@ -187,7 +187,7 @@ fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_
         assert_eq!(dtype.result.hash().unwrap(), types["Bool"].hash().unwrap());
         match (&p.expression, want) {
             (Expr::Node(n), "null" | "nonnull") => assert!(
-                matches!(n.as_ref(),Expression { meta, kind: ExpressionKind::NullCheck {..} } if meta.negated==Some(want=="nonnull"))
+                matches!(n.as_ref(),Expression { meta, kind: ExpressionKind::NullCheck {..} } if meta.negated==(want=="nonnull"))
             ),
             (Expr::Node(n), _) => assert!(
                 matches!(n.as_ref(),Expression { kind: ExpressionKind::Literal {value,..}, .. } if value.as_bool()==Some(want=="true"))
@@ -284,7 +284,7 @@ fn metric_as_dimension_uses_nonnullness_and_preserves_target_and_filtered_groupe
             panic!("{n:?}")
         };
         assert!(
-            matches!(&arguments[0],Expr::Node(n) if matches!(n.as_ref(),Expression { kind: ExpressionKind::InQuery {candidate_source:Source::Filter{predicate:Expr::Node(predicate),..},..}, .. } if matches!(predicate.as_ref(),Expression { meta, kind: ExpressionKind::NullCheck {value:Expr::Input(id)} } if meta.negated==Some(true)&&id==target)))
+            matches!(&arguments[0],Expr::Node(n) if matches!(n.as_ref(),Expression { kind: ExpressionKind::InQuery {candidate_source:Source::Filter{predicate:Expr::Node(predicate),..},..}, .. } if matches!(predicate.as_ref(),Expression { meta, kind: ExpressionKind::NullCheck {value:Expr::Input(id)} } if meta.negated&&id==target)))
         );
         r.validate_inputs(&f).unwrap();
         if let Some((old_id, hash)) = &prior {
@@ -437,7 +437,7 @@ fn value_of(plan: &ExpressionPlan, cells: &Cells) -> Json {
             Expression {
                 meta,
                 kind: ExpressionKind::NullCheck { value },
-            } => json!(value_of(value, cells).is_null() != meta.negated.unwrap_or(false)),
+            } => json!(value_of(value, cells).is_null() != meta.negated),
             Expression {
                 kind: ExpressionKind::Coalesce { arguments, .. },
                 ..
@@ -508,18 +508,9 @@ fn public_is_truth_table_distinguishes_no_arguments_empty_list_explicit_null_and
         ),
         (
             vec![
-                cell_operation::Argument::Scalar(cell_operation::Scalar {
-                    kind: crate::semantic_plan::LiteralKind::Boolean,
-                    value: cell_operation::Datum::Boolean(false),
-                }),
-                cell_operation::Argument::Scalar(cell_operation::Scalar {
-                    kind: crate::semantic_plan::LiteralKind::Number,
-                    value: cell_operation::Datum::Integer(0),
-                }),
-                cell_operation::Argument::Scalar(cell_operation::Scalar {
-                    kind: crate::semantic_plan::LiteralKind::String,
-                    value: cell_operation::Datum::String("".into()),
-                }),
+                cell_operation::Argument::Scalar(cell_operation::Datum::Boolean(false)),
+                cell_operation::Argument::Scalar(cell_operation::Datum::Integer(0)),
+                cell_operation::Argument::Scalar(cell_operation::Datum::String("".into())),
             ],
             vec![false, true, true, true],
         ),
@@ -530,24 +521,17 @@ fn public_is_truth_table_distinguishes_no_arguments_empty_list_explicit_null_and
                     [
                         (
                             cell_operation::TableKey::Index(1),
-                            cell_operation::Argument::Scalar(cell_operation::Scalar {
-                                kind: crate::semantic_plan::LiteralKind::Boolean,
-                                value: cell_operation::Datum::Boolean(false),
-                            }),
+                            cell_operation::Argument::Scalar(cell_operation::Datum::Boolean(false)),
                         ),
                         (
                             cell_operation::TableKey::Index(2),
-                            cell_operation::Argument::Scalar(cell_operation::Scalar {
-                                kind: crate::semantic_plan::LiteralKind::Number,
-                                value: cell_operation::Datum::Integer(0),
-                            }),
+                            cell_operation::Argument::Scalar(cell_operation::Datum::Integer(0)),
                         ),
                         (
                             cell_operation::TableKey::Index(3),
-                            cell_operation::Argument::Scalar(cell_operation::Scalar {
-                                kind: crate::semantic_plan::LiteralKind::String,
-                                value: cell_operation::Datum::String("".into()),
-                            }),
+                            cell_operation::Argument::Scalar(cell_operation::Datum::String(
+                                "".into(),
+                            )),
                         ),
                     ]
                     .into(),
@@ -599,10 +583,7 @@ fn public_is_truth_table_distinguishes_no_arguments_empty_list_explicit_null_and
         .map(|i| {
             (
                 TableKey::Index(i),
-                cell_operation::Argument::Scalar(cell_operation::Scalar {
-                    kind: crate::semantic_plan::LiteralKind::Number,
-                    value: cell_operation::Datum::from(json!(i)),
-                }),
+                cell_operation::Argument::Scalar(cell_operation::Datum::from(json!(i))),
             )
         })
         .collect();
@@ -723,10 +704,7 @@ fn public_target_lists_keep_defined_populations_and_always_null_metrics_distinct
         .map(|i| {
             (
                 TableKey::Index(i),
-                cell_operation::Argument::Scalar(cell_operation::Scalar {
-                    kind: crate::semantic_plan::LiteralKind::Number,
-                    value: cell_operation::Datum::from(json!(i)),
-                }),
+                cell_operation::Argument::Scalar(cell_operation::Datum::from(json!(i))),
             )
         })
         .collect();
@@ -747,10 +725,7 @@ fn public_target_lists_keep_defined_populations_and_always_null_metrics_distinct
             method: crate::storage::cell_operation::Method::Is,
             arguments: vec![
                 crate::storage::cell_operation::Argument::Scalar(
-                    crate::storage::cell_operation::Scalar {
-                        kind: crate::semantic_plan::LiteralKind::Boolean,
-                        value: crate::storage::cell_operation::Datum::Boolean(false),
-                    },
+                    crate::storage::cell_operation::Datum::Boolean(false),
                 ),
                 crate::storage::cell_operation::Argument::Dimension(1),
                 crate::storage::cell_operation::Argument::NULL,
@@ -765,18 +740,12 @@ fn public_target_lists_keep_defined_populations_and_always_null_metrics_distinct
     for entries in [
         [(
             TableKey::Name("name".into()),
-            cell_operation::Argument::Scalar(cell_operation::Scalar {
-                kind: crate::semantic_plan::LiteralKind::Number,
-                value: cell_operation::Datum::Integer(1),
-            }),
+            cell_operation::Argument::Scalar(cell_operation::Datum::Integer(1)),
         )]
         .into(),
         [(
             TableKey::Index(2),
-            cell_operation::Argument::Scalar(cell_operation::Scalar {
-                kind: crate::semantic_plan::LiteralKind::Number,
-                value: cell_operation::Datum::Integer(1),
-            }),
+            cell_operation::Argument::Scalar(cell_operation::Datum::Integer(1)),
         )]
         .into(),
         [(TableKey::Index(1), Syntax::Table(Default::default()))].into(),

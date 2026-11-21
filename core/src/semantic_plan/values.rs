@@ -97,9 +97,9 @@ pub(crate) enum StaticType {
     Error,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct Completed {
-    pub value: Value,
-    pub r#type: StaticType,
+pub struct Completed {
+    pub(crate) value: Value,
+    pub(crate) r#type: StaticType,
     pub type_hash: String,
 }
 impl Completed {

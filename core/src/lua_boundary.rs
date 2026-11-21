@@ -1,6 +1,5 @@
 //! Symbolic messages shared with the Lua executor. The app owns wire encoding.
 use crate::datum::Datum;
-use crate::semantic_plan::LiteralKind;
 use crate::storage::cell_operation::TableKey;
 use serde::{Deserialize, Serialize};
 
@@ -82,15 +81,6 @@ pub(crate) enum SetOperator {
     Negate,
     Product,
     NamedProduct,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum LuaScalar {
-    Boolean(bool),
-    Integer(i64),
-    Number(f64),
-    String(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -309,7 +299,7 @@ pub(crate) enum SdkOperator {
     BindingCatalog {
         domain: DimensionInput,
         #[serde(deserialize_with = "physical_rows")]
-        rows: Vec<std::collections::BTreeMap<String, crate::storage::bindings::PhysicalLiteral>>,
+        rows: Vec<std::collections::BTreeMap<String, Datum>>,
         label: Option<String>,
     },
     BindingRead {
@@ -367,41 +357,18 @@ pub(crate) struct NamedSource {
 
 fn physical_rows<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<
-    Vec<std::collections::BTreeMap<String, crate::storage::bindings::PhysicalLiteral>>,
-    D::Error,
-> {
-    use crate::storage::bindings::PhysicalLiteral;
-    use std::collections::BTreeMap;
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Literal {
-        Null,
-        Bool(bool),
-        Integer(i64),
-        Unsigned(u64),
-        Number(f64),
-        String(String),
+) -> Result<Vec<std::collections::BTreeMap<String, Datum>>, D::Error> {
+    let rows = Vec::<std::collections::BTreeMap<String, Datum>>::deserialize(deserializer)?;
+    if rows
+        .iter()
+        .flat_map(|row| row.values())
+        .any(|value| matches!(value, Datum::List(_) | Datum::Record(_)))
+    {
+        return Err(serde::de::Error::custom(
+            "physical source rows require scalar values",
+        ));
     }
-    let rows = Vec::<BTreeMap<String, Literal>>::deserialize(deserializer)?;
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            row.into_iter()
-                .map(|(name, literal)| {
-                    let value = match literal {
-                        Literal::Null => PhysicalLiteral::Null,
-                        Literal::Bool(value) => PhysicalLiteral::Bool(value),
-                        Literal::Integer(value) => PhysicalLiteral::Integer(value),
-                        Literal::Unsigned(value) => PhysicalLiteral::Unsigned(value),
-                        Literal::Number(value) => PhysicalLiteral::Number(value),
-                        Literal::String(value) => PhysicalLiteral::String(value),
-                    };
-                    (name, value)
-                })
-                .collect()
-        })
-        .collect())
+    Ok(rows)
 }
 
 #[derive(Debug, Deserialize)]
@@ -439,8 +406,7 @@ pub(crate) enum ArithmeticOperand {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScalarSyntax {
-    pub(crate) kind: LiteralKind,
-    pub(crate) value: Option<LuaDatum>,
+    pub(crate) value: LuaDatum,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) dtype: Option<DimensionInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -448,10 +414,18 @@ pub struct ScalarSyntax {
 }
 
 impl ScalarSyntax {
+    pub(crate) fn datum(&self) -> Datum {
+        if let LuaDatum::Record(fields) = &self.value {
+            if fields.len() == 1 && fields.get("nonfinite") == Some(&LuaDatum::Boolean(true)) {
+                return Datum::Number(f64::NAN);
+            }
+        }
+        self.value.clone().into()
+    }
+
     pub(crate) fn null() -> Self {
         Self {
-            kind: LiteralKind::Null,
-            value: None,
+            value: LuaDatum::Null,
             dtype: None,
             duration_unit: None,
         }
@@ -790,12 +764,17 @@ pub struct CallableKey {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum LuaDatum {
-    Scalar(LuaScalar),
+    Boolean(bool),
+    Integer(i64),
+    Unsigned(u64),
+    Number(f64),
+    String(String),
     List(Vec<LuaDatum>),
     Record(std::collections::BTreeMap<String, LuaDatum>),
     Null,
 }
 
+#[cfg(test)]
 impl From<serde_json::Value> for Datum {
     fn from(value: serde_json::Value) -> Self {
         use serde_json::Value;
@@ -824,13 +803,14 @@ impl From<serde_json::Value> for Datum {
 }
 impl From<crate::lua_boundary::LuaDatum> for Datum {
     fn from(value: crate::lua_boundary::LuaDatum) -> Self {
-        use crate::lua_boundary::{LuaDatum, LuaScalar};
+        use crate::lua_boundary::LuaDatum;
         match value {
             LuaDatum::Null => Self::Null,
-            LuaDatum::Scalar(LuaScalar::Boolean(value)) => Self::Boolean(value),
-            LuaDatum::Scalar(LuaScalar::Integer(value)) => Self::Integer(value),
-            LuaDatum::Scalar(LuaScalar::Number(value)) => Self::Number(value),
-            LuaDatum::Scalar(LuaScalar::String(value)) => Self::String(value),
+            LuaDatum::Boolean(value) => Self::Boolean(value),
+            LuaDatum::Integer(value) => Self::Integer(value),
+            LuaDatum::Unsigned(value) => Self::Unsigned(value),
+            LuaDatum::Number(value) => Self::Number(value),
+            LuaDatum::String(value) => Self::String(value),
             LuaDatum::List(values) => Self::List(values.into_iter().map(Into::into).collect()),
             LuaDatum::Record(values) => Self::Record(
                 values
@@ -841,6 +821,7 @@ impl From<crate::lua_boundary::LuaDatum> for Datum {
         }
     }
 }
+#[cfg(test)]
 impl From<Datum> for serde_json::Value {
     fn from(value: Datum) -> Self {
         match value {
@@ -917,7 +898,7 @@ mod declaration_tests {
             "records": [{
                 "kind": "sdk", "ref": "@typeql:pair",
                 "location": {"path": "example.lua", "line": 1}, "name": "pair",
-                "values": [{"value": {"kind": "number", "value": 0}}],
+                "values": [{"value": {"value": 0}}],
             }]
         });
         assert!(serde_json::from_value::<DeclarationBatch>(packet.clone()).is_ok());

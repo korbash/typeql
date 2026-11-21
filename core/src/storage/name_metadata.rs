@@ -78,7 +78,7 @@ impl From<DeclarationLocation> for DiagnosticSite {
 }
 
 /// The message is read from the error cell; its source context belongs to the Name.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CellDiagnostic {
     #[serde(flatten)]
     pub(crate) site: DiagnosticSite,
@@ -96,16 +96,45 @@ impl std::fmt::Display for CellDiagnostic {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DiagnosticSubject {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
+pub(crate) enum DiagnosticSubject {
+    #[default]
+    Unnamed,
+    Site {
+        scope: String,
+        name: String,
+    },
+    Name(CellNameKey),
+}
+impl DiagnosticSubject {
+    pub(crate) fn member(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Site { scope, name } => Some((scope, name)),
+            Self::Name(key) => key
+                .member()
+                .and_then(|(namespace, name)| Some((namespace.public()?, name))),
+            Self::Unnamed => None,
+        }
+    }
+    pub(crate) fn matches(&self, key: &CellNameKey) -> bool {
+        match self {
+            Self::Name(origin) => {
+                origin == key
+                    || origin
+                        .member()
+                        .is_some_and(|member| Some(member) == key.member())
+            }
+            _ => self.member().is_some_and(|(scope, name)| {
+                key.member().is_some_and(|(namespace, member)| {
+                    namespace.public() == Some(scope) && member == name
+                })
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ImportLocation {
-    pub namespace: String,
+    pub namespace: super::NameNamespace,
     pub definition: Option<DeclarationLocation>,
 }
 
@@ -204,8 +233,10 @@ pub(super) struct ReportedNameMetadata<'a> {
     explicit_doc: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     diagnostic: Option<&'a DiagnosticSite>,
-    #[serde(flatten)]
-    subject: Option<&'a DiagnosticSubject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     declaration_ref: Option<&'a str>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -284,7 +315,14 @@ impl NameMetadata {
             doc: self.doc(),
             explicit_doc,
             diagnostic: self.diagnostic(),
-            subject: self.diagnostic_subject(),
+            scope: self
+                .diagnostic_subject()
+                .and_then(DiagnosticSubject::member)
+                .map(|(scope, _)| scope),
+            name: self
+                .diagnostic_subject()
+                .and_then(DiagnosticSubject::member)
+                .map(|(_, name)| name),
             declaration_ref: reference,
             import_locations: self.imports(),
             export_definition: export,

@@ -61,10 +61,10 @@ fn public_projection_value_type_name_rebinding_errors_and_repair_use_saved_paren
     );
     let broken = model.save("demo/provider.lua", &provider("String", 2, "buyer"));
     saved(&model, &broken);
-    let cause = inspect(&model, &broken, "buyer")["result"]["value"]["Error"].clone();
+    let cause = inspect(&model, &broken, "buyer")["result"]["value"]["Error"]["message"].clone();
     assert!(cause.is_string(), "{broken}");
     assert_eq!(
-        inspect(&model, &broken, "dependent")["result"]["value"]["Error"],
+        inspect(&model, &broken, "dependent")["result"]["value"]["Error"]["message"],
         cause
     );
     let repaired = model.save("demo/provider.lua", &provider("Integer", 2, "buyer"));
@@ -77,7 +77,7 @@ fn public_projection_value_type_name_rebinding_errors_and_repair_use_saved_paren
     let missing = model.save("demo/provider.lua", &provider("Integer", 2, "renamed"));
     saved(&model, &missing);
     assert!(
-        inspect(&model, &missing, "buyer")["result"]["value"]["Error"]
+        inspect(&model, &missing, "buyer")["result"]["value"]["Error"]["message"]
             .as_str()
             .unwrap()
             .contains("no metric buyer")
@@ -94,7 +94,7 @@ fn public_projection_value_type_name_rebinding_errors_and_repair_use_saved_paren
     let foreign=provider("Integer",2,"buyer").lines().map(|line|if line.starts_with("ns.Item.with_namespace(ns).payload=") {"ns.Other.with_namespace(ns):declare('payload',tq.product{buyer=tq.Integer,seller=tq.Integer,nested=tq.product{amount=tq.Integer,flag=tq.Bool}})"}else{line}).collect::<Vec<_>>().join("\n");
     let foreign = model.save("demo/provider.lua", &foreign);
     saved(&model, &foreign);
-    let cause = inspect(&model, &foreign, "buyer")["result"]["value"]["Error"].clone();
+    let cause = inspect(&model, &foreign, "buyer")["result"]["value"]["Error"]["message"].clone();
     assert!(
         cause
             .as_str()
@@ -102,7 +102,7 @@ fn public_projection_value_type_name_rebinding_errors_and_repair_use_saved_paren
         "{foreign}"
     );
     assert_eq!(
-        inspect(&model, &foreign, "dependent")["result"]["value"]["Error"],
+        inspect(&model, &foreign, "dependent")["result"]["value"]["Error"]["message"],
         cause
     );
     let repaired = model.save("demo/provider.lua", &provider("Integer", 2, "buyer"));

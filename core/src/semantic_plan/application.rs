@@ -106,7 +106,7 @@ pub(crate) fn apply(input: Input, types: &crate::temporal::Types) -> Result<Outp
         expression = guard(
             Expr::Node(Box::new(Expression {
                 meta: Metadata {
-                    negated: Some(true),
+                    negated: true,
                     ..Default::default()
                 },
                 kind: ExpressionKind::NullCheck {

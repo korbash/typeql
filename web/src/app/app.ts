@@ -1,6 +1,5 @@
 import { objectAddress, selectorFromUrl, setActiveGeneration } from '../../shared/address';
 import { namespaceHint } from './namespace-resolution';
-import { groupingColumns, groupingType } from '../../shared/grouping';
 import { Component, inject, computed, signal, OnDestroy, effect, untracked, ViewChild, viewChild } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -152,18 +151,13 @@ export class AppComponent implements OnDestroy {
   setRowCount(value: number | null) {
     this.rowCount.set(typeof value === 'number' && Number.isFinite(value) ? Math.max(1, Math.min(2000, Math.floor(value))) : 50);
   }
-  readonly grouping = computed(() => {
-    const grouping = this.preview()?.grouping || this.inspection()?.grouping;
-    return grouping?.branches.length ? grouping : undefined;
-  });
-  readonly columns = computed<ColDef[]>(() => [...(this.grouping() ? [{ field: '__dimension', headerName: 'Размерность', headerTooltip: 'Множество, которому принадлежит строка', cellDataType: false as const }] : []), ...(this.result()?.columns || []).map<ColDef>((column, index) => ({
-    hide: groupingColumns(this.grouping()).has(column.name),
+  readonly columns = computed<ColDef[]>(() => (this.result()?.columns || []).map<ColDef>((column, index) => ({
     field: 'c' + index, headerName: column.displayName, headerTooltip: column.type,
     type: numeric(column.type) ? 'numericColumn' : undefined,
     cellDataType: false,
     valueFormatter: ({ value }: ValueFormatterParams) => value === null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''),
     tooltipValueGetter: params => params.value === null ? 'NULL — значение отсутствует' : String(params.value ?? ''),
-  }))]);
+  })));
   readonly rows = computed(() => {
     const result = this.result();
     const indices = new Map(result?.rows.map((row, index) => [row, index] as const));
@@ -171,13 +165,12 @@ export class AppComponent implements OnDestroy {
       const index = indices.get(row)!;
       return {
         ...Object.fromEntries(row.map((value, i) => ['c' + i, value])),
-        __dimension: groupingType(this.grouping(), result?.columns || [], row) || 'Не определена',
         __identity: result?.rowIdentities?.[index] ?? String(index),
       };
     });
   });
   readonly rowId = ({data}: GetRowIdParams<{__identity: string}>) => data.__identity;
-  readonly measures = computed(() => (this.result()?.columns || []).map((column, index) => ({ ...column, index })).filter(c => numeric(c.type) && !groupingColumns(this.grouping()).has(c.name)));
+  readonly measures = computed(() => (this.result()?.columns || []).map((column, index) => ({ ...column, index })).filter(c => numeric(c.type)));
   readonly theme = themeQuartz.withParams({
     accentColor: '#509ee3', backgroundColor: '#ffffff', foregroundColor: '#34465a',
     headerBackgroundColor: '#f8fafc', headerTextColor: '#526479', borderColor: '#e4eaf0',

@@ -1,11 +1,10 @@
 //! Canonical physical contracts. Their references use the ordinary users
 //! multimaps; there is no physical dependency graph or native registry.
 use super::*;
+use crate::datum::Datum;
 use crate::semantic_plan::values::{StaticType, Value};
 use std::collections::BTreeMap;
 pub(super) const BINDINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("bindings");
-#[cfg(test)]
-const BINDING_NAMES: &str = "@project/bindings";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct BindingCell(pub CellNameKey);
 
@@ -111,13 +110,12 @@ mod tests {
                     )
                     .unwrap();
                 store
-                    .cell_bind(
-                        BINDING_NAMES,
-                        &key,
+                    .cell_put_name(
+                        &CellNameKey::Project(ProjectName::Binding(key.clone())),
                         &CellName {
                             source: None,
                             cell: logical.clone(),
-                            metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
+                            metadata: crate::storage::NameMetadata::fixture("storage", None, None),
                         },
                     )
                     .unwrap();
@@ -216,9 +214,9 @@ mod tests {
         };
         source.storage = Storage::Finite {
             rows: vec![BTreeMap::from([
-                ("id".into(), PhysicalLiteral::Integer(0)),
-                ("title".into(), PhysicalLiteral::String("".into())),
-                ("enabled".into(), PhysicalLiteral::Bool(false)),
+                ("id".into(), Datum::Integer(0)),
+                ("title".into(), Datum::String("".into())),
+                ("enabled".into(), Datum::Boolean(false)),
             ])],
         };
         store.physical_put("source", &binding).unwrap();
@@ -227,15 +225,15 @@ mod tests {
         };
         source.storage = Storage::Finite {
             rows: vec![BTreeMap::from([
-                ("id".into(), PhysicalLiteral::Integer(1)),
-                ("title".into(), PhysicalLiteral::String("changed".into())),
-                ("enabled".into(), PhysicalLiteral::Null),
+                ("id".into(), Datum::Integer(1)),
+                ("title".into(), Datum::String("changed".into())),
+                ("enabled".into(), Datum::Null),
             ])],
         };
         store.physical_put("source", &binding).unwrap();
         assert_eq!(store.stats().cells_created, before);
         assert!(
-            matches!(store.physical_binding("source").unwrap().unwrap().contract, Contract::Representation(Representation{storage:Storage::Finite{rows},..}) if rows[0]["title"].json()=="changed")
+            matches!(store.physical_binding("source").unwrap().unwrap().contract, Contract::Representation(Representation{storage:Storage::Finite{rows},..}) if rows[0]["title"].as_str() == Some("changed"))
         );
         store.cell_collect_garbage().unwrap();
         assert!(store.cell_formula(&cell).unwrap().is_some());
@@ -261,43 +259,10 @@ impl BindingCell {
             .cell)
     }
 }
-/// Inline source data has a closed scalar representation, separate from cells.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) enum PhysicalLiteral {
-    Null,
-    Bool(bool),
-    Integer(i64),
-    Unsigned(u64),
-    Number(f64),
-    String(String),
-}
-#[cfg(test)]
-impl PhysicalLiteral {
-    pub(crate) fn json(&self) -> serde_json::Value {
-        super::cell_operation::Datum::from(self).into()
-    }
-}
-impl From<&PhysicalLiteral> for super::cell_operation::Datum {
-    fn from(value: &PhysicalLiteral) -> Self {
-        match value {
-            PhysicalLiteral::Null => Self::Null,
-            PhysicalLiteral::Bool(value) => Self::Boolean(*value),
-            PhysicalLiteral::Integer(value) => Self::Integer(*value),
-            PhysicalLiteral::Unsigned(value) => Self::Unsigned(*value),
-            PhysicalLiteral::Number(value) => Self::Number(*value),
-            PhysicalLiteral::String(value) => Self::String(value.clone()),
-        }
-    }
-}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Storage {
-    Table {
-        database: String,
-        table: String,
-    },
-    Finite {
-        rows: Vec<BTreeMap<String, PhysicalLiteral>>,
-    },
+    Table { database: String, table: String },
+    Finite { rows: Vec<BTreeMap<String, Datum>> },
 }
 impl Storage {
     pub(crate) fn table(&self) -> Option<(&str, &str)> {
@@ -406,8 +371,7 @@ impl Store {
         Ok(name)
     }
     pub(crate) fn physical_put(&self, key: &str, value: &PhysicalBinding) -> Result<()> {
-        let bytes =
-            rmp_serde::to_vec(value).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        let bytes = encode(value)?;
         self.write(|tx| {
             tx.open_table(BINDINGS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?

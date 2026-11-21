@@ -2,7 +2,7 @@
 //! user formulas or asks Lua to resolve a type or render SQL.
 pub use allocations::Allocator;
 pub use diagnostics::EngineDiagnostics;
-pub use error::CoreError;
+pub use error::{AmbiguityContext, CoreError, ReadFailure};
 pub use storage::{CellDiagnostic, ModulePath, ModulePlan, ModuleStep, SavedFiles, StorageStats};
 /// Pure address normalization shared by the Lua file-context bridge and readers.
 /// This addresses a Name; it does not create a namespace or import its exports.

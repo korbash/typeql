@@ -313,10 +313,7 @@ fn contradictory(a: &ExpressionPlan, b: &ExpressionPlan) -> Result<bool> {
         },
     ) = (a.as_ref(), b.as_ref())
     {
-        return Ok(
-            am.negated.unwrap_or_default() != bm.negated.unwrap_or_default()
-                && canonical_key(a)? == canonical_key(b)?,
-        );
+        return Ok(am.negated != bm.negated && canonical_key(a)? == canonical_key(b)?);
     }
     if let (
         Expression {

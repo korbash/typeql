@@ -319,9 +319,6 @@ impl Type {
             | Datum::Integer(_)
             | Datum::Unsigned(_)
             | Datum::Number(_) => value.clone(),
-            Datum::Record(record) if record.get("nonfinite") == Some(&Datum::Boolean(true)) => {
-                return Err("literal values must be finite".into());
-            }
             _ => return Err("unsupported fact literal".into()),
         };
         Ok(Node::Literal {

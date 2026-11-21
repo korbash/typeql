@@ -21,7 +21,7 @@ fn assert_product_inputs(model: &Model, report: &Value, product: &Value, expecte
         .iter()
         .filter_map(|input| {
             let read = model.rpc("typeql/inspect", json!({"cell":input["Cell"]}));
-            (read["formula"]["operation"] == "lookup-read").then_some(read)
+            (read["formula"]["operation"] == "named-value").then_some(read)
         })
         .collect::<Vec<_>>();
     assert_eq!(operands.len(), 2, "{product}");
@@ -73,7 +73,7 @@ fn public_dimension_product_sources_and_projections_rebind_without_consumer_lua(
         json!({"cell":before["formula"]["inputs"][0]["Cell"]}),
     );
     assert_eq!(
-        parent["formula"]["operation"], "lookup-read",
+        parent["formula"]["operation"], "named-value",
         "product receiver must retain its imported Name: {parent}"
     );
     assert!(
@@ -116,7 +116,7 @@ fn public_dimension_product_sources_and_projections_rebind_without_consumer_lua(
         b["result"]["type"]["Set"]
     );
     assert_ne!(before["result"]["type_hash"], after["result"]["type_hash"]);
-    let cause = inspect(&model, &reversed, "score")["result"]["value"]["Error"].clone();
+    let cause = inspect(&model, &reversed, "score")["result"]["value"]["Error"]["message"].clone();
     assert!(
         cause
             .as_str()
@@ -124,7 +124,7 @@ fn public_dimension_product_sources_and_projections_rebind_without_consumer_lua(
         "{reversed}"
     );
     let missing = model.save("demo/provider.lua", &provider(false, "renamed"));
-    let cause = inspect(&model, &missing, "buyer")["result"]["value"]["Error"].clone();
+    let cause = inspect(&model, &missing, "buyer")["result"]["value"]["Error"]["message"].clone();
     assert!(
         cause
             .as_str()
@@ -132,7 +132,7 @@ fn public_dimension_product_sources_and_projections_rebind_without_consumer_lua(
         "{missing}"
     );
     assert_eq!(
-        inspect(&model, &missing, "score")["result"]["value"]["Error"],
+        inspect(&model, &missing, "score")["result"]["value"]["Error"]["message"],
         cause
     );
     assert!(inspect(&model, &missing, "seller")["result"]["value"]["Metric"].is_object());

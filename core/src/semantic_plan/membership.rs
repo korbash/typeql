@@ -51,7 +51,7 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
         Check::Constant(value) => literal((*value).into()),
         Check::Null { negated } => node(Expression {
             meta: Metadata {
-                negated: Some(*negated),
+                negated: *negated,
                 ..Default::default()
             },
             kind: ExpressionKind::NullCheck { value: raw.clone() },
@@ -192,7 +192,7 @@ pub(crate) fn apply_many(
                     mut meta,
                     kind: ExpressionKind::NullCheck { value },
                 } => {
-                    meta.negated = Some(!meta.negated.unwrap_or(false));
+                    meta.negated = !meta.negated;
                     node(Expression {
                         meta,
                         kind: ExpressionKind::NullCheck { value },
@@ -223,7 +223,11 @@ pub(crate) fn apply_many(
     })
 }
 /// Range parameters are declarations, not arbitrary calls or nullable functions.
-pub(crate) fn parameter(name: &str, description: &str, value_type: &str) -> Result<Expr> {
+pub(crate) fn parameter(
+    name: &str,
+    description: &str,
+    value_type: crate::formula::ParameterType,
+) -> Result<Expr> {
     if name.is_empty()
         || !name
             .chars()
@@ -238,7 +242,7 @@ pub(crate) fn parameter(name: &str, description: &str, value_type: &str) -> Resu
     Ok(node(Expression {
         meta: Metadata {
             description: Some(description.into()),
-            value_type: Some(value_type.into()),
+            value_type: Some(value_type),
             ..Default::default()
         },
         kind: ExpressionKind::Parameter { name: name.into() },

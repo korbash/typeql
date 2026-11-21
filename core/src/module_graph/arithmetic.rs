@@ -23,9 +23,7 @@ impl Graph {
                         inputs.push(CellInput::Cell(cell));
                         literals.push(None);
                     }
-                    ArithmeticOperand::Scalar(value) => {
-                        literals.push(Some(cell_operation::Scalar::from(&value)))
-                    }
+                    ArithmeticOperand::Scalar(value) => literals.push(Some(value.datum())),
                     ArithmeticOperand::Dimension { .. } => {
                         return Err("binary operation requires a metric".into())
                     }

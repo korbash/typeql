@@ -849,33 +849,9 @@
             }
           },
           "required": ["schema", "axes"]
-        },
-        "branches": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "type": {
-                "$ref": "#/$defs/InspectionLink"
-              },
-              "flags": {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "number"
-                }
-              }
-            },
-            "required": [
-              "type",
-              "flags"
-            ],
-            "additionalProperties": true
-          }
         }
       },
-      "required": [
-        "branches"
-      ],
+      "required": ["cube"],
       "additionalProperties": true
     },
     "Inspection": {

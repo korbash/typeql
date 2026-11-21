@@ -408,7 +408,7 @@ macro_rules! builtins {
         scalar { $($scalar:ident => $call:expr, $result:literal, $min:expr, $max:expr, $syntax:expr;)* }
     ) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-        pub(crate) enum Method { $($method,)* }
+        pub(crate) enum Method { $(#[serde(rename = $name)] $method,)* }
         impl Method {
             pub(crate) fn from_name(name: &str) -> Option<Self> {
                 match name {

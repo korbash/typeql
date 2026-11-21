@@ -98,7 +98,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 61; // Named group projections replace positional projections.
+const SCHEMA_VERSION: u32 = 62; // Names, formulas and scalar literals use typed serde addresses.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 26; // Named grouping and metric/method access.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -1840,7 +1840,7 @@ mod tests {
         let scope_name = store.canonical_file_path(file);
         set_test_imports(&engine, file, &[]);
         let before = store
-            .cell_name(crate::scope::FILE_SCOPES, &scope_name)
+            .cell_get_name(&CellNameKey::FileScope(scope_name.clone()))
             .unwrap()
             .unwrap()
             .cell;
@@ -1848,7 +1848,7 @@ mod tests {
 
         set_test_imports(&engine, file, &["imported"]);
         let after = store
-            .cell_name(crate::scope::FILE_SCOPES, &scope_name)
+            .cell_get_name(&CellNameKey::FileScope(scope_name.clone()))
             .unwrap()
             .unwrap()
             .cell;

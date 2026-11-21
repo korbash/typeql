@@ -142,7 +142,7 @@ fn published_body(model: &Model, publication: Value) -> Value {
     );
     assert_eq!(
         publication["formula"]["literals"],
-        json!({"unique":false}),
+        json!({"unique":false,"cube_measure":false}),
         "{publication}"
     );
     assert_eq!(
@@ -175,7 +175,7 @@ fn whole_file_use_before_and_after_expression_has_the_same_cell() {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|row| row[0] == "@project/file-scopes")
+            .filter(|row| row[0]["kind"] == "file_scope")
             .count()
             == 1
     );
@@ -280,7 +280,7 @@ fn explicit_views_and_include_preserve_the_chosen_object() {
         .any(|row| row[0] == "all" && row[1] == "shared_a"));
     assert!(rows
         .iter()
-        .any(|row| row[0] == "all" && row[1].as_str().unwrap().starts_with("@include/")));
+        .any(|row| row[0]["kind"] == "include" && row[0]["value"]["namespace"] == "all"));
     assert!(
         !rows
             .iter()
@@ -437,11 +437,11 @@ fn cycle_names(report: &Value, names: &[&str]) {
     }
     for name in names {
         assert!(
-            report["names"].as_array().unwrap().iter().any(|row| row[0]
-                .as_str()
+            report["names"]
+                .as_array()
                 .unwrap()
-                .starts_with("@error/")
-                && row[2]["metadata"]["name"] == *name),
+                .iter()
+                .any(|row| row[0]["kind"] == "diagnostic" && row[2]["metadata"]["name"] == *name),
             "no original metric diagnostic {name}: {errors}"
         );
     }
@@ -485,7 +485,7 @@ fn name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|row| row[0] == format!("@error/{module}")),
+                .any(|row| row[0]["kind"] == "diagnostic" && row[0]["value"]["module"] == module),
             "{}",
             first["errors"]
         );
@@ -512,10 +512,7 @@ fn call_roots(report: &Value) -> Vec<Value> {
         .unwrap()
         .iter()
         .filter(|row| {
-            row[0]
-                .as_str()
-                .is_some_and(|ns| ns.starts_with("@project/calls/"))
-                && row[2]["metadata"]["kind"] == "call-output"
+            row[0]["value"]["kind"] == "call_output" && row[2]["metadata"]["kind"] == "call-output"
         })
         .cloned()
         .collect()
@@ -778,8 +775,8 @@ fn namespace_saved_provider_substitution_repairs_original_errors_without_consume
         json!({"cell":named(&first,"out","dependent")}),
     );
     assert_eq!(
-        dependent["result"]["value"]["Error"],
-        bad["result"]["value"]["Error"]
+        dependent["result"]["value"]["Error"]["message"],
+        bad["result"]["value"]["Error"]["message"]
     );
     let report = model.save("demo/provider.lua", FOREIGN);
     assert_eq!(report["errors"], json!([]));
@@ -1399,15 +1396,29 @@ fn editor_completion_reports_ambiguity_with_declarations_and_import_scope() {
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let reply=model.rpc_response("textDocument/completion",json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/model.lua"))},"position":{"line":5,"character":"if false then local value=User.".len()}}));
-    let message = reply["error"]["message"].as_str().unwrap();
-    for expected in [
-        "ambiguous metric same",
-        "left",
-        "right",
-        "definition",
-        "imported_in",
-    ] {
-        assert!(message.contains(expected), "{reply}");
+    let error = &reply["error"];
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("ambiguous metric same"),
+        "{reply}"
+    );
+    let data = &error["data"];
+    assert_eq!(data["kind"], "ambiguous_metric");
+    assert_eq!(data["context"], "expression");
+    let candidates = data["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    for (namespace, line) in [("left", 3), ("right", 4)] {
+        let candidate = candidates
+            .iter()
+            .find(|candidate| candidate["namespace"] == namespace)
+            .unwrap();
+        assert_eq!(candidate["exported_name"], "same");
+        assert_eq!(candidate["definition"]["line"], line);
+        assert!(candidate["imported_in"]
+            .as_str()
+            .is_some_and(|path| path.ends_with("/demo/model.lua")));
     }
 }
 
@@ -1576,7 +1587,8 @@ fn compound_metric_domains_publish_and_rebind_saved_consumers() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|row| row[0] == "@error/demo.provider"),
+            .any(|row| row[0]["kind"] == "diagnostic"
+                && row[0]["value"]["module"] == "demo.provider"),
         "declaration rejection must have an owning module"
     );
     let final_report = model.save("demo/provider.lua", provider);
@@ -1733,7 +1745,8 @@ return true";
             json!({"cell":named(&broken,"out","applied")}),
         );
         assert_eq!(
-            applied["result"]["value"]["Error"], b["result"]["value"]["Error"],
+            applied["result"]["value"]["Error"]["message"],
+            b["result"]["value"]["Error"]["message"],
             "{applied}"
         );
         assert_eq!(named(&broken, "out", "independent"), independent);
@@ -1848,11 +1861,13 @@ fn memo_returned_actual_namespace_reference_keeps_its_source_after_replay() {
         &provider.replace("ns.Item.with_namespace(ns).a=ns.Item.base+1;", ""),
     );
     assert!(missing["errors"].to_string().contains("no metric a"));
-    assert!(missing["names"].as_array().unwrap().iter().any(|row| row[0]
-        .as_str()
-        .is_some_and(|ns| ns.starts_with("@error/"))
-        && row[2]["metadata"]["scope"] == "out"
-        && row[2]["metadata"]["name"] == "alias"));
+    assert!(missing["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row[0]["kind"] == "diagnostic"
+            && row[2]["metadata"]["scope"] == "out"
+            && row[2]["metadata"]["name"] == "alias"));
 }
 
 #[test]

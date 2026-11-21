@@ -8,13 +8,14 @@ use crate::{
     semantic_plan::{
         evaluation::SelectionCondition,
         identity::{BaseIdentity, MetricDeclKey, NominalDeclKey},
-        LiteralKind, Type,
+        Type,
     },
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "operation", content = "literals", rename_all = "kebab-case")]
 pub(crate) enum Operation {
     Set(SetRecipe),
     SetExpression {
@@ -58,7 +59,7 @@ pub(crate) enum Operation {
     Scope(FileScope),
     Binary {
         operator: Operator,
-        operands: [Option<Scalar>; 2],
+        operands: [Option<Datum>; 2],
     },
     Unary(Operator),
     Call {
@@ -173,31 +174,14 @@ impl Operation {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Scalar {
-    pub kind: LiteralKind,
-    pub value: Datum,
-}
-impl From<&crate::lua_boundary::ScalarSyntax> for Scalar {
-    fn from(syntax: &crate::lua_boundary::ScalarSyntax) -> Self {
-        Self {
-            kind: syntax.kind,
-            value: syntax.value.clone().map(Datum::from).unwrap_or_default(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Argument {
     Input(usize),
     Dimension(usize),
-    Scalar(Scalar),
-    Table(BTreeMap<TableKey, Argument>),
+    Scalar(Datum),
+    Table(#[serde(with = "argument_table")] BTreeMap<TableKey, Argument>),
 }
 impl Argument {
-    pub(crate) const NULL: Self = Self::Scalar(Scalar {
-        kind: LiteralKind::Null,
-        value: Datum::Null,
-    });
+    pub(crate) const NULL: Self = Self::Scalar(Datum::Null);
 
     pub(crate) fn input(&self) -> Option<usize> {
         match self {
@@ -206,7 +190,7 @@ impl Argument {
         }
     }
 
-    pub(crate) fn scalar(&self) -> Option<&Scalar> {
+    pub(crate) fn scalar(&self) -> Option<&Datum> {
         match self {
             Self::Scalar(value) => Some(value),
             _ => None,
@@ -214,7 +198,7 @@ impl Argument {
     }
 
     pub(crate) fn value(&self) -> Option<&Datum> {
-        self.scalar().map(|scalar| &scalar.value)
+        self.scalar()
     }
 
     pub(crate) fn table(&self) -> Option<&BTreeMap<TableKey, Self>> {
@@ -229,13 +213,26 @@ impl Argument {
     }
 
     pub(crate) fn is_null(&self) -> bool {
-        matches!(
-            self,
-            Self::Scalar(Scalar {
-                kind: LiteralKind::Null,
-                ..
-            })
-        )
+        matches!(self, Self::Scalar(Datum::Null))
+    }
+}
+
+// JSON object keys cannot carry typed table keys. Store and inspect ordered entries.
+mod argument_table {
+    use super::*;
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        table: &BTreeMap<TableKey, Argument>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(table)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<TableKey, Argument>, D::Error> {
+        Vec::<(TableKey, Argument)>::deserialize(deserializer)
+            .map(|entries| entries.into_iter().collect())
     }
 }
 

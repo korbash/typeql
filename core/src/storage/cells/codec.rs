@@ -1,5 +1,4 @@
-//! Compact graph rows. These tuples are the disposable storage format, separate
-//! from named transport packets and the canonical formula identity encoding.
+//! Positional graph rows keep binary cell IDs and use serde for their payloads.
 use super::*;
 
 struct Id([u8; 32]);
@@ -46,10 +45,6 @@ enum StoredUser {
     Cell(Id),
     Name(NameKey, String),
 }
-fn compact(value: &impl Serialize) -> Result<Vec<u8>> {
-    rmp_serde::to_vec(value)
-        .map_err(|error| crate::CoreError::Storage(format!("storage encode: {error}")))
-}
 pub(super) fn formula(value: &Formula) -> Result<Vec<u8>> {
     let inputs = value
         .inputs
@@ -61,7 +56,7 @@ pub(super) fn formula(value: &Formula) -> Result<Vec<u8>> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    compact(&(&value.operation, inputs))
+    encode(&(&value.operation, inputs))
 }
 pub(super) fn read_formula(bytes: &[u8]) -> Result<Formula> {
     let (operation, inputs): (operation::Operation, Vec<StoredInput>) = decode(bytes)?;
@@ -88,7 +83,7 @@ pub(super) fn read_candidate(bytes: &[u8]) -> Result<Name> {
     })
 }
 pub(super) fn user(value: &User) -> Result<Vec<u8>> {
-    compact(&match value {
+    encode(&match value {
         User::Cell(cell) => StoredUser::Cell(Id(cell.0)),
         User::Name {
             key: value,

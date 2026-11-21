@@ -679,7 +679,7 @@ impl Store {
                 let mut table = tx
                     .open_table(CELL_NAMES)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let key = key.storage_key();
+                let key = key.storage_key()?;
                 if let Some(data) = &data {
                     table.insert(key.as_slice(), data.as_slice())
                 } else {
@@ -765,7 +765,14 @@ impl Store {
             None => self.diagnostic_owner(cell, &site)?,
         };
         let metadata = NameMetadata::diagnostic_name(origin, site, DiagnosticSubject::default());
-        self.cell_publish_error(cell, &metadata, scope, name)
+        self.cell_publish_error(
+            cell,
+            &metadata,
+            DiagnosticSubject::Site {
+                scope: scope.into(),
+                name: name.into(),
+            },
+        )
     }
 
     /// A diagnostic is an ordinary Name user of the erroneous operation.
@@ -774,8 +781,7 @@ impl Store {
         &self,
         cell: &CellId,
         metadata: &NameMetadata,
-        scope: &str,
-        name: &str,
+        subject: DiagnosticSubject,
     ) -> Result<Option<NameKey>> {
         if matches!(metadata.provenance, NameProvenance::CallResult { .. }) {
             return Ok(None);
@@ -834,9 +840,7 @@ impl Store {
         if !cycle_metrics.is_empty() {
             let mut places = Vec::new();
             for key in &cycle_metrics {
-                for (binding, candidate) in
-                    self.cell_metric_family(&NameNamespace::from(key.namespace.clone()), &key.name)?
-                {
+                for (binding, candidate) in self.cell_metric_family(&key.namespace, &key.name)? {
                     let domain = match binding.domain() {
                         Some(domain) => Some(domain.to_string()),
                         None => crate::semantic_plan::evaluation::Evaluator::metric_shape(
@@ -865,8 +869,10 @@ impl Store {
                             .related(Some(format!("{}.{}", key.namespace, key.name))),
                     );
                 }
-                if key.namespace == scope && key.name == name {
-                    diagnostic.metric = Some(format!("{scope}.{name}"));
+                if subject.member().is_some_and(|(scope, name)| {
+                    key.namespace.public() == Some(scope) && key.name == name
+                }) {
+                    diagnostic.metric = Some(format!("{}.{}", key.namespace, key.name));
                 }
             }
             diagnostic.related = places;
@@ -921,14 +927,7 @@ impl Store {
             cell.to_string(),
             Sha256::digest(canonical_key(&diagnostic)?)
         );
-        let metadata = NameMetadata::diagnostic_name(
-            metadata.owner_origin(),
-            diagnostic,
-            DiagnosticSubject {
-                scope: Some(scope.into()),
-                name: Some(name.into()),
-            },
-        );
+        let metadata = NameMetadata::diagnostic_name(metadata.owner_origin(), diagnostic, subject);
         self.cell_bind_error(&key, *cell, metadata).map(Some)
     }
 
@@ -1058,7 +1057,7 @@ impl Store {
         })?;
         if let Some(draft) = self.name_draft.borrow().as_ref() {
             for (key, value) in &draft.names {
-                if key.storage_key().starts_with(prefix) {
+                if key.ordered_prefix().starts_with(prefix) {
                     if let Some(value) = value {
                         names.insert(key.clone(), value.clone());
                     } else {
@@ -1142,7 +1141,7 @@ impl Store {
             } else {
                 tx.open_table(CELL_NAMES)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .get(key.storage_key().as_slice())
+                    .get(key.storage_key()?.as_slice())
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .map(|data| codec::read_candidate(data.value()))
                     .transpose()
@@ -1176,16 +1175,7 @@ impl Store {
         self.cell_saved_name(&NameKey::fixture(namespace, name))
     }
     pub(crate) fn cell_members(&self, namespace: &str) -> Result<Vec<(String, Name)>> {
-        let rows = if let Some(module) = namespace.strip_prefix("@error/") {
-            self.cell_diagnostic_names(Some(module))?
-        } else if namespace == "@project/file-scopes" {
-            self.cell_names()?
-                .into_iter()
-                .filter(|(key, _)| matches!(key, NameKey::FileScope(_)))
-                .collect()
-        } else {
-            self.cell_namespace_members(&namespace.into())?
-        };
+        let rows = self.cell_namespace_members(&namespace.into())?;
         Ok(rows
             .into_iter()
             .map(|(key, value)| (key.fixture_name(), value))
@@ -1241,11 +1231,17 @@ mod saved_wave_tests {
                 "cause",
             )
             .unwrap();
-        let errors = store.cell_members("@error/owner").unwrap();
+        let errors = store.cell_diagnostic_names(Some("owner")).unwrap();
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].1.metadata.owner(), "owner");
-        assert!(store.cell_members("@error/unrelated").unwrap().is_empty());
-        assert!(store.cell_members("@error//owner.lua").unwrap().is_empty());
+        assert!(store
+            .cell_diagnostic_names(Some("unrelated"))
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .cell_diagnostic_names(Some("/owner.lua"))
+            .unwrap()
+            .is_empty());
         let error = store
             .cell_publish_error_at(
                 &cell,
@@ -1260,7 +1256,10 @@ mod saved_wave_tests {
             )
             .unwrap_err();
         assert!(matches!(error, crate::CoreError::Internal(_)), "{error}");
-        assert!(store.cell_members("@error//absent.lua").unwrap().is_empty());
+        assert!(store
+            .cell_diagnostic_names(Some("/absent.lua"))
+            .unwrap()
+            .is_empty());
         let error = store.name_owner(None).unwrap_err();
         assert!(matches!(error, crate::CoreError::Internal(_)), "{error}");
         store
@@ -1335,9 +1334,9 @@ mod saved_wave_tests {
                     line: 1,
                 }
                 .into(),
-                DiagnosticSubject {
-                    scope: Some("Item".into()),
-                    name: Some("broken".into()),
+                DiagnosticSubject::Site {
+                    scope: "Item".into(),
+                    name: "broken".into(),
                 },
             )
         };
@@ -1354,19 +1353,19 @@ mod saved_wave_tests {
         // The factory of a module executed earlier in this same wave must
         // retain errors already produced by that module body.
         store.saved_name_scope("a", true, true).unwrap();
-        assert_eq!(store.cell_members("@error/a").unwrap().len(), 2);
+        assert_eq!(store.cell_diagnostic_names(Some("a")).unwrap().len(), 2);
         store.saved_names_end();
         store.cell_names_finish().unwrap();
         store.commit().unwrap();
         store.start_command().unwrap();
         store.saved_names_begin("entry").unwrap();
         store.saved_name_scope("a", true, true).unwrap();
-        assert!(store.cell_members("@error/a").unwrap().is_empty());
-        assert_eq!(store.cell_members("@error/b").unwrap().len(), 2);
+        assert!(store.cell_diagnostic_names(Some("a")).unwrap().is_empty());
+        assert_eq!(store.cell_diagnostic_names(Some("b")).unwrap().len(), 2);
         assert_eq!(
             Some(
                 store
-                    .cell_error_message(&store.cell_members("@error/b").unwrap()[0].1)
+                    .cell_error_message(&store.cell_diagnostic_names(Some("b")).unwrap()[0].1)
                     .unwrap()
             )
             .as_deref(),
@@ -1379,12 +1378,15 @@ mod saved_wave_tests {
         store.cell_names_finish().unwrap();
         store.commit().unwrap();
         store.start_command().unwrap();
-        assert_eq!(store.cell_members("@error/a").unwrap().len(), 1);
+        assert_eq!(store.cell_diagnostic_names(Some("a")).unwrap().len(), 1);
         assert!(store
-            .cell_name("@error/a", "replacement")
+            .cell_get_name(&crate::storage::CellNameKey::Diagnostic {
+                module: "a".into(),
+                name: "replacement".into()
+            })
             .unwrap()
             .is_some());
-        assert_eq!(store.cell_members("@error/b").unwrap().len(), 2);
+        assert_eq!(store.cell_diagnostic_names(Some("b")).unwrap().len(), 2);
     }
     #[test]
     fn saved_wave_ownership_preserves_other_modules_and_new_top_level_names() {

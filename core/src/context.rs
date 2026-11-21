@@ -168,10 +168,16 @@ mod script_context_tests {
                     "failure",
                 )
                 .unwrap();
-            assert_eq!(root.store.cell_members("@error/script").unwrap().len(), 1);
+            assert_eq!(
+                root.store
+                    .cell_diagnostic_names(Some("script"))
+                    .unwrap()
+                    .len(),
+                1
+            );
             assert!(root
                 .store
-                .cell_members("@error/different-source.lua")
+                .cell_diagnostic_names(Some("different-source.lua"))
                 .unwrap()
                 .is_empty());
             engine.command(finish).unwrap();

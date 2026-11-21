@@ -248,7 +248,7 @@ fn d5_import_diagnostic_sites_move_and_reopen_without_changing_scope_identity() 
             .as_array()
             .unwrap()
             .iter()
-            .find(|row| row[0] == "@project/file-scopes")
+            .find(|row| row[0]["kind"] == "file_scope")
             .unwrap()[2]["cell"]
             .clone()
     };
@@ -426,8 +426,8 @@ fn d7_selected_name_cycles_keep_the_original_cause_and_repair_without_consumer_l
     let x = read_metric(&model, &bad, "core", "x");
     let dependent = read_metric(&model, &bad, "out", "dependent");
     assert_eq!(
-        x["result"]["value"]["Error"],
-        dependent["result"]["value"]["Error"]
+        x["result"]["value"]["Error"]["message"],
+        dependent["result"]["value"]["Error"]["message"]
     );
     let fixed = model.save("demo/provider.lua", &provider.replace("A.x=A.y+1", "A.x=1"));
     assert_eq!(fixed["errors"], json!([]), "{}", fixed["errors"]);
@@ -691,8 +691,8 @@ fn d5_exact_filters_with_the_same_type_keep_separate_registrations() {
         right["result"]["type"]["Metric"]["domain"]
     );
     assert_ne!(
-        left["formula"]["literals"]["declaration"]["domain"],
-        right["formula"]["literals"]["declaration"]["domain"]
+        left["formula"]["literals"]["key"]["domain"],
+        right["formula"]["literals"]["key"]["domain"]
     );
     let errors = report["errors"].as_array().unwrap();
     assert!(

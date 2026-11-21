@@ -4,7 +4,7 @@ use crate::formula::ExpressionKind;
 use crate::semantic_plan::{basic as kernel, BinaryValue};
 use crate::storage_kind::StorageKind as Kind;
 use crate::temporal::Builtins;
-use cell_operation::{Argument as Syntax, Datum, Scalar};
+use cell_operation::{Argument as Syntax, Datum};
 impl Evaluator {
     pub(super) fn basic_input(
         &self,
@@ -78,11 +78,10 @@ impl Evaluator {
         literal: &Syntax,
         expected: Option<&Type>,
     ) -> Result<kernel::Input> {
-        let Scalar { kind, value } = literal.scalar().ok_or("unsupported TypeQL literal type ")?;
-        let kind = *kind;
-        let plan = super::super::literal(kind, value, expected, &self.builtins, false)?;
-        let carrier = self.builtins.require(kind.builtin())?;
-        let value_type = if matches!(kind, LiteralKind::Null) {
+        let value = literal.scalar().ok_or("unsupported TypeQL literal type ")?;
+        let plan = super::super::literal(value, expected, &self.builtins, false)?;
+        let carrier = self.builtins.require(value.scalar_builtin()?)?;
+        let value_type = if value.is_null() {
             carrier.clone()
         } else {
             carrier.literal(value)?
@@ -195,10 +194,7 @@ impl Evaluator {
                         ))
                     })?;
                 if descriptor.default_zero && arguments.is_empty() {
-                    arguments.push(Syntax::Scalar(Scalar {
-                        kind: LiteralKind::Number,
-                        value: Datum::Integer(0),
-                    }));
+                    arguments.push(Syntax::Scalar(Datum::Integer(0)));
                 }
                 descriptor.operation
             }

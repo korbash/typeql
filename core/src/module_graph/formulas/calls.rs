@@ -2,7 +2,7 @@
 use super::*;
 use crate::lua_boundary::{CallConstruction, CompoundArgument, LuaArgument};
 use crate::storage::CellInput;
-use cell_operation::{Argument, Datum, Method, Scalar};
+use cell_operation::{Argument, Datum, Method};
 
 impl Graph {
     pub(in crate::module_graph) fn call(&mut self, syntax: CallConstruction) -> Result<()> {
@@ -41,7 +41,7 @@ impl Graph {
             return self.case_formula(receiver, &arguments);
         }
         if method == Method::Literal {
-            use crate::{lua_boundary::ScalarSyntax, semantic_plan::LiteralKind};
+            use crate::lua_boundary::{LuaDatum, ScalarSyntax};
             let mut value = arguments
                 .first()
                 .and_then(|argument| argument.scalar())
@@ -53,7 +53,7 @@ impl Graph {
             let literal = if let Some(dtype) = value
                 .dtype
                 .as_ref()
-                .filter(|_| value.kind == LiteralKind::Null)
+                .filter(|_| matches!(value.value, LuaDatum::Null))
             {
                 let dtype = self.nullable_type_input(self.syntax_cell(dtype.clone())?)?;
                 complete(CellFormula {
@@ -111,7 +111,7 @@ impl Graph {
                 inputs.push(self.literal_cell(value, false)?);
                 Argument::Input(inputs.len() - 1)
             }
-            LuaArgument::Scalar(value) => Argument::Scalar(Scalar::from(value)),
+            LuaArgument::Scalar(value) => Argument::Scalar(value.datum()),
             LuaArgument::Compound(CompoundArgument::Table { entries }) => {
                 let entries = entries
                     .iter()

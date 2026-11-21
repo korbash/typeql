@@ -89,7 +89,7 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
     ]}))).unwrap();
     engine.with(||crate::context::with(|c|->Result<()> {
         let mut graph=c.module_graph.borrow_mut();
-        graph.sdk(serde_json::from_value(json!({"name":"literal","ref":"@typeql:nil-export","value":{"kind":"nil","value":null}}))
+        graph.sdk(serde_json::from_value(json!({"name":"literal","ref":"@typeql:nil-export","value":{"value":null}}))
             .map_err(|error| CoreError::Invalid(error.to_string()))?)?;
         let exported=reference(&graph, &json!("@typeql:nil-export"))?;
         let formula=c.store.cell_formula(&exported)?.unwrap();assert!(matches!(formula.operation, Operation::LiftLiteral));
@@ -125,17 +125,17 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
                         .map_err(|error| CoreError::Invalid(error.to_string()))?,
                     )
                 };
-                for (name, kind, literal) in [
-                    ("amount", "number", json!(0)),
-                    ("flag", "boolean", json!(false)),
-                    ("text", "string", json!("")),
-                    ("missing", "number", json!(0)),
+                for (name, literal) in [
+                    ("amount", json!(0)),
+                    ("flag", json!(false)),
+                    ("text", json!("")),
+                    ("missing", json!(0)),
                 ] {
                     call(
                         &mut graph,
                         &json!(format!("@typeql:input-{name}")),
                         "coalesce",
-                        json!([{"kind":kind,"value":literal}]),
+                        json!([{"value":literal}]),
                         &format!("@typeql:result-{name}"),
                     )?;
                 }
@@ -150,7 +150,7 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
                     &mut graph,
                     &json!("@typeql:condition"),
                     "choose",
-                    json!([{"reference":"@typeql:input-amount"},{"kind":"number","value":0}]),
+                    json!([{"reference":"@typeql:input-amount"},{"value":0}]),
                     "@typeql:result-choose",
                 )?;
                 Ok(())
@@ -444,11 +444,11 @@ fn changed_binary_formulas_keep_the_descendants_type_hash() {
                 {"input":"time","name":"Time"},{"input":"duration","name":"Duration"},{"input":"calendar","name":"CalendarDuration"}],"records":[
         {"kind":"dimension","ref":"@typeql:d","name":"Row","representation":"number"},
         {"kind":"field","ref":"@typeql:field","domain":"@typeql:d","name":"amount","returns":"number"},
-        {"kind":"binary","ref":"@typeql:old","left":{"reference":"@typeql:field"},"right":{"kind":"number","value":2},"operator":"*"},
+        {"kind":"binary","ref":"@typeql:old","left":{"reference":"@typeql:field"},"right":{"value":2},"operator":"*"},
         {"kind":"binary","ref":"@typeql:old-child","left":{"reference":"@typeql:old"},"right":{"reference":"@typeql:field"},"operator":"+"}
     ] }))).unwrap();
     append_fixture(&engine,proven_fixture(json!({"records":[
-        {"kind":"binary","ref":"@typeql:new","left":{"reference":"@typeql:field"},"right":{"kind":"number","value":3},"operator":"*"},
+        {"kind":"binary","ref":"@typeql:new","left":{"reference":"@typeql:field"},"right":{"value":3},"operator":"*"},
         {"kind":"binary","ref":"@typeql:new-child","left":{"reference":"@typeql:new"},"right":{"reference":"@typeql:field"},"operator":"+"}
     ] }))).unwrap();
     engine.validate_declarations().unwrap();

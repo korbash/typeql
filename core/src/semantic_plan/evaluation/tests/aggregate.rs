@@ -352,7 +352,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_named_inp
     };
     assert_eq!(dimensions.len(), 1);
     assert!(
-        matches!(input.as_ref(),Source::Filter{input,predicate:Expr::Node(node)} if matches!(input.as_ref(),Source::Input(id) if id==&amount) && matches!(node.as_ref(),Expression { meta, kind: ExpressionKind::NullCheck {value:Expr::Input(id)} } if meta.negated==Some(true) && id==&nullable_key))
+        matches!(input.as_ref(),Source::Filter{input,predicate:Expr::Node(node)} if matches!(input.as_ref(),Source::Input(id) if id==&amount) && matches!(node.as_ref(),Expression { meta, kind: ExpressionKind::NullCheck {value:Expr::Input(id)} } if meta.negated && id==&nullable_key))
     );
     result.validate_inputs(&formula).unwrap();
     let other = constant(&mut cells, &domain, &item, &types["String"], 0);
@@ -594,17 +594,13 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
         Value::Metric(_)
     ));
     for bad in [
-        vec![cell_operation::Argument::Scalar(cell_operation::Scalar {
-            kind: crate::semantic_plan::LiteralKind::Number,
-            value: cell_operation::Datum::Integer(1),
-        })],
+        vec![cell_operation::Argument::Scalar(
+            cell_operation::Datum::Integer(1),
+        )],
         vec![cell_operation::Argument::Table(
             [(
                 cell_operation::TableKey::Name("by".into()),
-                cell_operation::Argument::Scalar(cell_operation::Scalar {
-                    kind: crate::semantic_plan::LiteralKind::Number,
-                    value: cell_operation::Datum::Integer(0),
-                }),
+                cell_operation::Argument::Scalar(cell_operation::Datum::Integer(0)),
             )]
             .into(),
         )],

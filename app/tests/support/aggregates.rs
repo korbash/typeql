@@ -110,7 +110,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     assert_eq!(rejected["formula"]["operation"], "call");
     assert_eq!(rejected["formula"]["literals"]["method"], "sum");
     assert_eq!(
-        rejected["result"]["value"]["Error"],
+        rejected["result"]["value"]["Error"]["message"],
         "sum requires a numeric metric"
     );
     assert_eq!(

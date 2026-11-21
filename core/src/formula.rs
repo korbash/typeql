@@ -126,17 +126,6 @@ impl std::fmt::Display for Operator {
         f.write_str(self.as_str())
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum FormulaSource {
-    Data(Box<crate::model::Source>),
-}
-impl FormulaSource {
-    pub(crate) fn source(&self) -> &crate::model::Source {
-        let Self::Data(source) = self;
-        source
-    }
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AsofFallback {
@@ -145,8 +134,45 @@ pub enum AsofFallback {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub struct ParameterType {
+    pub(crate) carrier: ParameterCarrier,
+    pub(crate) nullable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub(crate) enum ParameterCarrier {
+    Sdk(String),
+    Declared(crate::semantic_plan::identity::NominalDeclKey),
+    Primitive(StorageKind),
+}
+
+impl std::fmt::Display for ParameterType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match &self.carrier {
+            ParameterCarrier::Sdk(name) => name.as_str(),
+            ParameterCarrier::Declared(key) => key.name.as_str(),
+            ParameterCarrier::Primitive(kind) => match kind {
+                StorageKind::Number => "Number",
+                StorageKind::Boolean => "Bool",
+                StorageKind::String => "String",
+                StorageKind::DateTime => "Time",
+                StorageKind::Date => "Date",
+                StorageKind::Time => "TimeOfDay",
+                StorageKind::Null => "Null",
+                kind => kind.as_str(),
+            },
+        };
+        f.write_str(name)?;
+        if self.nullable && name != "Null" {
+            f.write_str(" | Null")?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
-pub struct Metadata<E = Id, P = Id, S = FormulaSource> {
+pub struct Metadata<E = Id, P = Id, S = Box<crate::model::Source>> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<P>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,20 +190,18 @@ pub struct Metadata<E = Id, P = Id, S = FormulaSource> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub value_type: Option<String>,
+    pub value_type: Option<ParameterType>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value_kind: Option<StorageKind>,
     /// Nominal identity of a scalar projection, attached during SQL lowering.
     #[serde(skip)]
-    pub fact_domain: Option<String>,
+    pub(crate) fact_domain: Option<crate::model::FactDomain>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metric_type: Option<StorageKind>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inverse: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub negated: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub nonfinite: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub negated: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nonfinite: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asof: Option<AsofFallback>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -196,7 +220,7 @@ pub struct NamedField<E = Id> {
     pub value: E,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
-pub struct Expression<E = Id, P = Id, S = FormulaSource> {
+pub struct Expression<E = Id, P = Id, S = Box<crate::model::Source>> {
     #[serde(flatten)]
     pub kind: ExpressionKind<E, P, S>,
     #[serde(flatten)]
@@ -274,9 +298,8 @@ impl<E, P, S> Default for Metadata<E, P, S> {
             value_kind: None,
             fact_domain: None,
             metric_type: None,
-            inverse: None,
-            negated: None,
-            nonfinite: None,
+            negated: false,
+            nonfinite: false,
             asof: None,
             source_type: None,
             target_plan: None,
@@ -316,7 +339,6 @@ impl<E, P, S> Metadata<E, P, S> {
             value_kind: self.value_kind,
             fact_domain: self.fact_domain,
             metric_type: self.metric_type,
-            inverse: self.inverse,
             negated: self.negated,
             nonfinite: self.nonfinite,
             asof: self.asof,
@@ -419,7 +441,7 @@ macro_rules! expression_kinds {
     ($($tag:literal => $variant:ident { $($(#[$attr:meta])* $field:ident: $ty:ty => $role:ident),* $(,)? }),* $(,)?) => {
         #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
         #[serde(tag = "tag", bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
-        pub enum ExpressionKind<E = Id, P = Id, S = FormulaSource> {
+        pub enum ExpressionKind<E = Id, P = Id, S = Box<crate::model::Source>> {
             $(#[serde(rename = $tag)] $variant { $($(#[$attr])* $field: $ty),* }),*
         }
 
@@ -493,6 +515,9 @@ expression_kinds! {
         #[serde(default)]
         arguments: Vec<E> => exprs,
     },
+    "exact_key" => ExactKey { value: E => expr },
+    "keyed_value" => KeyedValue { carrier: E => expr, key: E => expr },
+    "top_key" => TopKey { ranked: E => expr },
     "coalesce" => Coalesce {
         #[serde(default)]
         arguments: Vec<E> => exprs,
@@ -658,27 +683,6 @@ impl Expressions {
         Ok(id)
     }
 }
-impl<'de> serde::Deserialize<'de> for Expressions {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Input {
-            nodes: BTreeMap<usize, Expression>,
-            next: usize,
-        }
-        let input = Input::deserialize(deserializer)?;
-        let nodes = input.nodes;
-        if nodes.keys().any(|id| *id == 0 || *id >= input.next) {
-            return Err(serde::de::Error::custom(
-                "invalid formula allocation boundary",
-            ));
-        }
-        Ok(Self {
-            nodes,
-            next: input.next,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -752,7 +756,7 @@ mod tests {
             },
             &mut |_| Ok(()),
             &mut |source| {
-                source_links.extend_from_slice(source.source().dimensions());
+                source_links.extend_from_slice(source.dimensions());
                 Ok(())
             },
         )

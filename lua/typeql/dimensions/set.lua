@@ -31,7 +31,7 @@ function M.refine(name,parent,options)
 end
 function M.literal(value,primitive)
   local display=type(value)=='string' and string.format('%q',value) or tostring(value)
-  return symbol{display=display,input={['$typeql_literal']={dtype=state(primitive).input,kind=type(value),value=value}}}
+  return symbol{display=display,input={['$typeql_literal']={dtype=state(primitive).input,value=value}}}
 end
 function M.alias(value,name)
   local original=state(value)

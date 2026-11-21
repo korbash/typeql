@@ -141,13 +141,8 @@ impl Store {
                                 value
                                     .metadata
                                     .diagnostic_subject()
-                                    .and_then(|subject| subject.scope.as_deref())
-                                    .unwrap_or(""),
-                                value
-                                    .metadata
-                                    .diagnostic_subject()
-                                    .and_then(|subject| subject.name.as_deref())
-                                    .unwrap_or(""),
+                                    .cloned()
+                                    .unwrap_or_default(),
                             )?,
                         );
                     }
@@ -173,12 +168,10 @@ impl Store {
                             candidate.cell == *new && candidate.metadata.owner() == module
                         })
                     {
-                        let (namespace, name, _) = target.label();
                         changed.extend(self.cell_publish_error(
                             new,
                             &candidate.metadata,
-                            &namespace,
-                            &name,
+                            DiagnosticSubject::Name(target.clone()),
                         )?);
                     }
                 }
@@ -299,14 +292,14 @@ impl Store {
                         &new,
                     )?
                 {
-                    let (namespace, name, _) = key.label();
                     for (error_key, module) in self.cell_root_users(&candidate.cell)? {
                         if matches!(error_key, NameKey::Diagnostic { .. }) {
                             if let Some(error) = self.cell_get_name(&error_key)? {
-                                if error.metadata.diagnostic_subject().is_some_and(|subject| {
-                                    subject.scope.as_deref() == Some(&namespace)
-                                        && subject.name.as_deref() == Some(&name)
-                                }) {
+                                if error
+                                    .metadata
+                                    .diagnostic_subject()
+                                    .is_some_and(|subject| subject.matches(&key))
+                                {
                                     self.cell_remove_candidate(
                                         &error_key,
                                         &module,
@@ -319,8 +312,7 @@ impl Store {
                     changed.extend(self.cell_publish_error(
                         &new,
                         &candidate.metadata,
-                        &namespace,
-                        &name,
+                        DiagnosticSubject::Name(key.clone()),
                     )?);
                     changed.insert(key);
                 }
@@ -532,11 +524,16 @@ mod tests {
                 }),
                 None,
             ),
-            "",
-            "other",
+            DiagnosticSubject::Site {
+                scope: String::new(),
+                name: "other".into(),
+            },
         )
         .unwrap();
-        let untouched = db.cell_members("@error/other").unwrap()[0].1.cell.clone();
+        let untouched = db.cell_diagnostic_names(Some("other")).unwrap()[0]
+            .1
+            .cell
+            .clone();
         let mut input = first;
         let mut previous = root;
         for value in [-1, -2, 1, -1, 1] {
@@ -566,7 +563,7 @@ mod tests {
                 )
                 .unwrap();
             let current = wave.replacements[&previous].clone();
-            let errors = db.cell_members("@error/consumer").unwrap();
+            let errors = db.cell_diagnostic_names(Some("consumer")).unwrap();
             assert_eq!(
                 errors.len(),
                 usize::from(value < 0),
@@ -578,7 +575,7 @@ mod tests {
                 "one public candidate plus at most one diagnostic candidate"
             );
             assert_eq!(
-                db.cell_members("@error/other").unwrap()[0].1.cell,
+                db.cell_diagnostic_names(Some("other")).unwrap()[0].1.cell,
                 untouched
             );
             db.cell_collect_garbage().unwrap();

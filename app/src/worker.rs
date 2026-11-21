@@ -32,7 +32,11 @@ use crate::saved::{
 use typeql_core::read_model::{ExpressionRead, Namespace, Reference};
 use typeql_core::{ModulePath, ModuleStep};
 
-fn read_editor(host: &Host, workspace: &Workspace, request: EditorRead) -> Result<Value, String> {
+fn read_editor(
+    host: &Host,
+    workspace: &Workspace,
+    request: EditorRead,
+) -> Result<Value, RequestFailure> {
     let EditorRead {
         path,
         presentation,
@@ -60,7 +64,7 @@ fn read_editor(host: &Host, workspace: &Workspace, request: EditorRead) -> Resul
             sdk_callables,
             sdk_exports,
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(RequestFailure::from)?;
     Ok(view
         .as_ref()
         .and_then(|view| crate::native_lsp::render(&presentation, view, explorer.as_ref()))
@@ -606,9 +610,9 @@ impl Worker {
             .clone();
         let core_error = RequestFailure::from;
         match request {
-            SavedRequest::Editor(request) => read_editor(&host, workspace, request)
-                .map(SavedReply::Editor)
-                .map_err(RequestFailure::from),
+            SavedRequest::Editor(request) => {
+                read_editor(&host, workspace, request).map(SavedReply::Editor)
+            }
             SavedRequest::Diagnostic { path } => {
                 let (source, errors) = host
                     .published()?
@@ -1106,7 +1110,9 @@ return true
                 .unwrap()
                 .into_iter()
                 .find(|(namespace, key, _)| {
-                    namespace == "fixture" && key.split('\0').next() == Some(name)
+                    namespace
+                        == &typeql_core::read_model::InventoryScope::Namespace("fixture".into())
+                        && key.split('\0').next() == Some(name)
                 })
                 .unwrap()
                 .2
@@ -2228,7 +2234,10 @@ return true
         let names = host.published().unwrap().names().unwrap();
         let entry = names
             .iter()
-            .find(|(namespace, name, _)| namespace == "fixture" && name == "Model")
+            .find(|(namespace, name, _)| {
+                namespace == &typeql_core::read_model::InventoryScope::Namespace("fixture".into())
+                    && name == "Model"
+            })
             .unwrap_or_else(|| panic!("missing saved Name: {report}"));
         let saved = json!({"namespace":"fixture","name":"Model","cell":entry.2.cell.to_string()});
         let request = json!({"method":"open","selector":{"saved":saved}});

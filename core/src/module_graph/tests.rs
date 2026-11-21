@@ -49,7 +49,7 @@ fn rejected_records_without_project_keep_the_cause_and_clear_after_repair() {
     engine.saved_names_finish().unwrap();
     engine.command(crate::Transaction::Commit).unwrap();
     engine.command(crate::Transaction::Begin).unwrap();
-    // Executing the module again replaces its whole `@error/model` namespace.
+    // Executing the module again replaces its diagnostic names.
     engine.saved_names_begin("model").unwrap();
     engine.saved_name_scope("model", false, true).unwrap();
     engine.saved_names_finish().unwrap();
@@ -225,7 +225,7 @@ fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
                         panic!("expected one winner for {path}")
                     };
                     let (scope, spelling) = name.member().unwrap();
-                    assert_eq!(scope.address(), namespace);
+                    assert_eq!(scope.public(), Some(namespace));
                     assert_eq!(spelling, "value");
                     assert_eq!(*cell, expected);
                     assert_eq!(
@@ -268,11 +268,11 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
         &engine,
         json!({"records":[
             {"kind":"sdk","name":"tuple","ref":"@typeql:tuple","named":true,"values":[
-                {"name":"note","value":{"kind":"string","value":""}},
-                {"name":"flag","value":{"kind":"boolean","value":false}},
-                {"name":"amount","value":{"kind":"number","value":0}}]},
+                {"name":"note","value":{"value":""}},
+                {"name":"flag","value":{"value":false}},
+                {"name":"amount","value":{"value":0}}]},
             {"kind":"sdk","name":"pair","ref":"@typeql:pair","values":[
-                {"value":{"kind":"number","value":0}},{"value":{"kind":"boolean","value":false}}]}
+                {"value":{"value":0}},{"value":{"value":false}}]}
         ]}),
     )
     .unwrap();

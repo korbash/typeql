@@ -145,7 +145,7 @@ impl Analysis<'_> {
             } => {
                 let id = *value;
                 let t = self.eval(id, w, depth + 1)?;
-                let t = if truth == (meta.negated.unwrap_or(false)) {
+                let t = if truth == (meta.negated) {
                     self.clean(&t)?
                 } else {
                     self.null.clone()
@@ -268,10 +268,7 @@ impl Analysis<'_> {
                 let nonnull = self.clean(&t)?;
                 let no = !nonnull.is_empty()?;
                 let mut out = Type::empty();
-                for (possible, value) in [
-                    (yes, !meta.negated.unwrap_or(false)),
-                    (no, meta.negated.unwrap_or(false)),
-                ] {
+                for (possible, value) in [(yes, !meta.negated), (no, meta.negated)] {
                     if possible {
                         let v = self.literal(&Datum::Boolean(value))?;
                         out = self.union(&out, &v)?;
@@ -610,7 +607,7 @@ mod tests {
             1,
             E {
                 meta: Metadata {
-                    negated: Some(true),
+                    negated: true,
                     ..Default::default()
                 },
                 kind: ExpressionKind::NullCheck { value: 0 },

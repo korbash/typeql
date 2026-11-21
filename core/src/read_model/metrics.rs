@@ -8,7 +8,7 @@ use crate::semantic_plan::{
     values::{StaticType, Value as OwnedValue},
 };
 use crate::storage::cell_operation::{
-    AccessScope, Argument, Datum, Interface, Member, Method, Operation, Scalar,
+    AccessScope, Argument, Datum, Interface, Member, Method, Operation,
 };
 pub(super) fn metric_packet(
     store: &Store,
@@ -113,7 +113,16 @@ fn metric_view(
         let candidate = match entry.best.as_slice() {
             [] => continue,
             [candidate] => candidate,
-            _ => return Err(ambiguity_message(store, selection, name, path)?.into()),
+            _ => {
+                return Err(metric_ambiguity(
+                    store,
+                    &selection.candidates,
+                    &entry.best,
+                    name,
+                    path,
+                    crate::AmbiguityContext::Expression,
+                )?)
+            }
         };
         let (key, cell) = &selection.candidates[candidate.id - 1];
         let metadata = candidate_metadata(store, key, cell)?;
@@ -171,38 +180,27 @@ fn candidate_metadata(
         .ok_or_else(|| "missing editor candidate".into())
 }
 
-fn ambiguity_message(
+pub(crate) fn metric_ambiguity(
     store: &Store,
-    selection: &Selection,
+    candidates: &[(Key, crate::storage::CellId)],
+    best: &[crate::dimensions::Candidate],
     name: &str,
     path: Option<&str>,
-) -> Result<String, CoreError> {
-    let entries = selection.response.entries();
-    let candidates = selection
-        .candidates
+    context: crate::AmbiguityContext,
+) -> Result<CoreError, CoreError> {
+    let candidates = best
         .iter()
-        .zip(&selection.declarations)
-        .map(|((key, cell), declaration)| {
+        .map(|candidate| {
+            let (key, cell) = &candidates[candidate.id - 1];
             let metadata = candidate_metadata(store, key, cell)?;
-            let mut row = json!(declaration);
-            let result = entries
-                .and_then(|entries| entries.get(&declaration.name))
-                .and_then(|entry| entry.result.as_ref());
-            row["result_type"] = json!(result);
-            row["cell"] = json!(cell.to_string());
-            row["binding"] = json!(binding_descriptor(
-                key,
-                cell,
-                &declaration.name,
-                &metadata,
-                path
-            ));
-            row["definition"] = json!(metadata.definition());
-            row["doc"] = json!(metadata.doc());
-            Ok(row)
+            Ok(binding_descriptor(key, cell, name, &metadata, path))
         })
         .collect::<Result<Vec<_>, CoreError>>()?;
-    Ok(format!("ambiguous metric {name}: {}", json!(candidates)))
+    Ok(CoreError::Read(crate::ReadFailure::AmbiguousMetric {
+        name: name.into(),
+        context,
+        candidates,
+    }))
 }
 
 /// The saved evaluator is also the AST reader: request-local formulas use the
@@ -479,25 +477,11 @@ impl Reader<'_> {
     }
 }
 
-fn ast_literal(argument: &Reference) -> Option<Scalar> {
-    use crate::semantic_plan::LiteralKind;
-    let Reference::Literal(literal) = argument else {
-        return None;
-    };
-    let (kind, value) = match literal {
-        Literal::Nil => (LiteralKind::Null, Datum::Null),
-        Literal::Boolean(value) => (LiteralKind::Boolean, Datum::Boolean(*value)),
-        Literal::Number(value) => (
-            LiteralKind::Number,
-            if value.is_finite() {
-                Datum::Number(*value)
-            } else {
-                Datum::Null
-            },
-        ),
-        Literal::String(value) => (LiteralKind::String, Datum::String(value.clone())),
-    };
-    Some(Scalar { kind, value })
+fn ast_literal(argument: &Reference) -> Option<Datum> {
+    match argument {
+        Reference::Literal(value) => Some(value.clone()),
+        _ => None,
+    }
 }
 
 pub(super) fn read_reference(
@@ -700,9 +684,8 @@ mod tests {
             owner
                 .0
                 .store
-                .cell_bind(
-                    crate::scope::FILE_SCOPES,
-                    "/sample.lua",
+                .cell_put_name(
+                    &Key::FileScope(("/sample.lua").into()),
                     &CellName {
                         source: None,
                         cell: scope_cell,

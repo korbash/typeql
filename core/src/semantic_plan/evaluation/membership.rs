@@ -235,7 +235,7 @@ impl Evaluator {
                 let source = Source::Input(target.cell.clone());
                 let predicate = Expr::Node(Box::new(Expression {
                     meta: Metadata {
-                        negated: Some(true),
+                        negated: true,
                         ..Default::default()
                     },
                     kind: ExpressionKind::NullCheck {
@@ -342,30 +342,35 @@ impl Evaluator {
             .iter()
             .find(|(_, t)| **t == scalar.dtype)
             .map(|(name, _)| name.clone());
-        let value_type = match named {
-            Some(name) => name,
+        use crate::formula::{ParameterCarrier, ParameterType};
+        use crate::storage_kind::StorageKind;
+        let carrier = match named {
+            Some(name) => ParameterCarrier::Sdk(name),
             None => match &scalar.dtype {
                 Type::Base(super::super::identity::BaseIdentity::Declared(declaration))
-                | Type::OpaqueSubset { declaration, .. } => declaration.name.clone(),
-                _ => match scalar.dtype.storage_kind()? {
-                    crate::storage_kind::StorageKind::Number => "Number",
-                    crate::storage_kind::StorageKind::Boolean => "Bool",
-                    crate::storage_kind::StorageKind::String => "String",
-                    crate::storage_kind::StorageKind::DateTime => "Time",
-                    crate::storage_kind::StorageKind::Date => "Date",
-                    crate::storage_kind::StorageKind::Time => "TimeOfDay",
-                    crate::storage_kind::StorageKind::Null => "Null",
-                    _ => return Err("parameter requires a scalar type".into()),
+                | Type::OpaqueSubset { declaration, .. } => {
+                    ParameterCarrier::Declared(declaration.clone())
                 }
-                .into(),
+                _ => match scalar.dtype.storage_kind()? {
+                    kind @ (StorageKind::Number
+                    | StorageKind::Boolean
+                    | StorageKind::String
+                    | StorageKind::DateTime
+                    | StorageKind::Date
+                    | StorageKind::Time
+                    | StorageKind::Null) => ParameterCarrier::Primitive(kind),
+                    _ => return Err("parameter requires a scalar type".into()),
+                },
             },
         };
-        let value_type = if scalar.nullable && value_type != "Null" {
-            format!("{value_type} | Null")
-        } else {
-            value_type
-        };
-        let expression = kernel::parameter(name, description, &value_type)?;
+        let expression = kernel::parameter(
+            name,
+            description,
+            ParameterType {
+                carrier,
+                nullable: scalar.nullable,
+            },
+        )?;
         let nullable = scalar.nullable;
         self.complete_check(
             super::super::BinaryValue {

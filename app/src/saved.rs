@@ -22,12 +22,14 @@ pub(crate) enum FailureReason {
 pub struct RequestFailure {
     pub(crate) reason: FailureReason,
     pub(crate) message: String,
+    pub(crate) data: Option<typeql_core::ReadFailure>,
 }
 impl RequestFailure {
     pub(crate) fn new(reason: FailureReason, message: impl Into<String>) -> Self {
         Self {
             reason,
             message: message.into(),
+            data: None,
         }
     }
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
@@ -60,10 +62,17 @@ impl From<RequestFailure> for String {
 }
 impl From<typeql_core::CoreError> for RequestFailure {
     fn from(error: typeql_core::CoreError) -> Self {
-        if matches!(error, typeql_core::CoreError::InputConflict(_)) {
-            Self::new(FailureReason::InputsChanged, error.to_string())
-        } else {
-            Self::from(error.to_string())
+        let message = error.to_string();
+        match error {
+            typeql_core::CoreError::InputConflict(_) => {
+                Self::new(FailureReason::InputsChanged, message)
+            }
+            typeql_core::CoreError::Read(data) => Self {
+                reason: FailureReason::Internal,
+                message,
+                data: Some(data),
+            },
+            _ => Self::from(message),
         }
     }
 }

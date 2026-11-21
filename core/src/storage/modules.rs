@@ -924,7 +924,7 @@ impl Store {
         if !self.cell_errors(Some(&path))?.is_empty() {
             return Ok(None);
         }
-        Ok(Some(view.namespace.address().into_owned()))
+        Ok(view.namespace.public().map(str::to_owned))
     }
     pub(crate) fn module_return(
         &self,

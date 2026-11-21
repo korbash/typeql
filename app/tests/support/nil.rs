@@ -32,12 +32,15 @@ fn nil_export_replacement_reopen_and_comparison_error_repair_rebuild_saved_users
     let original = named(&first, "nil_provider", "value");
     let result = inspect(&model, &first, "nil_provider", "value");
     assert_eq!(result["formula"]["operation"], "formula");
-    assert_eq!(result["formula"]["literals"], json!({"unique":false}));
+    assert_eq!(
+        result["formula"]["literals"],
+        json!({"unique":false,"cube_measure":false})
+    );
     let body = model.rpc(
         "typeql/inspect",
         json!({"cell":result["formula"]["inputs"][1]["Cell"]}),
     );
-    assert_eq!(body["formula"]["operation"], "formula");
+    assert_eq!(body["formula"]["operation"], "lift-literal");
     assert!(body["formula"]["literals"].is_null());
     let literal = model.rpc(
         "typeql/inspect",
@@ -65,7 +68,8 @@ fn nil_export_replacement_reopen_and_comparison_error_repair_rebuild_saved_users
     let broken = model.save("demo/provider.lua", &provider("ns.Row.seed:eq(nil)"));
     unchanged_consumer(&model, &broken);
     assert!(broken["errors"].to_string().contains("x:is()"), "{broken}");
-    let cause = inspect(&model, &broken, "nil_out", "value")["result"]["value"]["Error"].clone();
+    let cause =
+        inspect(&model, &broken, "nil_out", "value")["result"]["value"]["Error"]["message"].clone();
     assert!(
         cause.as_str().is_some_and(|e| e.contains("x:is()")),
         "{cause}"
@@ -115,7 +119,7 @@ fn undeclared_module_global_is_owned_error_and_repair_preserves_standards_requir
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r[0] == "@error/demo.provider"),
+            .any(|r| r[0]["kind"] == "diagnostic" && r[0]["value"]["module"] == "demo.provider"),
         "{broken}"
     );
     let repaired = model.save("demo/provider.lua", good);
@@ -125,7 +129,7 @@ fn undeclared_module_global_is_owned_error_and_repair_preserves_standards_requir
         .as_array()
         .unwrap()
         .iter()
-        .any(|r| r[0] == "@error/demo.provider"));
+        .any(|r| r[0]["kind"] == "diagnostic" && r[0]["value"]["module"] == "demo.provider"));
     let isolated = model.save(
         "demo/provider.lua",
         &good.replace(

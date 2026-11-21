@@ -113,7 +113,7 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     eprintln!("date invalid unit {}", failed["attempt"]);
     let error = inspect(&model, &failed, "epoch_day");
     assert_eq!(
-        error["result"]["value"]["Error"],
+        error["result"]["value"]["Error"]["message"],
         "to_datetime unit must be 'second' or 'millisecond'"
     );
     let repaired = model.save("demo/provider.lua", &provider(2, "second", "tq.Time"));

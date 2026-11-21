@@ -2,7 +2,7 @@
 //! No Lua, storage lookups, current name lookups or persistent scratch metadata.
 use super::{
     values::{Completed, ExpressionPlan, MetricPlan, MetricType, Source, StaticType, Value},
-    Expr, LiteralKind, Operand, Type,
+    Expr, Operand, Type,
 };
 #[cfg(test)]
 use crate::formula::ExpressionKind;
@@ -138,7 +138,7 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         operator: Operator,
-        literals: &[Option<cell_operation::Scalar>; 2],
+        literals: &[Option<cell_operation::Datum>; 2],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
         use crate::temporal::Builtins;
@@ -176,11 +176,10 @@ impl Evaluator {
                 continue;
             };
             {
-                let kind = literal.kind;
-                let value = &literal.value;
-                let plan = super::binary_literal(kind, value, &expected, &self.builtins)?;
-                let carrier = self.builtins.require(kind.builtin())?;
-                let dtype = if matches!(kind, LiteralKind::Null) {
+                let value = literal;
+                let plan = super::binary_literal(value, &expected, &self.builtins)?;
+                let carrier = self.builtins.require(value.scalar_builtin()?)?;
+                let dtype = if value.is_null() {
                     carrier.to_owned()
                 } else {
                     carrier.literal(value)?
@@ -286,9 +285,7 @@ mod tests {
     mod sql_fixture;
     mod union;
     use super::*;
-    use crate::storage::cell_operation::{
-        Argument as Syntax, Component, Datum, FieldKind, Member, Scalar,
-    };
+    use crate::storage::cell_operation::{Argument as Syntax, Component, Datum, FieldKind, Member};
     use crate::{formula::Metadata, metric_properties::Properties, semantic_plan::values::SetPlan};
     use serde_json::{json, Value as Json};
     fn setup() -> (BTreeMap<String, Type>, Type) {
@@ -623,10 +620,7 @@ mod tests {
                     },
                     Component {
                         name: None,
-                        value: Syntax::Scalar(Scalar {
-                            kind: LiteralKind::Number,
-                            value: Datum::Integer(0),
-                        }),
+                        value: Syntax::Scalar(Datum::Integer(0)),
                     },
                 ],
             },
@@ -687,24 +681,15 @@ mod tests {
                 fields: vec![
                     Component {
                         name: Some("amount".into()),
-                        value: Syntax::Scalar(Scalar {
-                            kind: LiteralKind::Number,
-                            value: Datum::Integer(0),
-                        }),
+                        value: Syntax::Scalar(Datum::Integer(0)),
                     },
                     Component {
                         name: Some("flag".into()),
-                        value: Syntax::Scalar(Scalar {
-                            kind: LiteralKind::Boolean,
-                            value: Datum::Boolean(false),
-                        }),
+                        value: Syntax::Scalar(Datum::Boolean(false)),
                     },
                     Component {
                         name: Some("note".into()),
-                        value: Syntax::Scalar(Scalar {
-                            kind: LiteralKind::String,
-                            value: Datum::String("".into()),
-                        }),
+                        value: Syntax::Scalar(Datum::String("".into())),
                     },
                 ],
             },
@@ -738,7 +723,7 @@ mod tests {
         let cell_operation::Argument::Scalar(scalar) = &mut fields[1].value else {
             panic!("scalar")
         };
-        scalar.value = cell_operation::Datum::Boolean(true);
+        *scalar = cell_operation::Datum::Boolean(true);
         assert_ne!(formula.id().unwrap(), other.id().unwrap());
         assert_ne!(
             result.type_hash,
@@ -752,10 +737,10 @@ mod tests {
         let mut evaluator = Evaluator::new(&types).unwrap();
         let mut cells = Cells::new();
         let domain = domain(&mut cells, &dtype);
-        for (value, kind, carrier) in [
-            (json!(0), LiteralKind::Number, "Number"),
-            (json!(false), LiteralKind::Boolean, "Bool"),
-            (json!(""), LiteralKind::String, "String"),
+        for (value, carrier) in [
+            (json!(0), "Number"),
+            (json!(false), "Bool"),
+            (json!(""), "String"),
         ] {
             let null_expr = Expr::Node(Box::new(Expression {
                 meta: Metadata::default(),
@@ -792,10 +777,7 @@ mod tests {
             let formula = CellFormula {
                 operation: Operation::Call {
                     method: Method::Coalesce,
-                    arguments: vec![Syntax::Scalar(Scalar {
-                        kind,
-                        value: Datum::from(json!(value)),
-                    })],
+                    arguments: vec![Syntax::Scalar(Datum::from(json!(value)))],
                 },
                 inputs: vec![CellInput::Cell(null)],
             };
@@ -886,13 +868,7 @@ mod tests {
             let different = CellFormula {
                 operation: Operation::Call {
                     method: Method::Coalesce,
-                    arguments: vec![
-                        Syntax::Scalar(Scalar {
-                            kind,
-                            value: Datum::from(json!(value)),
-                        }),
-                        Syntax::NULL,
-                    ],
+                    arguments: vec![Syntax::Scalar(Datum::from(json!(value))), Syntax::NULL],
                 },
                 ..formula
             };
@@ -910,10 +886,10 @@ mod tests {
         let mut cells = Cells::new();
         let domain = domain(&mut cells, &dtype);
         for condition in [json!(true), json!(false), json!(null)] {
-            for (value, kind, carrier) in [
-                (json!(0), LiteralKind::Number, "Number"),
-                (json!(false), LiteralKind::Boolean, "Bool"),
-                (json!(""), LiteralKind::String, "String"),
+            for (value, carrier) in [
+                (json!(0), "Number"),
+                (json!(false), "Bool"),
+                (json!(""), "String"),
             ] {
                 let expression = Expr::Node(Box::new(if condition.is_null() {
                     Expression {
@@ -996,10 +972,7 @@ mod tests {
                         operation: Operation::Call {
                             method: Method::Choose,
                             arguments: vec![
-                                Syntax::Scalar(Scalar {
-                                    kind,
-                                    value: Datum::from(json!(value)),
-                                }),
+                                Syntax::Scalar(Datum::from(json!(value))),
                                 Syntax::NULL,
                             ],
                         },
@@ -1102,10 +1075,7 @@ mod tests {
         let formula = CellFormula {
             operation: Operation::Call {
                 method: Method::Coalesce,
-                arguments: vec![Syntax::Scalar(Scalar {
-                    kind: LiteralKind::Number,
-                    value: Datum::Integer(9),
-                })],
+                arguments: vec![Syntax::Scalar(Datum::Integer(9))],
             },
             inputs: vec![CellInput::Cell(a)],
         };
@@ -1125,10 +1095,7 @@ mod tests {
         let wrong = CellFormula {
             operation: Operation::Call {
                 method: Method::Coalesce,
-                arguments: vec![Syntax::Scalar(Scalar {
-                    kind: LiteralKind::String,
-                    value: Datum::String("bad".into()),
-                })],
+                arguments: vec![Syntax::Scalar(Datum::String("bad".into()))],
             },
             ..formula.clone()
         };
@@ -1145,10 +1112,7 @@ mod tests {
         let dependent = CellFormula {
             operation: Operation::Call {
                 method: Method::Coalesce,
-                arguments: vec![Syntax::Scalar(Scalar {
-                    kind: LiteralKind::Number,
-                    value: Datum::Integer(1),
-                })],
+                arguments: vec![Syntax::Scalar(Datum::Integer(1))],
             },
             inputs: vec![CellInput::Cell(primary)],
         };
@@ -1214,13 +1178,7 @@ mod tests {
         let formula = CellFormula {
             operation: Operation::Binary {
                 operator: crate::formula::Operator::Add,
-                operands: [
-                    None,
-                    Some(Scalar {
-                        kind: LiteralKind::Number,
-                        value: Datum::Integer(1),
-                    }),
-                ],
+                operands: [None, Some(Datum::Integer(1))],
             },
             inputs: vec![CellInput::Cell(a.clone())],
         };
@@ -1878,10 +1836,9 @@ mod tests {
             (
                 formula(cell_operation::Operation::Call {
                     method: cell_operation::Method::Round,
-                    arguments: vec![cell_operation::Argument::Scalar(cell_operation::Scalar {
-                        kind: LiteralKind::Number,
-                        value: cell_operation::Datum::Integer(2),
-                    })],
+                    arguments: vec![cell_operation::Argument::Scalar(
+                        cell_operation::Datum::Integer(2),
+                    )],
                 }),
                 "Number",
                 "call",

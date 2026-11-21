@@ -150,7 +150,10 @@ fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
             Err(redb::TableError::TableDoesNotExist(_))
         ));
         let names = tx.open_table(CELL_NAMES).unwrap();
-        let row = names.get(key.storage_key().as_slice()).unwrap().unwrap();
+        let row = names
+            .get(key.storage_key().unwrap().as_slice())
+            .unwrap()
+            .unwrap();
         assert_eq!(
             &row.value()[..3],
             &[0x93, 0xc4, 32],
@@ -406,7 +409,7 @@ fn file_scope_is_one_canonical_row_and_keeps_name_subscriptions_on_reopen() {
             .unwrap(),
         )
         .unwrap();
-        db.cell_bind(crate::scope::FILE_SCOPES, file, &candidate(&scope))
+        db.cell_put_name(&NameKey::FileScope(file.into()), &candidate(&scope))
             .unwrap();
         let reader = db
             .cell_put(&Formula {
@@ -434,29 +437,37 @@ fn file_scope_is_one_canonical_row_and_keeps_name_subscriptions_on_reopen() {
         assert!(tx
             .open_table(CELL_NAMES)
             .unwrap()
-            .get(scope_name.storage_key().as_slice())
+            .get(scope_name.storage_key().unwrap().as_slice())
             .unwrap()
             .is_none());
     }
     {
         let db = Store::open(&path).unwrap();
         assert_eq!(
-            db.cell_name(crate::scope::FILE_SCOPES, file)
+            db.cell_get_name(&NameKey::FileScope(file.into()))
                 .unwrap()
                 .unwrap()
                 .cell,
             scope
         );
-        assert_eq!(db.cell_members(crate::scope::FILE_SCOPES).unwrap().len(), 1);
+        assert_eq!(
+            db.cell_names()
+                .unwrap()
+                .iter()
+                .filter(|(key, _)| matches!(key, NameKey::FileScope(_)))
+                .count(),
+            1
+        );
         assert_eq!(db.name_users(&scope_name).unwrap().len(), 1);
         assert_eq!(db.cell_refcount(&scope).unwrap(), 1);
-        db.cell_unbind(crate::scope::FILE_SCOPES, file).unwrap();
+        db.cell_delete_name(&NameKey::FileScope(file.into()))
+            .unwrap();
         db.cell_collect_garbage().unwrap();
         assert!(db.cell_formula(&scope).unwrap().is_none());
         db.abort().unwrap();
         db.begin().unwrap();
         assert_eq!(
-            db.cell_name(crate::scope::FILE_SCOPES, file)
+            db.cell_get_name(&NameKey::FileScope(file.into()))
                 .unwrap()
                 .unwrap()
                 .cell,

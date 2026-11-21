@@ -350,25 +350,6 @@ mod binary_tests {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum LiteralKind {
-    #[serde(rename = "nil")]
-    Null,
-    Boolean,
-    Number,
-    String,
-}
-impl LiteralKind {
-    pub(crate) fn builtin(self) -> &'static str {
-        match self {
-            Self::Null => "Null",
-            Self::Boolean => "Bool",
-            Self::Number => "Number",
-            Self::String => "String",
-        }
-    }
-}
 pub(crate) struct LiteralValue {
     pub plan: Expr,
     pub dtype: Type,
@@ -378,7 +359,6 @@ pub(crate) struct LiteralValue {
 /// number cannot become an instant or duration merely by sharing its receiver.
 /// Other anchoring (including nominal comparisons) stays with its caller.
 pub(crate) fn binary_literal(
-    kind: LiteralKind,
     value: &crate::datum::Datum,
     expected: &Type,
     types: &crate::temporal::Types,
@@ -388,18 +368,17 @@ pub(crate) fn binary_literal(
     } else {
         Some(expected)
     };
-    literal(kind, value, expected, types, false)
+    literal(value, expected, types, false)
 }
 pub(crate) fn literal(
-    kind: LiteralKind,
     value: &crate::datum::Datum,
     expected: Option<&Type>,
     types: &crate::temporal::Types,
     display_names: bool,
 ) -> Result<LiteralValue, crate::CoreError> {
-    let carrier = types.require(kind.builtin())?;
+    let carrier = types.require(value.scalar_builtin()?)?;
     let dtype = expected.unwrap_or(carrier);
-    let is_null = matches!(kind, LiteralKind::Null);
+    let is_null = value.is_null();
     let actual_kind = carrier.storage_kind()?;
     let expected_kind = dtype.storage_kind()?;
     crate::metrics::require_literal(is_null, actual_kind, expected_kind, display_names)?;
@@ -409,13 +388,10 @@ pub(crate) fn literal(
             kind: ExpressionKind::Null {},
         }))
     } else {
-        let nonfinite = value
-            .get("nonfinite")
-            .and_then(crate::datum::Datum::as_bool)
-            == Some(true);
+        let nonfinite = value.is_nonfinite();
         Expr::Node(Box::new(Expression {
             meta: Metadata {
-                nonfinite: nonfinite.then_some(true),
+                nonfinite,
                 ..Default::default()
             },
             kind: ExpressionKind::Literal {

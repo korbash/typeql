@@ -43,7 +43,13 @@ fn operation_result(value: Value) -> Result<Value, RequestFailure> {
     if let Some(error) = value["error"].as_str() {
         let reason =
             serde_json::from_value(value["reason"].clone()).unwrap_or(FailureReason::Internal);
-        Err(RequestFailure::new(reason, error))
+        let data =
+            serde_json::from_value(value["data"].clone()).map_err(|error| error.to_string())?;
+        Err(RequestFailure {
+            reason,
+            message: error.to_owned(),
+            data,
+        })
     } else {
         Ok(value["result"].clone())
     }
@@ -653,7 +659,7 @@ fn handle(
         &stream,
         &match answer {
             Ok(value) => json!({"result":value}),
-            Err(error) => json!({"error":error.message,"reason":error.reason}),
+            Err(error) => json!({"error":error.message,"reason":error.reason,"data":error.data}),
         },
     )
 }

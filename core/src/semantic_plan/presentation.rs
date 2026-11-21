@@ -7,7 +7,7 @@ use super::{
 };
 use crate::formula::ExpressionKind;
 use crate::{
-    formula::{Expressions, FormulaSource},
+    formula::Expressions,
     model,
     storage::{
         cell_operation::{FieldKind, Member, Operation},
@@ -99,7 +99,6 @@ pub(crate) fn dimension(
         _ => None,
     };
     Ok(crate::sql::Graph {
-        version: 1,
         expressions: view.expressions,
         plans: view.plans,
         entries,
@@ -107,7 +106,6 @@ pub(crate) fn dimension(
         row_plan: None,
         export_grouping: false,
         grouping,
-        dialect: "snowflake".into(),
     })
 }
 fn identity_operation(operation: &Operation) -> bool {
@@ -380,7 +378,7 @@ impl View<'_> {
                             crate::formula::Expression {
                                 meta: crate::formula::Metadata {
                                     target_plan: target.plan(),
-                                    source_type: Some(FormulaSource::Data(Box::new(target))),
+                                    source_type: Some(Box::new(target)),
                                     ..Default::default()
                                 },
                                 kind: ExpressionKind::Property { parent, name },
@@ -457,11 +455,7 @@ impl View<'_> {
                     .into_iter();
                 let mut sources = sources
                     .into_iter()
-                    .map(|value| {
-                        Ok(FormulaSource::Data(Box::new(
-                            self.source(owner, formula, &value)?,
-                        )))
-                    })
+                    .map(|value| Ok(Box::new(self.source(owner, formula, &value)?)))
                     .collect::<Result<Vec<_>>>()?
                     .into_iter();
                 let mut node = node.try_map_refs(
@@ -475,7 +469,7 @@ impl View<'_> {
                     meta,
                     kind:
                         ExpressionKind::Aggregate {
-                            metric_source: Some(FormulaSource::Data(source)),
+                            metric_source: Some(source),
                             ..
                         },
                 } = &mut node
@@ -565,7 +559,7 @@ impl View<'_> {
                 parent,
                 key,
                 value,
-                value_source: FormulaSource::Data(Box::new(source)),
+                value_source: Box::new(source),
             },
         })
     }
@@ -639,7 +633,7 @@ impl View<'_> {
                 by,
                 other,
                 limit,
-                input_source: Some(FormulaSource::Data(Box::new(source.clone()))),
+                input_source: Some(Box::new(source.clone())),
             },
         })?;
         Ok((key, value, source))
@@ -693,7 +687,7 @@ impl View<'_> {
                     parent,
                     key,
                     value,
-                    value_source: FormulaSource::Data(Box::new(source)),
+                    value_source: Box::new(source),
                 },
             })
         })
@@ -952,7 +946,7 @@ impl View<'_> {
                     parent,
                     key,
                     value,
-                    value_source: FormulaSource::Data(Box::new(target)),
+                    value_source: Box::new(target),
                 },
             });
         }
@@ -967,7 +961,7 @@ impl View<'_> {
                     parent,
                     key,
                     value,
-                    value_source: FormulaSource::Data(Box::new(target)),
+                    value_source: Box::new(target),
                 },
             });
         }
@@ -1066,7 +1060,7 @@ impl View<'_> {
                     .get(axis)
                     .ok_or("missing cube axis value")?
                     .clone();
-                value.meta_mut().fact_domain = Some(domain);
+                value.meta_mut().fact_domain = Some(model::FactDomain::Nominal(domain));
                 self.allocate(value)?
             } else {
                 axis
@@ -1225,7 +1219,7 @@ impl View<'_> {
                 parent,
                 key,
                 value,
-                value_source: FormulaSource::Data(Box::new(group)),
+                value_source: Box::new(group),
             },
         })
     }
@@ -1248,19 +1242,13 @@ impl View<'_> {
     fn exact_key(&mut self, value: usize) -> Result<usize> {
         self.allocate(crate::formula::Expression {
             meta: Default::default(),
-            kind: ExpressionKind::Call {
-                name: crate::sql::EXACT_KEY.into(),
-                arguments: vec![value],
-            },
+            kind: ExpressionKind::ExactKey { value },
         })
     }
     fn keyed_value(&mut self, carrier: usize, key: usize) -> Result<usize> {
         self.allocate(crate::formula::Expression {
             meta: Default::default(),
-            kind: ExpressionKind::Call {
-                name: crate::sql::KEYED_VALUE.into(),
-                arguments: vec![carrier, key],
-            },
+            kind: ExpressionKind::KeyedValue { carrier, key },
         })
     }
     fn cube_axis(
@@ -1333,7 +1321,6 @@ impl View<'_> {
             });
         }
         Ok(crate::sql::Grouping {
-            branches: [],
             cube: crate::sql::CubeGrouping {
                 schema: domain.hash()?,
                 axes,

@@ -369,10 +369,10 @@ fn c4_original_error_and_namespace_diagnostics_disappear_after_repair() {
     let base = model.rpc("typeql/inspect", json!({"cell":metric(&bad,"core","base")}));
     let alias = model.rpc("typeql/inspect", json!({"cell":metric(&bad,"out","alias")}));
     assert_eq!(
-        base["result"]["value"]["Error"],
-        alias["result"]["value"]["Error"]
+        base["result"]["value"]["Error"]["message"],
+        alias["result"]["value"]["Error"]["message"]
     );
-    assert!(base["result"]["value"]["Error"].is_string());
+    assert!(base["result"]["value"]["Error"]["message"].is_string());
     let fixed = model.save(
         "demo/provider.lua",
         &provider.replace("'a',tq.String", "'a',tq.Number"),
@@ -382,10 +382,11 @@ fn c4_original_error_and_namespace_diagnostics_disappear_after_repair() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|row| matches!(
-            row[0].as_str(),
-            Some("@error/demo.provider" | "@error/demo.consumer")
-        )));
+        .any(|row| row[0]["kind"] == "diagnostic"
+            && matches!(
+                row[0]["value"]["module"].as_str(),
+                Some("demo.provider" | "demo.consumer")
+            )));
     assert_eq!(fs::read(model.0.join("executions")).unwrap(), b"x");
 }
 
@@ -653,7 +654,7 @@ fn d9_anonymous_return_preserves_the_exact_set_through_reuse_reopen_and_replacem
         .as_array()
         .unwrap()
         .iter()
-        .all(|row| row[0] != "@project/module-returns"));
+        .all(|row| row[0]["value"]["kind"] != "module_return"));
 }
 
 #[test]
@@ -1786,7 +1787,7 @@ return Item"#
         assert!(
             report["errors"]
                 .to_string()
-                .contains("duplicate export @project/bindings"),
+                .contains("duplicate export binding "),
             "{}",
             report["errors"]
         );
@@ -2124,7 +2125,7 @@ end,{identity='id'});return item"#;
     assert!(
         failed["errors"]
             .to_string()
-            .contains("duplicate export @project/bindings"),
+            .contains("duplicate export binding "),
         "{}",
         failed["errors"]
     );

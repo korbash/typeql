@@ -85,7 +85,6 @@ impl Evaluator {
             CellNameKey::MetricFamily { namespace, name } => (namespace, Some(name.as_str())),
             _ => return Err("expected a metric family subscription".into()),
         };
-        let namespace = namespace.address();
         let mut cells = formula.inputs.iter().filter_map(|input| {
             if let CellInput::Cell(cell) = input {
                 Some(cell)
@@ -96,11 +95,11 @@ impl Evaluator {
         if let Some(groups) = groups {
             for (name, origins) in groups {
                 let count = origins.len();
-                self.check_metric_domains(&namespace, name, cells.by_ref().take(count), fetch)?;
+                self.check_metric_domains(namespace, name, cells.by_ref().take(count), fetch)?;
             }
         } else {
             self.check_metric_domains(
-                &namespace,
+                namespace,
                 name.ok_or("missing metric family name")?,
                 cells,
                 fetch,
@@ -111,7 +110,7 @@ impl Evaluator {
 
     fn check_metric_domains<'a>(
         &mut self,
-        namespace: &str,
+        namespace: &crate::storage::NameNamespace,
         name: &str,
         cells: impl Iterator<Item = &'a CellId>,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,

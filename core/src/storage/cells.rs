@@ -94,10 +94,11 @@ pub enum User {
     Cell(CellId),
     Name { key: NameKey, declared_by: String },
 }
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Formula {
-    pub operation: operation::Operation,
-    pub inputs: Vec<Input>,
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Formula {
+    #[serde(flatten)]
+    pub(crate) operation: operation::Operation,
+    pub(crate) inputs: Vec<Input>,
 }
 impl Formula {
     pub(crate) fn id(&self) -> Result<CellId> {
@@ -400,10 +401,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(db.cell_errors(None).unwrap().len(), 1);
-        assert!(db.cell_name("@error/model", "broken").unwrap().is_some());
+        assert!(db
+            .cell_get_name(&crate::storage::CellNameKey::Diagnostic {
+                module: "model".into(),
+                name: "broken".into()
+            })
+            .unwrap()
+            .is_some());
         db.reset_request();
         assert!(db.cell_name("model", "saved").unwrap().is_some());
-        assert!(db.cell_name("@error/model", "broken").unwrap().is_none());
+        assert!(db
+            .cell_get_name(&crate::storage::CellNameKey::Diagnostic {
+                module: "model".into(),
+                name: "broken".into()
+            })
+            .unwrap()
+            .is_none());
         assert!(db.cell_errors(None).unwrap().is_empty());
     }
     #[test]

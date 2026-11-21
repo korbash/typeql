@@ -18,27 +18,16 @@ fn key(value: &impl Hash) -> String {
     format!("{:016x}", hash.finish())
 }
 
-// Wire spelling of Explorer IDs constructed from typed presentation fields.
-fn spelling(value: &impl Serialize) -> String {
-    serde_json::to_string(value).expect("Explorer identity serializes")
-}
-
-pub struct ExplorerDocument(DocumentPacket);
-
-impl Serialize for ExplorerDocument {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        budget::serialize(&self.0, serializer)
-    }
-}
-
 #[derive(Serialize)]
-struct DocumentPacket {
+pub struct ExplorerDocument {
     version: String,
     root: String,
     document: RootDocument,
     resource: Resource,
     #[serde(skip_serializing_if = "Option::is_none")]
     view: Option<ViewPacket>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    truncation: Option<budget::Truncation>,
 }
 
 #[derive(Serialize)]
@@ -103,7 +92,7 @@ pub(crate) fn open(
             })
         })
         .transpose()?;
-    Ok(ExplorerDocument(DocumentPacket {
+    let mut packet = ExplorerDocument {
         version: version.into(),
         root: graph.root,
         document: RootDocument {
@@ -115,7 +104,10 @@ pub(crate) fn open(
             namespaces: graph.namespaces,
         },
         view,
-    }))
+        truncation: None,
+    };
+    budget::apply(&mut packet)?;
+    Ok(packet)
 }
 
 #[cfg(test)]

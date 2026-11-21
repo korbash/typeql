@@ -285,11 +285,11 @@ impl Scoped {
 #[derive(Serialize)]
 pub(super) struct ScopePayload {
     id: String,
-    document: Document,
-    resolutions: BTreeMap<String, visibility::Resolution>,
-    declarations: BTreeMap<String, Vec<Link>>,
-    identities: BTreeMap<String, String>,
-    navigation: super::navigation::Navigation,
+    pub(super) document: Document,
+    pub(super) resolutions: BTreeMap<String, visibility::Resolution>,
+    pub(super) declarations: BTreeMap<String, Vec<Link>>,
+    pub(super) identities: BTreeMap<String, String>,
+    pub(super) navigation: super::navigation::Navigation,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

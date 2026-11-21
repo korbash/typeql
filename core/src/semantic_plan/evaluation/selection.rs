@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 /// Cyclic without a closing Cell edge or mutation of an earlier CellResult.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MetricKey {
-    pub namespace: String,
+    pub namespace: crate::storage::NameNamespace,
     pub name: String,
     pub domain: String,
 }
@@ -71,7 +71,6 @@ pub(crate) struct Selection {
     pub formula: CellFormula,
     pub names: Vec<(CellNameKey, CellId)>,
     pub response: Ranking,
-    pub declarations: Vec<Declaration>,
     pub candidates: Vec<(CellNameKey, CellId)>,
 }
 impl Selection {
@@ -80,7 +79,6 @@ impl Selection {
             formula,
             names: vec![],
             response: Ranking::Lookup(vec![]),
-            declarations: vec![],
             candidates: vec![],
         }
     }
@@ -522,12 +520,7 @@ impl Evaluator {
                     id,
                     result,
                     name: name_visible.clone(),
-                    namespace: key
-                        .member()
-                        .expect("metric member")
-                        .0
-                        .address()
-                        .into_owned(),
+                    namespace: key.member().expect("metric member").0.clone(),
                     canonical: semantic_id == cell,
                     semantic_id: semantic_id.to_string(),
                 });
@@ -680,7 +673,6 @@ impl Evaluator {
             formula: result,
             names: bindings,
             response,
-            declarations,
             candidates: keys.into_iter().zip(cells).collect(),
         })
     }

@@ -165,7 +165,7 @@ pub(crate) fn decode(
                 Some(value)
                     if value
                         .scalar()
-                        .is_some_and(|scalar| scalar.kind == super::LiteralKind::String) =>
+                        .is_some_and(|scalar| scalar.as_str().is_some()) =>
                 {
                     value
                         .value()

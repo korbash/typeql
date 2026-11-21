@@ -60,12 +60,12 @@ fn application_provider_body_rebinding_and_error_repair_preserve_consumer_lua_an
     let original = model.rpc(
         "typeql/inspect",
         json!({"cell":named(&broken,"core","label")}),
-    )["result"]["value"]["Error"]
+    )["result"]["value"]["Error"]["message"]
         .clone();
     assert!(original.is_string(), "{broken}");
     for name in ["label", "missing"] {
         assert_eq!(
-            inspect(&model, &broken, name)["result"]["value"]["Error"],
+            inspect(&model, &broken, name)["result"]["value"]["Error"]["message"],
             original
         );
     }
@@ -82,7 +82,7 @@ fn application_provider_body_rebinding_and_error_repair_preserve_consumer_lua_an
     let disjoint = model.save("demo/provider.lua", other);
     saved(&model, &disjoint);
     assert!(
-        inspect(&model, &disjoint, "label")["result"]["value"]["Error"]
+        inspect(&model, &disjoint, "label")["result"]["value"]["Error"]["message"]
             .as_str()
             .unwrap()
             .contains("not applicable")

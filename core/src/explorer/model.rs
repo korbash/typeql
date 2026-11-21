@@ -1,7 +1,7 @@
 //! Typed Explorer transport for a saved document and its graph.
 use crate::{
     datum::Datum,
-    read_model::{Applicability, InspectedFormula, MethodDescription},
+    read_model::{Applicability, MethodDescription},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -18,7 +18,7 @@ pub struct Link {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub semantic_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
+    pub kind: Option<LinkKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub named: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -76,6 +76,20 @@ pub struct Link {
     #[serde(skip)]
     pub edge_index: usize,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkKind {
+    Atom,
+    Function,
+    Dimension,
+    Metric,
+    Fact,
+    Literal,
+    Product,
+    Union,
+    Intersection,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EdgeStatus {
@@ -186,7 +200,7 @@ pub struct Document {
     #[serde(flatten)]
     pub link: Link,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
-    pub cell_formula: Option<InspectedFormula>,
+    pub cell_formula: Option<crate::storage::CellFormula>,
     #[serde(default)]
     pub types: Vec<Link>,
     #[serde(default)]
@@ -233,7 +247,7 @@ impl Document {
         }
     }
     pub fn metric(&self) -> bool {
-        self.link.kind.as_deref() == Some("metric")
+        self.link.kind == Some(LinkKind::Metric)
     }
 }
 fn serialize_source_path<S: serde::Serializer>(

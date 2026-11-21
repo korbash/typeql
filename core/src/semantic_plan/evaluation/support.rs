@@ -45,7 +45,7 @@ impl Evaluator {
         let present = if nullable {
             Expr::Node(Box::new(Expression {
                 meta: crate::formula::Metadata {
-                    negated: Some(true),
+                    negated: true,
                     ..Default::default()
                 },
                 kind: ExpressionKind::NullCheck {

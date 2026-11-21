@@ -269,11 +269,11 @@ fn bind(
                     let mut output = BTreeMap::new();
                     for (name, value) in row {
                         use crate::datum::Datum;
-                        use crate::storage::bindings::PhysicalLiteral as L;
+                        use crate::datum::Datum as L;
                         let value = match value {
                             Datum::Null => L::Null,
                             Datum::String(value) => L::String(value),
-                            Datum::Boolean(value) => L::Bool(value),
+                            Datum::Boolean(value) => L::Boolean(value),
                             Datum::Integer(_) | Datum::Unsigned(_) | Datum::Number(_) => {
                                 L::Number(value.as_f64().unwrap())
                             }
@@ -281,9 +281,9 @@ fn bind(
                         };
                         output.insert(name, value);
                     }
-                    output.entry(identity.to_owned()).or_insert(
-                        crate::storage::bindings::PhysicalLiteral::Unsigned(index as u64 + 1),
-                    );
+                    output
+                        .entry(identity.to_owned())
+                        .or_insert(crate::datum::Datum::Unsigned(index as u64 + 1));
                     output
                 })
                 .collect();

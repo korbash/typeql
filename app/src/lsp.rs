@@ -37,7 +37,11 @@ fn request_error(id: Value, failure: RequestFailure) -> Value {
         FailureReason::InvalidParameters => -32602,
         _ => -32603,
     };
-    error(id, code, failure.message)
+    let mut reply = error(id, code, failure.message);
+    if let Some(data) = failure.data {
+        reply["error"]["data"] = json!(data);
+    }
+    reply
 }
 fn record_notification_failure(root: &Path, method: &str, failure: RequestFailure) {
     crate::journal::event(

@@ -112,14 +112,7 @@ impl View<'_> {
             description: None,
         });
         let rows = match source.storage {
-            Storage::Finite { rows } => rows
-                .into_iter()
-                .map(|row| {
-                    row.into_iter()
-                        .map(|(name, value)| (name, crate::datum::Datum::from(&value)))
-                        .collect()
-                })
-                .collect(),
+            Storage::Finite { rows } => rows,
             _ => vec![],
         };
         let id = self.plans.len() + 1;
@@ -132,7 +125,7 @@ impl View<'_> {
             name: format!("read_{}", &key[..12.min(key.len())]),
             schema,
             identity,
-            fact_domain: Some(format!("read:{key}")),
+            fact_domain: Some(model::FactDomain::PhysicalRead(key.into())),
         });
         self.nominal_plans.insert(cache, id);
         Ok(model::Source::relation(id))
@@ -179,10 +172,13 @@ impl View<'_> {
         while let Source::Filter { input, .. } = base {
             base = input;
         }
-        let fact_domain = if let Source::Nominal { domain } = base {
-            nominal_domain(domain)?.unwrap_or_else(|| cache.clone())
-        } else {
-            cache.clone()
+        let nominal = match base {
+            Source::Nominal { domain } => nominal_domain(domain)?,
+            _ => None,
+        };
+        let fact_domain = match nominal {
+            Some(base) => model::FactDomain::Nominal(base),
+            None => model::FactDomain::Population(cache.clone()),
         };
         if !self.active_bindings.insert(key.clone()) {
             return Err("cycle in physical implementation without a terminal read".into());
@@ -238,11 +234,11 @@ impl View<'_> {
     }
 }
 
-pub(super) fn nominal_domain(dtype: &Type) -> Result<Option<String>> {
+pub(super) fn nominal_domain(dtype: &Type) -> Result<Option<super::super::identity::BaseIdentity>> {
     use super::super::identity::{BaseIdentity, BuiltinKind};
     use crate::sets::Node;
     Ok(match dtype.carrier() {
-        Type::Base(base @ BaseIdentity::Declared(_)) => Some(base.key()?),
+        Type::Base(base @ BaseIdentity::Declared(_)) => Some(base.clone()),
         Type::Set(node) => match node.as_ref() {
             Node::Literal { primitive, .. } => nominal_domain(primitive)?,
             Node::Union { parts } => {

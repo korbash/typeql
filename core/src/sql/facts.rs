@@ -7,10 +7,18 @@ use crate::formula::ExpressionKind;
 pub(super) use crate::model::{FACT_IDENTITY as FACT, FACT_KEY as KEY};
 const COUNT: &str = "__typeql_fact_variants";
 
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub(super) enum FactLabel {
+    Group,
+    Domain(FactDomain),
+    Plan(Id),
+}
+
 pub(super) fn has_fact_domain(plan: &Relation) -> bool {
-    plan.fact_domain
-        .as_ref()
-        .is_some_and(|domain| domain.starts_with("base:") || domain.starts_with("read:"))
+    matches!(
+        plan.fact_domain.as_ref(),
+        Some(FactDomain::Nominal(_) | FactDomain::PhysicalRead(_))
+    )
 }
 
 impl Compiler {
@@ -42,24 +50,12 @@ impl Compiler {
                 ..
             } if self.fact_key(value)?.is_some() => Expression {
                 meta: Default::default(),
-                kind: ExpressionKind::Call {
-                    name: TOP_KEY.into(),
-                    arguments: vec![id],
-                },
+                kind: ExpressionKind::TopKey { ranked: id },
             },
             Expression {
-                kind:
-                    ExpressionKind::Call {
-                        name, arguments, ..
-                    },
+                kind: ExpressionKind::KeyedValue { key, .. },
                 ..
-            } if name == KEYED_VALUE => {
-                return arguments
-                    .get(1)
-                    .copied()
-                    .map(Some)
-                    .ok_or("missing projected fact key".into());
-            }
+            } => return Ok(Some(key)),
             Expression {
                 meta,
                 kind:
@@ -231,7 +227,7 @@ impl Compiler {
             .into_iter()
             .find(|column| column.name == name)
             .and_then(|column| column.type_key)
-            .filter(|domain| domain.starts_with("base:"));
+            .map(FactDomain::Nominal);
         domain
             .map(|domain| self.tag_fact(value, domain))
             .transpose()
@@ -257,7 +253,7 @@ impl Compiler {
                 return Ok(identity);
             }
         }
-        let domain = self.fact_domain_label("group".into());
+        let domain = self.fact_domain_label(FactLabel::Group)?;
         let tag = self.graph.expressions.add(Expression {
             meta: Default::default(),
             kind: ExpressionKind::Literal {
@@ -277,8 +273,8 @@ impl Compiler {
         })
     }
 
-    fn tag_fact(&mut self, value: Id, domain: String) -> Result<Id> {
-        let domain = self.fact_domain_label(domain);
+    fn tag_fact(&mut self, value: Id, domain: crate::model::FactDomain) -> Result<Id> {
+        let domain = self.fact_domain_label(FactLabel::Domain(domain))?;
         let tag = self.graph.expressions.add(Expression {
             meta: Default::default(),
             kind: ExpressionKind::Literal {
@@ -294,17 +290,17 @@ impl Compiler {
         })
     }
 
-    fn fact_domain_label(&mut self, key: String) -> String {
-        // Cube transport is decoded outside the SQL request. A base's tag must
-        // survive different visible projections and different binding choices.
-        if key.starts_with("base:") {
-            return key;
+    fn fact_domain_label(&mut self, key: FactLabel) -> Result<String> {
+        // A nominal tag must survive different SQL requests and bindings.
+        if let FactLabel::Domain(FactDomain::Nominal(base)) = &key {
+            return base.key();
         }
         let next = self.fact_domains.len() + 1;
-        self.fact_domains
+        Ok(self
+            .fact_domains
             .entry(key)
             .or_insert_with(|| format!("fact{next}"))
-            .clone()
+            .clone())
     }
     fn fact_columns(selected: &[Column], alias: &str, keep_fact: bool) -> Vec<String> {
         let mut columns = selected
@@ -428,9 +424,10 @@ impl Compiler {
                         .as_ref()
                         .and_then(|name| p.schema.iter().find(|c| c.name == *name))
                         .and_then(|c| c.type_key.clone())
+                        .map(FactDomain::Nominal)
                 })
-                .unwrap_or_else(|| format!("plan:{}", p.id));
-            let domain = self.fact_domain_label(domain);
+                .map_or(FactLabel::Plan(p.id), FactLabel::Domain);
+            let domain = self.fact_domain_label(domain)?;
             let mut identity = vec![literal(&domain.into())?];
             identity.extend(
                 keys.iter()

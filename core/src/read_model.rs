@@ -13,16 +13,16 @@ use crate::{
     CoreError,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::json;
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
 };
-mod cell_formula;
-pub use cell_formula::{InspectedFormula, InspectedResult};
 mod description;
 pub use description::*;
 mod metrics;
+pub(crate) use metrics::metric_ambiguity;
 use metrics::metric_packet;
 
 #[derive(Clone)]
@@ -33,7 +33,7 @@ pub struct PublishedModel {
 mod request;
 pub use crate::dimension_display::{CompiledProjection, Projection};
 pub use crate::sql::CompiledQuery;
-pub use crate::storage::{CellName, CellUser};
+pub use crate::storage::{CellName, CellNameKey, CellUser};
 pub use request::*;
 pub use typeql_protocol::protocol::SavedSource;
 
@@ -49,8 +49,8 @@ pub enum Inspection {
 
 #[derive(Serialize)]
 pub struct CellInspection {
-    pub formula: InspectedFormula,
-    pub result: InspectedResult,
+    pub formula: crate::storage::CellFormula,
+    pub result: crate::semantic_plan::values::Completed,
     pub users: Vec<crate::storage::CellUser>,
     pub refcount: u64,
 }
@@ -92,14 +92,21 @@ pub struct SavedDiagnostic {
     pub range: Option<typeql_protocol::lua::SyntaxRange>,
 }
 
-fn inventory_name(key: &Key) -> (String, String) {
-    // Preserve the historical inventory wire spelling. Graph addresses do not use it.
-    let (namespace, name, domain) = key.label();
-    let name = match domain {
+#[derive(PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum InventoryScope {
+    Namespace(String),
+    SystemKey(CellNameKey),
+}
+
+fn inventory_member(key: &Key) -> Option<(&str, String)> {
+    let (namespace, name) = key.member()?;
+    let namespace = namespace.public()?;
+    let name = match key.domain() {
         Some(domain) => format!("{name}\0{domain}"),
-        None => name,
+        None => name.to_owned(),
     };
-    (namespace, name)
+    Some((namespace, name))
 }
 
 pub(crate) fn saved_name_key(
@@ -179,7 +186,7 @@ impl PublishedModel {
 
     pub fn inspect(&self, target: InspectTarget) -> Result<Inspection, CoreError> {
         let store = Store::reader(self)?;
-        let (namespace, name) = match target {
+        let (rows, name) = match target {
             InspectTarget::Cell { cell } => {
                 let Ok(id) = cell.parse() else {
                     return Ok(Inspection::Cell(None));
@@ -188,25 +195,28 @@ impl PublishedModel {
                     return Ok(Inspection::Cell(None));
                 };
                 return Ok(Inspection::Cell(Some(CellInspection {
-                    formula: InspectedFormula(formula),
-                    result: InspectedResult(store.cell_result_required(&id)?),
+                    formula: formula,
+                    result: store.cell_result_required(&id)?,
                     users: store.cell_users(&id)?,
                     refcount: store.cell_refcount(&id)?,
                 })));
             }
-            InspectTarget::Namespace { namespace, name } => (namespace, name),
-        };
-        let rows = if let Some(module) = namespace.strip_prefix("@error/") {
-            store.cell_diagnostic_names(Some(module))?
-        } else if let Some(call) = namespace.strip_prefix("@project/calls/") {
-            store.cell_call_outputs(call)?
-        } else {
-            store.cell_namespace_members(&namespace.into())?
+            InspectTarget::Namespace { namespace, name } => {
+                (store.cell_namespace_members(&namespace.into())?, name)
+            }
+            InspectTarget::Diagnostics { module } => {
+                (store.cell_diagnostic_names(Some(&module))?, None)
+            }
+            InspectTarget::CallOutput { call, name } => (store.cell_call_outputs(&call)?, name),
         };
         let mut names: BTreeMap<String, Vec<NameCandidate>> = BTreeMap::new();
         for (key, binding) in rows {
             let is_error = matches!(key, Key::Diagnostic { .. });
-            let name = inventory_name(&key).1;
+            let name = match &key {
+                Key::Diagnostic { name, .. }
+                | Key::Project(ProjectName::CallOutput { name, .. }) => name.clone(),
+                _ => inventory_member(&key).map_or_else(|| key.to_string(), |(_, name)| name),
+            };
             let metadata = &binding.metadata;
             let location = metadata
                 .diagnostic()
@@ -231,13 +241,20 @@ impl PublishedModel {
         })
     }
 
-    pub fn names(&self) -> Result<Vec<(String, String, crate::storage::CellName)>, CoreError> {
+    pub fn names(&self) -> Result<Vec<(InventoryScope, String, CellName)>, CoreError> {
         Ok(Store::reader(self)?
             .cell_names()?
             .into_iter()
             .map(|(key, binding)| {
-                let (namespace, name) = inventory_name(&key);
-                (namespace, name, binding)
+                if let Some((namespace, name)) = inventory_member(&key) {
+                    (
+                        InventoryScope::Namespace(namespace.to_owned()),
+                        name,
+                        binding,
+                    )
+                } else {
+                    (InventoryScope::SystemKey(key), String::new(), binding)
+                }
             })
             .collect())
     }
@@ -246,14 +263,16 @@ impl PublishedModel {
         let store = Store::reader(self)?;
         let mut cells = CellInventory::new();
         for (key, binding) in store.cell_names()? {
-            let (scope, name) = inventory_name(&key);
+            let Some((scope, name)) = inventory_member(&key) else {
+                continue;
+            };
             let path = binding
                 .metadata
                 .definition()
                 .map(|location| location.path.as_str());
             let module = path
                 .map(|path| store.module_namespace(path))
-                .unwrap_or_else(|| scope.clone());
+                .unwrap_or_else(|| scope.to_owned());
             cells
                 .entry(module)
                 .or_default()
@@ -266,7 +285,9 @@ impl PublishedModel {
         self.with_reader(|store, _| {
             let errors = store.cell_errors(None)?;
             if !errors.is_empty() {
-                return Err(json!(errors).to_string().into());
+                return Err(CoreError::Read(crate::ReadFailure::SchemaDiagnostics {
+                    diagnostics: errors,
+                }));
             }
             inspect_schema(store)
         })
@@ -460,7 +481,7 @@ fn open_saved(
     engine: &crate::Engine,
     request: SavedOpen,
 ) -> Result<crate::explorer::ExplorerDocument, CoreError> {
-    use crate::explorer::model::{Definition, Document, Link};
+    use crate::explorer::model::{Definition, Document, Link, LinkKind};
     use crate::semantic_plan::values::{StaticType, Value as OwnedValue};
     let SavedOpen {
         address,
@@ -478,8 +499,8 @@ fn open_saved(
         .ok_or("Сохранённая ячейка отсутствует")?;
     let completed = store.cell_result_required(&candidate.cell)?;
     let (kind, result, domain) = match &completed.r#type {
-        StaticType::Metric(dtype) => ("metric", &dtype.result, Some(&dtype.domain)),
-        StaticType::Set(dtype) => ("dimension", dtype, None),
+        StaticType::Metric(dtype) => (LinkKind::Metric, &dtype.result, Some(&dtype.domain)),
+        StaticType::Set(dtype) => (LinkKind::Dimension, dtype, None),
         _ => return Err("Сохранённое имя не является метрикой или множеством.".into()),
     };
     let presentation = TypePresentation::current(
@@ -494,7 +515,7 @@ fn open_saved(
         let form = presentation.owned(engine, store, dtype)?;
         Ok(Link {
             name: form.name,
-            kind: Some("dimension".into()),
+            kind: Some(LinkKind::Dimension),
             definition: form.definition.map(Definition::from),
             ..Link::default()
         })
@@ -512,7 +533,7 @@ fn open_saved(
             namespace: Some(address.namespace.clone()),
             display_name: Some(format!("{}.{}", address.namespace, address.name)),
             semantic_id: Some(address.cell.clone()),
-            kind: Some(kind.into()),
+            kind: Some(kind),
             named: Some(true),
             definition,
             description: candidate.metadata.doc().map(str::to_owned),
@@ -522,7 +543,7 @@ fn open_saved(
             saved: Some(address.clone()),
             ..Link::default()
         },
-        cell_formula: Some(InspectedFormula(formula)),
+        cell_formula: Some(formula),
         type_label: result.name.clone(),
         types: vec![result],
         source: domain.map(type_link).transpose()?,
@@ -554,7 +575,7 @@ fn open_saved(
                     link: Link {
                         name,
                         semantic_id: Some(column.cell.to_string()),
-                        kind: Some("metric".into()),
+                        kind: Some(LinkKind::Metric),
                         definition: binding.definition.clone().map(Definition::from),
                         namespace: Some(binding.namespace.clone()),
                         description: binding.description.clone(),
@@ -568,7 +589,7 @@ fn open_saved(
                     type_label: target.clone(),
                     types: vec![Link {
                         name: target,
-                        kind: Some("dimension".into()),
+                        kind: Some(LinkKind::Dimension),
                         definition: column.r#type.definition.clone().map(Definition::from),
                         ..Link::default()
                     }],
@@ -677,12 +698,16 @@ fn read_expression(
     let mut namespace = None;
     match reference {
         Some(Reference::Literal(literal)) => {
-            use crate::semantic_plan::{identity::BuiltinKind, Type};
+            use crate::{
+                datum::Datum,
+                semantic_plan::{identity::BuiltinKind, Type},
+            };
             let kind = match literal {
-                Literal::Number(_) => BuiltinKind::Number,
-                Literal::String(_) => BuiltinKind::String,
-                Literal::Boolean(_) => BuiltinKind::Bool,
-                Literal::Nil => BuiltinKind::Null,
+                Datum::Integer(_) | Datum::Unsigned(_) | Datum::Number(_) => BuiltinKind::Number,
+                Datum::String(_) => BuiltinKind::String,
+                Datum::Boolean(_) => BuiltinKind::Bool,
+                Datum::Null => BuiltinKind::Null,
+                _ => return Ok(None),
             };
             let form = types.owned(engine, store, &Type::builtin(kind))?;
             return Ok(Some(ExpressionView::Fact {
@@ -890,7 +915,7 @@ fn read_expression(
 }
 /// Presentation of the already selected Name, never an alias search by Cell.
 /// The effective spelling comes from the executed saved Scope views, without changing object spellings.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct BindingView {
     pub cell: String,
     pub namespace: String,
@@ -909,12 +934,15 @@ pub(crate) fn binding_descriptor(
     metadata: &NameMetadata,
     imported_in: Option<&str>,
 ) -> BindingView {
-    let (namespace, exported_name, domain) = key.label();
+    let (namespace, exported_name) = key
+        .member()
+        .expect("binding descriptor requires a namespace member");
+    let domain = key.domain().map(ToString::to_string);
     BindingView {
         cell: cell.to_string(),
-        namespace,
+        namespace: namespace.to_string(),
         domain,
-        exported_name,
+        exported_name: exported_name.to_owned(),
         effective_name: effective.into(),
         imported_in: imported_in.map(str::to_owned),
         definition: metadata.definition().cloned(),
@@ -1188,6 +1216,7 @@ mod saved_explorer_tests {
     }
     #[test]
     fn saved_revision_zero_and_one_are_presentation_strings_in_a_read_only_context() {
+        use crate::explorer::model::LinkKind;
         let owner = crate::Engine::memory().unwrap();
         owner.with(|| {
             owner.0.command(crate::Transaction::Begin).unwrap();
@@ -1203,7 +1232,7 @@ mod saved_explorer_tests {
                 let document = crate::explorer::model::Document {
                     link: crate::explorer::model::Link {
                         name: "logical".into(),
-                        kind: Some("dimension".into()),
+                        kind: Some(LinkKind::Dimension),
                         version: Some(1),
                         functions: Some(Vec::new()),
                         common_functions: Some(Vec::new()),
@@ -1324,10 +1353,7 @@ mod saved_explorer_tests {
             assert_eq!(document["description"], doc);
             assert_eq!(document["typeLabel"], "Number");
             assert_eq!(document["source"]["name"], "Number");
-            assert_eq!(
-                document["cellFormula"]["operation"],
-                "saved-explorer-fixture"
-            );
+            assert_eq!(document["cellFormula"]["operation"], "fixture");
             typeql_protocol::contract::validate("ExplorerOpened", &opened).unwrap();
             let repeat = serde_json::to_value(published.explorer(open(name)).unwrap()).unwrap();
             assert_eq!(opened, repeat, "saved reads are stable");

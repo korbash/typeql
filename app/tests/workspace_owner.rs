@@ -334,7 +334,7 @@ return true
         assert_eq!(runs(), initial + 1, "{failure}");
         if failure == "error" {
             // A module error is a committed result: the rebuild succeeds and
-            // the error is a name in `@error/demo.model`.
+            // the error has a diagnostic name owned by demo.model.
             result.unwrap();
             let report = errors(&client).to_string();
             assert!(report.contains("deliberately broken model"), "{report}");

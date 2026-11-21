@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Parser, Tree};
 use typeql_core::{
-    read_model::{BinaryOperator, Literal, Namespace, Reference, SdkCallable},
+    datum::Datum,
+    read_model::{BinaryOperator, Namespace, Reference, SdkCallable},
     Operator,
 };
 
@@ -610,14 +611,14 @@ pub(crate) fn saved_namespace_reference(
                 bindings,
                 depth + 1,
             ),
-            "number" => Some(Reference::Literal(Literal::Number(
+            "number" => Some(Reference::Literal(Datum::Number(
                 text(&wrapped, expr).parse().ok()?,
             ))),
-            "string" => Some(Reference::Literal(Literal::String(clean_string(&text(
+            "string" => Some(Reference::Literal(Datum::String(clean_string(&text(
                 &wrapped, expr,
             ))?))),
-            "true" | "false" => Some(Reference::Literal(Literal::Boolean(expr.kind() == "true"))),
-            "nil" => Some(Reference::Literal(Literal::Nil)),
+            "true" | "false" => Some(Reference::Literal(Datum::Boolean(expr.kind() == "true"))),
+            "nil" => Some(Reference::Literal(Datum::Null)),
             "unary_expression" => {
                 let value = expr
                     .child_by_field_name("operand")

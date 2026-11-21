@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 pub(crate) struct Declaration {
     pub(crate) id: usize,
     pub(crate) name: String,
-    pub(crate) namespace: String,
+    pub(crate) namespace: crate::storage::NameNamespace,
     #[serde(skip)]
     pub(crate) result: Type,
     pub(crate) semantic_id: String,

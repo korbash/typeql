@@ -7,8 +7,7 @@ impl Graph {
         syntax: &crate::lua_boundary::ScalarSyntax,
         singleton: bool,
     ) -> Result<CellId> {
-        use cell_operation::Datum;
-        let value = syntax.value.clone().map(Datum::from).unwrap_or_default();
+        let value = syntax.datum();
         if let Some(dtype) = &syntax.dtype {
             let dtype = self.syntax_cell(dtype.clone())?;
             return complete(CellFormula {
@@ -20,7 +19,7 @@ impl Graph {
                 inputs: vec![CellInput::Cell(dtype)],
             });
         }
-        let carrier = syntax.kind.builtin();
+        let carrier = value.scalar_builtin()?;
         let builtin = syntax.duration_unit.as_deref().unwrap_or(carrier);
         let dtype = self.builtin_type(builtin)?;
         if syntax.duration_unit.is_some() {

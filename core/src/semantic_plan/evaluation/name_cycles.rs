@@ -42,7 +42,7 @@ impl Evaluator {
                 .into_iter()
                 .find(|metric| {
                     key.member().is_some_and(|(namespace, name)| {
-                        namespace.address() == metric.namespace && name == metric.name
+                        namespace == &metric.namespace && name == metric.name
                     })
                 })
                 .map(|metric| metric.domain)
@@ -51,7 +51,7 @@ impl Evaluator {
         };
         Ok(domain.map(|domain| Node::Metric {
             key: MetricKey {
-                namespace: namespace.address().into_owned(),
+                namespace: namespace.clone(),
                 name: name.into(),
                 domain,
             },
