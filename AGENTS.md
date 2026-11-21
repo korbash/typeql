@@ -67,6 +67,9 @@ Key rules:
   Select full coverage before partial applicability, then the most specific domain.
   Ambiguity is an error; there is no per-fact dispatch, import-order priority or
   fallback on null. The selection is fixed in the expression. Builder methods remain.
+- `x.name` reads a metric and `x:name(...)` calls a builtin method; the two never
+  shadow each other and no metric name is reserved. Reading a name that is only a
+  method, or calling a name that is only a metric, is an error.
 - Return a dimension for display: its facts are rows, visible applicable metric
   names are columns. There is no tq.result or separate select-column entity.
   Show direct metrics; related facts are references, not recursively expanded fields.
