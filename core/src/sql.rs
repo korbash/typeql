@@ -1,5 +1,5 @@
 //! SQL lowering over a closed graph, with plan IDs for sources and semantic targets.
-use crate::formula::{Aggregate, ExpressionKind, FormulaSource, Window};
+use crate::formula::{Aggregate, ExpressionKind, FormulaSource, Operator, Window};
 use crate::model::{CubeCast, CubeProjection, StorageKind};
 use crate::operations::{ScalarCall, SqlSyntax};
 use serde::{Deserialize, Serialize};
@@ -556,6 +556,23 @@ impl Compiler {
             } => format!(":{}", name.as_str()),
             Expression {
                 kind:
+                    ExpressionKind::Compare {
+                        left,
+                        right,
+                        operator: operator @ (Operator::Equal | Operator::NotEqual),
+                    },
+                ..
+            } => {
+                let (left, right) = self.comparison_keys(*left, *right)?;
+                format!(
+                    "({} {} {})",
+                    self.render(left, r)?,
+                    operator.as_str(),
+                    self.render(right, r)?
+                )
+            }
+            Expression {
+                kind:
                     ExpressionKind::Binary {
                         left,
                         right,
@@ -730,7 +747,12 @@ impl Compiler {
                 meta,
                 kind: ExpressionKind::Aggregate { metric, name, .. },
             } => {
-                let value = self.render(*metric, r)?;
+                let value = if *name == Aggregate::Uniq {
+                    self.fact_key(*metric)?.unwrap_or(*metric)
+                } else {
+                    *metric
+                };
+                let value = self.render(value, r)?;
                 match name {
                     Aggregate::Uniq => format!("NULLIF(COUNT(DISTINCT {value}), 0)"),
                     Aggregate::Count => format!("NULLIF(COUNT({value}), 0)"),
@@ -2199,12 +2221,33 @@ impl Compiler {
             expressions.push(entry.expression);
             self.parameter_expression(entry.expression, &mut collector)?;
         }
-        if let Some(plan) = self.graph.row_plan.or(self.graph.source.plan()) {
-            let required = self.required(&expressions, plan)?;
-            self.parameter_plan(plan, Some(required), &mut collector)?;
+        if let Some(plan) = self.graph.row_plan {
+            self.parameter_plan(plan, None, &mut collector)?;
+        } else {
+            let source = self.graph.source.clone();
+            self.parameter_source(&source, expressions, &mut collector)?;
         }
         Ok(collector.ordered)
     }
+
+    fn parameter_source(
+        &mut self,
+        source: &Source,
+        mut expressions: Vec<Id>,
+        c: &mut Parameters,
+    ) -> Result<()> {
+        let dimensions = source.grouping().map_or(&[][..], Source::dimensions);
+        for expression in dimensions.iter().copied().chain(source.dimension_filter()) {
+            self.parameter_expression(expression, c)?;
+            expressions.push(expression);
+        }
+        if let Some(plan) = self.source_plan(source) {
+            let required = self.required(&expressions, plan)?;
+            self.parameter_plan(plan, Some(required), c)?;
+        }
+        Ok(())
+    }
+
     fn parameter_expression(&mut self, id: Id, c: &mut Parameters) -> Result<()> {
         let mut nodes = Vec::new();
         self.walk(id, &mut nodes)?;
@@ -2252,10 +2295,7 @@ impl Compiler {
                     ..
                 } => {
                     self.parameter_expression(*candidate, c)?;
-                    if let Some(plan) = candidate_source.source().plan() {
-                        let wanted = self.required(&[*candidate], plan)?;
-                        self.parameter_plan(plan, Some(wanted), c)?;
-                    }
+                    self.parameter_source(candidate_source.source(), vec![*candidate], c)?;
                 }
                 ExpressionKind::MetricRelation {
                     key,
@@ -2265,10 +2305,7 @@ impl Compiler {
                 } => {
                     self.parameter_expression(*key, c)?;
                     self.parameter_expression(*value, c)?;
-                    if let Some(plan) = value_source.source().plan() {
-                        let wanted = self.required(&[*key, *value], plan)?;
-                        self.parameter_plan(plan, Some(wanted), c)?;
-                    }
+                    self.parameter_source(value_source.source(), vec![*key, *value], c)?;
                 }
                 ExpressionKind::Top {
                     value,
@@ -2323,23 +2360,6 @@ impl Compiler {
         if !c.visited.insert((id, names.join("\0"))) {
             return Ok(());
         }
-        if self.fact_dependencies.contains_key(&id) {
-            if let Plan::Result {
-                result_source: source,
-            }
-            | Plan::Cube {
-                result_source: source,
-            } = &p.plan
-            {
-                for expression in source
-                    .dimensions()
-                    .iter()
-                    .chain(source.dimension_filter().iter())
-                {
-                    self.parameter_expression(*expression, c)?;
-                }
-            }
-        }
         let mut expressions = Vec::new();
         for column in selected {
             if let Some(expr) = column.expression {
@@ -2349,6 +2369,9 @@ impl Compiler {
         }
         let passthrough = matches!(p.plan, Plan::Filter { .. });
         match p.plan {
+            Plan::Result { result_source } | Plan::Cube { result_source } => {
+                self.parameter_source(&result_source, expressions, c)?;
+            }
             Plan::Filter { input, conditions } | Plan::Project { input, conditions } => {
                 for condition in conditions {
                     expressions.push(condition);

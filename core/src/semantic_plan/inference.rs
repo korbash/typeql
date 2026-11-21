@@ -58,9 +58,8 @@ impl Analysis<'_> {
     fn product(&mut self, left: &Type, right: &Type) -> Result<Type> {
         Ok(left.product(right))
     }
-    // Comparisons operate on stored values. Different nominal dimensions can
-    // use the same string IDs, so their set disjointness cannot prove that a
-    // SQL comparison is false.
+    // Physical types can show that two carriers differ. Equal carriers alone
+    // cannot prove equality across nominal fact domains.
     fn physical(&mut self, dtype: &Type) -> Result<Type> {
         use crate::sets::Node as Set;
         if let Some(parent) = dtype.refinement_parent() {
@@ -302,7 +301,8 @@ impl Analysis<'_> {
                     let same = pa.subtype(&pb)?
                         && pb.subtype(&pa)?
                         && (matches!(pa.set_node(), Some(crate::sets::Node::Literal { .. }))
-                            || matches!(pb.set_node(), Some(crate::sets::Node::Literal { .. })));
+                            || matches!(pb.set_node(), Some(crate::sets::Node::Literal { .. })))
+                        && !ac.disjoint(&bc)?;
                     out = if (*operator == O::Equal && disjoint)
                         || (*operator == O::NotEqual && same)
                     {

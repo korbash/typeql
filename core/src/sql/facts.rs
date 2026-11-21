@@ -188,9 +188,40 @@ impl Compiler {
                     kind: ExpressionKind::Coalesce { arguments },
                 }
             }
+            Expression {
+                meta,
+                kind:
+                    ExpressionKind::Window {
+                        name: Window::Lag,
+                        metric,
+                        arguments,
+                        partition_by,
+                        order_by,
+                    },
+            } => {
+                let Some(metric) = self.fact_key(metric)? else {
+                    return Ok(None);
+                };
+                Expression {
+                    meta,
+                    kind: ExpressionKind::Window {
+                        name: Window::Lag,
+                        metric,
+                        arguments,
+                        partition_by,
+                        order_by,
+                    },
+                }
+            }
             _ => return Ok(None),
         };
         Ok(Some(self.graph.expressions.add(expression)?))
+    }
+
+    pub(super) fn comparison_keys(&mut self, left: Id, right: Id) -> Result<(Id, Id)> {
+        let left_key = self.fact_key(left)?;
+        let right_key = self.fact_key(right)?;
+        Ok(left_key.zip(right_key).unwrap_or((left, right)))
     }
 
     fn column_fact_key(&mut self, plan: Id, name: &str, value: Id) -> Result<Option<Id>> {

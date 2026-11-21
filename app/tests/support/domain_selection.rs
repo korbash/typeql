@@ -1041,3 +1041,28 @@ return true
     let repaired = model.save("demo/bridge.lua", bridge);
     assert_eq!(repaired["errors"], json!([]), "{}", repaired["errors"]);
 }
+
+#[test]
+fn d5_proven_empty_filters_with_disjoint_upper_types_are_duplicate_domains() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.use('empty')
+ns.A=tq.dimension(tq.Number)
+ns.B=tq.dimension(tq.Number)
+local A=ns.A.with_namespace(ns)
+local B=ns.B.with_namespace(ns)
+A:declare('id',tq.Number)
+B:declare('id',tq.Number)
+A:filter(A.id:is(tq.Bool)).with_namespace(ns).value=1
+B:filter(B.id:is(tq.String)).with_namespace(ns).value=2
+return true
+"#;
+    let report = Model::new(&[("demo/model.lua", source)]).rebuild();
+    assert!(
+        report["errors"]
+            .to_string()
+            .contains("duplicate metric domain"),
+        "{}",
+        report["errors"]
+    );
+}

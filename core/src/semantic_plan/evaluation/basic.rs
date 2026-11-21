@@ -140,7 +140,7 @@ impl Evaluator {
         }
         let first = inputs.first().ok_or("scalar operation requires a metric")?;
         if operation_is_literal || method == Some(Method::AsType) {
-            return self.explicit_value(first, inputs.get(1), operation_is_literal);
+            return self.explicit_value(first, inputs.get(1), operation_is_literal, fetch);
         }
         if method == Some(Method::Filter) {
             if let StaticType::Set(domain) = &first.value.r#type {
@@ -302,6 +302,7 @@ impl Evaluator {
         receiver: &Input,
         input: Option<&Input>,
         literal: bool,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
         let (plan, dtype) = metric(receiver)?;
         crate::metrics::require_scalar(plan.shape, "explicit scalar value")?;
@@ -313,11 +314,17 @@ impl Evaluator {
             };
             (Expr::Input(input.cell.clone()), returns.clone())
         } else {
-            let Some(StaticType::Set(target)) = input.map(|input| &input.value.r#type) else {
+            let Some(input) = input else {
+                return Err("as_type expects a dimension".into());
+            };
+            let StaticType::Set(target) = &input.value.r#type else {
                 return Err("as_type expects a dimension".into());
             };
             let source = dtype.result.without_null(null)?;
-            if !source.subtype(target)? {
+            let target_domain =
+                super::super::domains::Domain::dimension(&input.formula, &input.value, fetch)?
+                    .ok_or("as_type expects a dimension")?;
+            if !target_domain.covers(&super::super::domains::Domain::typed(source.clone()))? {
                 let name = target.base_name().unwrap_or("type");
                 return Err(format!(
                     "as_type cannot prove {name}; use a conversion or rounding operation"

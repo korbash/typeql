@@ -90,6 +90,13 @@ impl Drop for Fixture {
     }
 }
 
+fn explorer_is_running(url: &str, pid: &Value) -> bool {
+    // A different workspace can bind the same port as soon as this owner exits.
+    reqwest::blocking::get(format!("{url}/api/health"))
+        .and_then(|health| health.json::<Value>())
+        .is_ok_and(|health| &health["pid"] == pid)
+}
+
 #[test]
 fn explorer_is_owned_and_stop_closes_http_and_all_client_sessions() {
     let fixture = Fixture::new();
@@ -97,15 +104,12 @@ fn explorer_is_owned_and_stop_closes_http_and_all_client_sessions() {
     let second: Value = serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
     assert_eq!(first, second);
     let url = first["url"].as_str().unwrap();
-    let health: Value = reqwest::blocking::get(format!("{url}/api/health"))
-        .unwrap()
-        .json()
-        .unwrap();
-    assert_eq!(health["pid"], fixture.info()["pid"]);
+    let pid = &fixture.info()["pid"];
+    assert!(explorer_is_running(url, pid));
     let client = Client::connect(&Workspace::load(&fixture.0).unwrap()).unwrap();
     fixture.success(&["owner", "stop"]);
     assert!(!client.is_alive());
-    assert!(reqwest::blocking::get(format!("{url}/api/health")).is_err());
+    assert!(!explorer_is_running(url, pid));
     assert!(!fixture.0.join(".typeql/workspace-owner.json").exists());
     // The database lock has actually been released, so the next generation works.
     fixture.success(&["--web-start"]);
@@ -194,14 +198,13 @@ fn unused_explorer_waits_for_explicit_owner_stop() {
     let fixture = Fixture::new();
     let explorer: Value =
         serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
+    let url = explorer["url"].as_str().unwrap();
+    let pid = &fixture.info()["pid"];
     let metadata = fixture.0.join(".typeql/workspace-owner.json");
     assert!(metadata.exists());
     typeql_lsp::workspace_owner::stop(&Workspace::load(&fixture.0).unwrap()).unwrap();
     assert!(!metadata.exists(), "explicit owner stop retained discovery");
-    assert!(
-        reqwest::blocking::get(format!("{}/api/health", explorer["url"].as_str().unwrap()))
-            .is_err()
-    );
+    assert!(!explorer_is_running(url, pid));
 }
 
 #[test]

@@ -133,6 +133,21 @@ return {
         {selector='sql.nominal_identity.actor_positions',expected={
           {id=6,position=1},{id=7,position=1},{id=8,position=1},
         }},
+        {selector='sql.nominal_identity.compare_references',expected={
+          {id=1,same=false,different=true,is_user=true},
+          {id=2,same=false,different=true,is_user=false},
+          {id=3,same=false,different=true,is_user=true},
+          {id=4,same=null,different=null,is_user=null},
+          {id=5,same=null,different=null,is_user=null},
+        }},
+        {selector='sql.nominal_identity.lag_references',expected={
+          {id=1,previous=null,previous_is_bot=false},
+          {id=2,previous='shared',previous_is_bot=false},
+          {id=3,previous='shared',previous_is_bot=true},
+          {id=4,previous='shared',previous_is_bot=false},
+          {id=5,previous=null,previous_is_bot=false},
+        }},
+        {selector='sql.nominal_identity.uniq_references',expected={{value=2}}},
       },
     },
     normalization=catalog_queries('normalization', {

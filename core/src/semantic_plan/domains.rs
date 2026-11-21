@@ -125,7 +125,9 @@ impl Domain {
             return Ok(true);
         }
         if self.upper.disjoint(&receiver.upper)? {
-            return Ok(false);
+            // An empty exact population belongs to every domain, even when
+            // the two upper types are disjoint.
+            return disjoint(&receiver.source, &receiver.source);
         }
         covers(&self.source, &receiver.source, &receiver.upper)
     }

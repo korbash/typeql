@@ -66,3 +66,26 @@ local ranked = reference:top{by=deal.id,limit=1}
 query('ranked_actors', Deal, {id=deal.id,actor=ranked,kind=ranked.bot_type})
 local position = deal.id:row_number{partition_by=reference,order_by=deal.id}
 query('actor_positions', Deal, {id=deal.id,position=position})
+
+local Visit, visit = catalog('Visit', tq.Integer, {actor_id=tq.String | nil, variant=tq.String}, {
+  {id=1,actor_id='shared',variant='user'},
+  {id=2,actor_id='shared',variant='bot'},
+  {id=3,actor_id='shared',variant='user'},
+  {id=4,variant='user'},
+  {id=5,variant='bot'},
+})
+local user_ref = user.id:inverse(visit.actor_id)
+local bot_ref = bot.id:inverse(visit.actor_id)
+local visitor = Visit:case{
+  {visit.variant:eq('user'), user_ref},
+  {visit.variant:eq('bot'), bot_ref},
+}
+local previous = visitor:lag{order_by=visit.id}
+query('compare_references', Visit, {
+  id=visit.id, same=user_ref:eq(bot_ref), different=user_ref:ne(bot_ref),
+  is_user=visitor:eq(user_ref),
+})
+query('lag_references', Visit, {
+  id=visit.id, previous=previous, previous_is_bot=previous:is(Bot),
+})
+query('uniq_references', tq.Unit, {value=visitor:uniq()})

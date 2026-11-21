@@ -202,3 +202,79 @@ return out
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
+
+#[test]
+fn parameters_in_exact_source_predicates_are_collected() {
+    let prefix = r#"
+local tq=require('typeql')
+local Deal=require('demo.deals')
+local ns=tq.namespace('metric_sql')
+local min_amt=tq.Number:parameter('min_amt','Minimum deal amount')
+local large=Deal:filter(Deal.amount:gt(min_amt)).with_namespace(ns)
+local out=tq.file_namespace('output')
+"#;
+    let rows = json!([
+        {"id":1,"buyer":"a","amount":5},
+        {"id":2,"buyer":"b","amount":20},
+        {"id":3,"buyer":"b","amount":30},
+        {"id":4,"buyer":"b","amount":10},
+        {"id":5,"buyer":"b","amount":null}
+    ]);
+    let mut queries = Vec::new();
+    for (name, source, expected) in [
+        (
+            "ordinary",
+            "local rows=large.with_namespace(out); rows.id=large.id; return rows",
+            json!([{"id":2},{"id":3}]),
+        ),
+        (
+            "grouped",
+            "local total=large.amount:sum{by=large.buyer}; local rows=tq.defined(total).with_namespace(out); rows:keys{buyer=1}; rows.total=total; return rows",
+            json!([{"buyer":"b","total":50}]),
+        ),
+        (
+            "membership",
+            "local rows=Deal.with_namespace(out); rows.id=Deal.id; rows.large=Deal:is(large); return rows",
+            json!([{"id":1,"large":false},{"id":2,"large":true},{"id":3,"large":true},
+                   {"id":4,"large":false},{"id":5,"large":false}]),
+        ),
+    ] {
+        let source = format!("{prefix}{source}");
+        let model = Model::new(&[("demo/deals.lua", DEALS), ("demo/model.lua", &source)]);
+        let report = model.rebuild();
+        assert_eq!(report["errors"], json!([]), "{name}: {report}");
+        let query = aggregate_sql(&model, "demo/model.lua");
+        assert_eq!(query["parameters"].as_array().unwrap().len(), 1, "{name}: {query}");
+        assert_eq!(query["parameters"][0]["name"], "min_amt", "{name}: {query}");
+        assert_eq!(query["parameters"][0]["role"], "value", "{name}: {query}");
+        queries.push(json!({"name":name,"sql":query["sql"],"parameters":query["parameters"],"expected":expected}));
+    }
+    let fixture = json!({
+        "tables":[deal_table(rows)],
+        "bindings":{"min_amt":10},
+        "queries":queries
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 3);
+}
+
+#[test]
+fn as_type_requires_containment_in_the_exact_target_set() {
+    let source = r#"
+local tq=require('typeql')
+local Deal=require('demo.deals')
+local RuDeals=Deal:filter(Deal.country:eq('RU')).with_namespace(tq.namespace('metric_sql'))
+local RuKeys=tq.defined(RuDeals:count{by=RuDeals.country})
+local out=Deal.with_namespace(tq.file_namespace('output'))
+out.country=Deal.country:as_type(RuKeys)
+return out
+"#;
+    let model = Model::new(&[("demo/deals.lua", DEALS), ("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert!(
+        report["errors"]
+            .to_string()
+            .contains("as_type cannot prove"),
+        "{}",
+        report["errors"]
+    );
+}

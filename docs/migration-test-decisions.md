@@ -4375,3 +4375,15 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 - d9_cached_return_keeps_its_live_name_when_a_consumer_is_replayed checks the exact object variant for the source alias.
 - h_catalog_lowers_exact_large_integer_ids_and_false keeps the compiled SQL and execution assertions. The CLI decodes the query fields it uses and emits the inspection payload directly from owner IPC.
 - HTTP saved Explorer opens the chosen declaration without physical bindings now sends a well-formed absent CellId for the stale domain. The stale-name response assertion is unchanged.
+
+## Ревью II, этап I — точность ссылок и областей
+
+| Проверка | Решение |
+|---|---|
+| `app/tests/workspace_owner.rs::explorer_is_owned_and_stop_closes_http_and_all_client_sessions` | Проверяет PID в ответе HTTP. Новый владелец другого workspace может занять освободившийся порт сразу после остановки проверяемого владельца. Проверки клиентского сеанса, метаданных и повторного запуска сохранены. |
+| `app/tests/workspace_owner.rs::unused_explorer_waits_for_explicit_owner_stop` | Проверяет завершение того же процесса через PID. Повторный запрос к порту может попасть к другому владельцу. |
+| `app/tests/support/metric_sql.rs::parameters_in_exact_source_predicates_are_collected` | Добавлена проверка SQL и привязки параметра обычного фильтра, группировки и проверки принадлежности. |
+| `app/tests/support/metric_sql.rs::as_type_requires_containment_in_the_exact_target_set` | Добавлена проверка ошибки компиляции при приведении произвольной страны к точному множеству групп по российским сделкам. |
+| `app/tests/support/domain_selection.rs::d5_proven_empty_filters_with_disjoint_upper_types_are_duplicate_domains` | Добавлена проверка ошибки регистрации одноимённых метрик на двух доказанно пустых областях. |
+| `spec/sql_suite.lua`, `nominal_identity` | Добавлены проверки сравнения, оконного смещения и уникального подсчёта ссылок на факты с совпадающим внешним идентификатором. |
+
