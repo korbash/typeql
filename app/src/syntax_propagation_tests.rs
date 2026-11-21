@@ -185,11 +185,11 @@ fn an_unclosed_comment_replaces_the_previous_module_result_with_an_error() {
     assert!(fixture.hover(&mut worker, "Right").is_null());
     let counts = fixture.counts();
     assert_eq!(counts["modules"], json!([]), "{counts}");
-    let diagnostics = typeql_lsp::requests::evaluate_diagnostic(
+    let diagnostics = typeql_lsp::requests::diagnostic_report(
         &mut worker,
         &fixture.0,
         &json!({"textDocument":{"uri":file_uri(&fixture.0.join("lua/sample/models.lua"))}}),
     )
     .unwrap();
-    assert!(!diagnostics.as_array().unwrap().is_empty(), "{diagnostics}");
+    assert!(!diagnostics.items.is_empty());
 }

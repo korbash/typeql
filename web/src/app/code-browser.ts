@@ -1,4 +1,3 @@
-import { selectorFromUrl } from '../../shared/address';
 import { Injectable, inject, signal } from '@angular/core';
 import { Api } from './api';
 import type * as Monaco from 'monaco-editor';
@@ -11,31 +10,30 @@ export class CodeBrowser {
   visible=signal(false);
   loading=signal(false);
   filesLoading=signal(false);
-  selected=signal<{path:string;line:number;column:number;context?:string}|null>(null);
+  selected=signal<{path:string;line:number;column:number}|null>(null);
   files=signal<string[]>([]);
   error=signal('');
-  onOpen?: (file: {path:string;line:number;column:number;context?:string}|null) => void;
+  onOpen?: (file: {path:string;line:number;column:number}|null) => void;
   onClose?: () => void;
-  open(path?:string,line=1,context?:string,column=1,record=true) {
+  open(path?:string,line=1,column=1,record=true) {
     this.loading.set(!!path);this.visible.set(true);this.error.set('');
-    this.selected.set(path ? {path,line,column,context} : null);
+    this.selected.set(path ? {path,line,column} : null);
     if(record) this.onOpen?.(this.selected());
     if(!this.files().length && !this.filesLoading()) {
       this.filesLoading.set(true);
       this.api.request<string[]>('/code/files').then(files=>this.files.set(files)).catch(e=>this.error.set(e.message)).finally(()=>this.filesLoading.set(false));
     }
   }
-  file(path:string,context?:string) {return this.api.request<SourceFile>('/code/file?'+new URLSearchParams({path,...(context?{context}:{})}));}
-  request(operation:string,path:string,position:{line:number;character:number},options:{context?:string;snippet?:CodeLocation}={},signal?:AbortSignal) {
-    return this.api.request<any>('/code/lsp',{operation,path,position,...options,locator:options.context?selectorFromUrl('/e/'+options.context).locator:undefined},signal);
+  file(path:string) {return this.api.request<SourceFile>('/code/file?'+new URLSearchParams({path}));}
+  request(operation:string,path:string,position:{line:number;character:number},options:{snippet?:CodeLocation}={},signal?:AbortSignal) {
+    return this.api.request<any>('/code/lsp',{operation,path,position,...options},signal);
   }
-  jump(uri:string,line=1,column=1,context?:string) {
+  jump(uri:string,line=1,column=1) {
     const url=new URL(uri,location.origin);
-    if(url.protocol==='file:') this.open(decodeURIComponent(url.pathname),Number(url.hash.match(/^#L(\d+)/)?.[1])||line,context,column);
-    else if(url.pathname==='/code') this.open(url.searchParams.get('path')||'',Number(url.searchParams.get('line'))||line,url.searchParams.get('context')||context,column);
+    if(url.protocol==='file:') this.open(decodeURIComponent(url.pathname),Number(url.hash.match(/^#L(\d+)/)?.[1])||line,column);
+    else if(url.pathname==='/code') this.open(url.searchParams.get('path')||'',Number(url.searchParams.get('line'))||line,column);
     else if(url.origin===location.origin || ['localhost','127.0.0.1'].includes(url.hostname)) location.assign(url.pathname+url.search);
   }
-  context(url:string) {const selector=selectorFromUrl(url);const locator=selector.locator;return locator?[...new TextEncoder().encode(JSON.stringify(locator))].map(b=>b.toString(16).padStart(2,'0')).join(''):undefined;}
 }
 
 let loaded:Promise<typeof Monaco>|undefined;

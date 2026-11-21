@@ -7,10 +7,8 @@ function M.evaluate(message)
     local packet=message.request;local token=assert(packet.client,'missing CLI transport')
     if packet.close then
       cli_handles[token]=nil
-      -- Cleanup must not import the SDK into a fresh worker after failure:
-      -- imports can observe files and open an implicit semantic command.
+      -- Cleanup only applies to definitions already loaded by this worker.
       local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.end_request() end
-      local session=package.loaded['typeql.lsp.session'];if session then session.finish() end
       return {ok=true,result=true}
     end
     local execute=cli_handles[token]
@@ -55,7 +53,7 @@ function M.evaluate(message)
   for name in pairs(package.loaded) do local path=package.searchpath(name,package.path);if path then dependencies[path]=true end end
   dependencies[N.library]=true
   for path in pairs(dependencies) do response.dependencies[#response.dependencies+1]=path end
-  require('typeql.runtime.definitions').end_request();require('typeql.lsp.session').finish()
+  require('typeql.runtime.definitions').end_request()
   return response
 end
 return M

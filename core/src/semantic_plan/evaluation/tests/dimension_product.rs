@@ -264,7 +264,7 @@ fn null_components_remain_tuple_facts_and_false_zero_empty_are_bound_values() {
     ] {
         // The test binding uses the literal as its row value.
         let f = CellFormula {
-            operation: Operation::Fixture(
+            operation: Operation::fixture(
                 "finite binding".into(),
                 cell_operation::Datum::from(value),
             ),
@@ -290,7 +290,7 @@ fn null_components_remain_tuple_facts_and_false_zero_empty_are_bound_values() {
     };
     assert_eq!(dtype.result.hash().unwrap(), types["Null"].hash().unwrap());
     let graph=sql_fixture::dimension(&cells, &prefix, "tuple",|owner,_| {
-        let Operation::Fixture(_, value) = &cells[owner].0.operation else { panic!("finite binding") };
+        let Operation::Fixture(crate::storage::test_support::FixtureOperation(_, value)) = &cells[owner].0.operation else { panic!("finite binding") };
         let value = Json::from(value.clone());
         serde_json::from_value(json!({"id":0,"tag":"values","identity":"value","schema":[{"name":"value","kind":if value.is_boolean(){"boolean"}else if value.is_number(){"number"}else{"string"},"nullable":value.is_null()}],"rows":[{"value":value}]})).unwrap()
     }).unwrap();

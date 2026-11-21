@@ -4,7 +4,6 @@ use crate::formula::ExpressionKind;
 use crate::{
     formula::Metadata,
     metrics::{require_kind, require_scalar},
-    temporal::Builtins,
 };
 use cell_operation::Argument as Syntax;
 

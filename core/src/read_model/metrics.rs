@@ -559,7 +559,7 @@ mod tests {
                 .0
                 .store
                 .cell_put(&CellFormula {
-                    operation: Operation::Fixture(
+                    operation: Operation::fixture(
                         "domain-fixture".into(),
                         crate::storage::cell_operation::Datum::String("sample.Input".into()),
                     ),
@@ -607,7 +607,7 @@ mod tests {
                 .0
                 .store
                 .cell_put(&CellFormula {
-                    operation: Operation::Fixture(
+                    operation: Operation::fixture(
                         "saved-metric-read-fixture".into(),
                         crate::storage::cell_operation::Datum::Integer(7),
                     ),
@@ -774,7 +774,7 @@ mod tests {
                 .0
                 .store
                 .cell_put(&CellFormula {
-                    operation: Operation::Fixture(
+                    operation: Operation::fixture(
                         "domain-fixture".into(),
                         crate::storage::cell_operation::Datum::String("sample.Other".into()),
                     ),

@@ -2,7 +2,6 @@
 use super::*;
 use crate::formula::ExpressionKind;
 use crate::semantic_plan::aggregate as kernel;
-use crate::temporal::Builtins;
 impl Evaluator {
     pub(super) fn group_population(
         &mut self,
@@ -301,7 +300,7 @@ impl Evaluator {
     }
 }
 
-fn row_identity(source: Source) -> ExpressionPlan {
+fn row_identity(source: Source) -> Expr {
     Expr::Node(Box::new(Expression {
         meta: Default::default(),
         kind: ExpressionKind::Field {
@@ -332,7 +331,7 @@ fn group_source(group: kernel::Group) -> Source {
 }
 
 pub(super) fn cube_marker(
-    expression: &ExpressionPlan,
+    expression: &Expr,
     fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
 ) -> Result<bool> {
     match expression {

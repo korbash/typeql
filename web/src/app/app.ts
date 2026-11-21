@@ -70,7 +70,7 @@ export class AppComponent implements OnDestroy {
   });
   namespaceHint = namespaceHint;
   sourceLabel(path:string) { return path.replace(/^lua\/[^/]+\//,''); }
-  openDeclaration(def:Definition) { this.codeBrowser.open(def.path,def.line,this.codeBrowser.context(location.pathname)); }
+  openDeclaration(def:Definition) { this.codeBrowser.open(def.path,def.line); }
   changeMode(mode: 'description'|'graph'|'types'|'code') {
     if(mode==='code' && (this.inspection() || !this.loading())) { if(this.graphVisible() && this.explorer.selection()?.definition) this.graph?.openCode(); else this.openSourceFile(); return; }
     if(mode==='description' && this.graphVisible()) {
@@ -82,7 +82,7 @@ export class AppComponent implements OnDestroy {
     const url=new URL(location.href);
     if(url.pathname==='/code') { this.navigate('/'); return; }
     if(mode==='description') { for(const key of ['view','direction','depth','technical']) url.searchParams.delete(key); } else url.searchParams.set('view',mode);
-    for(const key of ['file','line','column','codeContext','returnView']) url.searchParams.delete(key);
+    for(const key of ['file','line','column','returnView']) url.searchParams.delete(key);
     if(mode==='types' && this.graphKind()!=='types') url.searchParams.set('direction','both');
     url.searchParams.set('inspect','1');
     if(this.inspection() && (mode!=='description' || this.explorer.matchesLocation(url.href))) {history.pushState({},'',url.pathname+url.search);this.restoreSessionLocation(true);}
@@ -186,12 +186,12 @@ export class AppComponent implements OnDestroy {
   constructor(private api: Api) {
     effect(() => {
       const document = this.inspection(), context = this.objectUrl();
-      untracked(() => { if(document) void this.explorer.load(document,context).catch(()=>{}); else if(!/^\/(m|e|c)\//.test(location.pathname)) this.explorer.clear(); });
+      untracked(() => { if(document) void this.explorer.load(document,context).catch(()=>{}); else if(!/^\/(m|c)\//.test(location.pathname)) this.explorer.clear(); });
     });
     this.codeBrowser.onOpen = file => {
       this.selectedView.set('code');
-      const url=new URL(location.href); if(!/^\/(m|e|c)\//.test(url.pathname)) url.pathname='/code'; if(url.searchParams.get('view')!=='code') url.searchParams.set('returnView',url.searchParams.get('view')||'description'); url.searchParams.set('view','code');
-      if(file) { url.searchParams.set('file',file.path); url.searchParams.set('line',String(file.line)); url.searchParams.set('column',String(file.column)); if(file.context) url.searchParams.set('codeContext',file.context); else url.searchParams.delete('codeContext'); }
+      const url=new URL(location.href); if(!/^\/(m|c)\//.test(url.pathname)) url.pathname='/code'; if(url.searchParams.get('view')!=='code') url.searchParams.set('returnView',url.searchParams.get('view')||'description'); url.searchParams.set('view','code');
+      if(file) { url.searchParams.set('file',file.path); url.searchParams.set('line',String(file.line)); url.searchParams.set('column',String(file.column)); }
       url.searchParams.set('inspect','1');
       if(url.href!==location.href) history.pushState({},'',url.pathname+url.search);
     };
@@ -211,7 +211,7 @@ export class AppComponent implements OnDestroy {
     const document = this.inspection() || this.preview()?.inspection;
     const source = document?.usageCode || document?.sourceCode;
     const definition = document?.definition;
-    this.codeBrowser.open(source?.path || definition?.path, source?.focusLine || definition?.line || 1, this.codeBrowser.context(this.objectUrl()));
+    this.codeBrowser.open(source?.path || definition?.path, source?.focusLine || definition?.line || 1);
   }
   private restoreSessionLocation(force=false):boolean {
     if(!this.inspection() || !force && !this.explorer.matchesLocation())return false;
@@ -219,7 +219,7 @@ export class AppComponent implements OnDestroy {
     this.graphKind.set(view==='types'?'types':'graph');this.graphRequested.set(view==='graph'||view==='types');
     if(view==='code') {
       const params=new URLSearchParams(location.search),def=this.inspection()?.definition;
-      this.codeBrowser.open(params.get('file')||def?.path,Number(params.get('line'))||def?.line||1,params.get('codeContext')||this.codeBrowser.context(location.href),Number(params.get('column'))||1,false);
+      this.codeBrowser.open(params.get('file')||def?.path,Number(params.get('line'))||def?.line||1,Number(params.get('column'))||1,false);
       return true;
     }
     this.codeBrowser.visible.set(false);
@@ -229,7 +229,7 @@ export class AppComponent implements OnDestroy {
   private restoreCodeLocation() {
     const params=new URLSearchParams(location.search),def=this.inspection()?.definition;
     if(params.get('view')==='code' && (params.get('file') || def)) {
-      this.codeBrowser.open(params.get('file')||def?.path,Number(params.get('line'))||def?.line||1,params.get('codeContext')||this.codeBrowser.context(location.href),Number(params.get('column'))||1,false);
+      this.codeBrowser.open(params.get('file')||def?.path,Number(params.get('line'))||def?.line||1,Number(params.get('column'))||1,false);
     }
   }
   navigate(url: string) { this.codeBrowser.visible.set(false); if(new URL(url,location.origin).href!==location.href) history.pushState({}, '', url); this.selectedView.set(locationView()); window.scrollTo(0, 0); if(this.graphVisible() && this.graph?.restoreLocation()) return; void this.openLocation(); }
@@ -240,7 +240,7 @@ export class AppComponent implements OnDestroy {
     this.graphKind.set(routeView==='types'?'types':'graph');
     this.graphRequested.set(routeView === 'graph' || routeView === 'types');
     const oldContext=location.pathname.startsWith('/q/');
-    const expression=location.pathname.startsWith('/e/') || location.pathname.startsWith('/c/');
+    const expression=location.pathname.startsWith('/c/');
     const modelPath = location.pathname.match(/^\/m\/([^/]+)$/)?.[1];
     this.controller?.abort();
     const generation = ++this.generation;
@@ -248,14 +248,14 @@ export class AppComponent implements OnDestroy {
     this.inspection.set(null); this.explorer.clear(); this.inspectionError.set(''); this.inspectionPath.set('');
     this.objectUrl.set(expression ? location.pathname : '');
     this.preview.set(null); this.values = {}; this.view.set('table'); this.sqlVisible.set(false);
-    if (location.pathname === '/code') { const params=new URLSearchParams(location.search);this.codeBrowser.open(params.get('file')||params.get('path')||undefined,Number(params.get('line'))||1,params.get('context')||undefined,1,false); }
+    if (location.pathname === '/code') { const params=new URLSearchParams(location.search);this.codeBrowser.open(params.get('file')||params.get('path')||undefined,Number(params.get('line'))||1,1,false); }
     if(oldContext){this.error.set('Сохранённые ссылки больше не поддерживаются. Создайте актуальную ссылку в редакторе.');this.loading.set(false);return;}
     if (!expression && !modelPath) { this.loading.set(false); return; }
     const controller = new AbortController(); this.controller = controller;
     this.loading.set(true);
     try {
       const selector=selectorFromUrl(location.href);
-      const title=selector.saved ? selector.saved.namespace+'.'+selector.saved.name : selector.path || selector.locator?.uri || '';
+      const title=selector.saved ? selector.saved.namespace+'.'+selector.saved.name : selector.path || '';
       this.inspectionPath.set(title);
       if(!selector.path?.endsWith('.lua')) {
         const description=await this.explorer.open(location.pathname,controller.signal);

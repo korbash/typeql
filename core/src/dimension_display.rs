@@ -2,8 +2,8 @@
 //! scope selects columns, and never enters its CellId or changes its source.
 use crate::read_model::{Applicability, BindingView, DisplayRequest, DisplayTarget, PresentedType};
 use crate::semantic_plan::{
-    values::{Completed, ExpressionPlan, SetPlan, Source, StaticType, Value as OwnedValue},
-    Type,
+    values::{Completed, SetPlan, Source, StaticType, Value as OwnedValue},
+    Expr, Type,
 };
 use crate::{
     lua_boundary::DisplayScope,
@@ -47,7 +47,7 @@ pub(crate) struct ProjectedColumn {
     pub(crate) nullable: bool,
     pub(crate) applicability: Applicability,
     pub(crate) binding: BindingView,
-    expression: ExpressionPlan,
+    expression: Expr,
     value: ColumnType,
 }
 

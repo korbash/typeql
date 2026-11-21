@@ -31,6 +31,8 @@ pub(crate) use name_metadata::{
 mod ordered;
 mod source;
 mod staging;
+#[cfg(test)]
+pub(crate) mod test_support;
 mod transaction;
 use transaction::{ReadTransaction, WriteTransaction};
 
@@ -1878,7 +1880,7 @@ mod tests {
         store.begin().unwrap();
         let input = store
             .cell_put(&CellFormula {
-                operation: crate::storage::cell_operation::Operation::Fixture(
+                operation: crate::storage::cell_operation::Operation::fixture(
                     "input".into(),
                     crate::storage::cell_operation::Datum::Integer(1),
                 ),
@@ -1888,7 +1890,7 @@ mod tests {
         let name = CellNameKey::object("test", "value");
         let output = store
             .cell_put(&CellFormula {
-                operation: crate::storage::cell_operation::Operation::Fixture(
+                operation: crate::storage::cell_operation::Operation::fixture(
                     "output".into(),
                     crate::storage::cell_operation::Datum::Null,
                 ),

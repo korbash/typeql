@@ -1,7 +1,7 @@
 //! Saved inputs for the same semantic operation bodies as declaration calls.
 //! No Lua, storage lookups, current name lookups or persistent scratch metadata.
 use super::{
-    values::{Completed, ExpressionPlan, MetricPlan, MetricType, Source, StaticType, Value},
+    values::{Completed, MetricPlan, MetricType, Source, StaticType, Value},
     Expr, Operand, Type,
 };
 #[cfg(test)]
@@ -38,7 +38,7 @@ mod window;
 pub(crate) use selection::NameConflict;
 pub(crate) use selection::{NameBinding, Selection, SelectionCondition};
 pub(crate) struct Evaluator {
-    builtins: BTreeMap<String, Type>,
+    builtins: crate::temporal::Types,
 }
 struct Input {
     cell: CellId,
@@ -52,7 +52,7 @@ fn metric(input: &Input) -> Result<(&MetricPlan, &MetricType)> {
     }
 }
 impl Evaluator {
-    pub(crate) fn new(types: &BTreeMap<String, Type>) -> Result<Self> {
+    pub(crate) fn new(types: &crate::temporal::Types) -> Result<Self> {
         Ok(Self {
             builtins: types.clone(),
         })
@@ -116,7 +116,7 @@ impl Evaluator {
             | CodeExport(_)
             | Composition(_) => self.declaration(formula, &mut fetch),
             #[cfg(test)]
-            Fixture(operation, _) => {
+            Fixture(crate::storage::test_support::FixtureOperation(operation, _)) => {
                 return Err(crate::CoreError::Internal(format!(
                     "cell operation {operation} has no saved evaluator"
                 )))
@@ -141,7 +141,6 @@ impl Evaluator {
         literals: &[Option<cell_operation::Datum>; 2],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
-        use crate::temporal::Builtins;
         let mut inputs = Vec::new();
         for input in &formula.inputs {
             let CellInput::Cell(cell) = input else {
@@ -213,8 +212,8 @@ impl Evaluator {
             &self.builtins,
         )?;
         let scalar = crate::semantics::scalar(&result.returns, null, result.nullable)?;
-        let domain = match &result.source {
-            Source::Input(id) => metric(
+        let domain = match result.source.declared_input()? {
+            Some(id) => metric(
                 inputs
                     .iter()
                     .find(|i| i.cell == *id)
@@ -223,12 +222,7 @@ impl Evaluator {
             .1
             .domain
             .clone(),
-            Source::Unit => first_type.domain.clone(),
-            _ => {
-                return Err(crate::CoreError::Internal(
-                    "binary produced an undeclared source".into(),
-                ))
-            }
+            None => first_type.domain.clone(),
         };
         let properties =
             inferred_properties(crate::model::MetricShape::Scalar, scalar.nullable, &inputs);
@@ -288,9 +282,9 @@ mod tests {
     use crate::storage::cell_operation::{Argument as Syntax, Component, Datum, FieldKind, Member};
     use crate::{formula::Metadata, metric_properties::Properties, semantic_plan::values::SetPlan};
     use serde_json::{json, Value as Json};
-    fn setup() -> (BTreeMap<String, Type>, Type) {
+    fn setup() -> (crate::temporal::Types, Type) {
         use crate::semantic_plan::identity::{BaseIdentity, BuiltinKind as K, NominalDeclKey};
-        let mut types: BTreeMap<String, Type> = [
+        let mut types: crate::temporal::Types = [
             K::Number,
             K::String,
             K::Bool,
@@ -432,7 +426,7 @@ mod tests {
         insert(
             cells,
             CellFormula {
-                operation: Operation::Fixture(
+                operation: Operation::fixture(
                     "constant-metric".into(),
                     Datum::from(json!({"value":value,"returns":"Integer"})),
                 ),
@@ -511,7 +505,7 @@ mod tests {
         let receiver = insert(
             &mut cells,
             CellFormula {
-                operation: Operation::Fixture("test-optional-domain".into(), Datum::Null),
+                operation: Operation::fixture("test-optional-domain".into(), Datum::Null),
                 inputs: vec![],
             },
             Completed::new(
@@ -570,7 +564,7 @@ mod tests {
         let b = insert(
             &mut cells,
             CellFormula {
-                operation: Operation::Fixture("other-domain".into(), Datum::String("Other".into())),
+                operation: Operation::fixture("other-domain".into(), Datum::String("Other".into())),
                 inputs: vec![],
             },
             Completed::new(
@@ -749,7 +743,7 @@ mod tests {
             let null = insert(
                 &mut cells,
                 CellFormula {
-                    operation: Operation::Fixture(
+                    operation: Operation::fixture(
                         "test-null".into(),
                         Datum::from(json!({"carrier":carrier})),
                     ),
@@ -830,7 +824,7 @@ mod tests {
                 let receiver = insert(
                     &mut cells,
                     CellFormula {
-                        operation: Operation::Fixture(
+                        operation: Operation::fixture(
                             "test-receiver".into(),
                             Datum::from(json!({"type":receiver_type})),
                         ),
@@ -907,7 +901,7 @@ mod tests {
                 let flag = insert(
                     &mut cells,
                     CellFormula {
-                        operation: Operation::Fixture(
+                        operation: Operation::fixture(
                             "test-condition".into(),
                             Datum::from(condition.clone()),
                         ),
@@ -942,7 +936,7 @@ mod tests {
                 let data = insert(
                     &mut cells,
                     CellFormula {
-                        operation: Operation::Fixture(
+                        operation: Operation::fixture(
                             "test-data".into(),
                             Datum::from(value.clone()),
                         ),
@@ -1027,7 +1021,7 @@ mod tests {
                         let receiver = insert(
                             &mut cells,
                             CellFormula {
-                                operation: Operation::Fixture(
+                                operation: Operation::fixture(
                                     "test-receiver".into(),
                                     Datum::from(json!({"type":receiver_type})),
                                 ),
@@ -1209,7 +1203,7 @@ mod tests {
         let (types, _) = setup();
         let mut evaluator = Evaluator::new(&types).unwrap();
         let formula = CellFormula {
-            operation: Operation::Fixture("not-ported".into(), Datum::Null),
+            operation: Operation::fixture("not-ported".into(), Datum::Null),
             inputs: vec![],
         };
         assert!(matches!(
@@ -1399,7 +1393,7 @@ mod tests {
         let flat = insert(
             &mut cells,
             CellFormula {
-                operation: Operation::Fixture("owned-flat".into(), Datum::Null),
+                operation: Operation::fixture("owned-flat".into(), Datum::Null),
                 inputs: vec![CellInput::Cell(a), CellInput::Cell(b), CellInput::Cell(e)],
             },
             flat,
@@ -1742,7 +1736,7 @@ mod tests {
             let type_cell = insert(
                 &mut cells,
                 CellFormula {
-                    operation: Operation::Fixture("test-type".into(), Datum::from(json!(carrier))),
+                    operation: Operation::fixture("test-type".into(), Datum::from(json!(carrier))),
                     inputs: vec![],
                 },
                 Completed::new(
@@ -1934,7 +1928,7 @@ mod tests {
             let cell = insert(
                 &mut cells,
                 CellFormula {
-                    operation: Operation::Fixture("test-value".into(), Datum::from(value.clone())),
+                    operation: Operation::fixture("test-value".into(), Datum::from(value.clone())),
                     inputs: vec![CellInput::Cell(domain.clone())],
                 },
                 Completed::new(

@@ -26,16 +26,44 @@ pub(crate) struct Info {
     pub step: Option<f64>,
 }
 
-pub(crate) type Types = std::collections::BTreeMap<String, Type>;
+#[derive(Clone, Default)]
+pub(crate) struct Types(std::collections::BTreeMap<String, Type>);
 
-pub(crate) trait Builtins {
-    fn require(&self, name: &str) -> Result<&Type, crate::CoreError>;
-}
+impl Types {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &Type)> {
+        self.0.iter()
+    }
 
-impl Builtins for Types {
-    fn require(&self, name: &str) -> Result<&Type, crate::CoreError> {
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Type> {
+        self.0.values()
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&Type> {
+        self.0.get(name)
+    }
+
+    pub(crate) fn insert(&mut self, name: String, dtype: Type) {
+        self.0.insert(name, dtype);
+    }
+
+    pub(crate) fn require(&self, name: &str) -> Result<&Type, crate::CoreError> {
         self.get(name)
             .ok_or_else(|| format!("missing built-in dimension {name}").into())
+    }
+}
+
+impl FromIterator<(String, Type)> for Types {
+    fn from_iter<T: IntoIterator<Item = (String, Type)>>(entries: T) -> Self {
+        Self(entries.into_iter().collect())
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Index<&str> for Types {
+    type Output = Type;
+
+    fn index(&self, name: &str) -> &Type {
+        &self.0[name]
     }
 }
 

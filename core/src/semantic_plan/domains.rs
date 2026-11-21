@@ -1,7 +1,7 @@
 //! Exact logical populations for name identity and selection. Bounds and proofs
 //! are temporary reads of immutable inputs, never another saved dependency graph.
 use super::{
-    values::{resolve_source, Completed, ExpressionPlan, Source, StaticType, Value},
+    values::{resolve_source, Completed, Source, StaticType, Value},
     Expr, Type,
 };
 use crate::formula::ExpressionKind;
@@ -283,7 +283,7 @@ fn nominal_witnesses(domain: &Type) -> Vec<Type> {
     }
 }
 
-fn constant(predicate: &ExpressionPlan) -> Option<bool> {
+fn constant(predicate: &Expr) -> Option<bool> {
     match predicate {
         Expr::Node(node) => match node.as_ref() {
             Expression {
@@ -296,7 +296,7 @@ fn constant(predicate: &ExpressionPlan) -> Option<bool> {
     }
 }
 
-fn contradictory(a: &ExpressionPlan, b: &ExpressionPlan) -> Result<bool> {
+fn contradictory(a: &Expr, b: &Expr) -> Result<bool> {
     use crate::formula::Operator::*;
     use crate::storage::canonical_key;
     let (Expr::Node(a), Expr::Node(b)) = (a, b) else {
@@ -359,7 +359,7 @@ fn contradictory(a: &ExpressionPlan, b: &ExpressionPlan) -> Result<bool> {
 /// identity as logical populations.
 pub(super) fn is_group_key(
     mut source: &Source,
-    key: &ExpressionPlan,
+    key: &Expr,
     fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
 ) -> Result<bool> {
     while let Source::Filter { input, .. } = source {
@@ -514,11 +514,7 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
         })
     }
 
-    fn filter_predicate(
-        &mut self,
-        input: &Source,
-        mut predicate: ExpressionPlan,
-    ) -> Result<ExpressionPlan> {
+    fn filter_predicate(&mut self, input: &Source, mut predicate: Expr) -> Result<Expr> {
         if let Expr::Input(id) = &predicate {
             let (formula, value) = (self.fetch)(id)?;
             if let Value::Metric(plan) = value.value {
@@ -535,7 +531,7 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
         self.expression(predicate)
     }
 
-    fn expression(&mut self, expression: ExpressionPlan) -> Result<ExpressionPlan> {
+    fn expression(&mut self, expression: Expr) -> Result<Expr> {
         Ok(match expression {
             Expr::Input(id) => Expr::Input(self.cell(id)?),
             Expr::PairElement { input, index } => Expr::PairElement {

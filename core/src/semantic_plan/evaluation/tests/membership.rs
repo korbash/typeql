@@ -7,7 +7,7 @@ fn set(cells: &mut Cells, dtype: &Type) -> CellId {
     insert(
         cells,
         CellFormula {
-            operation: crate::storage::cell_operation::Operation::Fixture(
+            operation: crate::storage::cell_operation::Operation::fixture(
                 "test-target".into(),
                 crate::storage::cell_operation::Datum::from(json!(dtype)),
             ),
@@ -307,7 +307,7 @@ fn metric_as_dimension_uses_nonnullness_and_preserves_target_and_filtered_groupe
     let result = evaluate(&mut e, &f, &cells);
     assert!(matches!(&plan(&result).source,Source::Input(id) if id==&aggregate));
     let (mut filtered_formula, mut filtered_result) = cells[&zero_target].clone();
-    filtered_formula.operation = Operation::Fixture(
+    filtered_formula.operation = Operation::fixture(
         "membership test".into(),
         cell_operation::Datum::from(json!("filtered")),
     );
@@ -374,7 +374,7 @@ fn static_namespace_name_reads_reselect_current_cells_with_same_and_different_ty
     let mut cells = Cells::new();
     let first = set(&mut cells, &types["Number"]);
     let mut other_formula = cells[&first].0.clone();
-    other_formula.operation = Operation::Fixture(
+    other_formula.operation = Operation::fixture(
         "membership test".into(),
         cell_operation::Datum::from(json!({"same-type-distinct-body":true})),
     );
@@ -419,7 +419,7 @@ fn static_namespace_name_reads_reselect_current_cells_with_same_and_different_ty
 
 // Evaluate the public check plan with ordinary SQL null comparison semantics.
 // This catches accidental null propagation, rather than asserting only its type.
-fn value_of(plan: &ExpressionPlan, cells: &Cells) -> Json {
+fn value_of(plan: &Expr, cells: &Cells) -> Json {
     match plan {
         Expr::Input(id) => match &cells[id].1.value {
             Value::Metric(plan) => value_of(&plan.expression, cells),

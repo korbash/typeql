@@ -3,14 +3,12 @@ use serde_json::Value;
 use std::{fs::File, io::BufReader, time::Instant};
 use typeql_core::CoreError;
 use typeql_protocol::{
-    engine::{Call, Codec, Reply, VERSION},
+    engine::{self, Call, Reply, VERSION},
     protocol,
 };
 #[derive(Clone, Default, serde::Serialize)]
 pub struct Totals {
     pub(crate) synchronous_exchanges: u64,
-    pub(crate) construction_barriers: u64,
-    pub(crate) construction_methods: std::collections::BTreeMap<String, u64>,
     pub(crate) notifications: u64,
     calls: u64,
     sent_bytes: u64,
@@ -27,7 +25,6 @@ impl Totals {
         }
         subtract!(
             synchronous_exchanges,
-            construction_barriers,
             notifications,
             calls,
             sent_bytes,
@@ -40,16 +37,6 @@ impl Totals {
             counts.0 = counts.0.saturating_sub(old.0);
             counts.1 = counts.1.saturating_sub(old.1);
             counts.0 != 0 || counts.1 != 0
-        });
-        delta.construction_methods.retain(|name, count| {
-            *count = count.saturating_sub(
-                before
-                    .construction_methods
-                    .get(name)
-                    .copied()
-                    .unwrap_or_default(),
-            );
-            *count != 0
         });
         delta
     }
@@ -73,7 +60,6 @@ pub struct Transport {
     session: u64,
     engine: u64,
     script_path: Option<String>,
-    codec: Codec,
     pub totals: Totals,
     notifications: Vec<Value>,
     notification_bytes: usize,
@@ -102,16 +88,7 @@ impl Transport {
         self.engine = engine;
     }
     pub fn request(&mut self, call: Value, construction: bool) -> Result<Value, CoreError> {
-        // Keep rejected semantic reads visible in the migration counters.
-        // A construction request never waits for an inferred result.
         if construction && construction_query(&call) {
-            self.totals.construction_barriers += 1;
-            let method = format!(
-                "{}:{}",
-                call["operation"].as_str().unwrap_or(""),
-                call["method"].as_str().unwrap_or("")
-            );
-            *self.totals.construction_methods.entry(method).or_default() += 1;
             return Err(CoreError::Invalid(
                 "semantic results are available only when inspecting a built model".into(),
             ));
@@ -160,17 +137,14 @@ impl Transport {
             session,
             engine,
             script_path: None,
-            codec: Codec::Json,
             totals: Totals::default(),
             notifications: Vec::new(),
             notification_bytes: 0,
         };
-        let handshake=transport.exchange(
-            serde_json::json!({"operation":"transport","method":"handshake","version":VERSION,"engine_hash":typeql_core::ENGINE_HASH,"encoding":if std::env::var("TYPEQL_ENGINE_ENCODING").as_deref()==Ok("json"){"json"}else{"msgpack"}}),
-        )?;
-        if handshake["encoding"] == "msgpack" {
-            transport.codec = Codec::MessagePack;
-        }
+        transport.exchange(serde_json::json!({
+            "operation": "transport", "method": "handshake",
+            "version": VERSION, "engine_hash": typeql_core::ENGINE_HASH,
+        }))?;
         Ok(transport)
     }
     pub fn notify(&mut self, call: Value) -> Result<(), CoreError> {
@@ -222,7 +196,7 @@ impl Transport {
             })
             .collect();
         let mut frame = Vec::new();
-        self.codec.write(&mut frame, &calls)?;
+        engine::write(&mut frame, &calls)?;
         use std::io::Write;
         self.output
             .write_all(&frame)
@@ -243,9 +217,8 @@ impl Transport {
         let mut keys = self.write_calls(vec![call], false)?;
         let key = keys.pop().ok_or("missing engine method")?;
         let before = self.input.get_ref().bytes;
-        let mut replies: Vec<Reply> =
-            protocol::read_frame_with(&mut self.input, |body| self.codec.decode(body))?
-                .ok_or("engine disconnected")?;
+        let mut replies: Vec<Reply> = protocol::read_frame_with(&mut self.input, engine::decode)?
+            .ok_or("engine disconnected")?;
         self.totals.received_bytes += self.input.get_ref().bytes - before;
         if replies.len() != 1 {
             return Err("invalid engine response count".into());

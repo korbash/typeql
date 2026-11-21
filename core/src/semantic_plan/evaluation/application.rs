@@ -4,7 +4,6 @@ use crate::formula::ExpressionKind;
 use crate::{
     formula::Metadata,
     semantic_plan::{application as kernel, domains::Domain, membership::Population, Lookup},
-    temporal::Builtins,
 };
 use cell_operation::{Argument as Syntax, Datum, TableKey};
 impl Evaluator {

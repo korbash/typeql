@@ -3,7 +3,7 @@ use serde_json::json;
 
 fn literal(db: &Store, value: u64) -> CellId {
     let formula = Formula {
-        operation: crate::storage::cell_operation::Operation::Fixture(
+        operation: crate::storage::cell_operation::Operation::fixture(
             "storage-fixture".into(),
             crate::storage::cell_operation::Datum::from(json!(value)),
         ),
@@ -413,7 +413,7 @@ fn file_scope_is_one_canonical_row_and_keeps_name_subscriptions_on_reopen() {
             .unwrap();
         let reader = db
             .cell_put(&Formula {
-                operation: crate::storage::cell_operation::Operation::Fixture(
+                operation: crate::storage::cell_operation::Operation::fixture(
                     "test".into(),
                     crate::storage::cell_operation::Datum::Integer(0),
                 ),

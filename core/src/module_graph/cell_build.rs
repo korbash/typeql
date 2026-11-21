@@ -149,7 +149,7 @@ pub(crate) fn cell_evaluator() -> Result<crate::semantic_plan::evaluation::Evalu
             Type::Base(BaseIdentity::Builtin(kind)),
         )
     })
-    .collect::<BTreeMap<_, _>>();
+    .collect::<crate::temporal::Types>();
     for (name, binding) in crate::context::with(|c| c.store.cell_namespace_members(&"@sdk".into()))?
     {
         if let StaticType::Set(dtype) =

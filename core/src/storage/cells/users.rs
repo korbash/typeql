@@ -160,7 +160,7 @@ mod tests {
     fn cell(db: &Store, value: i64, inputs: Vec<Input>) -> CellId {
         let id = db
             .cell_put(&Formula {
-                operation: crate::storage::cell_operation::Operation::Fixture(
+                operation: crate::storage::cell_operation::Operation::fixture(
                     "test".into(),
                     crate::storage::cell_operation::Datum::from(json!(value)),
                 ),

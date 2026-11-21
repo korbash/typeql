@@ -54,7 +54,6 @@ export class RelationshipGraph implements AfterViewInit, OnChanges, OnDestroy {
   @ViewChild('toolbar', {static:true}) toolbar!: TemplateRef<unknown>;
   @ViewChild('canvas') canvas!: ElementRef<SVGSVGElement>;
   navigate = output<string>();
-  descriptionRequested = output<void>();
   preparation = output<Inspection|null>();
   state = inject(ExplorerState);
   constructor() { effect(() => { this.state.disabled(); this.state.namespaceOrder(); untracked(() => { if(this.data && this.explorer) { const selected=this.selectedEdge(); void this.refocus(this.focusId(), false, false, selected); } }); }); }
@@ -133,27 +132,13 @@ export class RelationshipGraph implements AfterViewInit, OnChanges, OnDestroy {
   selectedType() { const value=this.selection(); return value && !('source' in value) ? value : null; }
   selectMetric(metric: GraphEdge, record=true) { this.selection.set(metric); this.state.selection.set(metric); if(record && metric.url) this.recordLocation(metric.url); const options=this.state.graphScope();if(options)void this.state.prepare({...options,context:metric.target}).catch(()=>{}); }
   nodeName(id: string) { return this.nodes.get(id)?.name || id; }
-  focusContainer(id: string) { this.rememberDirection('in'); void this.refocus(id); }
-  describeFocus() {
-    const metric = this.selectedEdge();
-    if(metric?.url) { this.navigate.emit(metric.url); return; }
-    const node = this.nodes.get(this.focusId());
-    if(node && this.state.resolveType(node).known) {
-      if(node.url) this.navigate.emit(node.url);
-      else this.error.set('Выберите доступное объявление типа над графом.');
-      return;
-    }
-    if (this.focusId() === this.data?.root) { this.descriptionRequested.emit(); return; }
-    if (node?.url) this.navigate.emit(node.url);
-    else this.error.set('Описание этого множества не сохранено.');
-  }
-  openCode() { const def = this.selection()?.definition; if (def) this.code.open(def.path, def.line, this.code.context(this.selection()?.url?.startsWith('/e/') ? this.objectUrl : '')); }
+  openCode() { const def = this.selection()?.definition; if (def) this.code.open(def.path, def.line); }
   filterMetrics(value: string) { this.metricQuery.set(value);clearTimeout(this.filterTimer);this.filterTimer=setTimeout(()=>{this.filterTimer=undefined;void this.refocus(this.focusId(),false,false,this.selectedEdge());},150); }
   enableContinuation() { if(this.state.namespaces().length) this.state.setNamespaces(this.blockedFiles(),true); else this.state.setFiles(this.blockedFiles(), true); }
   private routeDepth() { return Math.max(1,Math.min(3,Number(new URL(location.href).searchParams.get('depth'))||1)); }
   private routeKey(address:string) {
     const url=new URL(address,location.origin);
-    for(const key of ['view','direction','depth','technical','inspect','file','line','column','codeContext']) url.searchParams.delete(key);
+    for(const key of ['view','direction','depth','technical','inspect','file','line','column']) url.searchParams.delete(key);
     url.searchParams.sort(); return url.pathname+'?'+url.searchParams.toString();
   }
   private recordLocation(address=location.href, replace=false) {

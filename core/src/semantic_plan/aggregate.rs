@@ -2,7 +2,6 @@
 use super::values::Source;
 use super::{Expr, Operand};
 use crate::formula::{Aggregate, ExpressionKind};
-use crate::temporal::Builtins;
 use crate::{
     formula::{Expression, Metadata, Operator},
     storage::cell_operation::{Argument, Method, TableKey},

@@ -26,7 +26,7 @@
     }
     <div class="explorer-view" [class.preparing]="preparing()" [attr.aria-hidden]="preparing() ? true : null" [attr.inert]="preparing() ? '' : null">
     <code-panel [interactive]="!preparing()" />
-    @if(graphVisible()) { <relationship-graph [hidden]="codeBrowser.visible()" [kind]="graphKind()" [document]="inspection()!" [objectUrl]="objectUrl()" (navigate)="navigate($event)" (preparation)="graphPrepared.set($event)" (descriptionRequested)="setGraphView(false)" /> }
+    @if(graphVisible()) { <relationship-graph [hidden]="codeBrowser.visible()" [kind]="graphKind()" [document]="inspection()!" [objectUrl]="objectUrl()" (navigate)="navigate($event)" (preparation)="graphPrepared.set($event)" /> }
     @if(((mode() === 'graph' || mode() === 'types') && !graphVisible()) || (mode() === 'code' && !codeBrowser.visible())) {
       <section class="view-loading" aria-label="Загрузка представления" [attr.aria-busy]="loading()">
         @if(error() || inspectionError()) {

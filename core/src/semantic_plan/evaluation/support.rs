@@ -1,7 +1,6 @@
 //! Support and identity are symbolic operations over the same immutable source.
 use super::*;
 use crate::formula::ExpressionKind;
-use crate::temporal::Builtins;
 impl Evaluator {
     pub(super) fn require_public_fact(
         &mut self,

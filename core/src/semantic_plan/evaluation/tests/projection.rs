@@ -10,7 +10,7 @@ fn value(
 ) -> CellId {
     let id = constant(cells, domain, domain_type, returns, 0);
     let (mut formula, mut completed) = cells[&id].clone();
-    formula.operation = Operation::Fixture(
+    formula.operation = Operation::fixture(
         "nullable projection".into(),
         cell_operation::Datum::from(json!({"value":value,"type":returns})),
     );

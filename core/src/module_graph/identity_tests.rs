@@ -333,7 +333,7 @@ fn inference_shape_reuses_input_types_after_formula_changes() {
         let two = literal(2);
         let three = literal(3);
         let shape = |input| CellFormula {
-            operation: crate::storage::cell_operation::Operation::Fixture(
+            operation: crate::storage::cell_operation::Operation::fixture(
                 "result-domain".into(),
                 crate::storage::cell_operation::Datum::from(json!(["amount"])),
             ),

@@ -139,7 +139,11 @@ impl Store {
                 for (name, value) in bindings {
                     db.cell_put_name(&name, &value)?;
                 }
-                let outputs = outputs::project(db, &saved.outputs, &handles)?;
+                let outputs = saved
+                    .outputs
+                    .iter()
+                    .map(|output| outputs::project(db, output, &handles))
+                    .collect::<Result<_>>()?;
                 return Ok(CallMemo::Hit {
                     key,
                     hit: true,

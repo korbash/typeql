@@ -289,7 +289,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_named_inp
     let key = constant(&mut cells, &domain, &item, &item, 0);
     let nullable_key = {
         let (mut formula, mut completed) = cells[&key].clone();
-        formula.operation = Operation::Fixture(
+        formula.operation = Operation::fixture(
             "aggregate test".into(),
             Datum::from(json!({"nullable-key":true})),
         );
@@ -407,7 +407,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_named_inp
     // while the aggregate's static key/result types remain identical.
     let filtered = {
         let (mut f, mut c) = cells[&amount].clone();
-        f.operation = Operation::Fixture(
+        f.operation = Operation::fixture(
             "aggregate test".into(),
             Datum::from(json!({"filtered":true})),
         );
@@ -429,7 +429,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_named_inp
     let filtered_key = {
         let (mut f, mut c) = cells[&nullable_key].clone();
         f.inputs = vec![CellInput::Cell(filtered.clone())];
-        f.operation = Operation::Fixture(
+        f.operation = Operation::fixture(
             "aggregate test".into(),
             Datum::from(json!({"filtered-key":true})),
         );
@@ -626,7 +626,7 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
     let foreign = insert(
         &mut cells,
         CellFormula {
-            operation: crate::storage::cell_operation::Operation::Fixture(
+            operation: crate::storage::cell_operation::Operation::fixture(
                 "test-other-domain".into(),
                 crate::storage::cell_operation::Datum::Null,
             ),
@@ -686,7 +686,7 @@ fn value(
     insert(
         cells,
         CellFormula {
-            operation: crate::storage::cell_operation::Operation::Fixture(
+            operation: crate::storage::cell_operation::Operation::fixture(
                 "typed-value".into(),
                 crate::storage::cell_operation::Datum::from(
                     json!({"value":literal,"type":returns}),
@@ -905,7 +905,7 @@ fn aggregate_presentation_preserves_pre_group_filters_named_keys_and_fact_counts
         insert(
             cells,
             CellFormula {
-                operation: crate::storage::cell_operation::Operation::Fixture(
+                operation: crate::storage::cell_operation::Operation::fixture(
                     "field-fixture".into(),
                     crate::storage::cell_operation::Datum::from(json!({"field":name,"type":dtype})),
                 ),
@@ -987,7 +987,7 @@ fn aggregate_presentation_preserves_pre_group_filters_named_keys_and_fact_counts
     }
     let filtered = {
         let (mut formula, mut completed) = cells[&amount].clone();
-        formula.operation = Operation::Fixture(
+        formula.operation = Operation::fixture(
             "aggregate test".into(),
             Datum::from(json!({"filtered":"amount"})),
         );
@@ -1008,7 +1008,7 @@ fn aggregate_presentation_preserves_pre_group_filters_named_keys_and_fact_counts
     let filtered_key = {
         let (mut formula, mut completed) = cells[&key].clone();
         formula.inputs.push(CellInput::Cell(filtered.clone()));
-        formula.operation = Operation::Fixture(
+        formula.operation = Operation::fixture(
             "aggregate test".into(),
             Datum::from(json!({"filtered":"buyer"})),
         );

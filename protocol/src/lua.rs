@@ -217,15 +217,9 @@ pub struct TokenEdit {
 /// Compare token streams with a bounded Myers diff. Small edits cost O(ND),
 /// independent edits stay independent, and a large rewrite falls back to one
 /// conservative range instead of spending quadratic time in the editor.
-pub fn token_edits(before: &str, after: &str) -> Option<Vec<TokenEdit>> {
-    token_diff(before, after, false)
-}
 pub fn token_edits_recover(before: &str, after: &str) -> Option<Vec<TokenEdit>> {
-    token_diff(before, after, true)
-}
-fn token_diff(before: &str, after: &str, tolerant: bool) -> Option<Vec<TokenEdit>> {
-    let a = Tokens::parse_mode(before, tolerant)?;
-    let b = Tokens::parse_mode(after, tolerant)?;
+    let a = Tokens::parse_mode(before, true)?;
+    let b = Tokens::parse_mode(after, true)?;
     if a.hash == b.hash {
         return Some(Vec::new());
     }
@@ -388,15 +382,15 @@ mod edit_tests {
     fn token_diff_keeps_independent_changes_separate_and_ignores_trivia() {
         let before = "local a=1\nlocal b=2\nlocal c=3\nreturn a+b+c";
         let after = "-- shifted\nlocal a=9\nlocal b = 2\nlocal c=7\nreturn a+b+c";
-        let edits = token_edits(before, after).unwrap();
+        let edits = token_edits_recover(before, after).unwrap();
         assert_eq!(edits.len(), 2);
         assert_eq!(&before[edits[0].before.clone()], "1");
         assert_eq!(&after[edits[0].after.clone()], "9");
         assert_eq!(&before[edits[1].before.clone()], "3");
-        assert!(token_edits(before, &format!("-- hello\n{before}"))
+        assert!(token_edits_recover(before, &format!("-- hello\n{before}"))
             .unwrap()
             .is_empty());
-        assert!(token_edits(before, "local a=").is_none());
+        assert!(!token_edits_recover(before, "local a=").unwrap().is_empty());
     }
     #[test]
     fn token_diff_handles_insertions_deletions_empty_streams_and_large_rewrites() {
@@ -406,7 +400,7 @@ mod edit_tests {
             ("local a=1;return a", "local a=1;local b=2;return a"),
             ("return 1+2", "return 2"),
         ] {
-            let edits = token_edits(a, b).unwrap();
+            let edits = token_edits_recover(a, b).unwrap();
             assert!(!edits.is_empty(), "{a} -> {b}");
             for e in edits {
                 assert!(e.before.end <= a.len() && e.after.end <= b.len());
@@ -418,6 +412,6 @@ mod edit_tests {
         let b = (0..200)
             .map(|i| format!("local y{i}={}\n", i + 1000))
             .collect::<String>();
-        assert!(!token_edits(&a, &b).unwrap().is_empty());
+        assert!(!token_edits_recover(&a, &b).unwrap().is_empty());
     }
 }

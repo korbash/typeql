@@ -513,7 +513,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                     .is_some_and(|path| known.contains(path.to_string_lossy().as_ref()));
                 if pending.is_empty() && revision > 0 && observed {
                     return Ok(
-                        json!({"status":"noop","revision":revision,"modules":[],"modules_executed":0,"new_cells":0,"writes":0,"write_tables":{},"deleted_cells":0,"memo_hits":0,"barriers":0,"parsed":0}),
+                        json!({"status":"noop","revision":revision,"modules":[],"modules_executed":0,"new_cells":0,"writes":0,"write_tables":{},"deleted_cells":0,"memo_hits":0,"parsed":0}),
                     );
                 }
                 did_build = true;
@@ -538,7 +538,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                     ));
                 }
                 Ok(
-                    json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"barriers":storage.barriers,"parsed":typeql_protocol::lua::parse_work()-parsed,"factory_calls":response.factory_calls,"constructor_calls":response.constructor_calls}),
+                    json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"parsed":typeql_protocol::lua::parse_work()-parsed,"factory_calls":response.factory_calls,"constructor_calls":response.constructor_calls}),
                 )
             },
         );
@@ -570,7 +570,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
             status.report = match result {
                 Ok(report) => report,
                 Err(error) => {
-                    json!({"status":"failed","error":error.message,"reason":error.reason,"revision":files.revision().unwrap_or(0),"modules":attempted_storage.modules,"modules_executed":attempted_storage.modules.len(),"new_cells":attempted_storage.storage.cells_created,"writes":attempted_storage.storage.writes,"write_tables":attempted_storage.storage.write_tables,"deleted_cells":attempted_storage.storage.cells_deleted,"memo_hits":attempted_storage.memo_hits,"barriers":attempted_storage.barriers,"parsed":typeql_protocol::lua::parse_work()-parsed})
+                    json!({"status":"failed","error":error.message,"reason":error.reason,"revision":files.revision().unwrap_or(0),"modules":attempted_storage.modules,"modules_executed":attempted_storage.modules.len(),"new_cells":attempted_storage.storage.cells_created,"writes":attempted_storage.storage.writes,"write_tables":attempted_storage.storage.write_tables,"deleted_cells":attempted_storage.storage.cells_deleted,"memo_hits":attempted_storage.memo_hits,"parsed":typeql_protocol::lua::parse_work()-parsed})
                 }
             };
             shared.wake.notify_all();

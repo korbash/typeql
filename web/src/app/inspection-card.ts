@@ -74,7 +74,7 @@ import { LiteralVariants, variantsOf } from './literal-variants';
       @if (mainCode(); as code) {
         <section class="computation-code" aria-label="Вычисление данных">
           <div class="code-heading"><h2>{{ document().usageCode ? 'В месте использования' : document().kind === 'metric' && document().formula ? 'Выражение' : 'Объявление' }}</h2><span>Lua</span></div>
-          <lua-code [code]="code" [source]="codeSource()" [objectUrl]="objectUrl()" />
+          <lua-code [code]="code" [source]="codeSource()" />
           @if (codeSource(); as source) { <div class="code-location">{{ source.path }}:{{ source.focusLine }}</div> }
         </section>
       }
@@ -125,7 +125,7 @@ import { LiteralVariants, variantsOf } from './literal-variants';
           <summary [attr.aria-label]="'Код метрики ' + entry.name">Код</summary>
           <div class="metric-code-content">
             @if (entry.sourceCode; as source) {
-              <lua-code [code]="source.code" [source]="source" [objectUrl]="objectUrl()" />
+              <lua-code [code]="source.code" [source]="source" />
             } @else {
               <span class="formula-label">Выражение TypeQL</span>
               <lua-code [code]="entry.formula.code" />

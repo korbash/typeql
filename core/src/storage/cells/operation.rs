@@ -82,7 +82,7 @@ pub(crate) enum Operation {
     ImplementationColumn(String),
     Error(String),
     #[cfg(test)]
-    Fixture(String, Datum),
+    Fixture(crate::storage::test_support::FixtureOperation),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -13,7 +13,7 @@ pub mod snowflake;
 mod start;
 #[cfg(test)]
 mod tests;
-use crate::{protocol::Explorer, requests::EXPLORER_LOCATOR};
+use crate::protocol::Explorer;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{body::Incoming, service::service_fn, Method, Request, Response};
@@ -384,8 +384,6 @@ async fn route(
                         saved: typeql_protocol::protocol::SavedAddress::parse(saved)
                             .map_err(|error| ApiError::new(400, error))?,
                     }
-                } else if selector.get("locator").is_some() {
-                    return Err(ApiError::new(422, EXPLORER_LOCATOR));
                 } else {
                     DisplayTarget::File {
                         path: selector["path"].as_str().unwrap().into(),

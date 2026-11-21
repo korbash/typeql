@@ -105,6 +105,5 @@ mt.__mul=function(a,b) local t=M.product(a,b);return M.on_operation and M.on_ope
 mt.__bnot=M.negate
 mt.__tostring=M.name
 mt.__newindex=function(self,name,value) return require('typeql.dimensions.core').publish(self,name,value) end
-mt.__call=function(self,...) assert(M.apply,'dimension is not executable'); return M.apply(self,...) end
 require('typeql.dimensions.builtins').define(M)
 return M

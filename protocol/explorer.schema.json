@@ -2633,39 +2633,6 @@
       ],
       "additionalProperties": true
     },
-    "Locator": {
-      "type": "object",
-      "properties": {
-        "uri": {
-          "type": "string"
-        },
-        "position": {
-          "type": "object",
-          "properties": {
-            "line": {
-              "type": "number"
-            },
-            "character": {
-              "type": "number"
-            }
-          },
-          "required": [
-            "line",
-            "character"
-          ],
-          "additionalProperties": true
-        },
-        "anchor": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "uri",
-        "position",
-        "anchor"
-      ],
-      "additionalProperties": true
-    },
     "Selector": {
       "type": "object",
       "properties": {
@@ -2678,9 +2645,6 @@
         },
         "path": {
           "type": "string"
-        },
-        "locator": {
-          "$ref": "#/$defs/Locator"
         },
         "reference": {
           "type": "string"

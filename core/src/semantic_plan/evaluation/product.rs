@@ -1,6 +1,5 @@
 //! Saved operands adapt to the same product body used by ordinary construction.
 use super::*;
-use crate::temporal::Builtins;
 impl Evaluator {
     /// Initial declarations and saved substitution consume this same parent.
     pub(super) fn projection(
@@ -132,8 +131,8 @@ impl Evaluator {
             crate::model::MetricShape::Scalar
         };
         let result = super::super::product::apply(pair, named.then_some(names.as_slice()), values)?;
-        let domain = match &result.source {
-            Source::Input(id) => match &inputs
+        let domain = match result.source.declared_input()? {
+            Some(id) => match &inputs
                 .iter()
                 .find(|input| &input.cell == id)
                 .ok_or("product source is not an input")?
@@ -143,14 +142,9 @@ impl Evaluator {
                 StaticType::Metric(dtype) => dtype.domain.clone(),
                 _ => return Err("product source has no metric domain".into()),
             },
-            Source::Unit => Type::Base(super::super::identity::BaseIdentity::Builtin(
+            None => Type::Base(super::super::identity::BaseIdentity::Builtin(
                 super::super::identity::BuiltinKind::Unit,
             )),
-            _ => {
-                return Err(crate::CoreError::Internal(
-                    "product produced an undeclared source".into(),
-                ))
-            }
         };
         let properties = inferred_properties(shape, false, parents);
         Completed::new(

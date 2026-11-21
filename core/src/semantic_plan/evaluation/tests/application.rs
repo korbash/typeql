@@ -20,7 +20,7 @@ fn set(cells: &mut Cells, dtype: &Type) -> CellId {
     insert(
         cells,
         CellFormula {
-            operation: crate::storage::cell_operation::Operation::Fixture(
+            operation: crate::storage::cell_operation::Operation::fixture(
                 "fixture-set".into(),
                 crate::storage::cell_operation::Datum::from(json!(dtype)),
             ),
@@ -76,7 +76,7 @@ fn field(
                     unused: false,
                 }
             } else {
-                Operation::Fixture(
+                Operation::fixture(
                     "fixture-field".into(),
                     cell_operation::Datum::from(json!({"column":name,"result":result})),
                 )
@@ -353,7 +353,7 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
         },
     }));
     let (mut f, mut value) = cells[&amount].clone();
-    f.operation = Operation::Fixture("filtered-amount".into(), cell_operation::Datum::Null);
+    f.operation = Operation::fixture("filtered-amount".into(), cell_operation::Datum::Null);
     let Value::Metric(plan) = &mut value.value else {
         panic!("amount")
     };
@@ -365,7 +365,7 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
     let filtered = insert(&mut cells, f, value);
     // Group keys use the exact same filtered source, not just the same type.
     let (mut f, mut value) = cells[&buyer].clone();
-    f.operation = Operation::Fixture("filtered-buyer".into(), cell_operation::Datum::Null);
+    f.operation = Operation::fixture("filtered-buyer".into(), cell_operation::Datum::Null);
     let Value::Metric(plan) = &mut value.value else {
         panic!("buyer")
     };
@@ -467,7 +467,7 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
         })),
     };
     let (mut f, mut completed) = cells[&label].clone();
-    f.operation = Operation::Fixture("filtered-label".into(), cell_operation::Datum::Null);
+    f.operation = Operation::fixture("filtered-label".into(), cell_operation::Datum::Null);
     f.inputs
         .extend([CellInput::Cell(amount), CellInput::Cell(label)]);
     let Value::Metric(plan) = &mut completed.value else {
@@ -519,7 +519,7 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
     let filtered_set = insert(
         &mut cells,
         CellFormula {
-            operation: crate::storage::cell_operation::Operation::Fixture(
+            operation: crate::storage::cell_operation::Operation::fixture(
                 "filtered-set".into(),
                 crate::storage::cell_operation::Datum::Null,
             ),
@@ -630,7 +630,7 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     // An exact Filter body is itself composed at the declared argument. Its
     // population predicate/candidate remain on User inside the outer Deal query.
     let (mut f, mut result) = cells[&amount].clone();
-    f.operation = Operation::Fixture("filtered-formula-body".into(), cell_operation::Datum::Null);
+    f.operation = Operation::fixture("filtered-formula-body".into(), cell_operation::Datum::Null);
     f.inputs.push(CellInput::Cell(amount.clone()));
     let Value::Metric(plan) = &mut result.value else {
         panic!("amount")

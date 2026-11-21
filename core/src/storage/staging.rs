@@ -1,14 +1,14 @@
 //! Sparse staging for the single atomic writer transaction.
 use std::{collections::BTreeMap, sync::Arc};
 #[derive(Clone, Default, PartialEq)]
-pub(super) struct Normal {
-    pub rows: super::ordered::Rows<Option<Arc<Vec<u8>>>>,
+pub(super) struct Delta<Row: Clone> {
+    pub rows: super::ordered::Rows<Row>,
     // Table-wide edits remain sparse rather than copying the saved payloads.
     pub cleared: bool,
     pub dropped: bool,
     pub created: bool,
 }
-impl Normal {
+impl<Row: Clone> Delta<Row> {
     pub fn clear(&mut self) {
         self.rows.clear();
         self.cleared = true;
@@ -28,20 +28,9 @@ impl PartialEq for Edits {
             && self.remove.diff(&other.remove).next().is_none()
     }
 }
-#[derive(Clone, Default, PartialEq)]
-pub(super) struct Multi {
-    pub rows: super::ordered::Rows<Edits>,
-    pub cleared: bool,
-    pub dropped: bool,
-    pub created: bool,
-}
-impl Multi {
-    pub fn clear(&mut self) {
-        self.rows.clear();
-        self.cleared = true;
-        self.dropped = true;
-    }
-}
+pub(super) type Normal = Delta<Option<Arc<Vec<u8>>>>;
+pub(super) type Multi = Delta<Edits>;
+
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Layer {
     pub writes: u64,

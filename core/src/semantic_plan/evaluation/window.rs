@@ -1,7 +1,7 @@
 //! Window formulas retain the receiver population and reference their explicit keys.
 use super::*;
 use crate::formula::{ExpressionKind, Window};
-use crate::{formula::Metadata, metrics::require_scalar, temporal::Builtins};
+use crate::{formula::Metadata, metrics::require_scalar};
 use cell_operation::{Argument as Syntax, TableKey};
 
 impl Evaluator {
@@ -51,7 +51,7 @@ impl Evaluator {
 
         let population = window_source(receiver, plan, fetch)?;
         let receiver_key = population.comparison_key()?;
-        let mut keys = |clause, indexes: Vec<usize>| -> Result<Vec<ExpressionPlan>> {
+        let mut keys = |clause, indexes: Vec<usize>| -> Result<Vec<Expr>> {
             indexes
                 .into_iter()
                 .map(|index| {

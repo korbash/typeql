@@ -19,7 +19,7 @@ fn literal(e: &mut Evaluator, cells: &mut Cells, value: Json) -> CellId {
     let set = insert(
         cells,
         CellFormula {
-            operation: crate::storage::cell_operation::Operation::Fixture(
+            operation: crate::storage::cell_operation::Operation::fixture(
                 "fixture-type".into(),
                 crate::storage::cell_operation::Datum::from(json!(dtype)),
             ),

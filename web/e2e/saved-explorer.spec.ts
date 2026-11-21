@@ -1,6 +1,6 @@
 import {test,expect} from '@playwright/test';
 import {objectAddress} from '../shared/address.ts';
-test('saved logical declaration opens without SQL and clears on stale or unsupported navigation',async({page})=>{
+test('saved logical declaration opens without SQL and clears on stale or malformed navigation',async({page})=>{
  const saved={cell:'ab'.repeat(32),namespace:'sample',name:'selected'};
  const document={version:1,name:'selected',displayName:'sample.selected',kind:'metric',typeLabel:'String',types:[{name:'String'}],source:{name:'Number'},metrics:[],functions:[],commonFunctions:[],saved,description:'Chosen declaration',definition:{path:'sample.lua',line:3},cellFormula:{operation:'metric'}};
  const unexpected:string[]=[];
@@ -19,7 +19,7 @@ test('saved logical declaration opens without SQL and clears on stale or unsuppo
  await expect(page.getByText('Логическое объявление. SQL и данные пока недоступны.')).toBeVisible();
  await expect(page.locator('.result-card')).toHaveCount(0);
  const navigate=(path:string)=>page.evaluate(path=>{history.pushState({},'',path);window.dispatchEvent(new PopStateEvent('popstate'));},path);
- for(const [path,message] of [[objectAddress({saved:{...saved,name:'stale'}}),'Сохранённое имя удалено или изменено'],['/e/7b7d','временно недоступны'],['/c/zz','Некорректная ссылка на сохранённое имя']]){
+ for(const [path,message] of [[objectAddress({saved:{...saved,name:'stale'}}),'Сохранённое имя удалено или изменено'],['/c/zz','Некорректная ссылка на сохранённое имя']]){
   await navigate(path);
   await expect(page.getByRole('alert')).toContainText(message);
   await expect(page.locator('model-inspection')).toHaveCount(0);

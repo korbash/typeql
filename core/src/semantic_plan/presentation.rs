@@ -2,7 +2,7 @@
 //! compiler. Local expression/plan ids never leave this closed graph and never
 //! become model identity, saved formulas or mutable binding state.
 use super::{
-    values::{Completed, ExpressionPlan, Source, Value},
+    values::{Completed, Source, Value},
     Expr, Lookup, Type,
 };
 use crate::formula::ExpressionKind;
@@ -263,7 +263,7 @@ impl View<'_> {
         &mut self,
         owner: &CellId,
         formula: &CellFormula,
-        expression: ExpressionPlan,
+        expression: Expr,
     ) -> Result<usize> {
         match expression {
             Expr::Input(id) => {
@@ -521,7 +521,7 @@ impl View<'_> {
         owner: &CellId,
         formula: &CellFormula,
         population: Source,
-        window: Box<crate::formula::Expression<ExpressionPlan, Source, Source>>,
+        window: Box<crate::formula::Expression<Expr, Source, Source>>,
     ) -> Result<usize> {
         use crate::formula::{Expression, Metadata};
         let source = self.source(owner, formula, &population)?;
@@ -722,7 +722,7 @@ impl View<'_> {
         &mut self,
         owner: &CellId,
         formula: &CellFormula,
-        expression: ExpressionPlan,
+        expression: Expr,
         view: PairView,
     ) -> Result<usize> {
         use crate::formula::Expression as E;
@@ -1187,7 +1187,7 @@ impl View<'_> {
         owner: &CellId,
         formula: &CellFormula,
         source: &Source,
-        expression: ExpressionPlan,
+        expression: Expr,
     ) -> Result<usize> {
         let population = self.source(owner, formula, source)?;
         let (group, key) = self.cube_group(owner, formula, source)?;

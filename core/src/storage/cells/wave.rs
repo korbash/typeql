@@ -472,7 +472,7 @@ mod tests {
         let operation = if operation == "literal" {
             Operation::Literal(Datum::Integer(value))
         } else {
-            Operation::Fixture(operation.into(), Datum::Null)
+            Operation::fixture(operation.into(), Datum::Null)
         };
         let formula = Formula { operation, inputs };
         let id = db.cell_put(&formula).unwrap();
@@ -584,7 +584,7 @@ mod tests {
             }
             assert_eq!(
                 db.cell_formula(&current).unwrap().unwrap().operation,
-                Operation::Fixture("derived".into(), Datum::Null)
+                Operation::fixture("derived".into(), Datum::Null)
             );
             input = next;
             previous = current;
@@ -626,7 +626,7 @@ mod tests {
                 &BTreeSet::new(),
                 |formula, _| Ok(formula.clone()),
                 |formula| {
-                    let Operation::Fixture(name, _) = &formula.operation else {
+                    let Operation::Fixture(crate::storage::test_support::FixtureOperation(name, _)) = &formula.operation else {
                         panic!("dependent formula")
                     };
                     *calls.entry(name.clone()).or_default() += 1;

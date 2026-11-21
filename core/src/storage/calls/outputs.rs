@@ -343,9 +343,9 @@ mod tests {
 
 pub(super) fn project(
     db: &Store,
-    outputs: &[Output],
+    output: &Output,
     handles: &[crate::lua_boundary::ArgumentHandle],
-) -> Result<Vec<MemoValue<CellInput>>> {
+) -> Result<MemoValue<CellInput>> {
     fn reference(db: &Store, key: &CellNameKey) -> Result<CellInput> {
         if key.call_output() {
             let binding = db
@@ -356,57 +356,46 @@ pub(super) fn project(
         Ok(CellInput::Name(key.clone()))
     }
 
-    fn project_value(
-        db: &Store,
-        output: &Output,
-        handles: &[crate::lua_boundary::ArgumentHandle],
-    ) -> Result<MemoValue<CellInput>> {
-        Ok(match output {
-            Output::Symbolic {
-                input: key,
-                shape,
-                view,
-            } => {
-                let input = reference(db, key)?;
-                match handles
-                    .iter()
-                    .find(|handle| handle.input == input && handle.view == *view)
-                {
-                    Some(handle) => MemoValue::Argument(handle.path.clone()),
-                    None => MemoValue::Symbolic {
-                        input,
-                        shape: *shape,
-                        view: view.clone(),
-                    },
-                }
+    Ok(match output {
+        Output::Symbolic {
+            input: key,
+            shape,
+            view,
+        } => {
+            let input = reference(db, key)?;
+            match handles
+                .iter()
+                .find(|handle| handle.input == input && handle.view == *view)
+            {
+                Some(handle) => MemoValue::Argument(handle.path.clone()),
+                None => MemoValue::Symbolic {
+                    input,
+                    shape: *shape,
+                    view: view.clone(),
+                },
             }
-            Output::Namespace(view) => MemoValue::Namespace(view.clone()),
-            Output::Fact {
-                dtype,
-                literal,
-                unit,
-                annotated,
-            } => MemoValue::Fact {
-                dtype: reference(db, dtype)?,
-                literal: literal.clone(),
-                unit: *unit,
-                annotated: *annotated,
-            },
-            Output::Container { path, entries } => MemoValue::Container {
-                path: path.clone(),
-                entries: entries
-                    .iter()
-                    .map(|(key, value)| Ok((key.clone(), project_value(db, value, handles)?)))
-                    .collect::<Result<Vec<_>>>()?,
-            },
-            Output::Literal(value) => MemoValue::Literal(value.clone()),
-            Output::Alias(path) => MemoValue::Alias(path.clone()),
-            _ => return Err("invalid stored memo return value".into()),
-        })
-    }
-
-    outputs
-        .iter()
-        .map(|output| project_value(db, output, handles))
-        .collect()
+        }
+        Output::Namespace(view) => MemoValue::Namespace(view.clone()),
+        Output::Fact {
+            dtype,
+            literal,
+            unit,
+            annotated,
+        } => MemoValue::Fact {
+            dtype: reference(db, dtype)?,
+            literal: literal.clone(),
+            unit: *unit,
+            annotated: *annotated,
+        },
+        Output::Container { path, entries } => MemoValue::Container {
+            path: path.clone(),
+            entries: entries
+                .iter()
+                .map(|(key, value)| Ok((key.clone(), project(db, value, handles)?)))
+                .collect::<Result<Vec<_>>>()?,
+        },
+        Output::Literal(value) => MemoValue::Literal(value.clone()),
+        Output::Alias(path) => MemoValue::Alias(path.clone()),
+        _ => return Err("invalid stored memo return value".into()),
+    })
 }

@@ -13,7 +13,6 @@ fn unchanged_consumer(model: &Model, report: &Value) {
         json!(["demo.provider"]),
         "{report}"
     );
-    assert_eq!(report["attempt"]["barriers"], 0, "{report}");
     assert_eq!(fs::read(model.0.join("nil-consumer-calls")).unwrap(), b"x");
 }
 #[test]
@@ -166,7 +165,6 @@ return Row
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
-    assert_eq!(report["attempt"]["barriers"], 0);
     let body = |name| {
         inspect(&model, &report, "nil_arguments", name)["formula"]["inputs"][1]["Cell"].clone()
     };

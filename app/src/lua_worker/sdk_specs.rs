@@ -74,7 +74,7 @@ fn run_fixture(workspace: Workspace, case: &str) {
         "suite" => args.push("spec/run.lua".into()),
         "namespace-expressions" => args.push("spec/namespace_expressions.lua".into()),
         "namespace-error-scopes" => args.push("spec/namespace_error_scopes.lua".into()),
-        _ => args.extend(["spec/construction_barriers.lua".into(), case.into()]),
+        _ => args.extend(["spec/construct_model.lua".into(), case.into()]),
     }
     assert_eq!(vm.run_script(&args).unwrap(), 0);
 }
@@ -183,24 +183,26 @@ fn install_assertions(
 
     let transport = vm.transport.clone();
     let fixture = fixture.to_owned();
-    lua.globals().set("typeql_spec_transport", lua.create_function(move |_, (expected, body): (Table, Function)| {
-        let before = transport.borrow().totals.clone();
-        let values = body.call::<MultiValue>(())?;
-        let delta = transport.borrow().totals.since(&before);
-        for (key, actual) in [
-            ("barriers", delta.construction_barriers),
-            ("exchanges", delta.synchronous_exchanges),
-            ("notifications", delta.notifications),
-        ] {
-            if let Some(expected) = expected.get::<Option<u64>>(key)? {
-                if expected != actual {
-                    return Err(external(format!("{fixture}: expected {expected} {key}, got {actual}, methods {:?}, construction {:?}", delta.methods, delta.construction_methods)));
+    lua.globals().set(
+        "typeql_spec_transport",
+        lua.create_function(move |_, (expected, body): (Table, Function)| {
+            let before = transport.borrow().totals.clone();
+            let values = body.call::<MultiValue>(())?;
+            let delta = transport.borrow().totals.since(&before);
+            for (key, actual) in [
+                ("exchanges", delta.synchronous_exchanges),
+                ("notifications", delta.notifications),
+            ] {
+                if let Some(expected) = expected.get::<Option<u64>>(key)? {
+                    if expected != actual {
+                        return Err(external(format!(
+                            "{fixture}: expected {expected} {key}, got {actual}, methods {:?}",
+                            delta.methods
+                        )));
+                    }
                 }
             }
-        }
-        if fixture != "suite" {
-            println!("{fixture}: {} construction barriers, transport {:?}", delta.construction_barriers, delta.methods);
-        }
-        Ok(values)
-    })?)
+            Ok(values)
+        })?,
+    )
 }

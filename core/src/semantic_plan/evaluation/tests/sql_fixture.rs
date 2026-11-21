@@ -35,7 +35,7 @@ fn synthetic(
     inputs: Vec<CellInput>,
 ) -> Result<CellId> {
     let formula = CellFormula {
-        operation: Operation::Fixture("sql fixture".into(), Datum::String(key.into())),
+        operation: Operation::fixture("sql fixture".into(), Datum::String(key.into())),
         inputs,
     };
     save(store, &formula, &Completed::new(value, dtype)?)
@@ -361,7 +361,7 @@ pub(super) fn dimension(
             Value::Set {
                 plan: SetPlan::Static(domain),
                 source: None,
-            } if matches!(&formula.operation, Operation::Fixture(kind, _) if kind == "finite binding") =>
+            } if matches!(&formula.operation, Operation::Fixture(crate::storage::test_support::FixtureOperation(kind, _)) if kind == "finite binding") =>
             {
                 domains.entry(domain.hash()?).or_insert((id, domain));
             }

@@ -5,10 +5,7 @@ use super::{
     Expr, Type,
 };
 use crate::formula::ExpressionKind;
-use crate::{
-    formula::{Branch, Expression, Metadata},
-    temporal::Builtins,
-};
+use crate::formula::{Branch, Expression, Metadata};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
 pub(crate) struct Analysis {

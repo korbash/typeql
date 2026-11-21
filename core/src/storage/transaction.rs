@@ -1,11 +1,12 @@
 //! Typed tables over a saved redb transaction or sparse atomic writer staging.
 //! Staging holds changed records until the workspace rebuild commits.
-use super::staging::{Layer, Multi, Normal};
+use super::staging::{Delta, Layer, Multi, Normal};
 use redb::{Key, MultimapTableHandle, ReadableMultimapTable, ReadableTable, TableHandle, Value};
 use std::{
     borrow::Borrow,
     cell::RefCell,
     cmp::Ordering,
+    collections::BTreeMap,
     marker::PhantomData,
     ops::{Bound, RangeBounds},
     rc::Rc,
@@ -108,6 +109,36 @@ type Values<V> = std::vec::IntoIter<Result<Guard<V>, E>>;
 #[derive(Clone)]
 pub(super) struct Memory(Rc<RefCell<Layer>>);
 impl Memory {
+    fn open_base<Row: Clone + Default, Base>(
+        &self,
+        name: &str,
+        compare: fn(&[u8], &[u8]) -> Ordering,
+        deltas: impl FnOnce(&mut Layer) -> &mut BTreeMap<String, Arc<Delta<Row>>>,
+        open: impl FnOnce() -> Result<Base, redb::TableError>,
+    ) -> Result<Option<Base>, redb::TableError> {
+        let cleared = {
+            let mut layer = self.0.borrow_mut();
+            let delta = deltas(&mut layer).entry(name.into()).or_default();
+            let cleared = delta.cleared;
+            if delta.dropped || !delta.created {
+                let delta = Arc::make_mut(delta);
+                delta.rows.order(compare);
+                delta.dropped = false;
+                delta.created = true;
+                layer.writes = layer.writes.wrapping_add(1);
+            }
+            cleared
+        };
+        if cleared {
+            return Ok(None);
+        }
+        match open() {
+            Ok(base) => Ok(Some(base)),
+            Err(redb::TableError::TableDoesNotExist(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn normal(&self, name: &str) -> Arc<Normal> {
         self.0
             .as_ref()
@@ -260,7 +291,15 @@ impl WriteTransaction {
         match self {
             Self::Disk(tx) => Ok(Table::Write(tx.open_table(definition)?)),
             Self::Memory { base, state, .. } => {
-                memory_table(base, Memory(state.clone()), definition, true)
+                let name = definition.name().to_owned();
+                let state = Memory(state.clone());
+                let base = state.open_base(
+                    &name,
+                    K::compare,
+                    |layer| &mut layer.normal,
+                    || base.open_table(definition),
+                )?;
+                Ok(Table::Memory { base, state, name })
             }
         }
     }
@@ -271,7 +310,15 @@ impl WriteTransaction {
         match self {
             Self::Disk(tx) => Ok(MultiTable::Write(tx.open_multimap_table(definition)?)),
             Self::Memory { base, state, .. } => {
-                memory_multi(base, Memory(state.clone()), definition, true)
+                let name = definition.name().to_owned();
+                let state = Memory(state.clone());
+                let base = state.open_base(
+                    &name,
+                    K::compare,
+                    |layer| &mut layer.multi,
+                    || base.open_multimap_table(definition),
+                )?;
+                Ok(MultiTable::Memory { base, state, name })
             }
         }
     }
@@ -330,80 +377,6 @@ impl WriteTransaction {
             Self::Memory { .. } => Ok(()),
         }
     }
-}
-fn memory_table<'a, K: Key + 'static, V: Value + 'static>(
-    base: &ReadSnapshot,
-    state: Memory,
-    definition: redb::TableDefinition<K, V>,
-    write: bool,
-) -> Result<Table<'a, K, V>, redb::TableError> {
-    let name = definition.name().to_owned();
-    let mut delta = state.normal(&name);
-    if delta.dropped && !write {
-        return Err(redb::TableError::TableDoesNotExist(name));
-    }
-    if write && (delta.dropped || !delta.created) {
-        drop(delta);
-        state
-            .normal_write(&name, |d| {
-                d.rows.order(K::compare);
-                d.dropped = false;
-                d.created = true;
-                true
-            })
-            .map_err(redb::TableError::Storage)?;
-        delta = state.normal(&name);
-    }
-    let base = if delta.cleared {
-        None
-    } else {
-        match base.open_table(definition) {
-            Ok(table) => Some(table),
-            Err(redb::TableError::TableDoesNotExist(_)) => None,
-            Err(e) => return Err(e),
-        }
-    };
-    if base.is_none() && !write && !delta.cleared && !delta.created && delta.rows.is_empty() {
-        return Err(redb::TableError::TableDoesNotExist(name));
-    }
-    Ok(Table::Memory { base, state, name })
-}
-fn memory_multi<'a, K: Key + 'static, V: Key + 'static>(
-    base: &ReadSnapshot,
-    state: Memory,
-    definition: redb::MultimapTableDefinition<K, V>,
-    write: bool,
-) -> Result<MultiTable<'a, K, V>, redb::TableError> {
-    let name = definition.name().to_owned();
-    let mut delta = state.multi(&name);
-    if delta.dropped && !write {
-        return Err(redb::TableError::TableDoesNotExist(name));
-    }
-    if write && (delta.dropped || !delta.created) {
-        drop(delta);
-        state
-            .multi_write(&name, |d| {
-                d.rows.order(K::compare);
-                d.dropped = false;
-                d.created = true;
-                true
-            })
-            .map_err(redb::TableError::Storage)?;
-        delta = state.multi(&name);
-    }
-    let base = if delta.cleared {
-        None
-    } else {
-        match base.open_multimap_table(definition) {
-            Ok(table) => Some(table),
-            Err(redb::TableError::TableDoesNotExist(_)) => None,
-            Err(e) => return Err(e),
-        }
-    };
-    if base.is_none() && !write && !delta.cleared && !delta.created && delta.rows.is_empty() {
-        return Err(redb::TableError::TableDoesNotExist(name));
-    }
-    Ok(MultiTable::Memory { base, state, name })
 }
 pub(super) enum Table<'a, K: Key + 'static, V: Value + 'static> {
     Read(redb::ReadOnlyTable<K, V>),
@@ -1069,82 +1042,76 @@ fn publish_staged(
     }
     let tx = disk(raw);
     macro_rules! normal {
-        ($d:expr ) => {
-            apply_normal(&tx, $d, layer)?;
+        ($d:expr) => {
+            apply_delta(
+                layer.normal.get($d.name()),
+                || tx.delete_table($d),
+                || tx.open_table($d),
+                |table, key, value| table.apply(key, value),
+            )?;
         };
     }
     macro_rules! multi {
-        ($d:expr ) => {
-            apply_multi(&tx, $d, layer)?;
+        ($d:expr) => {
+            apply_delta(
+                layer.multi.get($d.name()),
+                || tx.delete_multimap_table($d),
+                || tx.open_multimap_table($d),
+                |table, key, edits| table.apply(key, edits),
+            )?;
         };
     }
     tables!(normal, multi);
     tx.commit()
         .map_err(|e| crate::CoreError::Storage(e.to_string()))
 }
-fn apply_normal<K: Key + 'static, V: Value + 'static>(
-    tx: &WriteTransaction,
-    definition: redb::TableDefinition<K, V>,
-    layer: &Layer,
-) -> Result<(), crate::CoreError> {
-    let Some(delta) = layer.normal.get(definition.name()) else {
-        return Ok(());
-    };
-    let result = (|| -> Result<(), E> {
-        if delta.dropped || delta.cleared {
-            tx.delete_table(definition)
-                .map_err(|e| E::Corrupted(e.to_string()))?;
-        }
-        if delta.dropped {
-            return Ok(());
-        }
-        let mut table = tx
-            .open_table(definition)
-            .map_err(|e| E::Corrupted(e.to_string()))?;
-        for (key, value) in delta.rows.range(Bound::Unbounded, Bound::Unbounded) {
-            let key = K::from_bytes(key);
-            if let Some(value) = value {
-                table.insert(key, V::from_bytes(value))?;
-            } else {
-                table.remove(key)?;
-            }
+impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
+    fn apply(&mut self, key: &[u8], value: &Option<Arc<Vec<u8>>>) -> Result<(), E> {
+        let key = K::from_bytes(key);
+        if let Some(value) = value {
+            self.insert(key, V::from_bytes(value))?;
+        } else {
+            self.remove(key)?;
         }
         Ok(())
-    })();
-    result.map_err(|e| crate::CoreError::Storage(e.to_string()))
+    }
 }
-fn apply_multi<K: Key + 'static, V: Key + 'static>(
-    tx: &WriteTransaction,
-    definition: redb::MultimapTableDefinition<K, V>,
-    layer: &Layer,
-) -> Result<(), crate::CoreError> {
-    let Some(delta) = layer.multi.get(definition.name()) else {
-        return Ok(());
-    };
-    let result = (|| -> Result<(), E> {
-        if delta.dropped || delta.cleared {
-            tx.delete_multimap_table(definition)
-                .map_err(|e| E::Corrupted(e.to_string()))?;
+
+impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
+    fn apply(&mut self, key: &[u8], edits: &super::staging::Edits) -> Result<(), E> {
+        let key = K::from_bytes(key);
+        if edits.cleared {
+            self.remove_all(&key)?;
         }
-        if delta.dropped {
-            return Ok(());
+        for value in &edits.remove {
+            self.remove(&key, V::from_bytes(value))?;
         }
-        let mut table = tx
-            .open_multimap_table(definition)
-            .map_err(|e| E::Corrupted(e.to_string()))?;
-        for (key, edits) in delta.rows.range(Bound::Unbounded, Bound::Unbounded) {
-            let key = K::from_bytes(key);
-            if edits.cleared {
-                table.remove_all(&key)?;
-            }
-            for value in &edits.remove {
-                table.remove(&key, V::from_bytes(value))?;
-            }
-            for value in &edits.add {
-                table.insert(&key, V::from_bytes(value))?;
-            }
+        for value in &edits.add {
+            self.insert(&key, V::from_bytes(value))?;
         }
         Ok(())
-    })();
-    result.map_err(|e| crate::CoreError::Storage(e.to_string()))
+    }
+}
+
+fn apply_delta<Row: Clone, Table>(
+    delta: Option<&Arc<Delta<Row>>>,
+    delete: impl FnOnce() -> Result<bool, redb::TableError>,
+    open: impl FnOnce() -> Result<Table, redb::TableError>,
+    mut apply: impl FnMut(&mut Table, &[u8], &Row) -> Result<(), E>,
+) -> Result<(), crate::CoreError> {
+    let Some(delta) = delta else {
+        return Ok(());
+    };
+    let storage = |error: redb::TableError| crate::CoreError::Storage(error.to_string());
+    if delta.dropped || delta.cleared {
+        delete().map_err(storage)?;
+    }
+    if !delta.dropped {
+        let mut table = open().map_err(storage)?;
+        for (key, edits) in delta.rows.range(Bound::Unbounded, Bound::Unbounded) {
+            apply(&mut table, key, edits)
+                .map_err(|error| crate::CoreError::Storage(error.to_string()))?;
+        }
+    }
+    Ok(())
 }

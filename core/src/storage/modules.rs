@@ -1275,7 +1275,7 @@ mod returned_dimension_tests {
         let dtype = Type::Base(BaseIdentity::Builtin(BuiltinKind::Number));
         let cell = db
             .cell_put(&CellFormula {
-                operation: crate::storage::cell_operation::Operation::Fixture(
+                operation: crate::storage::cell_operation::Operation::fixture(
                     "anonymous-return-fixture".into(),
                     crate::storage::cell_operation::Datum::Integer(1),
                 ),

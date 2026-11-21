@@ -1,8 +1,8 @@
 use crate::{
     protocol::Explorer,
     saved::{
-        self, DiagnosticReport, EditorOperation, EditorRead, FailureReason, RequestFailure,
-        SavedReply, SavedRequest,
+        DiagnosticReport, EditorOperation, EditorRead, FailureReason, RequestFailure, SavedReply,
+        SavedRequest,
     },
     syntax::{self, Position},
     worker::Worker,
@@ -16,16 +16,6 @@ use typeql_protocol::protocol::SavedAddress;
 pub struct Document {
     pub text: String,
     pub version: Option<i64>,
-}
-
-/// Check a saved document against the workspace revision.
-/// Failure is diagnostic data; cancellation is handled by the request queue.
-pub fn evaluate_diagnostic(
-    worker: &mut Worker,
-    root: &Path,
-    parameters: &Value,
-) -> Result<Value, String> {
-    saved::wire(diagnostic_report(worker, root, parameters)?.items)
 }
 
 pub(crate) fn diagnostic_report(
@@ -125,7 +115,6 @@ pub(crate) fn evaluate_request(
 
 pub(crate) const EXPLORER_NEEDS_SAVED: &str =
     "Explorer requires a saved Name, Cell or returned dimension";
-pub(crate) const EXPLORER_LOCATOR: &str = "Ссылки на выражения из редактора временно недоступны.";
 
 pub(crate) fn evaluate_explorer(
     worker: &mut Worker,
@@ -171,9 +160,6 @@ pub(crate) fn explorer_args(args: &[String]) -> Result<ExplorerRequest, String> 
         .and_then(Value::as_str)
         .map(str::to_owned);
     if let Some(selector) = fields.get_mut("selector").and_then(Value::as_object_mut) {
-        if selector.contains_key("locator") {
-            return Err(EXPLORER_LOCATOR.into());
-        }
         // A generation is presentation metadata. The saved address itself
         // establishes whether the Name still points to the same Cell.
         selector.remove("generation");

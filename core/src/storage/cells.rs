@@ -456,7 +456,7 @@ mod tests {
         let (old, new) = engine.with(|| {
             crate::context::with(|c| {
                 let formula = |factor| Formula {
-                    operation: crate::storage::cell_operation::Operation::Fixture(
+                    operation: crate::storage::cell_operation::Operation::fixture(
                         "multiply".into(),
                         crate::storage::cell_operation::Datum::from(json!({"factor":factor})),
                     ),

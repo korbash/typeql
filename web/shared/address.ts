@@ -1,5 +1,5 @@
-import type { Locator, SavedAddress, Selector } from './wire.generated.ts';
-export type { Locator, SavedAddress, Selector } from './wire.generated.ts';
+import type { SavedAddress, Selector } from './wire.generated.ts';
+export type { SavedAddress, Selector } from './wire.generated.ts';
 function savedAddress(value:unknown):SavedAddress {
   const v=value as SavedAddress;
   if(!v || typeof v!=='object' || Object.keys(v).some(key=>!['cell','name','namespace','domain'].includes(key)) || typeof v.cell!=='string' || !/^[a-f0-9]{64}$/.test(v.cell) || [v.namespace,v.name].some(s=>typeof s!=='string' || !s || new TextEncoder().encode(s).length>2048 || /[\u0000-\u001f\u007f-\u009f]/.test(s)) || v.namespace.startsWith('@') || v.domain!==undefined && (typeof v.domain!=='string' || !v.domain || new TextEncoder().encode(v.domain).length>4096 || /[\u0000-\u001f\u007f-\u009f]/.test(v.domain)))throw new Error('Некорректная ссылка на сохранённое имя');
@@ -11,7 +11,6 @@ function savedAddress(value:unknown):SavedAddress {
 export function selectorFromUrl(url:string):Selector {
   const address=new URL(url,'http://localhost'),params=address.searchParams;
   let saved:SavedAddress|undefined;
-  if(address.pathname.startsWith('/e/')) throw new Error('Ссылки на выражения из редактора временно недоступны.');
   if(address.pathname.startsWith('/c/')) {
     const hex=address.pathname.slice(3);
     if(hex.length>12000 || !/^(?:[a-f0-9]{2})+$/.test(hex))throw new Error('Некорректная ссылка на сохранённое имя');
@@ -22,7 +21,6 @@ export function selectorFromUrl(url:string):Selector {
 }
 export function objectAddress(selector:Selector):string {
   if(selector.saved && Object.entries(selector).some(([key,value])=>!['saved','generation'].includes(key) && value!==undefined))throw new Error('Неоднозначная ссылка');
-  if(selector.locator)throw new Error('Ссылки на выражения из редактора временно недоступны.');
   if(!selector.saved && !selector.path)throw new Error('Выберите сохранённое имя');
   let base=selector.saved ? '/c/'+[...new TextEncoder().encode(JSON.stringify(savedAddress(selector.saved)))].map(b=>b.toString(16).padStart(2,'0')).join('') : '/m/'+encodeURIComponent(selector.path!);
   const params=new URLSearchParams();if(selector.arguments!==undefined)params.set('arguments',JSON.stringify(selector.arguments));for(const [key,name] of [['reference','ref'],['member','metric'],['dimension','dimension'],['component','component']] as const)if(selector[key])params.set(name,selector[key]!);

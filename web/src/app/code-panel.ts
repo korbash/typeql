@@ -26,7 +26,7 @@ export class CodePanel implements OnDestroy {
   private editor?:Monaco.editor.IStandaloneCodeEditor;
   private monaco?:typeof Monaco;
   private model?:Monaco.editor.ITextModel;
-  private generation=0;private context?:string;
+  private generation=0;
   private disposables:Monaco.IDisposable[]=[];
   private controllers=new Set<AbortController>();
   constructor(){
@@ -46,7 +46,7 @@ export class CodePanel implements OnDestroy {
   private async show(selected:ReturnType<CodeBrowser['selected']>){
     const generation=++this.generation;for(const controller of this.controllers)controller.abort();this.loading.set(true);
     try {
-      if(!selected){this.path.set('');this.context=undefined;document.querySelector<HTMLInputElement>('[aria-label="Найти файл"]')?.focus();return;}
+      if(!selected){this.path.set('');document.querySelector<HTMLInputElement>('[aria-label="Найти файл"]')?.focus();return;}
       const m=await loadMonaco();
       if(generation!==this.generation || selected!==this.browser.selected() || !this.browser.visible() || !this.host)return;
       if(!this.editor){
@@ -68,13 +68,13 @@ export class CodePanel implements OnDestroy {
         this.disposables.push(m.editor.registerEditorOpener({openCodeEditor:async(_editor,uri,selection)=>{
           const line=selection&&('startLineNumber'in selection?selection.startLineNumber:selection.lineNumber)||1;
           const column=selection&&('startColumn'in selection?selection.startColumn:selection.column)||1;
-          this.browser.jump(uri.toString(),line,column,this.context);return true;
+          this.browser.jump(uri.toString(),line,column);return true;
         }}));
-        this.disposables.push(m.editor.registerLinkOpener({open:uri=>{this.browser.jump(uri.toString(),1,1,this.context);return true;}}));
+        this.disposables.push(m.editor.registerLinkOpener({open:uri=>{this.browser.jump(uri.toString(),1,1);return true;}}));
       }
-      const file=await this.browser.file(selected.path,selected.context);
+      const file=await this.browser.file(selected.path);
       if(generation!==this.generation || selected!==this.browser.selected() || !this.browser.visible())return;
-      this.context=selected.context;this.path.set(file.path);
+      this.path.set(file.path);
       this.editor.setModel(null);this.model?.dispose();
       this.model=m.editor.createModel(file.source,'lua',m.Uri.parse('typeql-web:///'+encodeURIComponent(file.path)));
       this.editor.setModel(this.model);
@@ -85,7 +85,7 @@ export class CodePanel implements OnDestroy {
   private async lsp(operation:string,model:Monaco.editor.ITextModel,position:Monaco.Position,token:Monaco.CancellationToken){
     if(model!==this.model)return null;
     const controller=new AbortController();this.controllers.add(controller);const cancel=token.onCancellationRequested(()=>controller.abort());
-    try{return await this.browser.request(operation,this.path(),{line:position.lineNumber-1,character:position.column-1},{context:this.context},controller.signal);}
+    try{return await this.browser.request(operation,this.path(),{line:position.lineNumber-1,character:position.column-1},{},controller.signal);}
     catch(error:any){if(!controller.signal.aborted)this.browser.error.set(error.message);return null;}
     finally{cancel.dispose();this.controllers.delete(controller);}
   }

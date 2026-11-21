@@ -38,7 +38,7 @@ impl Saved {
         let store = &self.engine.0.store;
         let cell = store
             .cell_put(&CellFormula {
-                operation: Operation::Fixture(key.into(), 1.into()),
+                operation: Operation::fixture(key.into(), 1.into()),
                 inputs: vec![],
             })
             .unwrap();

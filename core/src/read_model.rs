@@ -1114,7 +1114,7 @@ mod saved_explorer_tests {
             engine.0.command(crate::Transaction::Begin).unwrap();
             let cell = store
                 .cell_put(&CellFormula {
-                    operation: crate::storage::cell_operation::Operation::Fixture(
+                    operation: crate::storage::cell_operation::Operation::fixture(
                         "saved-metric-link-fixture".into(),
                         crate::storage::cell_operation::Datum::Integer(7),
                     ),
@@ -1266,7 +1266,7 @@ mod saved_explorer_tests {
         let cell = engine.with(|| {
             engine.0.command(crate::Transaction::Begin).unwrap();
             let formula = CellFormula {
-                operation: crate::storage::cell_operation::Operation::Fixture(
+                operation: crate::storage::cell_operation::Operation::fixture(
                     "saved-explorer-fixture".into(),
                     crate::storage::cell_operation::Datum::Integer(7),
                 ),
@@ -1389,7 +1389,7 @@ mod saved_explorer_tests {
             engine.0.command(crate::Transaction::Begin).unwrap();
             let other = store
                 .cell_put(&CellFormula {
-                    operation: crate::storage::cell_operation::Operation::Fixture(
+                    operation: crate::storage::cell_operation::Operation::fixture(
                         "saved-other".into(),
                         crate::storage::cell_operation::Datum::Integer(8),
                     ),

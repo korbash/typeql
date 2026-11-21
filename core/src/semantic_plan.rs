@@ -16,7 +16,6 @@ pub(crate) mod presentation;
 pub(crate) mod product;
 mod types;
 pub(crate) mod values;
-use crate::temporal::Builtins;
 use serde::{Deserialize, Serialize};
 pub(crate) use types::{CubeAxis, CubeSchema, Type};
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -61,113 +60,6 @@ impl Expr {
         }
     }
 }
-#[derive(Clone, Copy)]
-pub(crate) enum TemporalBinary {
-    Ordinary,
-    Elapsed {
-        left_date: bool,
-        right_date: bool,
-    },
-    Add {
-        calendar_months: bool,
-        negate: bool,
-        left_date: bool,
-    },
-}
-#[derive(Clone, Copy)]
-pub(crate) struct Binary {
-    pub operator: Operator,
-    pub temporal: TemporalBinary,
-    pub date_result: bool,
-}
-impl Binary {
-    /// The same owned algebra is used for declaration arguments and saved
-    /// formula inputs. All type/source checks precede this final lowering.
-    pub(crate) fn plan(self, left: Expr, right: Expr) -> Expr {
-        let plan = match self.temporal {
-            TemporalBinary::Elapsed {
-                left_date,
-                right_date,
-            } => Expr::call(
-                "elapsed_seconds",
-                vec![left.instant(left_date), right.instant(right_date)],
-            ),
-            TemporalBinary::Add {
-                calendar_months,
-                negate,
-                left_date,
-            } => {
-                let right = if negate {
-                    Expr::Node(Box::new(Expression {
-                        meta: Metadata::default(),
-                        kind: ExpressionKind::Unary {
-                            operator: Operator::Subtract,
-                            operand: right,
-                        },
-                    }))
-                } else {
-                    right
-                };
-                Expr::call(
-                    if calendar_months {
-                        "add_calendar_months"
-                    } else {
-                        "add_elapsed_seconds"
-                    },
-                    vec![left.instant(left_date), right],
-                )
-            }
-            TemporalBinary::Ordinary => Expr::Node(Box::new(Expression {
-                meta: Metadata::default(),
-                kind: ExpressionKind::Binary {
-                    operator: self.operator,
-                    left,
-                    right,
-                },
-            })),
-        };
-        if self.date_result {
-            Expr::call("cast_date", vec![plan])
-        } else {
-            plan
-        }
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::storage::CellId;
-    #[test]
-    fn binary_plan_has_only_its_formal_cell_inputs_and_nested_owned_nodes() {
-        let a = CellId::fixture("a");
-        let b = CellId::fixture("b");
-        let Expr::Node(node) = (Binary {
-            operator: Operator::Add,
-            temporal: TemporalBinary::Ordinary,
-            date_result: false,
-        })
-        .plan(Expr::Input(a.clone()), Expr::Input(b.clone())) else {
-            panic!("binary node")
-        };
-        let Expression {
-            kind:
-                ExpressionKind::Binary {
-                    operator,
-                    left,
-                    right,
-                    ..
-                },
-            ..
-        } = *node
-        else {
-            panic!("binary operation")
-        };
-        assert_eq!(operator, Operator::Add);
-        assert!(matches!(left,Expr::Input(id) if id==a));
-        assert!(matches!(right,Expr::Input(id) if id==b));
-    }
-}
-
 /// A typed operand with its expression and exact logical source.
 pub(crate) struct Operand {
     pub expression: Expr,
@@ -267,36 +159,55 @@ pub(crate) fn binary(
             crate::storage_kind::StorageKind::Date
         ))
     };
-    let lowering = match temporal.as_ref().map(|p| p.action) {
-        Some(BinaryAction::Elapsed) => Binary {
-            operator,
-            temporal: TemporalBinary::Elapsed {
-                left_date: date_input(&left.dtype)?,
-                right_date: date_input(&right.dtype)?,
-            },
-            date_result: false,
-        },
+    let expression = match temporal.map(|plan| plan.action) {
+        Some(BinaryAction::Elapsed) => Expr::call(
+            "elapsed_seconds",
+            vec![
+                left.expression.instant(date_input(&left.dtype)?),
+                right.expression.instant(date_input(&right.dtype)?),
+            ],
+        ),
         Some(BinaryAction::Add {
             calendar_months,
             negate,
             date_result,
-        }) => Binary {
-            operator,
-            temporal: TemporalBinary::Add {
-                calendar_months,
-                negate,
-                left_date: date_input(&left.dtype)?,
+        }) => {
+            let right = if negate {
+                Expr::Node(Box::new(Expression {
+                    meta: Metadata::default(),
+                    kind: ExpressionKind::Unary {
+                        operator: Operator::Subtract,
+                        operand: right.expression,
+                    },
+                }))
+            } else {
+                right.expression
+            };
+            let plan = Expr::call(
+                if calendar_months {
+                    "add_calendar_months"
+                } else {
+                    "add_elapsed_seconds"
+                },
+                vec![left.expression.instant(date_input(&left.dtype)?), right],
+            );
+            if date_result {
+                Expr::call("cast_date", vec![plan])
+            } else {
+                plan
+            }
+        }
+        _ => Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Binary {
+                operator,
+                left: left.expression,
+                right: right.expression,
             },
-            date_result,
-        },
-        _ => Binary {
-            operator,
-            temporal: TemporalBinary::Ordinary,
-            date_result: false,
-        },
+        })),
     };
     Ok(BinaryValue {
-        expression: lowering.plan(left.expression, right.expression),
+        expression,
         source,
         returns,
         nullable,
@@ -339,12 +250,18 @@ mod binary_tests {
             panic!("owned binary result")
         };
         let Expression {
-            kind: ExpressionKind::Binary { left, right, .. },
+            kind:
+                ExpressionKind::Binary {
+                    operator,
+                    left,
+                    right,
+                },
             ..
         } = *node
         else {
             panic!("binary AST")
         };
+        assert_eq!(operator, Operator::Add);
         assert!(matches!(left,Expr::Input(id) if id==CellId::fixture("a")));
         assert!(matches!(right,Expr::Input(id) if id==CellId::fixture("b")));
     }

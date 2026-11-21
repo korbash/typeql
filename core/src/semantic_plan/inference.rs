@@ -18,7 +18,7 @@ type Assumptions = BTreeMap<usize, Type>;
 
 struct Analysis<'a> {
     null: &'a Type,
-    builtins: &'a BTreeMap<String, Type>,
+    builtins: &'a crate::temporal::Types,
     inputs: &'a Inputs,
     cache: HashMap<(usize, Assumptions), Type>,
 }
@@ -517,7 +517,7 @@ impl Analysis<'_> {
 pub(super) fn result(
     id: usize,
     inputs: &Inputs,
-    builtins: &BTreeMap<String, Type>,
+    builtins: &crate::temporal::Types,
 ) -> Result<Type> {
     let null = builtins.get("Null").ok_or("missing Null type")?;
     let mut analysis = Analysis {
@@ -534,7 +534,7 @@ mod tests {
     use super::*;
     use crate::formula::Metadata;
     use serde_json::{json, Value};
-    fn setup() -> BTreeMap<String, Type> {
+    fn setup() -> crate::temporal::Types {
         use crate::semantic_plan::identity::BuiltinKind::*;
         [Number, String, Bool, Null]
             .into_iter()

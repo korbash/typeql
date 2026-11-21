@@ -13,8 +13,6 @@ values, inferred types or semantic checks. These remain symbolic expressions for
 TypeQL case/choose. Symbolic objects in Lua conditions, logical operators and loop
 controls are forbidden by contract; automatic diagnosis is deferred. Ordinary Lua
 code and input changes can require re-execution; semantic cell changes cannot.
-The runtime details below describe the migration state where they still expose
-semantic reads, not an exception to this target contract.
 
 Bindings trust user-declared data constraints as facts. Static formula checks use
 these declarations without validating physical data. Generated tests against real
@@ -114,16 +112,10 @@ Lua runtime object, declaration/formula construction, table serialization,
 lexical scope, or presentation of Lua source/provenance. Arbitrary Lua execution
 must stay on the adapter side of this boundary.
 
-During migration, model execution and publication count remaining semantic queries
-as `construction_barriers`. This is instrumentation of legacy reads to remove,
-not permission for semantic results to drive user Lua. The transport forwards each
-query to the engine.
-Transport totals expose the methods responsible; request totals and wave counts
-are deltas, rather than process lifetime totals. Metadata/control operations are
-still included in the ordinary transport counters. The normal gate builds each
-public example in a fresh process and requires exactly zero construction barriers.
-The executable dimension examples run their assertions and SQL checks separately
-from require-time construction, in `examples/dimensions/verify.lua`.
+The worker rejects semantic reads in construction scope before contacting the
+engine. The SDK gate constructs each example in a fresh process. The dimension
+examples run their value and SQL assertions separately in
+'examples/dimensions/verify.lua'.
 
 ## Native failures and Lua memory errors
 
@@ -145,20 +137,21 @@ calls until an explicit begin.
 initialization and saved-input changes. Native filesystem notifications watch
 input parent directories, including atomic-save renames; periodic verification
 is only a fallback. Requests wait cancellably for the builder. Hover, completion,
-definition and diagnostics then read the published revision and never run Lua;
-a position the model cannot answer gets an empty reply. Only Explorer documents
-and CLI object handles still evaluate Lua in the builder process (until SQL is
-built from plans and bindings). Cancellation kills the active process group.
+definition, diagnostics, Explorer and saved SQL read the published revision
+without running Lua. The editor returns an empty reply if the model cannot answer
+at a position. Cancellation kills the active process group.
 
 The SDK uses one backend: native.lua requires typeql._host, registered by Rust
 in a worker process using mlua. Lua 5.4.8 is vendored into the executable, with all
-standard libraries including debug. The Lua-source/binary ABI is 4. Engine IPC
-uses version 2, a JSON handshake negotiating MessagePack (or JSON) and ordered
-arrays of calls/results on an
-inherited socketpair (Unix) or named pipe (Windows). Only Rust opens the channel.
+standard libraries including debug. The Lua-source/binary ABI is 12. Engine IPC
+version 4 uses MessagePack for the identity handshake and ordered batches of
+calls and results on an inherited Unix socketpair or Windows named pipe. Rust
+opens and owns the channel.
 The worker registers request, command, scope_index and run_process. Scope indexing
 calls the Rust syntax parser locally; command protects its Lua callback and sends
-begin/commit/abort to the host. CLI --run uses this same process/host path.
+begin/commit/abort to the host. Storage operations run inside that command.
+The worker observes SDK imports after Begin, including modules already loaded
+in the VM. CLI --run uses the same command path.
 
 The Rust worker reads and writes framed messages using binary Rust stdio. Every
 editor request gets a fresh VM, with SDK chunks compiled while waiting for work.
@@ -192,8 +185,6 @@ write rather than a later read or commit. A failed metadata write aborts the
 command before commit. The transport has no query memo, deferred request queue,
 or placeholder replies. Immutable formula results and exported constructor
 outputs are reused by the native store.
-Set `TYPEQL_ENGINE_ENCODING=json` to compare wire serialization. Both encodings
-keep the same bounded Content-Length framing and ordered packet shape.
 There are no restart/rebind/model-pending control failures. Callable restore is
 validated before registry reuse; input races abort the request. HTTP returns 409,
 and LSP returns ServerCancelled with retriggerRequest for a changed-input report.
@@ -224,13 +215,22 @@ worker results against it; `web/server/generate-contract.ts` generates the brows
 types and detects stale generated output during build/tests. Views are complete
 responses; compact dictionaries and expired server-session resets were removed.
 
-The primary SQL renderer and branch inference match typed formula variants.
-Compatibility formula accessors take a closed `Field` enum; required IDs/text
-return errors. Internal request adapters still use JSON values in several modules.
-Explorer view derivation still lives under `core/src/explorer`;
-presentation is independent of Explorer, and inspection no longer calls the UI.
-Rust embedders create an explicit `Engine`; a production call outside an entered
-engine returns an error instead of silently creating an in-memory database.
+The SQL renderer and branch inference use typed formula variants. The saved
+reader derives Explorer views in Rust and serializes them for the browser.
+JSON adapters remain at the Explorer response and Lua transport boundaries.
+Rust embedders enter an explicit Engine before calling semantic operations.
+
+Begin supplies ordinary Lua export descriptors. A provider can export a
+function through a namespace while returning only `true` from `require`. A
+cached require restores that return value without rerunning the provider. The
+saved descriptor lets `ns.fn` recover the shared callable wrapper. The lookup
+emits `namespace_callable_used` to record the provider’s Lua execution version.
+
+Moving these descriptors to the Lua execution layer would allow the worker to
+build the callable table from fresh and cached provider exports. That would also
+need a project-wide lookup for already saved providers that were never required
+in the current worker. It must restore aliases and register the same code
+input without replaying providers or asking Rust for semantic state.
 
 ## Saved-file performance checks
 

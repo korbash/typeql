@@ -24,7 +24,6 @@ fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64)
         ("deleted_cells", deleted),
         ("factory_calls", 0),
         ("constructor_calls", 0),
-        ("barriers", 0),
     ] {
         assert_eq!(
             report["attempt"][field], expected,

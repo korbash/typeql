@@ -4,7 +4,6 @@ use crate::formula::ExpressionKind;
 use crate::formula::Metadata;
 use crate::metric_properties::Properties;
 use crate::semantic_plan::{identity::BaseIdentity, values::SetPlan};
-use crate::temporal::Builtins;
 fn set_type(value: &Completed) -> Result<Type> {
     match &value.r#type {
         StaticType::Set(dtype) | StaticType::Literal(dtype) => Ok(dtype.clone()),

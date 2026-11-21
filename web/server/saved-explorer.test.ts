@@ -66,5 +66,7 @@ return true
  const wrongCapability=await otherPost({selector:selectors[0]},app.token);assert.equal(wrongCapability.status,403);
  const mixed=await post('/explorer/open',{selector:{...selectors[0],path:'other'}});assert.equal(mixed.status,400);
  const old=await post('/explorer/open',{selector:{locator:{uri:'file:///old.lua',position:{line:0,character:0},anchor:'0000000000000000'}}});
- assert.equal(old.status,422);assert.match(await old.text(),/временно недоступны/);
+ assert.equal(old.status,400);assert.match(await old.text(),/Выберите актуальную модель или выражение/);
+ const mixedLocator=await post('/compile',{selector:{path:'base.Model',locator:{uri:'file:///old.lua'}}});
+ assert.equal(mixedLocator.status,400);
 });

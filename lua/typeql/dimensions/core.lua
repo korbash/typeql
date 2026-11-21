@@ -108,7 +108,6 @@ function M.invoke_method(receiver,site,args)
   return require('typeql.runtime.declarations').builtin(receiver,site,args)
 end
 sets.lookup=M.member
-sets.apply=function() error('dimension calls have been removed; use value:is(dimension)',2) end
 expr_mt.__index=M.member
 expr_mt.__tostring=function(x)
   local state=es[x]

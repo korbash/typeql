@@ -270,7 +270,6 @@ fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64)
         ("deleted_cells", deleted),
         ("factory_calls", 0),
         ("constructor_calls", 0),
-        ("barriers", 0),
     ] {
         assert_eq!(
             report["attempt"][field], expected,
@@ -328,7 +327,6 @@ fn symbolic_operation_uses_the_method_receiver_without_a_construction_read() {
     ]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
-    assert_eq!(report["attempt"]["barriers"], 0);
     let rounded = inspect(&model, &report, "rounded");
     assert_eq!(
         rounded["result"]["value"]["Metric"]["expression"]["Node"]["tag"],

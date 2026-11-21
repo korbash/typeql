@@ -21,7 +21,6 @@ fn saved(model: &Model, report: &Value) {
             .contains(&json!("demo.consumer")),
         "{report}"
     );
-    assert_eq!(report["attempt"]["barriers"], 0, "{report}");
     assert_eq!(fs::read(model.0.join("case-calls")).unwrap(), b"x");
 }
 #[test]

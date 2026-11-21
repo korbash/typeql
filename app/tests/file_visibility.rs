@@ -2029,7 +2029,6 @@ return first.Product
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
-    assert_eq!(report["attempt"]["barriers"], 0);
     let cell = |namespace, name| named(&report, namespace, name);
     assert_eq!(cell("first", "Code"), cell("second", "Code"));
     assert_eq!(cell("first", "Code"), cell("second", "Alias"));
@@ -2079,7 +2078,6 @@ return true
         &root.replace("return true", "return false"),
     );
     assert_eq!(second["errors"], json!([]), "{second}");
-    assert_eq!(second["attempt"]["barriers"], 0);
     assert_eq!(second["attempt"]["memo_hits"], 1, "{second}");
     assert_eq!(fs::read(&marker).unwrap(), b"x");
 }

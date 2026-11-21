@@ -64,9 +64,12 @@ function M.request(request)
   end
   return response
 end
+local observing=false
 function M.command(fn,...)
   local args=table.pack(...)
+  local was_observing=observing
   local function body(callables)
+    observing=true
     require('typeql.namespaces').saved_callables(callables)
     for name in pairs(package.loaded) do
       local path=package.searchpath(name,package.path)
@@ -78,8 +81,8 @@ function M.command(fn,...)
     if declarations then declarations.finish_reads();declarations.flush() end
     return table.unpack(values,2,values.n)
   end
-  local result
-  result=table.pack(native.command(body))
+  local result=table.pack(native.command(body))
+  observing=was_observing
   local namespaces=package.loaded['typeql.namespaces']
   if namespaces then namespaces.saved_callables({}) end
   if not result[1] then error(failure(result[2],result[3]),0) end
@@ -88,7 +91,7 @@ end
 local lua_searcher=package.searchers[2]
 package.searchers[2]=function(name)
   local path=package.searchpath(name,package.path)
-  if path then M.observe(path) end
+  if path and observing then M.observe(path) end
   local loader,path=lua_searcher(name)
   if type(loader)~='function' then return loader,path end
   return function(...)

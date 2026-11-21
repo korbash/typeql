@@ -23,11 +23,7 @@ fn saved(model: &Model, report: &Value) {
         fs::read(model.0.join("membership-consumer-calls")).unwrap(),
         b"x"
     );
-    for (field, expected) in [
-        ("factory_calls", 0),
-        ("constructor_calls", 0),
-        ("barriers", 0),
-    ] {
+    for (field, expected) in [("factory_calls", 0), ("constructor_calls", 0)] {
         assert_eq!(report["attempt"][field], expected, "{report}");
     }
 }
@@ -44,7 +40,6 @@ fn membership_provider_value_target_and_error_repair_recompute_without_consumer_
     ]);
     let first = model.rebuild();
     eprintln!("membership initial {}", first["attempt"]);
-    assert_eq!(first["attempt"]["barriers"], 0);
     assert_eq!(first["errors"], json!([]));
     for name in [
         "member", "present", "absent", "null", "defined", "grouped", "multiple", "empty",
@@ -143,10 +138,8 @@ fn shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_retu
     let changed = model.save("demo/provider.lua", &provider("tq.Bool|nil"));
     eprintln!("membership shared alias {}", changed["attempt"]);
     // The remaining typed native view adds one legacy objects row.
-    assert_eq!(changed["attempt"]["barriers"], 0);
     assert_eq!(changed["errors"], json!([]));
     assert_eq!(changed["attempt"]["modules"], json!(["demo.provider"]));
-    assert_eq!(changed["attempt"]["barriers"], 0);
     assert_eq!(
         fs::read(model.0.join("alias-consumer-calls")).unwrap(),
         b"x"

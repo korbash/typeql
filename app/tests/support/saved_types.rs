@@ -101,7 +101,6 @@ fn types(source: &str, expected: &[(&str, &str)]) {
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
-    assert_eq!(report["attempt"]["barriers"], 0, "{report}");
     assert!(model.command(&["owner", "stop"]).status.success());
     let saved = Engine::open(model.0.join(".typeql/model.redb"))
         .unwrap()

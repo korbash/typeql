@@ -2,7 +2,7 @@ use super::*;
 use crate::formula::ExpressionKind;
 use crate::semantic_plan::{basic as kernel, dates};
 use cell_operation::{Argument as Syntax, Datum};
-pub(super) fn temporal_types() -> (BTreeMap<String, Type>, Type) {
+pub(super) fn temporal_types() -> (crate::temporal::Types, Type) {
     use crate::semantic_plan::identity::{BaseIdentity as B, BuiltinKind as K};
     let (mut types, item) = setup();
     for (name, kind) in [
@@ -82,7 +82,7 @@ pub(super) fn scalar(
     insert(
         cells,
         CellFormula {
-            operation: crate::storage::cell_operation::Operation::Fixture(
+            operation: crate::storage::cell_operation::Operation::fixture(
                 "test-date".into(),
                 crate::storage::cell_operation::Datum::from(json!({"value":v,"type":dtype})),
             ),
@@ -544,7 +544,7 @@ fn saved_date_after_filtered_temporal_max_preserves_owned_group_source_and_arith
     );
     let filtered = {
         let (mut f, mut c) = cells[&a].clone();
-        f.operation = Operation::Fixture("filtered date".into(), Datum::Boolean(true));
+        f.operation = Operation::fixture("filtered date".into(), Datum::Boolean(true));
         let Value::Metric(p) = &mut c.value else {
             panic!()
         };

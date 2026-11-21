@@ -9,9 +9,7 @@ test('saved Cell and exact Name roundtrip independently of source position',()=>
  assert.notEqual(objectAddress({saved:{...saved,name:'second'}}),url);
  for(const bad of [{...saved,cell:'12'},{...saved,name:''},{...saved,namespace:'@internal'},{...saved,extra:'x'}])assert.throws(()=>objectAddress({saved:bad}));
  assert.throws(()=>objectAddress({saved,path:'other'}));
- assert.throws(()=>objectAddress({saved,locator:{uri:'file:///x.lua',position:{line:0,character:0},anchor:'0000000000000000'}}));
  assert.throws(()=>selectorFromUrl('/c/ff'));
- assert.throws(()=>selectorFromUrl('/e/7b7d'),/временно недоступны/);
 });
 test('same-name metric links preserve distinct declaration domains',()=>{
  const base={cell:'ab'.repeat(32),namespace:'sample',name:'score'};

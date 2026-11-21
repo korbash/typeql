@@ -425,7 +425,6 @@ return out
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
-    assert_eq!(report["attempt"]["barriers"], 0);
     let inspect = |name| {
         model.rpc(
             "typeql/inspect",
@@ -1092,7 +1091,6 @@ return output
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
-    assert_eq!(report["attempt"]["barriers"], 0);
     let query = aggregate_sql(&model, "demo/model.lua");
     let find = |name: &str| {
         query["parameters"]
@@ -1160,7 +1158,6 @@ return out
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
-    assert_eq!(report["attempt"]["barriers"], 0);
     let shown = display(&model, "demo/model.lua");
     let column = |name: &str| {
         shown["columns"]
@@ -1315,7 +1312,6 @@ return out
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
-    assert_eq!(report["attempt"]["barriers"], 0);
     let shown = display(&model, "demo/model.lua");
     let column = shown["columns"]
         .as_array()
@@ -2224,7 +2220,6 @@ fn model_code_cannot_read_inferred_types_or_semantic_proofs() {
             .contains("attempt to call a nil value (field 'type_of')"),
         "{rejected}"
     );
-    assert_eq!(rejected["attempt"]["barriers"], 0, "{rejected}");
 
     let proof = format!("{source} assert(tq.is_subtype(tq.Number,tq.Number));return Row");
     let rejected = model.save("demo/model.lua", &proof);
@@ -2234,7 +2229,6 @@ fn model_code_cannot_read_inferred_types_or_semantic_proofs() {
             .contains("attempt to call a nil value (field 'is_subtype')"),
         "{rejected}"
     );
-    assert_eq!(rejected["attempt"]["barriers"], 0, "{rejected}");
 
     let method = format!("{source} local measured=Row.result:returns();return Row");
     let rejected = model.save("demo/model.lua", &method);
@@ -2242,7 +2236,6 @@ fn model_code_cannot_read_inferred_types_or_semantic_proofs() {
         rejected["errors"].to_string().contains("no method returns"),
         "{rejected}"
     );
-    assert_eq!(rejected["attempt"]["barriers"], 0, "{rejected}");
 
     let current = model.save(
         "demo/model.lua",

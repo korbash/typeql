@@ -409,7 +409,7 @@ function M.union(values,options)
     label=options.name or 'Union',dimension_result=true,scope=file_scope_context()})
 end
 function M.member(receiver,name,namespace)
-  assert(type(name)=='string','metric application uses receiver.name; receiver[metric] has been removed')
+  assert(type(name)=='string','metric name must be a string')
   local D=require('typeql.dimensions.core')
   local context=file_scope_context()
   if namespace then context.namespace=namespace.namespace or namespace.name;context.views=namespace.views;context.source=namespace.source and M.reference(namespace.source) end

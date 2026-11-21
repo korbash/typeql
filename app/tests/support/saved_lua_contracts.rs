@@ -34,7 +34,6 @@ return shown
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
-    assert_eq!(report["attempt"]["barriers"], 0, "{report}");
     let shown = display(&model, "demo/model.lua");
     assert_eq!(
         column_names(&shown),
@@ -104,7 +103,6 @@ return Row.optional:defined().with_namespace(ns:only{'id','optional'})
     }]);
     let verify = |report: &Value, nullable, expected: Value| {
         assert_eq!(report["errors"], json!([]), "{report}");
-        assert_eq!(report["attempt"]["barriers"], 0, "{report}");
         let shown = display(&model, "demo/model.lua");
         assert_eq!(column_names(&shown), vec!["id", "optional"]);
         assert_eq!(shown["columns"][1]["nullable"], nullable, "{shown}");
@@ -288,7 +286,6 @@ return ns
     for (model, marker, amount) in [(&left, true, 5), (&right, false, 2), (&left, true, 5)] {
         let report = model.rebuild();
         assert_eq!(report["errors"], json!([]), "{report}");
-        assert_eq!(report["attempt"]["barriers"], 0, "{report}");
         assert_eq!(
             report["names"]
                 .as_array()
@@ -334,7 +331,6 @@ bot:declare('name',tq.String)
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
-    assert_eq!(report["attempt"]["barriers"], 0, "{report}");
     let view = display(&model, "demo/model.lua");
     for name in ["id", "name"] {
         let selected = view["columns"]

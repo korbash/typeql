@@ -89,13 +89,7 @@ fn request_without_save_reports_zero_rebuild_work() {
             r["names"], names,
             "query must preserve current model name metadata"
         );
-        for key in [
-            "modules_executed",
-            "new_cells",
-            "writes",
-            "deleted_cells",
-            "barriers",
-        ] {
+        for key in ["modules_executed", "new_cells", "writes", "deleted_cells"] {
             assert_eq!(r["attempt"][key], 0, "{key}: {r}");
         }
     }
@@ -358,7 +352,6 @@ fn one_of_twenty_saved_modules_executes_and_rebuilds_only_users() {
         "{}",
         report["attempt"]
     );
-    assert_eq!(report["attempt"]["barriers"], 0, "{}", report["attempt"]);
     for i in 1..20 {
         let name = format!("demo.m{i}");
         assert_eq!(report["cells"][&name], before["cells"][&name], "{name}");

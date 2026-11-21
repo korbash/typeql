@@ -37,13 +37,13 @@ function tokens(code: string) {
 })
 export class LuaCode implements OnDestroy {
   browser=inject(CodeBrowser);
-  code=input.required<string>();source=input<CodeLocation>();objectUrl=input('');
+  code=input.required<string>();source=input<CodeLocation>();
   highlighted=computed(()=>tokens(this.code()));
   hintLeft=signal(16);hintTop=signal(16);
   hovering=signal(false);pending=signal(false);error=signal('');markdown=signal('');symbol=signal('');
   private timer?:ReturnType<typeof setTimeout>;private controller?:AbortController;private offset=0;private generation=0;
   private hideTimer?:ReturnType<typeof setTimeout>;
-  open(){const source=this.source();if(source)this.browser.open(source.path,source.focusLine,this.browser.context(this.objectUrl()));}
+  open(){const source=this.source();if(source)this.browser.open(source.path,source.focusLine);}
   schedule(token:{identifier?:boolean;text:string;offset:number},event:Event){
     clearTimeout(this.timer);
     if(!token.identifier||!this.source())return;
@@ -65,19 +65,19 @@ export class LuaCode implements OnDestroy {
     clearTimeout(this.timer);this.controller?.abort();const controller=new AbortController();this.controller=controller;const generation=++this.generation;
     this.offset=token.offset;this.symbol.set(token.text);this.hovering.set(true);this.pending.set(true);this.error.set('');this.markdown.set('');
     try{
-      const result=await this.browser.request('hover',this.source()!.path,this.position(),{context:this.browser.context(this.objectUrl()),snippet:this.source()},controller.signal);
+      const result=await this.browser.request('hover',this.source()!.path,this.position(),{snippet:this.source()},controller.signal);
       if(generation!==this.generation)return;
       const text=result?.contents?.value||'Для этого символа нет подсказки TypeQL.';
-      const links=text.replace(/\]\((file:\/\/[^)]+)\)/g,(_:string,uri:string)=>{const u=new URL(uri);return '](/code?'+new URLSearchParams({path:decodeURIComponent(u.pathname),line:u.hash.replace('#L','')||'1',...(this.browser.context(this.objectUrl())?{context:this.browser.context(this.objectUrl())!}:{})})+')';});
+      const links=text.replace(/\]\((file:\/\/[^)]+)\)/g,(_:string,uri:string)=>{const u=new URL(uri);return '](/code?'+new URLSearchParams({path:decodeURIComponent(u.pathname),line:u.hash.replace('#L','')||'1'})+')';});
       this.markdown.set(await marked.parse(links,{async:false}));
     }catch(error:any){if(!controller.signal.aborted&&generation===this.generation)this.error.set(error.message);}finally{if(generation===this.generation)this.pending.set(false);}
   }
   async definition(){
     if(!this.source())return;
-    try{const result=await this.browser.request('definition',this.source()!.path,this.position(),{context:this.browser.context(this.objectUrl()),snippet:this.source()});const first=Array.isArray(result)?result[0]:result;if(first?.uri)this.browser.jump(first.uri,first.range.start.line+1,first.range.start.character+1,this.browser.context(this.objectUrl()));}
+    try{const result=await this.browser.request('definition',this.source()!.path,this.position(),{snippet:this.source()});const first=Array.isArray(result)?result[0]:result;if(first?.uri)this.browser.jump(first.uri,first.range.start.line+1,first.range.start.character+1);}
     catch(error:any){this.error.set(error.message);}
   }
-  follow(event:MouseEvent){const a=(event.target as HTMLElement).closest('a');if(!a||event.ctrlKey||event.metaKey)return;event.preventDefault();this.browser.jump(a.href,1,1,this.browser.context(this.objectUrl()));}
+  follow(event:MouseEvent){const a=(event.target as HTMLElement).closest('a');if(!a||event.ctrlKey||event.metaKey)return;event.preventDefault();this.browser.jump(a.href);}
   clear(){++this.generation;clearTimeout(this.timer);clearTimeout(this.hideTimer);this.controller?.abort();this.hovering.set(false);}
   ngOnDestroy(){this.clear();}
 }

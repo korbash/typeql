@@ -30,7 +30,7 @@ mod tests {
         .unwrap();
         let logical = store
             .cell_put(&CellFormula {
-                operation: crate::storage::cell_operation::Operation::Fixture(
+                operation: crate::storage::cell_operation::Operation::fixture(
                     "logical-fixture".into(),
                     crate::storage::cell_operation::Datum::Null,
                 ),
@@ -144,7 +144,7 @@ mod tests {
     fn changing_physical_storage_creates_zero_logical_cells_and_ordinary_names_own_gc() {
         let store = Store::memory().unwrap();
         let formula = CellFormula {
-            operation: crate::storage::cell_operation::Operation::Fixture(
+            operation: crate::storage::cell_operation::Operation::fixture(
                 "binding-fixture".into(),
                 crate::storage::cell_operation::Datum::String("same logical dimension".into()),
             ),

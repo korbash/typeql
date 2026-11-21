@@ -244,11 +244,11 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
     use crate::formula::Expression;
     use crate::model::MetricShape;
     use crate::semantic_plan::{
-        values::{ExpressionPlan, Source, StaticType, Value as SavedValue},
+        values::{Source, StaticType, Value as SavedValue},
         Expr,
     };
 
-    fn literal(expression: &ExpressionPlan) -> &crate::datum::Datum {
+    fn literal(expression: &Expr) -> &crate::datum::Datum {
         let Expr::Node(node) = expression else {
             panic!("missing literal node")
         };

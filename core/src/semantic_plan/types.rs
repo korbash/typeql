@@ -25,56 +25,34 @@ pub(crate) enum Type {
 
 /// Inspection uses an externally tagged Type with a labeled set document.
 /// Canonical keys and persisted results use the enum directly.
-#[derive(Serialize)]
-#[serde(tag = "tag", rename_all = "snake_case")]
-enum SetInspection<'a> {
-    Empty,
-    Any,
-    Union {
-        parts: &'a [Type],
-    },
-    Intersection {
-        parts: &'a [Type],
-    },
-    Product {
-        left: &'a Type,
-        right: &'a Type,
-        fields: &'a [Component<Type>],
-    },
-    Literal {
-        primitive: &'a Type,
-        value: &'a Datum,
-    },
-    Refinement {
-        parent: &'a Type,
-        predicate: &'static str,
-        temporal: &'static str,
-        unit: &'static str,
-        step: Option<f64>,
-    },
-    #[serde(rename = "not")]
-    Negate {
-        parent: &'a Type,
-    },
-}
+struct InspectSet<'a>(&'a Node<Type>);
 
-impl<'a> From<&'a Node<Type>> for SetInspection<'a> {
-    fn from(node: &'a Node<Type>) -> Self {
-        match node {
-            Node::Empty => Self::Empty,
-            Node::Any => Self::Any,
-            Node::Union { parts } => Self::Union { parts },
-            Node::Intersection { parts } => Self::Intersection { parts },
+impl Serialize for InspectSet<'_> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("tag", self.0.tag())?;
+        match self.0 {
+            Node::Empty | Node::Any => (),
+            Node::Union { parts } | Node::Intersection { parts } => {
+                map.serialize_entry("parts", parts)?;
+            }
             Node::Product {
                 left,
                 right,
                 fields,
-            } => Self::Product {
-                left,
-                right,
-                fields,
-            },
-            Node::Literal { primitive, value } => Self::Literal { primitive, value },
+            } => {
+                map.serialize_entry("left", left)?;
+                map.serialize_entry("right", right)?;
+                map.serialize_entry("fields", fields)?;
+            }
+            Node::Literal { primitive, value } => {
+                map.serialize_entry("primitive", primitive)?;
+                map.serialize_entry("value", value)?;
+            }
             Node::Refinement { parent, predicate } => {
                 let (predicate, temporal, unit, step) = match predicate {
                     Predicate::Integer => ("integer", "", "", None),
@@ -89,16 +67,17 @@ impl<'a> From<&'a Node<Type>> for SetInspection<'a> {
                         *step,
                     ),
                 };
-                Self::Refinement {
-                    parent,
-                    predicate,
-                    temporal,
-                    unit,
-                    step,
-                }
+                map.serialize_entry("parent", parent)?;
+                map.serialize_entry("predicate", predicate)?;
+                map.serialize_entry("temporal", temporal)?;
+                map.serialize_entry("unit", unit)?;
+                map.serialize_entry("step", &step)?;
             }
-            Node::Negate { parent } => Self::Negate { parent },
+            Node::Negate { parent } => {
+                map.serialize_entry("parent", parent)?;
+            }
         }
+        map.end()
     }
 }
 
@@ -123,8 +102,9 @@ impl Serialize for Type {
                 variant.serialize_field("parent", parent)?;
                 variant.end()
             }
-            Self::Set(node) if serializer.is_human_readable() => serializer
-                .serialize_newtype_variant("Type", 3, "Set", &SetInspection::from(node.as_ref())),
+            Self::Set(node) if serializer.is_human_readable() => {
+                serializer.serialize_newtype_variant("Type", 3, "Set", &InspectSet(node.as_ref()))
+            }
             Self::Set(node) => serializer.serialize_newtype_variant("Type", 3, "Set", node),
             Self::Cube(schema) => serializer.serialize_newtype_variant("Type", 4, "Cube", schema),
             Self::CubeLevel(roles) => {

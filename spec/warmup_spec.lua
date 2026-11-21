@@ -25,7 +25,7 @@ describe('Warmup caches',function()
   it('matches construction errors only inside the asserted callback',function()
     scoped_construction_errors()
   end)
-  it('records physical representations and one explicit decoder call without barriers',function()
+  it('records physical representations and one explicit decoder call',function()
     local native=require('typeql.native')
     local ns=tq.file_namespace('reverse_builder_item')
     local dimension=tq.dimension(tq.String)
@@ -34,25 +34,23 @@ describe('Warmup caches',function()
     Item:declare('id',tq.String,{inverse=true})
     Item:declare('amount',tq.Number)
     local calls=0
-    expect.transport({barriers=0},function()
-      native.construction_scope(function()
-        local view=dimension.with_namespace(tq.file_namespace('physical_columns'))
-        view.public_id=Item.id
-        view.amount_cents=Item.amount*100
-        local source=view:materialized_as{database='fixture',table='reverse_builder'}
-        Item:from({source=source},function(reads)
-          calls=calls+1
-          local raw=reads.source.with_namespace(source.columns)
-          local out=reads.source.with_namespace(tq.file_namespace('reverse_builder_output'))
-          out.id=raw.public_id
-          out.amount=raw.amount_cents/100
-          return out
-        end,{identity='id'})
-      end)
+    native.construction_scope(function()
+      local view=dimension.with_namespace(tq.file_namespace('physical_columns'))
+      view.public_id=Item.id
+      view.amount_cents=Item.amount*100
+      local source=view:materialized_as{database='fixture',table='reverse_builder'}
+      Item:from({source=source},function(reads)
+        calls=calls+1
+        local raw=reads.source.with_namespace(source.columns)
+        local out=reads.source.with_namespace(tq.file_namespace('reverse_builder_output'))
+        out.id=raw.public_id
+        out.amount=raw.amount_cents/100
+        return out
+      end,{identity='id'})
     end)
     expect.equal(calls,1)
   end)
-  it('records conversion arguments without construction barriers',function()
+  it('records conversion arguments',function()
     local native=require('typeql.native')
     local ns=tq.file_namespace('converted_inputs')
     ns.Row=tq.dimension(tq.Number)
@@ -64,20 +62,18 @@ describe('Warmup caches',function()
     Row:declare('clock',tq.TimeOfDay)
     Row:declare('year',tq.Year)
     require('spec.saved_support').bind(Row,{'id','amount','text','stamp','clock','year'},'converted_inputs')
-    expect.transport({barriers=0},function()
-      local converted=native.construction_scope(function()
-        local out=Row.with_namespace(tq.file_namespace('converted_outputs'))
-        out.rounded=Row.amount:round(2)
-        out.epoch=Row.amount:to_datetime{unit='millisecond'}
-        out.parsed=Row.text:to_datetime{format='YYYY-MM-DD'}
-        out.numeric=Row.text:to_number('999.99')
-        out.has_text=Row.text:contains('needle')
-        out.elapsed=Row.stamp:diff(Row.stamp,{unit='hour'})
-        out.zone=Row.stamp:to_timezone('UTC')
-        out.hour=Row.clock:to_hour()
-        out.year_number=Row.year:to_number()
-        return out
-      end)
+    native.construction_scope(function()
+      local out=Row.with_namespace(tq.file_namespace('converted_outputs'))
+      out.rounded=Row.amount:round(2)
+      out.epoch=Row.amount:to_datetime{unit='millisecond'}
+      out.parsed=Row.text:to_datetime{format='YYYY-MM-DD'}
+      out.numeric=Row.text:to_number('999.99')
+      out.has_text=Row.text:contains('needle')
+      out.elapsed=Row.stamp:diff(Row.stamp,{unit='hour'})
+      out.zone=Row.stamp:to_timezone('UTC')
+      out.hour=Row.clock:to_hour()
+      out.year_number=Row.year:to_number()
+      return out
     end)
   end)
   it('publishes callable metadata without capturing Lua upvalue values',function()

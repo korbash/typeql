@@ -6,7 +6,6 @@ use crate::storage::{CellFormula, CellId, CellInput};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 type Result<T> = std::result::Result<T, crate::CoreError>;
-pub(crate) type ExpressionPlan = Expr;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Source {
     Unit,
@@ -26,15 +25,15 @@ pub(crate) enum Source {
     },
     Filter {
         input: Box<Source>,
-        predicate: ExpressionPlan,
+        predicate: Expr,
     },
     Group {
         input: Box<Source>,
-        dimensions: Vec<ExpressionPlan>,
+        dimensions: Vec<Expr>,
     },
     Cube {
         input: Box<Source>,
-        axes: Vec<ExpressionPlan>,
+        axes: Vec<Expr>,
         schema: super::CubeSchema,
     },
 }
@@ -47,7 +46,7 @@ pub(crate) struct MetricType {
 pub(crate) struct MetricPlan {
     pub shape: crate::model::MetricShape,
     pub source: Source,
-    pub expression: ExpressionPlan,
+    pub expression: Expr,
     pub properties: crate::metric_properties::Properties,
     pub unique: bool,
 }
@@ -74,7 +73,7 @@ pub(crate) enum Value {
         source: Option<Source>,
     },
     Literal {
-        expression: ExpressionPlan,
+        expression: Expr,
     },
     Namespace(String),
     Callable(crate::lua_boundary::CallableKey),
@@ -176,6 +175,16 @@ impl Expr {
     }
 }
 impl Source {
+    pub(super) fn declared_input(&self) -> Result<Option<&CellId>> {
+        match self {
+            Self::Input(id) => Ok(Some(id)),
+            Self::Unit => Ok(None),
+            _ => Err(crate::CoreError::Internal(
+                "operation produced an undeclared source".into(),
+            )),
+        }
+    }
+
     /// Exact population inclusion justified by the expression itself. A filter
     /// only removes facts; a union requires coverage of every input population.
     /// This never guesses inclusion between two independent physical reads.
@@ -408,7 +417,7 @@ mod tests {
     }
     fn formula(operation: &str, inputs: &[&str]) -> CellFormula {
         CellFormula {
-            operation: crate::storage::cell_operation::Operation::Fixture(
+            operation: crate::storage::cell_operation::Operation::fixture(
                 operation.into(),
                 Default::default(),
             ),
@@ -418,7 +427,7 @@ mod tests {
                 .collect(),
         }
     }
-    fn metric(source: Source, expression: ExpressionPlan) -> Value {
+    fn metric(source: Source, expression: Expr) -> Value {
         Value::Metric(MetricPlan {
             shape: crate::model::MetricShape::Scalar,
             source,
@@ -431,7 +440,7 @@ mod tests {
             unique: false,
         })
     }
-    fn add(left: &str, right: &str) -> ExpressionPlan {
+    fn add(left: &str, right: &str) -> Expr {
         Expr::Node(Box::new(Expression {
             meta: Metadata::default(),
             kind: ExpressionKind::Binary {

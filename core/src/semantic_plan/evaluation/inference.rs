@@ -47,7 +47,7 @@ impl InputGraph {
     }
     fn expression(
         &mut self,
-        expr: ExpressionPlan,
+        expr: Expr,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<usize> {
         if let Expr::Input(id) = expr {
@@ -60,7 +60,7 @@ impl InputGraph {
     fn populate(
         &mut self,
         index: usize,
-        expr: ExpressionPlan,
+        expr: Expr,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<()> {
         match expr {
@@ -86,7 +86,7 @@ impl InputGraph {
 impl Evaluator {
     pub(super) fn infer_formula(
         &mut self,
-        formula: &ExpressionPlan,
+        formula: &Expr,
         fallback: &Type,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Type> {

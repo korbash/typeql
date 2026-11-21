@@ -2,10 +2,7 @@
 //! substitution enter this same typed body; narrowing never filters its source.
 use super::*;
 use crate::formula::ExpressionKind;
-use crate::{
-    formula::{Branch, Metadata},
-    temporal::Builtins,
-};
+use crate::formula::{Branch, Metadata};
 impl Evaluator {
     fn case_value(
         &mut self,
@@ -14,7 +11,7 @@ impl Evaluator {
         narrowed: Option<&Type>,
         population: Option<&super::super::values::ResolvedSourceKey>,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<(ExpressionPlan, Type)> {
+    ) -> Result<(Expr, Type)> {
         match (&value.value.value, &value.value.r#type) {
             (Value::Literal { .. }, StaticType::Literal(dtype)) => {
                 Ok((Expr::Input(value.cell.clone()), dtype.clone()))

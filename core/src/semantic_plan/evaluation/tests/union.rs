@@ -1,7 +1,7 @@
 use super::*;
 fn dimension(cells: &mut Cells, dtype: &Type) -> CellId {
     let f = CellFormula {
-        operation: crate::storage::cell_operation::Operation::Fixture(
+        operation: crate::storage::cell_operation::Operation::fixture(
             "fixture-union-dimension".into(),
             crate::storage::cell_operation::Datum::from(json!(dtype)),
         ),

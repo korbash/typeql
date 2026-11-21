@@ -37,7 +37,6 @@ function M.to_uri(path)
   local prefix = path:sub(1,2) == '//' and 'file:' or (path:match('^%a:/') and 'file:///' or 'file://')
   return prefix .. path:gsub('[^%w%-%._~/:]', function(c) return ('%%%02X'):format(c:byte()) end)
 end
-M.executable_suffix = M.windows and '.exe' or ''
 -- Lua uses .so for C modules on both Linux and macOS; Cargo's macOS .dylib
 -- is copied to that module name during the build.
 return M

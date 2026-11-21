@@ -16,7 +16,7 @@ use typeql_core::lua_boundary::{CallMemo, LuaRequest, LuaResponse, StorageReques
 use typeql_core::{
     CoreError, Engine, EngineInputs, ModulePath, ModulePlan, ModuleStep, Transaction,
 };
-use typeql_protocol::engine::{Call, Codec, Reply, VERSION};
+use typeql_protocol::engine::{self, Call, Reply, VERSION};
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -560,7 +560,6 @@ struct IncomingCall {
     engine: u64,
     notification: bool,
     label: String,
-    barrier: bool,
     request: Result<IncomingRequest, CoreError>,
 }
 
@@ -574,8 +573,7 @@ enum IncomingRequest {
 enum TransportRequest {
     Handshake {
         version: u32,
-        engine_hash: Option<String>,
-        encoding: Option<String>,
+        engine_hash: String,
     },
     ModuleExecuting {
         name: String,
@@ -609,10 +607,6 @@ impl From<Call> for IncomingCall {
             call["operation"].as_str().unwrap_or(""),
             call["method"].as_str().unwrap_or("")
         );
-        let barrier = call
-            .as_object_mut()
-            .and_then(|fields| fields.remove("_construction_barrier"))
-            .is_some_and(|value| value == true);
         let request = if call["operation"] == "transport" {
             call.as_object_mut().unwrap().remove("operation");
             serde_json::from_value(call).map(IncomingRequest::Transport)
@@ -625,7 +619,6 @@ impl From<Call> for IncomingCall {
             engine,
             notification,
             label,
-            barrier,
             request,
         }
     }
@@ -635,7 +628,6 @@ impl From<Call> for IncomingCall {
 pub(crate) struct RebuildOutcome {
     pub(crate) storage: typeql_core::StorageStats,
     pub(crate) modules: Vec<String>,
-    pub(crate) barriers: u64,
     pub(crate) memo_hits: u64,
     pub(crate) committed: bool,
     pub(crate) error: Option<CoreError>,
@@ -672,7 +664,6 @@ struct State {
     rebuild_failure: Option<CoreError>,
     rebuild_modules: Vec<String>,
     name_scopes: Vec<(String, bool)>,
-    rebuild_barriers: u64,
     rebuild_memo_hits: u64,
 }
 impl State {
@@ -859,7 +850,6 @@ impl State {
             rebuild_failure: None,
             rebuild_modules: Vec::new(),
             name_scopes: Vec::new(),
-            rebuild_barriers: 0,
             rebuild_memo_hits: 0,
         };
 
@@ -977,7 +967,6 @@ impl State {
         self.rebuilding = true;
         self.rebuild_failure = None;
         self.rebuild_modules.clear();
-        self.rebuild_barriers = 0;
         self.rebuild_memo_hits = 0;
         Ok(())
     }
@@ -1025,7 +1014,6 @@ impl State {
         Ok(RebuildOutcome {
             storage,
             modules: std::mem::take(&mut self.rebuild_modules),
-            barriers: self.rebuild_barriers,
             memo_hits: self.rebuild_memo_hits,
             committed,
             error: finish_error,
@@ -1164,9 +1152,6 @@ impl State {
             } else {
                 bound.is_some()
             };
-        if measured && packet.barrier {
-            self.rebuild_barriers += 1;
-        }
         let trace = std::env::var_os("TYPEQL_STORAGE_TRACE").is_some();
         let IncomingCall {
             session: claimed,
@@ -1218,23 +1203,13 @@ impl State {
         if let Ok(IncomingRequest::Transport(TransportRequest::Handshake {
             version,
             engine_hash,
-            encoding,
         })) = &incoming
         {
-            if *version != VERSION
-                || engine_hash
-                    .as_deref()
-                    .is_some_and(|hash| hash != typeql_core::ENGINE_HASH)
-            {
+            if *version != VERSION || engine_hash != typeql_core::ENGINE_HASH {
                 return Err("incompatible engine transport version".into());
             }
             entry.handshake = true;
-            let encoding = if encoding.as_deref() == Some("msgpack") {
-                "msgpack"
-            } else {
-                "json"
-            };
-            return Ok(json!({"version": VERSION, "encoding": encoding}));
+            return Ok(json!({"version": VERSION}));
         }
         if !entry.handshake || entry.engine != Some(engine_id) {
             return Err("unbound engine session".into());
@@ -1303,8 +1278,8 @@ impl State {
                     Ok(Value::Bool(true))
                 };
             }
-            // Imports can observe source files before the explicit Lua command.
-            if command == Transaction::Begin && engine.owner == Some(session) {
+            // A disk script owns its configured snapshot from binding onward.
+            if command == Transaction::Begin && entry.script && engine.owner == Some(session) {
                 if let Some(path) = script {
                     engine.engine.script_module_begin(path)?;
                 }
@@ -1359,11 +1334,8 @@ impl State {
         {
             return wire_value(engine.engine.storage_stats()?);
         }
-        if engine.owner.is_none() {
-            if !self.rebuilding {
-                engine.engine.command(Transaction::Begin)?;
-            }
-            engine.owner = Some(session);
+        if engine.owner != Some(session) {
+            return Err("explicit begin required".into());
         }
         match incoming {
             Ok(IncomingRequest::Lua(request)) => {
@@ -1512,7 +1484,7 @@ fn wire_value(value: impl serde::Serialize) -> Result<Value, CoreError> {
     serde_json::to_value(value).map_err(|error| CoreError::Internal(error.to_string()))
 }
 
-async fn frame(input: &mut (impl AsyncRead + Unpin)) -> Result<Option<(Codec, Vec<Call>)>, String> {
+async fn frame(input: &mut (impl AsyncRead + Unpin)) -> Result<Option<Vec<Call>>, String> {
     let mut header = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -1552,8 +1524,7 @@ async fn frame(input: &mut (impl AsyncRead + Unpin)) -> Result<Option<(Codec, Ve
         .read_exact(&mut body)
         .await
         .map_err(|e| e.to_string())?;
-    let codec = Codec::detect(&body);
-    codec.decode(&body).map(|calls| Some((codec, calls)))
+    engine::decode(&body).map(Some)
 }
 async fn connection(
     stream: impl AsyncRead + AsyncWrite + Unpin + 'static,
@@ -1562,14 +1533,11 @@ async fn connection(
 ) {
     let (input, mut output) = tokio::io::split(stream);
     let mut input = tokio::io::BufReader::new(input);
-    let (responses, mut receive) = channel::unbounded_channel::<(
-        Codec,
-        Vec<bool>,
-        tokio::sync::oneshot::Receiver<Vec<Reply>>,
-    )>();
+    let (responses, mut receive) =
+        channel::unbounded_channel::<(Vec<bool>, tokio::sync::oneshot::Receiver<Vec<Reply>>)>();
     let (closed, mut closure) = tokio::sync::oneshot::channel();
     let writer = tokio::task::spawn_local(async move {
-        while let Some((codec, notifications, response)) = receive.recv().await {
+        while let Some((notifications, response)) = receive.recv().await {
             let Ok(response) = response.await else {
                 break;
             };
@@ -1582,7 +1550,7 @@ async fn connection(
                 continue;
             }
             let mut bytes = Vec::new();
-            if codec.write(&mut bytes, &response).is_err() {
+            if engine::write(&mut bytes, &response).is_err() {
                 bytes.clear();
                 let failures: Vec<_> = response
                     .iter()
@@ -1590,7 +1558,7 @@ async fn connection(
                         Reply::failure("resource-limit", "engine response exceeds frame limit", 0)
                     })
                     .collect();
-                if codec.write(&mut bytes, &failures).is_err() {
+                if engine::write(&mut bytes, &failures).is_err() {
                     break;
                 }
             }
@@ -1603,7 +1571,7 @@ async fn connection(
     });
     loop {
         let framed = tokio::select! {result=frame(&mut input)=>result,_=&mut closure=>break};
-        let Ok(Some((codec, calls))) = framed else {
+        let Ok(Some(calls)) = framed else {
             break;
         };
         let (answer, result) = tokio::sync::oneshot::channel();
@@ -1615,7 +1583,7 @@ async fn connection(
                 answer,
             ))
             .is_err()
-            || responses.send((codec, notifications, result)).is_err()
+            || responses.send((notifications, result)).is_err()
         {
             break;
         }
@@ -1647,7 +1615,7 @@ mod tests {
                 output: endpoint.stream,
             };
             let reply = client
-                .call(json!({"operation":"transport","method":"handshake","version":VERSION}));
+                .call(json!({"operation":"transport","method":"handshake","version":VERSION,"engine_hash":typeql_core::ENGINE_HASH}));
             assert!(reply.ok);
             client.engine = host
                 .bind(client.session, builder)
@@ -1667,8 +1635,7 @@ mod tests {
                 engine: self.engine,
                 call,
             };
-            protocol::write_message(&mut self.output, &serde_json::to_value([packet]).unwrap())
-                .unwrap();
+            engine::write(&mut self.output, &[packet]).unwrap();
         }
         fn batch(&mut self, calls: Vec<Value>) -> Vec<Reply> {
             let calls: Vec<_> = calls
@@ -1680,9 +1647,9 @@ mod tests {
                     call,
                 })
                 .collect();
-            protocol::write_message(&mut self.output, &serde_json::to_value(calls).unwrap())
-                .unwrap();
-            serde_json::from_value(protocol::read_message(&mut self.input).unwrap().unwrap())
+            engine::write(&mut self.output, &calls).unwrap();
+            protocol::read_frame_with(&mut self.input, engine::decode)
+                .unwrap()
                 .unwrap()
         }
         fn command(&mut self, method: &str) {
@@ -1775,6 +1742,7 @@ mod tests {
         let save = save_probe(&path, "committed");
         let (send, receive) = mpsc::channel();
         let waiter = std::thread::spawn(move || {
+            second.command("begin");
             let result = second.call(read);
             assert!(second.call(save).ok);
             second.command("commit");
@@ -1788,6 +1756,7 @@ mod tests {
         waiter.join().unwrap();
         assert_eq!(host.stats().unwrap()["aborts"], 1);
         let mut third = Client::new(&host);
+        third.command("begin");
         let saved = third.call(read_probe(&path));
         assert!(saved.ok, "{:?}", saved.error);
         assert_eq!(saved.value["output"]["value"], "committed");
@@ -1926,6 +1895,7 @@ mod tests {
         assert!(replies.iter().all(|r| r.ok));
         assert_eq!(replies[2].value["value"], "first");
         assert_eq!(replies[3].value["value"], "second");
+        client.command("begin");
         let saved = client.call(read_probe(&path));
         assert!(saved.ok, "{:?}", saved.error);
         assert_eq!(saved.value["output"]["value"], "second");
@@ -2011,10 +1981,21 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
     }
 
     #[test]
-    fn aborted_sessions_reject_implicit_work_until_explicit_begin() {
+    fn writes_and_module_reads_require_an_explicit_begin_after_connect_and_abort() {
         let (root, host) = fixture();
         let path = probe_path(&root);
         let mut c = Client::new(&host);
+        assert_eq!(
+            c.call(read_probe(&path)).error.unwrap().message,
+            "explicit begin required"
+        );
+        assert_eq!(
+            c.call(save_probe(&path, "before begin"))
+                .error
+                .unwrap()
+                .message,
+            "explicit begin required"
+        );
         c.command("begin");
         assert!(c.call(read_probe(&path)).ok);
         assert!(c.call(save_probe(&path, "aborted")).ok);

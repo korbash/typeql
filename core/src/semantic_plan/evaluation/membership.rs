@@ -4,7 +4,6 @@ use crate::formula::ExpressionKind;
 use crate::{
     formula::Metadata,
     semantic_plan::{membership as kernel, values::SetPlan},
-    temporal::Builtins,
 };
 use cell_operation::{Argument as Syntax, Datum, TableKey};
 impl Evaluator {
@@ -146,8 +145,8 @@ impl Evaluator {
         output: super::super::BinaryValue,
         inputs: &[Input],
     ) -> Result<Completed> {
-        let domain = match &output.source {
-            Source::Input(id) => match &inputs
+        let domain = match output.source.declared_input()? {
+            Some(id) => match &inputs
                 .iter()
                 .find(|i| &i.cell == id)
                 .ok_or("check source is not an input")?
@@ -158,14 +157,9 @@ impl Evaluator {
                 StaticType::Set(dtype) => dtype.clone(),
                 _ => return Err("check source has no domain".into()),
             },
-            Source::Unit => Type::Base(super::super::identity::BaseIdentity::Builtin(
+            None => Type::Base(super::super::identity::BaseIdentity::Builtin(
                 super::super::identity::BuiltinKind::Unit,
             )),
-            _ => {
-                return Err(crate::CoreError::Internal(
-                    "check produced an undeclared source".into(),
-                ))
-            }
         };
         let properties =
             inferred_properties(crate::model::MetricShape::Scalar, output.nullable, inputs);

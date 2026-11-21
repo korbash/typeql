@@ -214,11 +214,7 @@ pub(crate) enum NameProvenance {
         description: Option<String>,
     },
     #[cfg(test)]
-    Fixture {
-        definition: Option<DeclarationLocation>,
-        doc: Option<String>,
-        explicit_doc: Option<String>,
-    },
+    Fixture(super::test_support::FixtureName),
 }
 
 #[derive(Serialize)]
@@ -389,7 +385,7 @@ impl NameMetadata {
             NameProvenance::Declaration { publication, .. }
             | NameProvenance::Export { publication, .. } => publication.explicit_doc.as_deref(),
             #[cfg(test)]
-            NameProvenance::Fixture { explicit_doc, .. } => explicit_doc.as_deref(),
+            NameProvenance::Fixture(fixture) => fixture.explicit_doc.as_deref(),
             _ => None,
         }
     }
@@ -477,22 +473,6 @@ impl NameMetadata {
         self.provenance
             .refresh_from_publication(&current.provenance);
     }
-
-    #[cfg(test)]
-    pub(crate) fn fixture(
-        owner: impl Into<String>,
-        definition: Option<DeclarationLocation>,
-        doc: Option<String>,
-    ) -> Self {
-        Self::new(
-            NameOwner::from_module(owner),
-            NameProvenance::Fixture {
-                definition,
-                explicit_doc: doc.clone(),
-                doc,
-            },
-        )
-    }
 }
 
 impl NameProvenance {
@@ -513,7 +493,7 @@ impl NameProvenance {
             Self::Builtin { definition, .. } => definition.as_ref(),
             Self::CallResult { declaration } => declaration.as_deref().and_then(Self::definition),
             #[cfg(test)]
-            Self::Fixture { definition, .. } => definition.as_ref(),
+            Self::Fixture(fixture) => fixture.definition.as_ref(),
             _ => None,
         }
     }
@@ -525,7 +505,7 @@ impl NameProvenance {
             }
             Self::CallResult { declaration } => declaration.as_deref().and_then(Self::doc),
             #[cfg(test)]
-            Self::Fixture { doc, .. } => doc.as_deref(),
+            Self::Fixture(fixture) => fixture.doc.as_deref(),
             _ => None,
         }
     }
@@ -539,7 +519,7 @@ impl NameProvenance {
                 declaration: Some(declaration),
             } => declaration.set_doc(next),
             #[cfg(test)]
-            Self::Fixture { doc, .. } => *doc = next,
+            Self::Fixture(fixture) => fixture.doc = next,
             _ => {}
         }
     }
@@ -624,10 +604,11 @@ impl NameProvenance {
                 declaration: Some(declaration),
             } => declaration.visit_locations(visit)?,
             #[cfg(test)]
-            Self::Fixture {
-                definition: Some(location),
-                ..
-            } => visit(location)?,
+            Self::Fixture(fixture) => {
+                if let Some(location) = &mut fixture.definition {
+                    visit(location)?;
+                }
+            }
             _ => {}
         }
         Ok(())

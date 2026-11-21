@@ -68,7 +68,6 @@ impl Graph {
         Ok(())
     }
     pub(super) fn builtin_type(&self, name: &str) -> Result<crate::semantic_plan::Type> {
-        use crate::temporal::Builtins;
         self.with_builtin_types(|types| types.require(name).cloned())
     }
     pub(super) fn with_builtin_types<T>(

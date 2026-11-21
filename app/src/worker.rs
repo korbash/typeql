@@ -762,7 +762,7 @@ impl Worker {
             };
             write_message(
                 &mut process.input,
-                &json!({"engine":engine.engine,"reset_binding":engine.reset,"operation":operation,"request":request,"report_model_inputs":true,"builder":builder}),
+                &json!({"engine":engine.engine,"reset_binding":engine.reset,"operation":operation,"request":request,"builder":builder}),
             )?;
             let deadline = self.deadline;
             receive_reply(&process.output, self.cancellation.as_ref(), deadline)
@@ -792,10 +792,6 @@ impl Worker {
             }
         }
         let value = result?;
-        *self.wave.entry("construction_barriers".into()).or_default() += value["transport"]
-            ["construction_barriers"]
-            .as_u64()
-            .unwrap_or(0);
         for key in ["object_writes", "record_write_bytes"] {
             *self.wave.entry(key.into()).or_default() +=
                 value["storage"][key].as_u64().unwrap_or(0);
@@ -838,7 +834,7 @@ fn trace(operation: &str, response: &Value, elapsed: Duration) {
         .collect();
     eprintln!(
         "typeql-engine: {}",
-        json!({"methods":t["methods"],"storage":response["storage"],"operation":operation,"error":response["error"],"calls":t["calls"],"construction_barriers":t["construction_barriers"],"construction_methods":t["construction_methods"],"sent_bytes":t["sent_bytes"],"received_bytes":t["received_bytes"],"host_ns":host,"transport_ns":exchange.saturating_sub(host),"lua_ns":wall.saturating_sub(exchange),"wall_ns":wall,"top_count":top_count,"top_time":top_time,"modules":response["module_events"]})
+        json!({"methods":t["methods"],"storage":response["storage"],"operation":operation,"error":response["error"],"calls":t["calls"],"sent_bytes":t["sent_bytes"],"received_bytes":t["received_bytes"],"host_ns":host,"transport_ns":exchange.saturating_sub(host),"lua_ns":wall.saturating_sub(exchange),"wall_ns":wall,"top_count":top_count,"top_time":top_time,"modules":response["module_events"]})
     );
 }
 
@@ -1383,7 +1379,7 @@ return true
             crate::requests::evaluate_explorer(&mut worker, &fixture.root, &old)
                 .unwrap_err()
                 .message
-                .contains("временно недоступны")
+                .contains(crate::requests::EXPLORER_NEEDS_SAVED)
         );
         let ambiguous = json!({"args":["--explorer",json!({"method":"open","selector":{"saved":addresses[0],"path":"fixture.first"}}).to_string()]});
         assert!(

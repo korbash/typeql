@@ -105,9 +105,7 @@ local function normalize(value,options)
   if options then state=as_view(view(value,options)) end
   local chain=J.array()
   for i,original in ipairs(state.views) do
-    local fact=copy(original)
-    assert(fact.map==nil,'namespace map has been removed')
-    chain[i]=fact
+    chain[i]=copy(original)
   end
   return {namespace=state.namespace,views=chain}
 end

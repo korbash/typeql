@@ -56,27 +56,25 @@ describe('Rust core boundary',function()
     expect.equal(value.leaf,'preserved')
   end)
 
-  it('records method calls and grouped formulas without construction barriers',function()
+  it('records method calls and grouped formulas',function()
     local ns=tq.file_namespace('builtin_formula_input')
     ns.Item=tq.dimension(tq.Number)
     local Item=ns.Item.with_namespace(ns)
     Item:declare('id',tq.Number,{inverse=true})
     Item:declare('amount',tq.Number)
     require('spec.saved_support').bind(Item,{'id','amount'},'formula_items',{{id=1,amount=5}})
-    expect.transport({barriers=0},function()
-      local output,grouped,classified,built=native.construction_scope(function()
-        local amount=Item.amount
-        local condition=amount:gt(0)
-        local classified=condition:choose('positive','other')
-        local total=amount:sum{by={item_id=Item.id}}
-        local out=Item.with_namespace(tq.file_namespace('classification'))
-        out.kind=classified
-        local built=Item.id:literal('builder')
-        out.label=built
-        local grouped=total:defined().with_namespace(tq.file_namespace('grouped_amount'))
-        grouped.total=total
-        return out,grouped,classified,built
-      end)
+    native.construction_scope(function()
+      local amount=Item.amount
+      local condition=amount:gt(0)
+      local classified=condition:choose('positive','other')
+      local total=amount:sum{by={item_id=Item.id}}
+      local out=Item.with_namespace(tq.file_namespace('classification'))
+      out.kind=classified
+      local built=Item.id:literal('builder')
+      out.label=built
+      local grouped=total:defined().with_namespace(tq.file_namespace('grouped_amount'))
+      grouped.total=total
+      return out,grouped,classified,built
     end)
   end)
   it('keeps the row source and false and null in ordered symbolic cases',function()
@@ -86,15 +84,13 @@ describe('Rust core boundary',function()
     Row:declare('id',tq.Number,{inverse=true})
     Row:declare('amount',tq.Number)
     require('spec.saved_support').bind(Row,{'id','amount'},'case_rows',{{id=1,amount=5}})
-    expect.transport({barriers=0},function()
-      local out=native.construction_scope(function()
-        local result=Row.with_namespace(tq.file_namespace('case_output'))
-        result.flag=Row:case{{true,false},default=true}
-        result.absent=Row:case{{true,nil},default=1}
-        result.amount=Row:case{{false,0},{Row.amount:gt(0),Row.amount},default=nil}
-        result.certain=Row:case{{true,Row.amount},default=0}
-        return result
-      end)
+    native.construction_scope(function()
+      local result=Row.with_namespace(tq.file_namespace('case_output'))
+      result.flag=Row:case{{true,false},default=true}
+      result.absent=Row:case{{true,nil},default=1}
+      result.amount=Row:case{{false,0},{Row.amount:gt(0),Row.amount},default=nil}
+      result.certain=Row:case{{true,Row.amount},default=0}
+      return result
     end)
     expect.raises('case condition must be a set or Bool metric',function() return Row:case{{Row.amount,'invalid'}} end)
   end)
@@ -105,10 +101,8 @@ describe('Rust core boundary',function()
     Item:declare('id',tq.Number,{inverse=true})
     Item:declare('optional',tq.String|nil)
     require('spec.saved_support').bind(Item,{'id','optional'},'optional_items',{{id=1,optional='present'},{id=2}})
-    expect.transport({barriers=0},function()
-      local selected=native.construction_scope(function()
-        return Item.optional:defined().with_namespace(schema:only{'optional'})
-      end)
+    native.construction_scope(function()
+      return Item.optional:defined().with_namespace(schema:only{'optional'})
     end)
   end)
 

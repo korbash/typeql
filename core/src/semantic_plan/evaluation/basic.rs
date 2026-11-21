@@ -3,7 +3,6 @@ use super::*;
 use crate::formula::ExpressionKind;
 use crate::semantic_plan::{basic as kernel, BinaryValue};
 use crate::storage_kind::StorageKind as Kind;
-use crate::temporal::Builtins;
 use cell_operation::{Argument as Syntax, Datum};
 impl Evaluator {
     pub(super) fn basic_input(
@@ -258,8 +257,8 @@ impl Evaluator {
         let result = output.returns;
         let scalar =
             crate::semantics::scalar(&result, self.builtins.require("Null")?, output.nullable)?;
-        let domain = match &output.source {
-            Source::Input(id) => metric(
+        let domain = match output.source.declared_input()? {
+            Some(id) => metric(
                 inputs
                     .iter()
                     .find(|input| input.cell == *id)
@@ -268,12 +267,7 @@ impl Evaluator {
             .1
             .domain
             .clone(),
-            Source::Unit => metric(first)?.1.domain.clone(),
-            _ => {
-                return Err(crate::CoreError::Internal(
-                    "scalar kernel produced an undeclared source".into(),
-                ))
-            }
+            None => metric(first)?.1.domain.clone(),
         };
         let properties =
             inferred_properties(crate::model::MetricShape::Scalar, scalar.nullable, &inputs);

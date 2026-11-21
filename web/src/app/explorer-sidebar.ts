@@ -260,5 +260,5 @@ export class ExplorerSidebar {
   mixed(files:string[]) { return !this.checked(files) && files.some(f=>!this.state.disabled().has(f)); }
   count(files:string[],direction:'incoming'|'outgoing') { return files.reduce((n,f)=>n+(this.counts().get(f)?.[direction] || 0),0); }
   color(file:string) { const palette=['#398dcc','#7b6cb0','#42977d','#bb873f','#b96e87','#568fa1']; let hash=0; for(const ch of file) hash=(hash*31+ch.charCodeAt(0))>>>0; return palette[hash%palette.length]; }
-  openFile(path:string,line=1) { this.code.open(path,line,this.code.context(this.state.selection()?.url || '')); }
+  openFile(path:string,line=1) { this.code.open(path,line); }
 }

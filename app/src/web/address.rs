@@ -16,40 +16,32 @@ pub fn encode(value: &str) -> String {
 }
 
 pub fn validate(value: Value) -> ApiResult<Value> {
-    if !value.is_object()
-        || (!valid_path(&value["path"])
-            && !value["locator"].is_object()
-            && !value["saved"].is_object())
-    {
-        return Err(ApiError::new(
-            400,
-            "Выберите актуальную модель или выражение",
-        ));
-    }
-    if let Some(saved) = value.get("saved") {
+    let invalid = || ApiError::new(400, "Выберите актуальную модель или выражение");
+    let fields = value.as_object().ok_or_else(invalid)?;
+    if let Some(saved) = fields.get("saved") {
         typeql_protocol::protocol::SavedAddress::parse(saved)
             .map_err(|message| ApiError::new(400, message))?;
-        if value.as_object().is_some_and(|fields| {
-            fields
-                .keys()
-                .any(|key| key != "saved" && key != "generation")
-        }) {
+        if fields
+            .keys()
+            .any(|key| key != "saved" && key != "generation")
+        {
             return Err(ApiError::new(400, "Неоднозначная ссылка"));
         }
-    }
-    if let Some(locator) = value.get("locator") {
-        if !locator.is_object()
-            || locator["uri"]
-                .as_str()
-                .is_none_or(|v| !v.starts_with("file://") || !v.ends_with(".lua"))
-            || locator["anchor"]
-                .as_str()
-                .is_none_or(|v| !matches(r"^[a-f0-9]{16}$", v))
-            || super::integer(&locator["position"]["line"]).is_none()
-            || super::integer(&locator["position"]["character"]).is_none()
-        {
-            return Err(ApiError::new(400, "Некорректная ссылка на выражение"));
-        }
+    } else if !valid_path(&value["path"])
+        || fields.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "path"
+                    | "arguments"
+                    | "generation"
+                    | "reference"
+                    | "member"
+                    | "dimension"
+                    | "component"
+            )
+        })
+    {
+        return Err(invalid());
     }
     for (key, regex, message) in [
         ("reference", r"^dimension\d+$", "Некорректная ссылка на тип"),
@@ -83,11 +75,10 @@ pub fn object(selector: &Value) -> ApiResult<String> {
     } else if let Some(path) = selector["path"].as_str().filter(|s| !s.is_empty()) {
         format!("/m/{}", encode(path))
     } else {
-        let bytes = serde_json::to_vec(&selector["locator"]).map_err(ApiError::internal)?;
-        format!(
-            "/e/{}",
-            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
-        )
+        return Err(ApiError::new(
+            400,
+            "Выберите актуальную модель или выражение",
+        ));
     };
     let mut query = Vec::new();
     if let Some(args) = selector.get("arguments").filter(|v| !v.is_null()) {
@@ -116,12 +107,7 @@ pub fn saved(selector: &Value) -> ApiResult<typeql_protocol::protocol::SavedAddr
         return typeql_protocol::protocol::SavedAddress::parse(saved)
             .map_err(|error| ApiError::new(400, error));
     }
-    let error = if selector.get("locator").is_some() {
-        crate::requests::EXPLORER_LOCATOR
-    } else {
-        crate::requests::EXPLORER_NEEDS_SAVED
-    };
-    Err(ApiError::new(422, error))
+    Err(ApiError::new(422, crate::requests::EXPLORER_NEEDS_SAVED))
 }
 
 /// Attach the shared revision to derived links.
@@ -138,10 +124,7 @@ pub fn decorate(mut value: Value) -> Value {
             Value::Object(fields) => {
                 for (key, item) in fields {
                     if key == "url" {
-                        if let Some(url) = item
-                            .as_str()
-                            .filter(|v| v.starts_with("/m/") || v.starts_with("/e/"))
-                        {
+                        if let Some(url) = item.as_str().filter(|v| v.starts_with("/m/")) {
                             let mut url = url.to_owned();
                             let mut extra = Vec::new();
                             if !url.contains("generation=")
