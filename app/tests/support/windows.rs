@@ -158,6 +158,31 @@ return count
     );
 }
 
+fn grouped_cte_count(sql: &str) -> usize {
+    use sqlparser::{
+        ast::{GroupByExpr, SetExpr, Statement},
+        dialect::SnowflakeDialect,
+        parser::Parser,
+    };
+    let statements = Parser::parse_sql(&SnowflakeDialect {}, sql).unwrap();
+    let [Statement::Query(query)] = &statements[..] else {
+        panic!("expected a query: {sql}");
+    };
+    query
+        .with
+        .iter()
+        .flat_map(|with| &with.cte_tables)
+        .filter(|cte| {
+            matches!(
+                cte.query.body.as_ref(),
+                SetExpr::Select(select) if matches!(
+                    &select.group_by, GroupByExpr::Expressions(keys, _) if !keys.is_empty()
+                )
+            )
+        })
+        .count()
+}
+
 fn assert_sql_groups_projected_lookups(sql: &str) {
     use sqlparser::{
         ast::{Expr, GroupByExpr, Query, SelectItem, SetExpr, Statement},
@@ -249,7 +274,8 @@ fn saved_group_and_cube_windows_order_population_keys() {
     let grouped = aggregate_sql(&model, "demo/model.lua");
     let plain = aggregate_sql(&model, "demo/plain.lua");
     let grouped_sql = grouped["sql"].as_str().unwrap();
-    assert!(grouped_sql.contains("GROUP BY") && grouped_sql.contains("LAG("), "{grouped_sql}");
+    assert!(grouped_cte_count(grouped_sql) > 0, "{grouped_sql}");
+    assert!(grouped_sql.contains("LAG("), "{grouped_sql}");
     assert_sql_groups_projected_lookups(plain["sql"].as_str().unwrap());
     let cube = aggregate_sql(&model, "demo/cube.lua");
     let sql = cube["sql"].as_str().unwrap();

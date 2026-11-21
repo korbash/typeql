@@ -390,11 +390,11 @@ impl View<'_> {
                     }
                     if name == crate::model::FACT_IDENTITY {
                         let source = self.source(owner, formula, plan)?;
-                        if matches!(source, model::Source::Unit) {
-                            return self.unit_value();
-                        }
                         if let Some(group) = source.grouping() {
                             return self.group_identity(group.dimensions());
+                        }
+                        if source.plan().is_none() {
+                            return self.unit_value();
                         }
                     }
                 }

@@ -1220,6 +1220,97 @@ fn sql_rejects_cyclic_expression_graphs() {
         .contains("cyclic"));
 }
 
+#[cfg(test)]
+#[test]
+fn aggregate_stage_diagnostics_distinguish_incompatible_keys_from_missing_planner_state() {
+    use crate::CoreError;
+
+    let mut compiler = Compiler::new(Graph {
+        version: 1,
+        expressions: crate::formula::Expressions::standalone(),
+        plans: vec![],
+        entries: vec![],
+        source: Source::Unit,
+        row_plan: None,
+        export_grouping: false,
+        grouping: None,
+        dialect: dialect(),
+    })
+    .unwrap();
+    let mut add = |kind| {
+        compiler
+            .graph
+            .expressions
+            .add(Expression {
+                kind,
+                meta: Default::default(),
+            })
+            .unwrap()
+    };
+    let key = add(ExpressionKind::Literal { value: 1.into() });
+    let other_key = add(ExpressionKind::Literal { value: 2.into() });
+    let cube = add(ExpressionKind::Cube { value: key });
+    let mut aggregate = |dimension| {
+        add(ExpressionKind::Aggregate {
+            name: Aggregate::Count,
+            metric: key,
+            dimensions: vec![dimension],
+            metric_source: None,
+        })
+    };
+    let first = aggregate(key);
+    let other = aggregate(other_key);
+    let rolled = aggregate(cube);
+    let population = |dimension| Source::Group {
+        input: Box::new(Source::Unit),
+        dimensions: vec![dimension],
+        dimension_filter: None,
+        key: None,
+    };
+    let mut join = |left, right, source: Option<&Source>| {
+        compiler
+            .join_aggregate_branches(vec![], 0, vec![vec![left], vec![right]], source, true)
+            .unwrap_err()
+    };
+    assert_eq!(
+        join(first, other, Some(&population(key))),
+        CoreError::Invalid("aggregate branches have no common result keys".into())
+    );
+    assert_eq!(
+        join(first, first, None),
+        CoreError::Internal("aggregate branches lack a result population".into())
+    );
+    assert_eq!(
+        join(first, first, Some(&Source::Unit)),
+        CoreError::Internal("aggregate branches lack a grouped result population".into())
+    );
+    assert_eq!(
+        join(first, first, Some(&population(other_key))),
+        CoreError::Invalid("aggregate branches have no proven common group identity".into())
+    );
+    assert_eq!(
+        join(rolled, rolled, Some(&population(cube))),
+        CoreError::Invalid("aggregate branches need a common ordinary grouping".into())
+    );
+    let mut renderer = Renderer::default();
+    assert_eq!(
+        compiler
+            .aggregate_columns(&[], &[cube], &mut renderer, true)
+            .unwrap_err(),
+        CoreError::Internal("missing grouping flag".into())
+    );
+    let reserved = Entry {
+        name: "__typeql_grouping_1".into(),
+        expression: key,
+    };
+    assert_eq!(
+        compiler
+            .aggregate_columns(&[reserved], &[cube], &mut renderer, true)
+            .unwrap_err(),
+        CoreError::Invalid("reserved grouping column __typeql_grouping_1".into())
+    );
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Grouping {
     // Retained in the query packet consumed by the Explorer.
@@ -1615,9 +1706,21 @@ impl Compiler {
         Ok(aggregates)
     }
 
-    fn aggregate_inputs(&mut self, aggregates: &[Id]) -> Result<(Vec<Id>, Option<Source>)> {
+    fn aggregate_inputs(
+        &mut self,
+        aggregates: &[Id],
+        result_population: Option<&Source>,
+    ) -> Result<(Vec<Id>, Option<Source>)> {
         let mut inputs = Vec::new();
-        let mut population = None;
+        let mut population = result_population
+            .and_then(Source::grouping)
+            .and_then(|group| match group {
+                Source::Group { input, .. } if input.grouping().is_some() => {
+                    inputs.extend(input.dimension_filter());
+                    Some(input.as_ref().clone())
+                }
+                _ => None,
+            });
         for id in aggregates {
             if let ExpressionKind::Aggregate {
                 metric,
@@ -1874,6 +1977,16 @@ impl Compiler {
         dimensions.iter().map(|id| self.key(*id)).collect()
     }
 
+    fn group_identity(&mut self, dimensions: &[Id]) -> Result<Vec<(usize, Option<usize>)>> {
+        dimensions
+            .iter()
+            .map(|&id| {
+                let fact = self.fact_key(id)?.map(|key| self.key(key)).transpose()?;
+                Ok((self.key(id)?, fact))
+            })
+            .collect()
+    }
+
     fn join_aggregate_branches(
         &mut self,
         entries: Vec<Entry>,
@@ -1883,10 +1996,10 @@ impl Compiler {
         export: bool,
     ) -> Result<String> {
         let dimensions = self.dimensions(&branches[0])?;
-        let shared_keys = self.dimension_keys(&dimensions)?;
+        let shared_keys = self.group_identity(&dimensions)?;
         for branch in &branches[1..] {
             let keys = self.dimensions(branch)?;
-            if self.dimension_keys(&keys)? != shared_keys {
+            if self.group_identity(&keys)? != shared_keys {
                 return Err("aggregate branches have no common result keys".into());
             }
         }
@@ -1894,12 +2007,15 @@ impl Compiler {
         let mut from = Vec::new();
         let mut keys = Vec::new();
         if !dimensions.is_empty() {
-            let population =
-                population.ok_or("aggregate branches need an explicit result population")?;
-            let group = population
-                .grouping()
-                .ok_or("aggregate branches need an explicit grouped result population")?;
-            if export || self.dimension_keys(group.dimensions())? != shared_keys {
+            let population = population.ok_or_else(|| {
+                crate::CoreError::Internal("aggregate branches lack a result population".into())
+            })?;
+            let group = population.grouping().ok_or_else(|| {
+                crate::CoreError::Internal(
+                    "aggregate branches lack a grouped result population".into(),
+                )
+            })?;
+            if self.group_identity(group.dimensions())? != shared_keys {
                 return Err("aggregate branches have no proven common group identity".into());
             }
             let alias = quote("__aggregate_rows");
@@ -1983,14 +2099,7 @@ impl Compiler {
                 ));
             }
         }
-        let mut columns = Vec::new();
-        for entry in entries {
-            columns.push(format!(
-                "{} AS {}",
-                self.render(entry.expression, &mut renderer)?,
-                quote(&entry.name)
-            ));
-        }
+        let columns = self.aggregate_columns(&entries, &dimensions, &mut renderer, export)?;
         let mut sql = vec![format!("SELECT\n  {}", columns.join(",\n  "))];
         sql.extend(from);
         sql.extend(self.joins(&renderer)?);
@@ -2021,7 +2130,7 @@ impl Compiler {
                 return self.select(columns, input, "__aggregate_input", &renderer, Vec::new());
             }
         }
-        let (dependencies, input_population) = self.aggregate_inputs(&aggregates)?;
+        let (dependencies, input_population) = self.aggregate_inputs(&aggregates, population)?;
         let (input, alias, mut renderer) = if dependencies.is_empty() {
             let mut expressions = entries
                 .iter()
@@ -2085,7 +2194,9 @@ impl Compiler {
                         renderer
                             .partition_grouping
                             .get(&self.key(*id)?)
-                            .ok_or("missing grouping flag")?,
+                            .ok_or_else(|| {
+                                crate::CoreError::Internal("missing grouping flag".into())
+                            })?,
                         quote(&name)
                     ));
                 }

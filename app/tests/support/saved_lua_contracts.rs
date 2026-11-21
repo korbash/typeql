@@ -381,3 +381,39 @@ fn declared_bot_subtype_keeps_five_inherited_and_two_specific_bindings() {
 fn membership_filter_keeps_five_inherited_and_two_specific_bindings() {
     assert_seven_bot_columns("User:filter(User:is(Bot))");
 }
+
+#[test]
+fn saved_filters_with_published_or_conjoined_predicates_keep_the_broad_type() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.use('filter_types')
+ns.User=tq.dimension(tq.Number)
+ns.Bot=tq.dimension(tq.Number,{parent=ns.User})
+local User,Bot=ns.User.with_namespace(ns),ns.Bot
+User:declare('active',tq.Bool)
+User.is_bot=User:is(Bot)
+ns.Direct=User:filter(User:is(Bot))
+ns.Alias=User:filter(User.is_bot)
+ns.Conjoined=User:filter(User:is(Bot):and_(User.active))
+return ns.Alias
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]));
+    let set_type = |name| {
+        let declaration = report["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row[0] == "filter_types" && row[1] == name)
+            .unwrap();
+        let inspected = model.rpc("typeql/inspect", json!({"cell":declaration[2]["cell"]}));
+        let dtype = &inspected["result"]["type"]["Set"];
+        assert!(dtype.is_object(), "{name}: {inspected}");
+        dtype.clone()
+    };
+    assert_ne!(set_type("Bot"), set_type("User"));
+    assert_eq!(set_type("Direct"), set_type("Bot"));
+    assert_eq!(set_type("Alias"), set_type("User"));
+    assert_eq!(set_type("Conjoined"), set_type("User"));
+}

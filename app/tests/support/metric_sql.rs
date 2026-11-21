@@ -150,6 +150,89 @@ return out
 }
 
 #[test]
+fn grouped_branches_feed_country_means_from_the_same_buyer_population() {
+    let source = r#"
+local tq=require('typeql')
+local Deal=require('demo.deals')
+local groups=tq.file_namespace('buyers');tq.set_default_namespace(groups)
+local by={buyer=Deal.buyer,country=Deal.country}
+local count=Deal:count{by=by}
+local buyers=count:defined().with_namespace(groups)
+local big=Deal:filter(Deal.amount:gte(10)).with_namespace(tq.namespace('metric_sql'))
+buyers.total=big.amount:sum{by={big_buyer=big.buyer,big_country=big.country}}
+buyers.deals=count
+local means=(buyers.total+buyers.deals):avg{by={mean_country=buyers.country}}
+local counts=buyers.deals:avg{by={mean_country=buyers.country}}
+local countries=counts:defined().with_namespace(tq.file_namespace('countries'))
+countries.country=counts:defined().with_namespace(groups).mean_country
+countries.mean=means
+countries.mean_deals=counts
+local summary=tq.Unit.with_namespace(tq.file_namespace('summary'))
+summary.largest=(countries.mean+countries.mean_deals):max()
+return {countries=countries,summary=summary}
+"#;
+    let model = Model::new(&[
+        ("demo/deals.lua", DEALS),
+        ("demo/reports.lua", source),
+        (
+            "demo/model.lua",
+            "require('demo.summary'); return require('demo.reports').countries",
+        ),
+        ("demo/summary.lua", "return require('demo.reports').summary"),
+    ]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]));
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let sql = query["sql"].as_str().unwrap_or_else(|| panic!("{query}"));
+    let summary = aggregate_sql(&model, "demo/summary.lua");
+    let rows = json!([
+        {"id":1,"country":"RU","buyer":"a","amount":10},
+        {"id":2,"country":"RU","buyer":"a","amount":20},
+        {"id":3,"country":"RU","buyer":"b","amount":10},
+        {"id":4,"country":"RU","buyer":"b","amount":5},
+        {"id":5,"country":"RU","buyer":"c","amount":5},
+        {"id":6,"country":"KZ","buyer":"a","amount":15},
+        {"id":7,"country":"RU","amount":200},
+        {"id":8,"country":"FR","buyer":"f"}
+    ]);
+    let fixture = json!({
+        "tables":[deal_table(rows)],
+        "queries":[{"name":"two lower branches per buyer","sql":sql,
+            "parameters":query["parameters"],"expected":[
+                {"country":"RU","mean":22,"mean_deals":5.0/3.0},
+                {"country":"KZ","mean":16,"mean_deals":1},
+                {"country":"FR","mean":null,"mean_deals":1}
+            ]},
+            {"name":"upper aggregate over the joined groups","sql":summary["sql"],
+             "parameters":summary["parameters"],"expected":[{"largest":22.0+5.0/3.0}]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 2);
+}
+
+#[test]
+fn aggregates_on_one_filtered_population_share_a_grouped_cte() {
+    let source = r#"
+local tq=require('typeql')
+local Deal=require('demo.deals')
+local groups=tq.file_namespace('buyers');tq.set_default_namespace(groups)
+local big=Deal:filter(Deal.amount:gte(10)).with_namespace(tq.namespace('metric_sql'))
+local total=big.amount:sum{by={buyer=big.buyer}}
+local buyers=total:defined().with_namespace(groups)
+buyers.total=total
+buyers.deals=big:count{by={buyer=big.buyer}}
+local out=tq.Unit.with_namespace(tq.file_namespace('out'))
+out.total=(buyers.total+buyers.deals):sum()
+return out
+"#;
+    let model = Model::new(&[("demo/deals.lua", DEALS), ("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let sql = query["sql"].as_str().unwrap_or_else(|| panic!("{query}"));
+    assert_eq!(grouped_cte_count(sql), 1, "{sql}");
+}
+
+#[test]
 fn fact_is_an_ordinary_metric_name_and_the_old_call_is_rejected() {
     let source = r#"
 local tq=require('typeql')
@@ -186,15 +269,40 @@ local Deal=require('demo.deals')
 local ns=tq.namespace('metric_sql')
 local low=Deal:filter(Deal.amount:lt(20)).with_namespace(ns)
 local high=Deal:filter(Deal.amount:gte(20)).with_namespace(ns)
+local low_total=low.amount:sum()
+local high_total=high.amount:sum()
 local out=tq.Unit.with_namespace(tq.file_namespace('out'))
-out.low_sales=low.amount:sum()
-out.high_sales=high.amount:sum()
+out.low_sales=low_total
+out.high_sales=high_total
+require('demo.empty')
+require('demo.filtered')
 return out
 "#;
-    let model = Model::new(&[("demo/deals.lua", DEALS), ("demo/model.lua", source)]);
+    let separate = source
+        .replace("require('demo.empty')", "")
+        .replace("require('demo.filtered')", "");
+    let empty = separate
+        .replace("Deal.amount:lt(20)", "Deal.amount:lt(0)")
+        .replace(
+            "tq.Unit.with_namespace",
+            "low_total:defined().with_namespace",
+        );
+    let filtered = separate.replace(
+        "return out",
+        "return tq.Unit:filter(out.low_sales:lt(0)).with_namespace(tq.file_namespace('out'))",
+    );
+    let model = Model::new(&[
+        ("demo/deals.lua", DEALS),
+        ("demo/model.lua", source),
+        ("demo/empty.lua", &empty),
+        ("demo/filtered.lua", &filtered),
+    ]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let query = aggregate_sql(&model, "demo/model.lua");
+    let empty = aggregate_sql(&model, "demo/empty.lua");
+    assert!(empty["sql"].is_string(), "{empty}");
+    let filtered = aggregate_sql(&model, "demo/filtered.lua");
     let rows = json!([
         {"id":1,"country":"RU","buyer":"a","amount":10},
         {"id":2,"country":"RU","buyer":"a","amount":20},
@@ -206,9 +314,13 @@ return out
     let fixture = json!({
         "tables":[deal_table(rows)],
         "queries":[{"name":"independently filtered totals","sql":query["sql"],
-            "parameters":query["parameters"],"expected":[{"low_sales":35,"high_sales":220}]}]
+            "parameters":query["parameters"],"expected":[{"low_sales":35,"high_sales":220}]},
+            {"name":"empty result population","sql":empty["sql"],"parameters":empty["parameters"],
+             "expected":[]},
+            {"name":"filtered Unit result population","sql":filtered["sql"],"parameters":filtered["parameters"],
+             "expected":[]}]
     });
-    assert_eq!(sql_execution::check(&fixture, false), 1);
+    assert_eq!(sql_execution::check(&fixture, false), 3);
 }
 
 #[test]
