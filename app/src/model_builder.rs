@@ -58,12 +58,13 @@ pub struct ModelBuilder {
 static PROJECTS: OnceLock<Mutex<HashMap<PathBuf, Weak<ModelBuilder>>>> = OnceLock::new();
 impl ModelBuilder {
     pub fn shared(workspace: Workspace) -> Result<Arc<Self>, String> {
-        let mut projects = PROJECTS.get_or_init(Default::default).lock().unwrap();
-        if let Some(model) = projects
+        let projects = PROJECTS.get_or_init(Default::default);
+        let existing = projects
+            .lock()
+            .unwrap()
             .get(&workspace.root)
-            .and_then(Weak::upgrade)
-            .filter(|m| m.is_alive())
-        {
+            .and_then(Weak::upgrade);
+        if let Some(model) = existing.filter(|model| model.is_alive()) {
             return Ok(model);
         }
         workspace.verify()?;
@@ -83,6 +84,15 @@ impl ModelBuilder {
             remote: Some(remote),
             model_inputs: None,
         });
+        let mut projects = projects.lock().unwrap();
+        // Owner startup is serialized across processes by the per-workspace lock.
+        if let Some(existing) = projects
+            .get(&model.workspace.root)
+            .and_then(Weak::upgrade)
+            .filter(|model| model.is_alive())
+        {
+            return Ok(existing);
+        }
         projects.insert(model.workspace.root.clone(), Arc::downgrade(&model));
         Ok(model)
     }
@@ -183,6 +193,11 @@ impl ModelBuilder {
             model_inputs,
         }))
     }
+    #[cfg(test)]
+    pub(crate) fn with_status_lock<T>(&self, run: impl FnOnce() -> T) -> T {
+        let _status = self.shared.status.lock().unwrap();
+        run()
+    }
     pub(crate) fn model_inputs(&self) -> Option<&Value> {
         self.model_inputs.as_ref()
     }
@@ -209,7 +224,9 @@ impl ModelBuilder {
             if let Some(error) = &status.terminal_error {
                 return Err(error.clone());
             }
-            if cancel() || self.shared.stop.load(Ordering::Acquire) {
+            if saved::catch_request_panic("Owner request", &cancel)?
+                || self.shared.stop.load(Ordering::Acquire)
+            {
                 return Err(RequestFailure::cancelled());
             }
             if status.completed >= ticket {
@@ -239,7 +256,9 @@ impl ModelBuilder {
         if let Some(error) = &status.terminal_error {
             return Err(error.clone());
         }
-        if cancel() || self.shared.stop.load(Ordering::Acquire) {
+        if saved::catch_request_panic("Owner request", &cancel)?
+            || self.shared.stop.load(Ordering::Acquire)
+        {
             return Err(RequestFailure::cancelled());
         }
         status.operations.push_back(SavedOperation {
@@ -255,7 +274,9 @@ impl ModelBuilder {
             if let Some(error) = &status.terminal_error {
                 return Err(error.clone());
             }
-            if cancel() || self.shared.stop.load(Ordering::Acquire) {
+            if saved::catch_request_panic("Owner request", &cancel)?
+                || self.shared.stop.load(Ordering::Acquire)
+            {
                 flag.store(true, Ordering::Release);
                 return Err(RequestFailure::cancelled());
             }
@@ -479,6 +500,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
         let result = saved::catch_request_panic(
             "Saved rebuild",
             || -> Result<Value, RequestFailure> {
+                host.published()?;
                 let pending = pending?;
                 let revision = files.revision().map_err(|e| e.to_string())?;
                 let known: BTreeSet<_> = files
@@ -620,6 +642,25 @@ pub(crate) mod tests {
             .any(|name| { name[0] == "fixture" && name[1] == "edited" }));
         assert!(repaired["pending"].as_object().unwrap().is_empty());
     }
+    #[test]
+    fn module_error_preserves_literal_runtime_error_and_traceback_text() {
+        let fixture = Fixture::new();
+        let path = fixture.root.join("project.lua");
+        std::fs::write(
+            &path,
+            "error([[runtime error: legitimate\nstack traceback:\nliteral text]])",
+        )
+        .unwrap();
+        fixture.model.did_save(&path).unwrap();
+        let report = fixture.model.rebuild(|| false).unwrap();
+        assert!(
+            report["errors"].as_array().unwrap().iter().any(|error| {
+                error["message"] == "runtime error: legitimate\nstack traceback:\nliteral text"
+            }),
+            "{report}"
+        );
+    }
+
     impl Drop for Fixture {
         fn drop(&mut self) {
             self.model.shutdown();

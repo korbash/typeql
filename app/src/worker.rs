@@ -20,7 +20,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-pub const REQUEST_CANCELLED: &str = "TypeQL request cancelled";
 #[cfg(test)]
 #[path = "worker/editor_snapshot_tests.rs"]
 mod editor_snapshot_tests;
@@ -145,14 +144,13 @@ impl Process {
                     || deadline.is_some_and(Deadline::expired)
             })
             .map_err(|error| {
-                if deadline.is_some_and(Deadline::expired)
+                if error.reason == FailureReason::Cancelled
+                    && deadline.is_some_and(Deadline::expired)
                     && !cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
                 {
                     deadline.unwrap().failure()
-                } else if cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                    RequestFailure::cancelled()
                 } else {
-                    error.into()
+                    error
                 }
             })?;
         let mut command = Command::new(crate::platform::worker_binary()?);
@@ -351,7 +349,10 @@ fn module_result(response: &Value) -> Result<Option<String>, RequestFailure> {
         .unwrap_or("Module calculation failed");
     match response["code"].as_str() {
         Some("input-conflict") => Err(RequestFailure::new(FailureReason::InputsChanged, message)),
-        None | Some("invalid-request") => Ok(Some(message.into())),
+        None | Some("invalid-request") => response["cause"]
+            .as_str()
+            .map(|cause| Some(cause.into()))
+            .ok_or_else(|| RequestFailure::from("Lua module failure has no diagnostic cause")),
         Some(_) => Err(message.into()),
     }
 }
@@ -365,8 +366,9 @@ fn module_failures_preserve_the_boundary_between_diagnostics_and_build_errors() 
         assert_eq!(failure.reason, FailureReason::Internal);
         assert_eq!(failure.message, message);
     }
-    let diagnostic =
-        module_result(&json!({"ok":false,"code":"invalid-request","error":"bad expression"}));
+    let diagnostic = module_result(
+        &json!({"ok":false,"code":"invalid-request","error":"diagnostic context","cause":"bad expression"}),
+    );
     assert_eq!(diagnostic.unwrap().as_deref(), Some("bad expression"));
     let stale = module_result(&json!({"ok":false,"code":"input-conflict","error":"files changed"}));
     assert_eq!(stale.unwrap_err().reason, FailureReason::InputsChanged);
@@ -1786,17 +1788,14 @@ return true
             line: 2,
             character: 17,
         };
-        let request = EditorFixture {
-            path,
-            source: SOURCE.into(),
-            position,
-        };
-        assert_eq!(
-            request
-                .evaluate(&mut worker, &fixture.root, EditorOperation::Hover, None)
-                .unwrap_err(),
-            REQUEST_CANCELLED
-        );
+        let hover = syntax::hover(SOURCE, position).unwrap().unwrap();
+        let request =
+            EditorRead::hover_or_definition(EditorOperation::Hover, &hover, &path, SOURCE, None);
+        let failure = worker
+            .evaluate_saved(&fixture.root, SavedRequest::Editor(request))
+            .err()
+            .expect("cancelled request");
+        assert_eq!(failure.reason, FailureReason::Cancelled);
         cancel.store(false, Ordering::Release);
         fixture.hover(&mut worker, SOURCE, json!([]));
         assert_eq!(

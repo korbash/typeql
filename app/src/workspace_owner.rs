@@ -299,18 +299,18 @@ impl Client {
         self.call_until("wait", Value::Null, cancel).map(|_| ())
     }
     pub fn endpoint(&self) -> Result<crate::engine_host::Endpoint, String> {
-        self.endpoint_cancellable(|| false)
+        self.endpoint_cancellable(|| false).map_err(String::from)
     }
     pub(crate) fn endpoint_cancellable(
         &self,
         cancel: impl Fn() -> bool,
-    ) -> Result<crate::engine_host::Endpoint, String> {
+    ) -> Result<crate::engine_host::Endpoint, RequestFailure> {
         let stream = self.open("connect", Value::Null)?;
         stream.set_nonblocking(true).map_err(|e| e.to_string())?;
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if cancel() {
-                return Err(crate::worker::REQUEST_CANCELLED.into());
+                return Err(RequestFailure::cancelled());
             }
             if Instant::now() >= deadline {
                 return Err("Engine connection timed out".into());
@@ -321,7 +321,7 @@ impl Client {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(2))
                 }
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(e.to_string().into()),
             }
         }
         stream.set_nonblocking(false).map_err(|e| e.to_string())?;
@@ -347,16 +347,28 @@ impl Client {
 }
 #[cfg(unix)]
 fn relay(mut tcp: Stream, mut unix: std::os::unix::net::UnixStream) {
-    let Ok(mut tcp_read) = tcp.try_clone() else {
-        return;
+    let (mut tcp_read, mut unix_write) = match tcp
+        .try_clone()
+        .and_then(|peer| Ok((peer, unix.try_clone()?)))
+    {
+        Ok(pair) => pair,
+        Err(error) => {
+            eprintln!("typeql: cannot relay owner engine connection: {error}");
+            return;
+        }
     };
-    let Ok(mut unix_write) = unix.try_clone() else {
-        return;
+    let other = match std::thread::Builder::new()
+        .name("typeql-owner-relay".into())
+        .spawn(move || {
+            let _ = std::io::copy(&mut tcp_read, &mut unix_write);
+            let _ = unix_write.shutdown(Shutdown::Write);
+        }) {
+        Ok(thread) => thread,
+        Err(error) => {
+            eprintln!("typeql: cannot start owner engine relay: {error}");
+            return;
+        }
     };
-    let other = std::thread::spawn(move || {
-        let _ = std::io::copy(&mut tcp_read, &mut unix_write);
-        let _ = unix_write.shutdown(Shutdown::Write);
-    });
     let _ = std::io::copy(&mut unix, &mut tcp);
     let _ = tcp.shutdown(Shutdown::Both);
     let _ = unix.shutdown(Shutdown::Both);
@@ -465,25 +477,50 @@ pub fn run(workspace: Workspace) -> Result<i32, String> {
                 );
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
                 let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                service
-                    .connections
-                    .lock()
-                    .unwrap()
-                    .insert(id, stream.try_clone().map_err(|e| e.to_string())?);
-                let service = service.clone();
-                tasks.push(std::thread::spawn(move || {
-                    let _connection = Connection {
-                        id,
-                        service: service.clone(),
-                    };
-                    let _ = handle(stream, &token, &workspace, model, owners, service);
-                }));
+                let tracked = match stream.try_clone() {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        eprintln!("typeql: cannot track owner connection: {error}");
+                        continue;
+                    }
+                };
+                service.connections.lock().unwrap().insert(id, tracked);
+                let connection = Connection {
+                    id,
+                    service: service.clone(),
+                };
+                match std::thread::Builder::new()
+                    .name("typeql-owner-connection".into())
+                    .spawn(move || {
+                        let _connection = connection;
+                        if let Err(error) = handle(
+                            stream,
+                            &token,
+                            &workspace,
+                            model,
+                            owners,
+                            _connection.service.clone(),
+                        ) {
+                            eprintln!("typeql: owner connection failed: {error}");
+                        }
+                    }) {
+                    Ok(task) => tasks.push(task),
+                    Err(error) => eprintln!("typeql: cannot start owner connection: {error}"),
+                }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                local_transport::wait_for_connection(&listener, Duration::from_millis(10))
-                    .map_err(|e| e.to_string())?;
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if let Err(error) =
+                    local_transport::wait_for_connection(&listener, Duration::from_millis(10))
+                {
+                    eprintln!("typeql: cannot wait for owner connections: {error}");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
             }
-            Err(e) => return Err(e.to_string()),
+            Err(error) => {
+                eprintln!("typeql: cannot accept owner connection: {error}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
     }
     if service.stop.load(std::sync::atomic::Ordering::Acquire) {
@@ -568,101 +605,108 @@ fn handle(
             &json!({"error":"Engine session belongs to another client"}),
         );
     }
-    let answer: Result<Value, RequestFailure> = (|| match method {
-        "execute_saved" => {
-            let request =
-                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
-            let peer = PeerWatch::start(&stream, &model)?;
-            Ok(crate::saved::wire(
-                model.execute_saved(request, || peer.gone())?,
-            )?)
-        }
-        "report" => {
-            #[cfg(test)]
-            if service
-                .panic_in_request
-                .swap(false, std::sync::atomic::Ordering::AcqRel)
-            {
-                panic!("injected owner request panic");
-            }
-            Ok(model.report()?)
-        }
-        "rebuild" => model.rebuild(|| false),
-        "explorer" => {
-            let mut web = service.web.lock().unwrap();
-            if web.as_ref().is_some_and(|service| service.is_finished()) {
-                web.take();
-            }
-            if web.is_none() {
-                *web = Some(crate::web::owned::Service::start(&workspace.root)?);
-            }
-            web.as_ref().unwrap().ensure_current(&workspace.root)?;
-            serde_json::to_value(&web.as_ref().unwrap().explorer).map_err(|e| e.to_string().into())
-        }
-        "connect" => {
-            let endpoint = model.host.connect()?;
-            let session = endpoint.session;
-            owners
-                .lock()
-                .unwrap()
-                .get_mut(owner)
-                .ok_or("Client context closed")?
-                .sessions
-                .insert(session);
-            #[cfg(unix)]
-            {
-                write(&stream, &json!({"result":{"session":session}}))?;
-                relay(
-                    stream.try_clone().map_err(|e| e.to_string())?,
-                    endpoint.stream,
-                );
-            }
-            #[cfg(windows)]
-            {
-                write(
-                    &stream,
-                    &json!({"result":{"session":session,"pipe":endpoint.pipe}}),
-                )?;
-            }
-            return Ok(Value::Null);
-        }
-        "disconnect" => {
-            model.host.disconnect(session);
-            if let Some(context) = owners.lock().unwrap().get_mut(owner) {
-                context.sessions.remove(&session);
-            }
-            Ok(Value::Null)
-        }
-        "wait" => {
-            let peer = PeerWatch::start(&stream, &model)?;
-            model.wait(|| peer.gone())?;
-            Ok(Value::Null)
-        }
-        "saved" => {
-            let paths: Vec<std::path::PathBuf> = serde_json::from_value(params["paths"].clone())
-                .map_err(|_| RequestFailure::invalid("Missing saved file paths"))?;
-            if paths.iter().any(|path| !path.starts_with(&workspace.root)) {
-                return Err(RequestFailure::invalid("Saved file is outside workspace"));
-            }
-            if params["discover"] == true {
-                model.did_change_files(paths)?;
-            } else {
-                model.record_saved(paths)?;
-            }
-            Ok(Value::Null)
-        }
-        "stats" => Ok(model.host.stats()?),
+    let answer =
+        crate::saved::catch_request_panic("Owner request", || -> Result<Value, RequestFailure> {
+            match method {
+                "execute_saved" => {
+                    let request = serde_json::from_value(params.clone())
+                        .map_err(|error| error.to_string())?;
+                    let peer = PeerWatch::start(&stream, &model)?;
+                    Ok(crate::saved::wire(
+                        model.execute_saved(request, || peer.gone())?,
+                    )?)
+                }
+                "report" => Ok(model.report()?),
+                "rebuild" => model.rebuild(|| false),
+                "explorer" => {
+                    let mut web = service.web.lock().unwrap();
+                    crate::saved::catch_request_panic("Explorer startup", || {
+                        if web.as_ref().is_some_and(|service| service.is_finished()) {
+                            web.take();
+                        }
+                        if web.is_none() {
+                            *web = Some(crate::web::owned::Service::start(&workspace.root)?);
+                        }
+                        let active = web.as_ref().unwrap();
+                        active.ensure_current(&workspace.root)?;
+                        serde_json::to_value(&active.explorer).map_err(|e| e.to_string().into())
+                    })?
+                }
+                "connect" => {
+                    #[cfg(unix)]
+                    let relay_stream = stream.try_clone().map_err(|e| e.to_string())?;
+                    let endpoint = model.host.connect()?;
+                    let session = endpoint.session;
+                    owners
+                        .lock()
+                        .unwrap()
+                        .get_mut(owner)
+                        .ok_or("Client context closed")?
+                        .sessions
+                        .insert(session);
+                    #[cfg(unix)]
+                    {
+                        write(&stream, &json!({"result":{"session":session}}))?;
+                        relay(relay_stream, endpoint.stream);
+                    }
+                    #[cfg(windows)]
+                    {
+                        write(
+                            &stream,
+                            &json!({"result":{"session":session,"pipe":endpoint.pipe}}),
+                        )?;
+                    }
+                    return Ok(Value::Null);
+                }
+                "disconnect" => {
+                    model.host.disconnect(session);
+                    if let Some(context) = owners.lock().unwrap().get_mut(owner) {
+                        context.sessions.remove(&session);
+                    }
+                    Ok(Value::Null)
+                }
+                "wait" => {
+                    let peer = PeerWatch::start(&stream, &model)?;
+                    model.wait(|| {
+                        #[cfg(test)]
+                        if service
+                            .panic_in_request
+                            .swap(false, std::sync::atomic::Ordering::AcqRel)
+                        {
+                            panic!("injected owner request panic");
+                        }
+                        peer.gone()
+                    })?;
+                    Ok(Value::Null)
+                }
+                "saved" => {
+                    let paths: Vec<std::path::PathBuf> =
+                        serde_json::from_value(params["paths"].clone())
+                            .map_err(|_| RequestFailure::invalid("Missing saved file paths"))?;
+                    if paths.iter().any(|path| !path.starts_with(&workspace.root)) {
+                        return Err(RequestFailure::invalid("Saved file is outside workspace"));
+                    }
+                    if params["discover"] == true {
+                        model.did_change_files(paths)?;
+                    } else {
+                        model.record_saved(paths)?;
+                    }
+                    Ok(Value::Null)
+                }
+                "stats" => Ok(model.host.stats()?),
 
-        "environment_names" => Ok(json!(model.host.environment_names()?)),
-        "script" => {
-            let environment = params["environment"].clone();
-            Ok(json!(model
-                .host
-                .bind_script_context(session, environment)?))
-        }
-        "inputs" => Ok(json!(model.input_version()?)),
-        _ => Err(format!("Unknown workspace owner operation: {method}").into()),
-    })();
+                "environment_names" => Ok(json!(model.host.environment_names()?)),
+                "script" => {
+                    let environment = params["environment"].clone();
+                    Ok(json!(model
+                        .host
+                        .bind_script_context(session, environment)?))
+                }
+                "inputs" => Ok(json!(model.input_version()?)),
+                _ => Err(format!("Unknown workspace owner operation: {method}").into()),
+            }
+        })
+        .and_then(|answer| answer);
     if method == "connect" && answer.is_ok() {
         return Ok(());
     }
@@ -714,12 +758,16 @@ fn panicking_owner_handler_does_not_stop_later_requests_or_rebuilds() {
     service
         .panic_in_request
         .store(true, std::sync::atomic::Ordering::Release);
-    let _failed = request("report");
+    let (failed, connection) = request("wait");
     assert!(!service
         .panic_in_request
         .load(std::sync::atomic::Ordering::Acquire));
-    let (report, connection) = request("report");
+    let (report, report_connection) = request("report");
+    report_connection.unwrap().unwrap();
     connection.unwrap().unwrap();
+    let failure = operation_result(failed.unwrap()).unwrap_err();
+    assert_eq!(failure.reason, crate::saved::FailureReason::Internal);
+    assert!(failure.message.contains("injected owner request panic"));
     assert_eq!(report.unwrap()["result"]["revision"], baseline["revision"]);
 
     let path = fixture.root.join("project.lua");

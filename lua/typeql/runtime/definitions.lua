@@ -44,13 +44,20 @@ local function execute_code(fn,...)
   return table.unpack(result,2,result.n)
 end
 M.execute_code=execute_code
-function M.execute_module(chunk,name,path,source)
+function M.execute_module(chunk,name,path,source,on_error)
   local previous=executing_module
   executing_module={name=name,source=source};loaded_sources[path]=source
-  local values=table.pack(pcall(execute_code,chunk,name,path))
+  local function run()
+    return N.execute_code(xpcall,chunk,N.capture_failure,name,path)
+  end
+  local values=table.pack(pcall(run))
   executing_module=previous
   if not values[1] then error(values[2],0) end
-  return table.unpack(values,2,values.n)
+  if not values[2] then
+    on_error(values[3])
+    error(N.error_value(values[3]),0)
+  end
+  return table.unpack(values,3,values.n)
 end
 local function clean(value)
   if value~=J.null then return value end

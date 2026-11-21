@@ -5,9 +5,33 @@ local paths = require('typeql.paths')
 local native=require('typeql._host')
 assert(native.abi==12, 'incompatible TypeQL SDK ABI; rebuild the SDK')
 local M={library=paths.normalize(assert(package.searchpath('typeql.native',package.path)))}
+local error_mt={__tostring=function(self) return tostring(self.message) end}
 local function failure(message,code)
   if not code then return message end
-  return setmetatable({message=message,code=code},{__tostring=function(self) return tostring(self.message) end})
+  return setmetatable({message=message,cause=message,code=code},error_mt)
+end
+function M.capture_failure(value)
+  if getmetatable(value)==error_mt then return value end
+  local message=tostring(value)
+  local cause=message
+  -- Lua adds the source prefix to string errors. Match it to a live
+  -- diagnostic frame; the remainder is user data, including all newlines.
+  if type(value)=='string' then
+    for level=2,64 do
+      local site=debug.getinfo(level,'Sl')
+      if not site then break end
+      if site.currentline>0 then
+        local prefix=site.short_src..':'..site.currentline..': '
+        if message:sub(1,#prefix)==prefix then cause=message:sub(#prefix+1);break end
+      end
+    end
+  end
+  return setmetatable({cause=cause,message=debug.traceback(message,2),original=value},error_mt)
+end
+function M.error_cause(value) return getmetatable(value)==error_mt and value.cause or tostring(value) end
+function M.error_value(value)
+  if getmetatable(value)==error_mt and not value.code then return value.original end
+  return value
 end
 M.execute_code=native.execute_code
 M.source_open=native.source_open
@@ -21,7 +45,7 @@ function M.emit(request)
   local success,message,code=native.emit(request)
   if not success then error(failure(message,code),2) end
 end
-function M.error_code(value) return type(value)=='table' and value.code or nil end
+function M.error_code(value) return getmetatable(value)==error_mt and value.code or nil end
 function M.observe(path,loaded_source)
   path=paths.normalize(path)
   M.request{operation='storage',method='file',path=path,loaded_source=loaded_source}
@@ -48,10 +72,7 @@ function M.command(fn,...)
       local path=package.searchpath(name,package.path)
       if path then M.observe(path) end
     end
-    local values=table.pack(xpcall(fn,function(err)
-      if type(err)=='table' then err.message=debug.traceback(tostring(err),2);return err end
-      return debug.traceback(tostring(err),2)
-    end,table.unpack(args,1,args.n)))
+    local values=table.pack(xpcall(fn,M.capture_failure,table.unpack(args,1,args.n)))
     if not values[1] then error(values[2],0) end
     local declarations=package.loaded['typeql.runtime.declarations']
     if declarations then declarations.finish_reads();declarations.flush() end

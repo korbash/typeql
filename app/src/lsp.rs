@@ -18,7 +18,11 @@ use std::{
         mpsc, Arc, Mutex,
     },
 };
-struct Job {
+enum Job {
+    Save { method: String, params: Value },
+    Request(Request),
+}
+struct Request {
     id: Value,
     method: String,
     params: Value,
@@ -43,6 +47,29 @@ fn request_error(id: Value, failure: RequestFailure) -> Value {
     }
     reply
 }
+fn finish_request(
+    output: &Mutex<impl Write>,
+    pending: &Pending,
+    job: Request,
+    result: Result<Value, RequestFailure>,
+) -> Result<(), String> {
+    let key = job.id.to_string();
+    let mut active = pending.lock().unwrap();
+    if job.cancel.load(Ordering::Acquire)
+        || !active
+            .get(&key)
+            .is_some_and(|cancel| Arc::ptr_eq(cancel, &job.cancel))
+    {
+        return Ok(());
+    }
+    active.remove(&key);
+    drop(active);
+    let reply = match result {
+        Ok(value) => response(job.id, value),
+        Err(failure) => request_error(job.id, failure),
+    };
+    protocol::write_message(&mut *output.lock().unwrap(), &reply)
+}
 fn record_notification_failure(root: &Path, method: &str, failure: RequestFailure) {
     crate::journal::event(
         root,
@@ -50,6 +77,43 @@ fn record_notification_failure(root: &Path, method: &str, failure: RequestFailur
         json!({"method":method,"reason":failure.reason,"message":failure.message}),
     );
     eprintln!("typeql: {method}: {failure}");
+}
+fn record_saved(
+    root: &Path,
+    runtime: &ModelBuilder,
+    method: &str,
+    params: &Value,
+) -> Result<Option<Value>, RequestFailure> {
+    let acknowledgement = if method == "textDocument/didSave" {
+        let uri = params["textDocument"]["uri"]
+            .as_str()
+            .ok_or_else(|| RequestFailure::invalid("Missing document URI"))?;
+        let path = crate::platform::uri_path(uri).map_err(RequestFailure::invalid)?;
+        runtime.did_save(&path)?;
+        Some(json!({"jsonrpc":"2.0","method":"typeql/saved","params":{"uri":uri}}))
+    } else {
+        let entries = params["files"]
+            .as_array()
+            .or(params["changes"].as_array())
+            .ok_or_else(|| RequestFailure::invalid("Missing changed file list"))?;
+        let mut paths = Vec::new();
+        for uri in entries
+            .iter()
+            .flat_map(|entry| [&entry["uri"], &entry["oldUri"], &entry["newUri"]])
+            .filter_map(Value::as_str)
+        {
+            match crate::platform::uri_path(uri) {
+                Ok(path) if path.starts_with(&root) => paths.push(path),
+                Ok(_) => (),
+                Err(error) => {
+                    record_notification_failure(&root, method, RequestFailure::invalid(error))
+                }
+            }
+        }
+        runtime.did_change_files(paths)?;
+        None
+    };
+    Ok(acknowledgement)
 }
 fn configured_explorer(root: &Path) -> Option<Explorer> {
     Some(Explorer {
@@ -62,8 +126,9 @@ fn configured_explorer(root: &Path) -> Option<Explorer> {
     })
 }
 struct Queue {
-    sender: Option<mpsc::SyncSender<Job>>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    sender: Option<mpsc::Sender<Job>>,
+    dispatch: Option<std::thread::JoinHandle<()>>,
+    evaluate: Option<std::thread::JoinHandle<()>>,
     pending: Pending,
 }
 impl Drop for Queue {
@@ -72,7 +137,10 @@ impl Drop for Queue {
             cancel.store(true, Ordering::Release);
         }
         self.sender.take();
-        if let Some(thread) = self.thread.take() {
+        for thread in [self.dispatch.take(), self.evaluate.take()]
+            .into_iter()
+            .flatten()
+        {
             let _ = thread.join();
         }
     }
@@ -99,15 +167,72 @@ fn serve_inner<W: Write + Send + 'static>(
     let output = Arc::new(Mutex::new(output));
     let pending: Pending = Default::default();
     let model: Arc<Mutex<Option<Arc<ModelBuilder>>>> = Default::default();
-    let (send, receive) = mpsc::sync_channel::<Job>(256);
+    let (send, receive) = mpsc::channel::<Job>();
+    let (evaluate, admitted) = mpsc::channel::<Request>();
+    let dispatch_root = root.clone();
+    let dispatch_output = output.clone();
+    let dispatch_pending = pending.clone();
+    let dispatch_model = model.clone();
+    let dispatch = std::thread::spawn(move || {
+        // Admit semantic requests in input order after recording preceding saves.
+        // Recording a later save must remain possible during an active rebuild.
+        while let Ok(job) = receive.recv() {
+            match job {
+                Job::Save { method, params } => {
+                    let result = crate::saved::catch_request_panic("LSP notification", || {
+                        let runtime = ModelBuilder::shared(Workspace::load(&dispatch_root)?)?;
+                        let result = record_saved(&dispatch_root, &runtime, &method, &params)?;
+                        *dispatch_model.lock().unwrap() = Some(runtime);
+                        Ok(result)
+                    })
+                    .and_then(|answer| answer);
+                    match result {
+                        Ok(Some(acknowledgement)) => {
+                            if protocol::write_message(
+                                &mut *dispatch_output.lock().unwrap(),
+                                &acknowledgement,
+                            )
+                            .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(failure) => {
+                            record_notification_failure(&dispatch_root, &method, failure)
+                        }
+                    }
+                }
+                Job::Request(job) if job.method == "typeql/rebuildReport" => {
+                    if job.cancel.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let result = crate::saved::catch_request_panic("LSP request", || {
+                        let runtime = ModelBuilder::shared(Workspace::load(&dispatch_root)?)?;
+                        *dispatch_model.lock().unwrap() = Some(runtime.clone());
+                        Ok(runtime.report()?)
+                    })
+                    .and_then(|answer| answer);
+                    if finish_request(&dispatch_output, &dispatch_pending, job, result).is_err() {
+                        break;
+                    }
+                }
+                Job::Request(job) => {
+                    if evaluate.send(job).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
     let job_root = root.clone();
     let job_output = output.clone();
     let job_pending = pending.clone();
     let job_model = model.clone();
-    let thread = std::thread::spawn(move || {
+    let evaluate = std::thread::spawn(move || {
         let mut worker = Worker::default();
         worker.configure_editor_policy();
-        while let Ok(job) = receive.recv() {
+        while let Ok(job) = admitted.recv() {
             if job.cancel.load(Ordering::Acquire) {
                 continue;
             }
@@ -205,23 +330,15 @@ fn serve_inner<W: Write + Send + 'static>(
                     Err(error)
                 }
             };
-            let key = job.id.to_string();
-            let active = job_pending.lock().unwrap().remove(&key);
-            if active.is_none() || job.cancel.load(Ordering::Acquire) {
-                continue;
-            }
-            let reply = match result {
-                Ok(value) => response(job.id, value),
-                Err(failure) => request_error(job.id, failure),
-            };
-            if protocol::write_message(&mut *job_output.lock().unwrap(), &reply).is_err() {
+            if finish_request(&job_output, &job_pending, job, result).is_err() {
                 break;
             }
         }
     });
     let queue = Queue {
         sender: Some(send),
-        thread: Some(thread),
+        dispatch: Some(dispatch),
+        evaluate: Some(evaluate),
         pending: pending.clone(),
     };
     let mut shutdown = false;
@@ -296,66 +413,25 @@ fn serve_inner<W: Write + Send + 'static>(
             | "workspace/didDeleteFiles"
             | "workspace/didRenameFiles"
             | "workspace/didChangeWatchedFiles" => {
-                let record = || -> Result<Option<Value>, RequestFailure> {
-                    let runtime = ModelBuilder::shared(Workspace::load(&root)?)?;
-                    let acknowledgement = if method == "textDocument/didSave" {
-                        let uri = params["textDocument"]["uri"]
-                            .as_str()
-                            .ok_or_else(|| RequestFailure::invalid("Missing document URI"))?;
-                        let path =
-                            crate::platform::uri_path(uri).map_err(RequestFailure::invalid)?;
-                        runtime.did_save(&path)?;
-                        Some(json!({"jsonrpc":"2.0","method":"typeql/saved","params":{"uri":uri}}))
-                    } else {
-                        let entries = params["files"]
-                            .as_array()
-                            .or(params["changes"].as_array())
-                            .ok_or_else(|| RequestFailure::invalid("Missing changed file list"))?;
-                        let mut paths = Vec::new();
-                        for uri in entries
-                            .iter()
-                            .flat_map(|entry| [&entry["uri"], &entry["oldUri"], &entry["newUri"]])
-                            .filter_map(Value::as_str)
-                        {
-                            match crate::platform::uri_path(uri) {
-                                Ok(path) if path.starts_with(&root) => paths.push(path),
-                                Ok(_) => (),
-                                Err(error) => record_notification_failure(
-                                    &root,
-                                    method,
-                                    RequestFailure::invalid(error),
-                                ),
-                            }
-                        }
-                        runtime.did_change_files(paths)?;
-                        None
-                    };
-                    *model.lock().unwrap() = Some(runtime);
-                    Ok(acknowledgement)
-                };
-                match record() {
-                    Ok(Some(acknowledgement)) => {
-                        protocol::write_message(&mut *output.lock().unwrap(), &acknowledgement)?
-                    }
-                    Ok(None) => (),
-                    Err(failure) => record_notification_failure(&root, method, failure),
+                if queue
+                    .sender
+                    .as_ref()
+                    .unwrap()
+                    .send(Job::Save {
+                        method: method.into(),
+                        params,
+                    })
+                    .is_err()
+                {
+                    record_notification_failure(
+                        &root,
+                        method,
+                        "LSP request worker is unavailable".into(),
+                    );
                 }
             }
-            "typeql/rebuildReport" => {
-                if let Some(id) = id {
-                    let report = (|| {
-                        let runtime = ModelBuilder::shared(Workspace::load(&root)?)?;
-                        let result = runtime.report()?;
-                        *model.lock().unwrap() = Some(runtime);
-                        Ok(result)
-                    })();
-                    reply = Some(match report {
-                        Ok(value) => response(id, value),
-                        Err(failure) => request_error(id, failure),
-                    });
-                }
-            }
-            "textDocument/hover"
+            "typeql/rebuildReport"
+            | "textDocument/hover"
             | "textDocument/completion"
             | "textDocument/definition"
             | "textDocument/diagnostic"
@@ -375,18 +451,20 @@ fn serve_inner<W: Write + Send + 'static>(
                         let mut active = pending.lock().unwrap();
                         if active.contains_key(&key) {
                             reply = Some(error(id, -32600, "Duplicate outstanding request id"));
+                        } else if active.len() >= 256 {
+                            reply = Some(error(id, -32000, "Too many pending requests"));
                         } else {
                             active.insert(key.clone(), cancel.clone());
                             if queue
                                 .sender
                                 .as_ref()
                                 .unwrap()
-                                .try_send(Job {
+                                .send(Job::Request(Request {
                                     id: id.clone(),
                                     method: method.into(),
                                     params,
                                     cancel,
-                                })
+                                }))
                                 .is_err()
                             {
                                 active.remove(&key);
@@ -443,6 +521,48 @@ fn panicking_lsp_job_replies_once_and_the_next_job_runs() {
     let rebuilt = protocol::read_message(&mut replies).unwrap().unwrap();
     assert_eq!(rebuilt["id"], 2);
     assert!(rebuilt["result"]["revision"].as_u64().unwrap() > 0);
+    let _ = client.shutdown(std::net::Shutdown::Write);
+    serving.join().unwrap();
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn saved_notification_and_report_preserve_order_without_blocking_lsp_reader() {
+    use std::{io::BufReader, os::unix::net::UnixStream, time::Duration};
+
+    let fixture = crate::model_builder::tests::Fixture::new();
+    fixture.model.register_owner();
+    let (mut client, server) = UnixStream::pair().unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut replies = BufReader::new(client.try_clone().unwrap());
+    let root = fixture.root.clone();
+    let serving = std::thread::spawn(move || {
+        let mut messages = BufReader::new(server.try_clone().unwrap());
+        serve_inner(root, &mut messages, server, None).unwrap()
+    });
+    let path = fixture.root.join("watched.txt");
+    std::fs::write(&path, "saved").unwrap();
+    let uri = crate::platform::file_uri(&path);
+    let first = fixture.model.with_status_lock(|| {
+        for message in [
+            json!({"jsonrpc":"2.0","method":"textDocument/didSave","params":{"textDocument":{"uri":uri}}}),
+            json!({"jsonrpc":"2.0","method":"typeql/rebuildReport","id":1}),
+            json!({"jsonrpc":"2.0","method":"initialize","id":2}),
+        ] {
+            protocol::write_message(&mut client, &message).unwrap();
+        }
+        protocol::read_message(&mut replies)
+    });
+    assert_eq!(first.unwrap().unwrap()["id"], 2);
+    let saved = protocol::read_message(&mut replies).unwrap().unwrap();
+    assert_eq!(saved["method"], "typeql/saved");
+    assert_eq!(saved["params"]["uri"], uri);
+    let report = protocol::read_message(&mut replies).unwrap().unwrap();
+    assert_eq!(report["id"], 1);
+    assert!(report["result"]["pending"][crate::platform::normalized(&path)].is_string());
+    assert_eq!(report["result"]["revision"], 0);
     let _ = client.shutdown(std::net::Shutdown::Write);
     serving.join().unwrap();
 }

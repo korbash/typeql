@@ -145,14 +145,15 @@ impl Host {
         let thread = std::thread::Builder::new()
             .name("typeql-engine".into())
             .spawn(move || {
+                let result = crate::saved::catch_request_panic("Semantic engine", || {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .unwrap();
                 let tasks = tokio::task::LocalSet::new();
-                tasks.block_on(&runtime, async move {
+                tasks.block_on(&runtime, async {
                     let mut state=match State::new(workspace,model_inputs) {
-                        Ok(mut state)=>{state.published=read_models;*state.published.write().unwrap()=Some(state.engines[&1].engine.published().unwrap());state},
+                        Ok(mut state)=>{state.published=read_models.clone();*state.published.write().unwrap()=Some(state.engines[&1].engine.published().unwrap());state},
                         Err(error)=>{let _=initialized.send(Err(error.to_string()));return;}
                     };
                     if initialized.send(state.engines[&1].engine.saved_files().map_err(|e|e.to_string())).is_err(){state.shutdown();return;}
@@ -185,7 +186,15 @@ impl Host {
                             Some(Message::Quiesce(session,answer)) => {state.disconnect(session);let _=answer.send(Ok(()));}
                             Some(Message::RebuildBegin(answer)) => {let result=state.rebuild_begin();let _=answer.send(result.map_err(|e|e.to_string()));}
                             Some(Message::PlanModules(root, answer)) => {
+                                if let Some(error) = &state.rebuild_failure {
+                                    let _ = answer.send(Err(error.clone().into()));
+                                    continue;
+                                }
                                 let engine = &state.engines[&1].engine;
+                                #[cfg(test)]
+                                if root.name == "panic-during-module-plan" {
+                                    engine.with(|| panic!("injected engine module planning panic"));
+                                }
                                 let result = engine.plan_modules(Some(root)).and_then(|mut plan| {
                                     let step = engine.advance_modules(&mut plan, false)?;
                                     Ok((plan, step))
@@ -193,6 +202,10 @@ impl Host {
                                 let _ = answer.send(result.map_err(RequestFailure::from));
                             }
                             Some(Message::ModuleFinished(mut plan, completion, answer)) => {
+                                if let Some(error) = &state.rebuild_failure {
+                                    let _ = answer.send(Err(error.clone().into()));
+                                    continue;
+                                }
                                 let engine = &state.engines[&1].engine;
                                 let result: Result<_, CoreError> = (|| {
                                     let project = match completion {
@@ -233,6 +246,14 @@ impl Host {
                     }
                     state.shutdown();
                 });
+                });
+                // The receiver is still open here, so later actor calls cannot
+                // observe a terminated engine with an accessible old publication.
+                read_models.write().unwrap_or_else(|error| error.into_inner()).take();
+                read_models.clear_poison();
+                if let Err(failure) = result {
+                    eprintln!("typeql: {failure}");
+                }
             })
             .map_err(|e| e.to_string())?;
         let saved_files = match ready.recv().map_err(|e| e.to_string())? {
@@ -257,7 +278,7 @@ impl Host {
     pub(crate) fn published(&self) -> Result<typeql_core::PublishedModel, String> {
         self.published
             .read()
-            .unwrap()
+            .map_err(|_| "Saved model is unavailable")?
             .clone()
             .ok_or_else(|| "Saved model is unavailable".into())
     }
@@ -324,12 +345,15 @@ impl Host {
             .map_err(|error| CoreError::Internal(error.to_string()))?
     }
     pub fn connect(&self) -> Result<Endpoint, String> {
-        self.connect_cancellable(|| false)
+        self.connect_cancellable(|| false).map_err(String::from)
     }
-    pub fn connect_cancellable(&self, cancel: impl Fn() -> bool) -> Result<Endpoint, String> {
+    pub(crate) fn connect_cancellable(
+        &self,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Endpoint, RequestFailure> {
         if let Some(remote) = &self.remote {
             if cancel() {
-                return Err(crate::worker::REQUEST_CANCELLED.into());
+                return Err(RequestFailure::cancelled());
             }
             return remote.endpoint_cancellable(cancel);
         }
@@ -340,15 +364,15 @@ impl Host {
         let deadline = Instant::now() + std::time::Duration::from_secs(30);
         loop {
             if cancel() {
-                return Err(crate::worker::REQUEST_CANCELLED.into());
+                return Err(RequestFailure::cancelled());
             }
             if Instant::now() >= deadline {
                 return Err("engine connection timed out".into());
             }
             match receive.recv_timeout(std::time::Duration::from_millis(2)) {
-                Ok(result) => return result,
+                Ok(result) => return result.map_err(RequestFailure::from),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(e.to_string().into()),
             }
         }
     }
@@ -645,7 +669,7 @@ struct State {
     )>,
     scripts: VecDeque<(u64, ScriptEnvironment, Answer<u64>)>,
     rebuilding: bool,
-    rebuild_failed: bool,
+    rebuild_failure: Option<CoreError>,
     rebuild_modules: Vec<String>,
     name_scopes: Vec<(String, bool)>,
     rebuild_barriers: u64,
@@ -832,7 +856,7 @@ impl State {
             refreshes: VecDeque::new(),
             scripts: VecDeque::new(),
             rebuilding: false,
-            rebuild_failed: false,
+            rebuild_failure: None,
             rebuild_modules: Vec::new(),
             name_scopes: Vec::new(),
             rebuild_barriers: 0,
@@ -899,7 +923,9 @@ impl State {
         for engine in self.engines.values_mut() {
             if engine.owner == Some(session) {
                 if self.rebuilding {
-                    self.rebuild_failed = true;
+                    self.rebuild_failure.get_or_insert_with(|| {
+                        CoreError::Internal("Lua builder disconnected during saved rebuild".into())
+                    });
                 } else {
                     let _ = engine.engine.command(Transaction::Abort);
                 }
@@ -949,7 +975,7 @@ impl State {
         self.engines.get(&1).unwrap().engine.saved_rebuild(true);
         self.name_scopes.clear();
         self.rebuilding = true;
-        self.rebuild_failed = false;
+        self.rebuild_failure = None;
         self.rebuild_modules.clear();
         self.rebuild_barriers = 0;
         self.rebuild_memo_hits = 0;
@@ -961,20 +987,21 @@ impl State {
         pending: BTreeMap<String, Option<String>>,
     ) -> Result<RebuildOutcome, CoreError> {
         let saved = self.engines.get_mut(&1).unwrap();
-        let finish_error = if success && !self.rebuild_failed {
-            saved
-                .engine
-                .saved_names_finish()
-                .and_then(|_| saved.engine.complete_saved(&pending).map(|_| ()))
-                .err()
-        } else {
-            None
-        };
-        self.rebuild_failed |= finish_error.is_some();
+        let finish_error = self.rebuild_failure.take().or_else(|| {
+            if success {
+                saved
+                    .engine
+                    .saved_names_finish()
+                    .and_then(|_| saved.engine.complete_saved(&pending).map(|_| ()))
+                    .err()
+            } else {
+                None
+            }
+        });
         saved.engine.saved_names_end();
         self.name_scopes.clear();
         let attempted = saved.engine.storage_stats();
-        let committed = success && !self.rebuild_failed && attempted.is_ok();
+        let committed = success && finish_error.is_none() && attempted.is_ok();
         let command = if committed {
             Transaction::Commit
         } else {
@@ -1131,7 +1158,12 @@ impl State {
             packet.session == session && entry.handshake && entry.engine == Some(engine)
         });
         let measured = self.rebuilding && engine == 1 && bound.is_some_and(|entry| entry.builder);
-        let record_failure = packet.notification && bound.is_some();
+        let record_failure = packet.notification
+            && if self.rebuilding && engine == 1 {
+                measured
+            } else {
+                bound.is_some()
+            };
         if measured && packet.barrier {
             self.rebuild_barriers += 1;
         }
@@ -1163,6 +1195,9 @@ impl State {
                     if let Some(engine) = self.engines.get(&engine) {
                         engine.engine.notification_failed(error.clone());
                     }
+                }
+                if packet.notification && measured {
+                    self.rebuild_failure.get_or_insert_with(|| error.clone());
                 }
                 Reply::failure(error.code(), error.to_string(), ns)
             }
@@ -1207,6 +1242,19 @@ impl State {
         if let Ok(IncomingRequest::Transport(request)) = incoming {
             let builder = entry.builder;
             return self.declaration_scope(builder, request);
+        }
+        // A nested require must not start another Lua module in the failed wave.
+        if measured
+            && matches!(
+                incoming,
+                Ok(IncomingRequest::Lua(LuaRequest::Storage(
+                    StorageRequest::ModuleGet { .. }
+                )))
+            )
+        {
+            if let Some(error) = &self.rebuild_failure {
+                return Err(error.clone());
+            }
         }
         let transaction = match &incoming {
             Ok(IncomingRequest::Lua(LuaRequest::Storage(request))) => match request {
@@ -1588,6 +1636,9 @@ mod tests {
     }
     impl Client {
         fn new(host: &Host) -> Self {
+            Self::bind(host, true)
+        }
+        fn bind(host: &Host, builder: bool) -> Self {
             let endpoint = host.connect().unwrap();
             let mut client = Self {
                 session: endpoint.session,
@@ -1599,7 +1650,7 @@ mod tests {
                 .call(json!({"operation":"transport","method":"handshake","version":VERSION}));
             assert!(reply.ok);
             client.engine = host
-                .bind(client.session, true)
+                .bind(client.session, builder)
                 .recv()
                 .unwrap()
                 .unwrap()
@@ -1746,6 +1797,32 @@ mod tests {
     }
 
     #[test]
+    fn engine_planning_panic_revokes_published_reads_and_releases_writer() {
+        let (root, host) = fixture();
+        assert!(host.published().is_ok());
+        host.rebuild_begin().unwrap();
+        let failure = host
+            .run_module_plan(
+                ModulePath {
+                    name: "panic-during-module-plan".into(),
+                    path: root.join("project.lua").to_string_lossy().into_owned(),
+                },
+                || Ok(()),
+                |_| unreachable!("module executed after planning panic"),
+            )
+            .unwrap_err();
+        assert_eq!(failure.reason, crate::saved::FailureReason::Internal);
+        assert!(host.stats().is_err());
+        assert!(
+            host.published().is_err(),
+            "engine returned a stale published model"
+        );
+        drop(host);
+        drop(Host::start_owned(fixture_workspace(root.clone())).unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_failed_module_notification_aborts_the_saved_rebuild() {
         let (root, host) = fixture();
         let mut client = Client::new(&host);
@@ -1764,8 +1841,66 @@ mod tests {
             "success": true,
         }));
         client.command("stats");
-        let error = host.rebuild_finish(true, BTreeMap::new()).unwrap_err();
-        assert_eq!(error, "unbalanced declaration execution");
+        let failed = host.rebuild_finish(true, BTreeMap::new()).unwrap();
+        assert!(!failed.committed);
+        assert_eq!(
+            failed.error.unwrap().to_string(),
+            "unbalanced declaration execution"
+        );
+        start_rebuild();
+        client.notify(json!({
+            "operation": "transport",
+            "method": "module_finished",
+            "name": "missing",
+            "success": true,
+        }));
+        client.command("stats"); // A transport barrier puts the failure before planning.
+        let nested = client.call(read_probe(&probe_path(&root)));
+        assert_eq!(
+            nested.error.unwrap().message,
+            "unbalanced declaration execution"
+        );
+        let mut executed = 0;
+        let planned = host.run_module_plan(
+            ModulePath {
+                name: "project".into(),
+                path: crate::platform::normalized(&root.join("project.lua")),
+            },
+            || Ok(()),
+            |_| {
+                executed += 1;
+                Ok(ModuleCompletion::ProjectLoaded)
+            },
+        );
+        assert_eq!(
+            executed, 0,
+            "the planner scheduled work after a failed notification"
+        );
+        assert_eq!(
+            planned.unwrap_err().message,
+            "unbalanced declaration execution"
+        );
+        assert!(
+            !host
+                .rebuild_finish(false, BTreeMap::new())
+                .unwrap()
+                .committed
+        );
+        let mut observer = Client::bind(&host, false);
+        start_rebuild();
+        observer.notify(json!({
+            "operation": "transport",
+            "method": "module_finished",
+            "name": "missing",
+            "success": true,
+        }));
+        observer.command("stats");
+        assert!(
+            host.rebuild_finish(true, BTreeMap::new())
+                .unwrap()
+                .committed
+        );
+        drop(observer);
         start_rebuild();
         assert!(
             host.rebuild_finish(true, BTreeMap::new())

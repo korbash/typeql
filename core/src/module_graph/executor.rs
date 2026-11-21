@@ -1,31 +1,6 @@
 //! Saved recomputation and inspection requests.
 use super::*;
 
-/// Lua source prefixes and tracebacks are diagnostic context, not cell identity.
-fn module_failure_message(message: &str) -> String {
-    let message = message
-        .split("\nstack traceback:")
-        .next()
-        .unwrap_or(message);
-    let mut cause = message.to_owned();
-    loop {
-        if let Some(message) = cause.strip_prefix("runtime error: ") {
-            cause = message.to_owned();
-            continue;
-        }
-        let Some((source, rest)) = cause.split_once(".lua:") else {
-            break;
-        };
-        let Some((line, text)) = rest.split_once(':') else {
-            break;
-        };
-        if source.contains('\n') || line.is_empty() || !line.bytes().all(|b| b.is_ascii_digit()) {
-            break;
-        }
-        cause = text.strip_prefix(' ').unwrap_or(text).to_owned();
-    }
-    cause
-}
 pub(crate) fn advance_saved_wave(finalize: bool) -> Result<()> {
     crate::context::with(|c| {
         let mut graph = c.module_graph.borrow_mut();
@@ -58,12 +33,9 @@ pub(crate) fn module_failure(
 ) -> Result<()> {
     let mut graph = c.module_graph.borrow_mut();
     if let Some(name) = name {
-        if c.store.record_syntax_failure(
-            name,
-            path,
-            dependency,
-            Some(&module_failure_message(message)),
-        )? {
+        if c.store
+            .record_syntax_failure(name, path, dependency, Some(message))?
+        {
             graph.saved_cell_wave()?;
             return Ok(());
         }
@@ -134,7 +106,7 @@ impl Graph {
         message: &str,
     ) -> Result<CellId> {
         let formula = CellFormula {
-            operation: Operation::Error(module_failure_message(message)),
+            operation: Operation::Error(message.into()),
             inputs: vec![],
         };
         let cell = complete(formula)?;
@@ -150,21 +122,5 @@ impl Graph {
                 .insert(reference.into(), AddressValue::Cell(cell.clone()));
         }
         Ok(cell)
-    }
-}
-
-#[cfg(test)]
-mod error_tests {
-    use super::*;
-    #[test]
-    fn module_errors_keep_semantic_causes_without_source_prefixes_or_tracebacks() {
-        for message in [
-            "/first/model.lua:4: root cause\nstack traceback:\n\t/first/model.lua:4",
-            "/moved/model.lua:90: root cause\nstack traceback:\n\t/moved/model.lua:90",
-            "runtime error: runtime error: root cause\nstack traceback:",
-        ] {
-            assert_eq!(module_failure_message(message), "root cause");
-        }
-        assert_eq!(module_failure_message("root cause"), "root cause");
     }
 }

@@ -69,7 +69,8 @@ function M.new(read_only)
     local recorded=false
     local declarations=require("typeql.runtime.declarations")
     local previous_reads=declarations.begin_reads()
-    local ok,result=pcall(function()
+    local execution_failure
+    local ok,result=xpcall(function()
       local input=assert(source_open(path,'rb'))
       local source=input:read('*a');input:close()
       assert(source,'unable to read module '..path)
@@ -78,7 +79,7 @@ function M.new(read_only)
       local chunk=assert(load(source,'@'..path,'t',environment))
       if self.builder then native.emit{operation='transport',method='module_executing',name=name,path=path};executing=true end
       require('typeql.namespaces').begin_file(path)
-      local value=definitions.execute_module(chunk,name,path,source)
+      local value=definitions.execute_module(chunk,name,path,source,function(err) execution_failure=err end)
       declarations.finish_reads(previous_reads)
       declarations.flush()
       if value==nil then value=true end
@@ -91,18 +92,19 @@ function M.new(read_only)
         end
       end
       return value
-    end)
+    end,native.capture_failure)
     if not ok then declarations.discard_pending();declarations.cancel_reads(previous_reads) end
     if executing then
       local failure
       if not ok then
-        local code=native.error_code(result)
-        if not code or code=='invalid-request' then failure={path=path,message=tostring(result)} end
+        local failure_value=execution_failure or result
+        local code=native.error_code(failure_value)
+        if not code or code=='invalid-request' then failure={path=path,message=native.error_cause(failure_value)} end
       end
       native.emit{operation='transport',method='module_finished',name=name,success=ok,failure=failure}
     end
     self.loading[name]=nil
-    if not ok then error(result,0) end
+    if not ok then error(native.error_value(result),0) end
     if result==nil then result=true end
     self.module_events[#self.module_events+1]={name=name,path=path,executed=true,conservative=info.policy and info.policy.conservative or {}}
     if not recorded and not self.read_only then
@@ -121,7 +123,7 @@ function M.new(read_only)
   function self.project()
     if not self.built then
       self.built, self.building = true, true
-      local ok, result = xpcall(function() return require('typeql.runtime.definitions').load(entrypoint,load_module) end,debug.traceback)
+      local ok, result = xpcall(function() return require('typeql.runtime.definitions').load(entrypoint,load_module) end,require('typeql.native').capture_failure)
       self.building = false
       if ok then self.value = result else self.failure = result end
     end

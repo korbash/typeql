@@ -44,11 +44,11 @@ function M.evaluate(message)
       return N.construction_scope(execute)
     end
     return execute()
-  end,debug.traceback)
+  end,N.capture_failure)
   local stats=ok and N.request{operation='storage',method='stats'}
   local response=ok and {ok=true,result=result,inputs=inputs,cacheable=cacheable,constructors_executed=require('typeql.runtime.definitions').executed_constructors or 0,constructor_memo_hits=require('typeql.runtime.definitions').constructor_memo_hits or 0,
     storage=stats}
-    or {ok=false,error=tostring(result),code=not ok and require('typeql.native').error_code(result) or nil}
+    or {ok=false,error=tostring(result),cause=N.error_cause(result),code=N.error_code(result)}
   response.dependencies=require('typeql.json').array()
   response.module_events=session and session.module_events
   local dependencies=session and session.dependencies or {}

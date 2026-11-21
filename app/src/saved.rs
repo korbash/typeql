@@ -36,7 +36,7 @@ impl RequestFailure {
         Self::new(FailureReason::InvalidParameters, message)
     }
     pub(crate) fn cancelled() -> Self {
-        Self::new(FailureReason::Cancelled, crate::worker::REQUEST_CANCELLED)
+        Self::new(FailureReason::Cancelled, "TypeQL request cancelled")
     }
 }
 impl std::fmt::Display for RequestFailure {

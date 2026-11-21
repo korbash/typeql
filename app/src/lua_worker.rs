@@ -187,22 +187,7 @@ fn observe_code_inputs(lua: &Lua, module: &Table, channel: &Channel) -> mlua::Re
     }
     Ok(())
 }
-fn memory_error(error: &mlua::Error) -> bool {
-    match error {
-        mlua::Error::MemoryError(_) => true,
-        mlua::Error::CallbackError { cause, .. }
-        | mlua::Error::BadArgument { cause, .. }
-        | mlua::Error::WithContext { cause, .. } => memory_error(cause),
-        _ => false,
-    }
-}
-fn memory_value(value: &LuaValue) -> bool {
-    match value {
-        LuaValue::Error(error) => memory_error(error),
-        LuaValue::String(text) => text.as_bytes().as_ref() == b"not enough memory",
-        _ => false,
-    }
-}
+mod protected_call;
 fn failure(lua: &Lua, error: CoreError) -> mlua::Result<MultiValue> {
     Ok(MultiValue::from_vec(vec![
         LuaValue::Nil,
@@ -350,6 +335,7 @@ pub struct Vm {
     lua: Lua,
     transport: Channel,
     exhausted: Rc<Cell<bool>>,
+    memory: Option<protected_call::Monitor>,
 }
 impl Vm {
     fn new(transport: Channel, redirect: bool) -> mlua::Result<Self> {
@@ -380,27 +366,17 @@ impl Vm {
             )?;
         }
         let exhausted = Rc::new(Cell::new(false));
-        if std::env::var("TYPEQL_LSP_RESTRICT").as_deref() == Ok("1") {
+        let memory = if std::env::var("TYPEQL_LSP_RESTRICT").as_deref() == Ok("1") {
             let limit = std::env::var("TYPEQL_LSP_MEMORY_LIMIT_BYTES")
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .filter(|n| *n >= 1024 * 1024)
                 .unwrap_or(256 * 1024 * 1024);
             lua.set_memory_limit(limit)?;
-            // A Lua pcall may catch the VM's allocation failure. Keep that
-            // failure sticky so the surrounding semantic command cannot commit.
-            let caught = exhausted.clone();
-            let mark = lua.create_function(move |_, value: LuaValue| {
-                if memory_value(&value) {
-                    caught.set(true);
-                }
-                Ok(())
-            })?;
-            // Keep native xpcall's error-handler stack and Lua's yieldable calls.
-            lua.load(r#"local mark=...;local p,x=pcall,xpcall
-pcall=function(...) local r=table.pack(p(...));if not r[1] then mark(r[2]) end;return table.unpack(r,1,r.n) end
-xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handler(err) end,...) end"#).call::<()>(mark)?;
-        }
+            Some(protected_call::track(&lua, &exhausted)?)
+        } else {
+            None
+        };
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
         observe_code_inputs(&lua, &module, &transport)?;
@@ -617,6 +593,7 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
             lua,
             transport,
             exhausted,
+            memory,
         })
     }
     fn run_script(&self, arguments: &[String]) -> Result<i32, String> {
@@ -655,6 +632,7 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
                 .borrow_mut()
                 .bind(engine, message["reset_binding"] == true);
         }
+        let allocations = self.memory.as_ref().map(protected_call::Monitor::failures);
         let result = (|| -> mlua::Result<Value> {
             let evaluate: Function = self
                 .lua
@@ -666,7 +644,21 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
             }
             from_lua(&self.lua, value)
         })();
-        let mut response=result.unwrap_or_else(|e|json!({"ok":false,"error":e.to_string(),"code":if self.exhausted.get() || matches!(e,mlua::Error::MemoryError(_)){"resource-limit"}else{"invalid-request"}}));
+        let mut response = result.unwrap_or_else(|error| {
+            let heap_failure = match (&error, &self.memory) {
+                (mlua::Error::MemoryError(_), Some(memory)) => {
+                    Some(memory.failures()) != allocations
+                }
+                _ => protected_call::memory_error(&error),
+            };
+            let code = if self.exhausted.get() || heap_failure {
+                "resource-limit"
+            } else {
+                "invalid-request"
+            };
+            let message = error.to_string();
+            json!({"ok":false,"error":message,"cause":message,"code":code})
+        });
         response["transport"] =
             serde_json::to_value(self.transport.borrow().totals.since(&before)).unwrap();
         response["transport"]["wall_ns"] = json!(start.elapsed().as_nanos() as u64);
