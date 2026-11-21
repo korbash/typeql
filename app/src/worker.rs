@@ -333,6 +333,8 @@ pub struct Worker {
     process: Option<Process>,
     runtime: Option<Arc<ModelBuilder>>,
     builder_host: Option<Host>,
+    #[cfg(test)]
+    pub(crate) panic_in_module: Arc<AtomicBool>,
 }
 #[derive(Debug)]
 pub(crate) struct BuildStats {
@@ -520,6 +522,10 @@ impl Worker {
                             json!({"name":module.name,"model":true}),
                             true,
                         )?;
+                        #[cfg(test)]
+                        if self.panic_in_module.swap(false, Ordering::AcqRel) {
+                            panic!("injected panic after executing {}", module.name);
+                        }
                         match module_result(&result)? {
                             None => ModuleCompletion::Executed,
                             Some(message) => {

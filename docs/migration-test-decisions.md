@@ -4282,16 +4282,42 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 
 ## Удаление тестового Explorer API
 
+В следующих 22 строках перечислены тесты из `web/server`, удалённые между `cc314abf` и `0e1b26a4`. Rust-тесты Explorer получают документы из опубликованной модели и проверяют граф, дерево и разрешение имён через действующие операции движка.
+
+| Удалённый тест | Замена |
+|---|---|
+| `explorer-focus.test.ts` — focus and metric context resolve stable declarations and missing anchors fall back to the new root | `saved_graph_focus_and_context_follow_declarations_and_removed_links_fall_back`. |
+| `graph-scope.test.ts` — namespace preview excludes unrelated metrics and visible aliases before any toggle | `namespace_preview_excludes_unrelated_exports_and_already_visible_aliases`. |
+| `graph-scope.test.ts` — preview follows focus, direction, query, depth and newly reachable enabled metrics | `namespace_preview_obeys_focus_direction_search_and_newly_reachable_edges`. |
+| `graph-scope.test.ts` — preview counts only rows that fit the rendered graph limits | `wide_graph_keeps_focused_fields_and_caps_namespace_preview_at_the_drawn_edges`. |
+| `graph-scope.test.ts` — the focus keeps its own fields when there are more than eighteen result types | `wide_graph_keeps_focused_fields_and_caps_namespace_preview_at_the_drawn_edges`. |
+| `graph-scope.test.ts` — enabled counters show rendered rows once under their selected namespace alias | `namespace_graph_counts_only_drawn_edges_under_the_selected_alias`. |
+| `locator.test.ts` — saved locators distinguish equal local names, follow saves and survive client restarts | `saved_metric_links_distinguish_domains_and_never_fall_back_after_removal`. Дополнительно `HTTP saved Explorer opens the chosen declaration without physical bindings` проверяет два сохранённых имени и отклонение прежнего locator. |
+| `locator.test.ts` — derived locator URLs retain the generation guard | `http_disconnect_cancels_sql_and_releases_query_limit`. Текущая серверная проверка отклоняет устаревшую ревизию выполнения с HTTP 409. |
+| `namespace-resolution.test.ts` — namespace order selects formula aliases, hover preserves other names, conflicts are qualified | `namespace_edges_reorder_aliases_keep_hover_names_and_qualify_conflicts_on_the_same_source`. |
+| `namespace-resolution.test.ts` — identical formulas on different sources stay separate | `namespace_edges_keep_same_named_metrics_on_different_sources_separate`. |
+| `namespace-resolution.test.ts` — aliases retain each export path and same-namespace formula conflicts remain distinguishable | `namespace_edges_reorder_aliases_keep_hover_names_and_qualify_conflicts_on_the_same_source`. |
+| `namespace-resolution.test.ts` — type aliases resolve by namespace order and duplicate names get namespace prefixes | `saved_type_aliases_follow_namespace_order_qualify_names_and_preserve_hover_aliases`. |
+| `namespace-resolution.test.ts` — metric name conflicts are scoped to their source dimension | `namespace_edges_keep_same_named_metrics_on_different_sources_separate`. |
+| `namespace-tree.test.ts` — internal imports do not enable dependency exports in the explorer | `namespace_navigation_keeps_custom_and_unspecified_sources_once_and_imports_only_selected_members`. |
+| `namespace-tree.test.ts` — namespace tree groups dimensions and functions together by domain and counts formula aliases once | `namespace_tree_nests_metrics_by_file_and_deduplicates_aliases_across_exports`. |
+| `namespace-tree.test.ts` — hidden counts measure additions to enabled namespaces, including aliases across files | `namespace_tree_nests_metrics_by_file_and_deduplicates_aliases_across_exports`. |
+| `namespace-tree.test.ts` — custom and absent layers remain visible exactly once in Other | `namespace_navigation_keeps_custom_and_unspecified_sources_once_and_imports_only_selected_members`. |
+| `type-resolution.test.ts` — grouped result names never replace their key types or enable their type declarations | `saved_group_result_name_stays_in_declaration_navigation_without_labeling_its_key_type`. |
+| `type-resolution.test.ts` — type resolution uses the enabled declaration files, keeps equal aliases and never defaults to a disabled base | `saved_type_resolution_uses_enabled_files_keeps_aliases_and_shares_ambiguity_choices`. |
+| `type-resolution.test.ts` — different semantic types with the same name conflict only among enabled files | `saved_type_resolution_uses_enabled_files_keeps_aliases_and_shares_ambiguity_choices`. |
+| `type-resolution.test.ts` — all aliases of an ambiguous type resolve to the same declaration choices | `saved_type_resolution_uses_enabled_files_keeps_aliases_and_shares_ambiguity_choices`. |
+| `type-resolution.test.ts` — hidden inclusion endpoints choose namespaces covering the missing types, not every alias | `missing_namespaces_cover_inclusion_endpoints_without_suggesting_every_alias`. |
+
 | Проверка | Решение |
 |---|---|
-| `web/server/explorer-focus.test.ts` | Переведён на `reopen_restores_declaration_focus_and_falls_back_when_removed` через сохранённый документ. |
-| `web/server/type-resolution.test.ts` | Видимые алиасы и отключённые файлы проверяет `type_resolution_keeps_enabled_aliases_and_rejects_disabled_declarations`. Остальные сценарии подставляли каталог типов целиком. |
-| `web/server/namespace-resolution.test.ts` | Удалены тесты тестового каталога алиасов. Сохранённые имена и алиасы проверяет `HTTP saved Explorer opens the chosen declaration without physical bindings`. |
-| `web/server/namespace-tree.test.ts` | Удалены тестовые подсчёты изменения видимости всего каталога. Список доступных метрик проверяется Rust-тестами областей и HTTP completion. |
-| `web/server/graph-scope.test.ts` | Удалены тесты предпросмотра глобального каталога. Границы сохраняемых представлений проверяет `bounds_wide_presentations_deterministically_and_preserves_root`. |
-| `web/server/locator.test.ts` | Удалён сценарий с прежним locator и resource. HTTP-тест сохранённых имён проверяет отказ для старых locator. |
 | `web/e2e/benchmark.ts` | Удалён замер снятого маршрута запроса по строковому имени. |
-| `runs a saved file query and displays the returned rows` | Браузер компилирует SQL сохранённого файла настоящим сервером и отправляет execute. Ответ хранилища подставлен, проверяется значение в `.result-card`. |
+| `runs a saved file query and displays the returned rows` | Браузер вызывает настоящие маршруты `/api/compile` и `/api/execute`. Тестовое хранилище выполняет скомпилированный SQL в SQLite. Проверяются ревизия запроса, исполненный SQL, результат и значение 20 в `.result-card`. |
+| `browser_saved_query_server` | Тестовый сервер Rust для браузерного теста использует обычный HTTP-маршрутизатор с тестовым `QueryBackend`. Playwright запускает процесс и завершает его через stdin. |
+| `exact_test_verification_rejects_a_successful_run_with_no_matching_tests` | Проверяет, что успешный статус Cargo с нулём выполненных тестов и отсутствующий отчёт считаются ошибкой, а один выполненный тест проходит. |
+| `module_build_panic_rolls_back_and_the_next_request_publishes_the_edit` | Вводит панику после выполнения Lua-модуля внутри транзакции пересборки. Проверяет откат, сохранение ожидающего изменения и успешную повторную сборку. |
+| `panicking_lsp_job_replies_once_and_the_next_job_runs` | Вводит панику в очереди реальных LSP-заданий, проверяет единственный ответ с кодом `-32603` и успешный ответ на следующее задание. |
+| `panicking_owner_handler_does_not_stop_later_requests_or_rebuilds` | Вводит панику в реальном обработчике запроса владельца. Проверяет ответы следующих соединений и публикацию более новой ревизии тем же сборщиком. |
 | `knowing_the_http_port_does_not_grant_workspace_access` | Проверка доступа использует действующие session и code/files. |
 | `cube_types_keep_named_roles_and_distinguish_levels_from_their_keys` | Убрана проверка тестовой операции проекции по списку осей. Публичная `Rows.level` и SQL `GROUPING` проверяются прежним тестом. |
 | `embedded_runtime_preserves_data_debug_and_pure_lua_without_external_tools` | Счётчик аллокаций проверяет `binary_allocator_records_semantic_requests` в Rust. Остальные проверки IPC остаются. |

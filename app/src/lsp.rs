@@ -82,6 +82,20 @@ pub fn serve<W: Write + Send + 'static>(
     input: &mut impl BufRead,
     output: W,
 ) -> Result<i32, String> {
+    serve_inner(
+        root,
+        input,
+        output,
+        #[cfg(test)]
+        None,
+    )
+}
+fn serve_inner<W: Write + Send + 'static>(
+    root: PathBuf,
+    input: &mut impl BufRead,
+    output: W,
+    #[cfg(test)] panic_job: Option<Value>,
+) -> Result<i32, String> {
     let output = Arc::new(Mutex::new(output));
     let pending: Pending = Default::default();
     let model: Arc<Mutex<Option<Arc<ModelBuilder>>>> = Default::default();
@@ -104,6 +118,10 @@ pub fn serve<W: Write + Send + 'static>(
                     let runtime = ModelBuilder::shared(Workspace::load(&job_root)?)?;
                     *job_model.lock().unwrap() = Some(runtime.clone());
                     worker.attach(runtime.clone());
+                    #[cfg(test)]
+                    if panic_job.as_ref() == Some(&job.id) {
+                        panic!("injected LSP job panic");
+                    }
                     match job.method.as_str() {
                         "typeql/rebuild" | "workspace/executeCommand" => {
                             runtime.rebuild(|| job.cancel.load(Ordering::Acquire))
@@ -389,4 +407,42 @@ pub fn serve<W: Write + Send + 'static>(
         }
     }
     Ok(if shutdown { 0 } else { 1 })
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn panicking_lsp_job_replies_once_and_the_next_job_runs() {
+    use std::{io::BufReader, os::unix::net::UnixStream, time::Duration};
+
+    let fixture = crate::model_builder::tests::Fixture::new();
+    fixture.model.register_owner();
+    let (mut client, server) = UnixStream::pair().unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    let mut replies = BufReader::new(client.try_clone().unwrap());
+    let root = fixture.root.clone();
+    let serving = std::thread::spawn(move || {
+        let mut messages = BufReader::new(server.try_clone().unwrap());
+        serve_inner(root, &mut messages, server, Some(json!(1))).unwrap()
+    });
+    for id in [1, 2] {
+        protocol::write_message(
+            &mut client,
+            &json!({"jsonrpc":"2.0","id":id,"method":"typeql/rebuild"}),
+        )
+        .unwrap();
+    }
+    let failed = protocol::read_message(&mut replies).unwrap().unwrap();
+    assert_eq!(failed["id"], 1);
+    assert_eq!(failed["error"]["code"], -32603);
+    assert_eq!(
+        failed["error"]["message"],
+        "LSP request panicked: injected LSP job panic"
+    );
+    let rebuilt = protocol::read_message(&mut replies).unwrap().unwrap();
+    assert_eq!(rebuilt["id"], 2);
+    assert!(rebuilt["result"]["revision"].as_u64().unwrap() > 0);
+    let _ = client.shutdown(std::net::Shutdown::Write);
+    serving.join().unwrap();
 }

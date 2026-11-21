@@ -43,6 +43,8 @@ struct Shared {
     status: Mutex<Status>,
     wake: Condvar,
     stop: Arc<AtomicBool>,
+    #[cfg(test)]
+    panic_in_module: Arc<AtomicBool>,
 }
 pub struct ModelBuilder {
     pub host: Host,
@@ -73,6 +75,8 @@ impl ModelBuilder {
                 status: Default::default(),
                 wake: Condvar::new(),
                 stop: Arc::new(AtomicBool::new(false)),
+                #[cfg(test)]
+                panic_in_module: Default::default(),
             }),
             thread: Mutex::new(None),
             watcher: Mutex::new(None),
@@ -100,6 +104,8 @@ impl ModelBuilder {
             }),
             wake: Condvar::new(),
             stop: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            panic_in_module: Default::default(),
         });
         // Startup only compares saved bytes. The semantic scanner runs at a request barrier.
         let files = host.saved_files().ok_or("Missing saved file controller")?;
@@ -412,6 +418,10 @@ fn discover(root: &Path, directory: &Path, out: &mut BTreeSet<PathBuf>) {
 fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<Value>) {
     let builder = || {
         let mut worker = Worker::builder(host.clone());
+        #[cfg(test)]
+        {
+            worker.panic_in_module = shared.panic_in_module.clone();
+        }
         worker.set_environment(inputs.clone());
         worker.set_cancellation(shared.stop.clone());
         worker
@@ -547,14 +557,14 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    struct Fixture {
-        root: PathBuf,
-        model: Arc<ModelBuilder>,
+    pub(crate) struct Fixture {
+        pub(crate) root: PathBuf,
+        pub(crate) model: Arc<ModelBuilder>,
     }
     impl Fixture {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let root =
                 std::env::temp_dir().join(format!("typeql-saved-builder-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&root).unwrap();
@@ -572,6 +582,43 @@ mod tests {
             let model = ModelBuilder::owned(Workspace::load(&root).unwrap()).unwrap();
             Self { root, model }
         }
+    }
+    #[test]
+    fn module_build_panic_rolls_back_and_the_next_request_publishes_the_edit() {
+        let fixture = Fixture::new();
+        let before = fixture.model.rebuild(|| false).unwrap();
+        let path = fixture.root.join("project.lua");
+        std::fs::write(
+            &path,
+            "local tq=require('typeql');tq.namespace('fixture').edited=tq.String;return true",
+        )
+        .unwrap();
+        fixture.model.did_save(&path).unwrap();
+        fixture
+            .model
+            .shared
+            .panic_in_module
+            .store(true, Ordering::Release);
+        let failure = fixture.model.rebuild(|| false).unwrap_err();
+        assert_eq!(failure.reason, saved::FailureReason::Internal);
+        assert!(failure
+            .message
+            .contains("injected panic after executing project"));
+        let failed = fixture.model.report().unwrap();
+        assert_eq!(failed["revision"], before["revision"]);
+        assert_eq!(failed["names"], before["names"]);
+        assert_eq!(failed["cells"], before["cells"]);
+        assert_eq!(failed["building"], false);
+        assert!(!failed["pending"].as_object().unwrap().is_empty());
+
+        let repaired = fixture.model.rebuild(|| false).unwrap();
+        assert!(repaired["revision"].as_u64() > before["revision"].as_u64());
+        assert!(repaired["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| { name[0] == "fixture" && name[1] == "edited" }));
+        assert!(repaired["pending"].as_object().unwrap().is_empty());
     }
     impl Drop for Fixture {
         fn drop(&mut self) {

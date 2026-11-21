@@ -6,6 +6,8 @@ mod navigation;
 pub(crate) mod type_ids;
 mod views;
 pub use views::Options;
+#[cfg(test)]
+mod tests;
 mod visibility;
 use crate::CoreError;
 use model::*;

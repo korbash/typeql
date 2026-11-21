@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {test,expect} from '@playwright/test';
 import {selectorFromUrl,objectAddress} from '../shared/address.ts';
-import {startServer} from '../server/testing/server.ts';
+import {startQueryServer} from './query-server.ts';
 test('independent SDK exposes its own model and Angular application',async({page,request})=>{
  const root=process.env.TYPEQL_TEST_PROJECT || fileURLToPath(new URL('../../',import.meta.url));
  const {token}=JSON.parse(await readFile(join(root,'.typeql/browser-test-'+(process.env.TYPEQL_E2E_PORT || '4311')+'.json'),'utf8'));
@@ -24,9 +24,11 @@ test('independent SDK exposes its own model and Angular application',async({page
 });
 
 test('runs a saved file query and displays the returned rows',async({page})=>{
+ // A first Playwright run may also compile the Rust test server.
+ test.setTimeout(300_000);
  const root=await mkdtemp(join(tmpdir(),'typeql-browser-query-'));
  const library=fileURLToPath(new URL('../../',import.meta.url));
- let app:Awaited<ReturnType<typeof startServer>>|undefined;
+ let app:Awaited<ReturnType<typeof startQueryServer>>|undefined;
  try {
   await writeFile(join(root,'typeql.json'),JSON.stringify({entrypoint:'report',library}));
   await writeFile(join(root,'report.lua'),[
@@ -35,22 +37,21 @@ test('runs a saved file query and displays the returned rows',async({page})=>{
    'rows.total=20',
    'return rows',
   ].join('\n'));
-  app=await startServer(root);
+  app=await startQueryServer(library,root);
   const selector={path:'report.lua'};
   const compile=page.waitForResponse(reply=>new URL(reply.url()).pathname==='/api/compile');
-  await page.route('**/api/execute',async route=>{
-   const request=route.request().postDataJSON();
-   expect(request.selector).toEqual(selector);
-   expect(request.generation).toMatch(/^\d+$/);
-   await route.fulfill({json:{
-    columns:[{name:'total',displayName:'total',type:'type/Number'}],
-    rows:[[20]],rowCount:1,truncated:false,elapsedMs:1,database:'test',executedSql:'',
-   }});
-  });
+  const execute=page.waitForResponse(reply=>new URL(reply.url()).pathname==='/api/execute');
   await page.goto(app.url+objectAddress(selector)+'#typeql-token='+app.token);
   const reply=await compile;
-  expect(reply.ok(),await reply.text()).toBeTruthy();
-  expect((await reply.json()).sql).toContain('20');
+  const preview=await reply.json();
+  expect(reply.ok(),JSON.stringify(preview)).toBeTruthy();
+  expect(preview.sql).toContain('20');
+  const executed=await execute;
+  const resultBody=await executed.json();
+  expect(executed.ok(),JSON.stringify(resultBody)).toBeTruthy();
+  expect(executed.request().postDataJSON()).toMatchObject({selector,generation:preview.generation});
+  expect(resultBody.executedSql).toBe(preview.sql);
+  expect(resultBody.rows).toEqual([[20]]);
   const result=page.locator('.result-card');
   await expect(result.getByRole('gridcell',{name:'20',exact:true})).toBeVisible();
  } finally {

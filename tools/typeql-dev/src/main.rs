@@ -4,11 +4,12 @@ mod command;
 mod diagnostics;
 mod gate;
 mod metrics;
-use command::run;
+use command::{cargo_environment, run};
 use std::{
     env, fs,
+    io::{self, Write},
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::{Command, ExitCode, Stdio},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn copy(source: &Path, destination: &Path) -> Result<()> {
@@ -24,14 +25,16 @@ fn copy(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 fn cargo(sdk: &Path, project: &str, operation: &str, args: &[&str]) -> Result<()> {
-    run(Command::new("cargo")
-        .current_dir(sdk)
-        .args([
-            operation,
-            "--manifest-path",
-            &format!("{project}/Cargo.toml"),
-        ])
-        .args(args))
+    run(cargo_command(sdk, project, operation).args(args))
+}
+fn cargo_command(sdk: &Path, project: &str, operation: &str) -> Command {
+    let mut command = Command::new("cargo");
+    command.current_dir(sdk).args([
+        operation,
+        "--manifest-path",
+        &format!("{project}/Cargo.toml"),
+    ]);
+    command
 }
 fn server(profile: &str) -> String {
     format!("app/target/{profile}/typeql-lsp{}", env::consts::EXE_SUFFIX)
@@ -96,19 +99,18 @@ fn walk(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
 }
 fn sql_and_lua(sdk: &Path) -> Result<()> {
     cargo(sdk, "app", "test", &["--example", "sql_check"])?;
-    cargo(
-        sdk,
-        "app",
-        "test",
-        &[
+    let test = "lua_worker::sdk_specs::sdk_specs";
+    run_exact_test(
+        cargo_command(sdk, "app", "test").args([
             "--lib",
-            "lua_worker::sdk_specs::sdk_specs",
+            test,
             "--",
             "--exact",
             "--ignored",
             "--nocapture",
             "--test-threads=1",
-        ],
+        ]),
+        test,
     )?;
     for manifest in [
         "spec.dimension_sql_fixtures",
@@ -232,4 +234,50 @@ fn package(sdk: &Path) -> Result<()> {
 fn crate_package_file(path: &Path) -> bool {
     path.extension()
         .is_none_or(|ext| ext != "so" && ext != "dll" && ext != "rockspec")
+}
+
+fn run_exact_test(command: &mut Command, name: &str) -> Result<()> {
+    cargo_environment(command);
+    eprintln!("{command:?}");
+    let output = command.stderr(Stdio::inherit()).output()?;
+    io::stdout().write_all(&output.stdout)?;
+    if !output.status.success() {
+        return Err(format!("command failed: {}", output.status).into());
+    }
+    verify_exact_test(&String::from_utf8_lossy(&output.stdout), name)
+}
+
+fn verify_exact_test(stdout: &str, name: &str) -> Result<()> {
+    let summary = stdout
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("test result:"));
+    if summary
+        .is_some_and(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;"))
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "Expected one passing test for {name}, found {}",
+            summary.unwrap_or("no test summary")
+        )
+        .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_test_verification_rejects_a_successful_run_with_no_matching_tests() {
+        let name = "lua_worker::sdk_specs::sdk_specs";
+        let passed = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;";
+        let zero = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured;";
+        verify_exact_test(passed, name).unwrap();
+        let error = verify_exact_test(&format!("{passed}\n{zero}"), name).unwrap_err();
+        assert!(error.to_string().contains(name));
+        assert!(error.to_string().contains("0 passed"));
+        assert!(verify_exact_test("", name).is_err());
+    }
 }

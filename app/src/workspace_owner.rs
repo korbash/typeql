@@ -372,6 +372,8 @@ struct Service {
     stop: std::sync::atomic::AtomicBool,
     connections: Mutex<HashMap<u64, Stream>>,
     web: Mutex<Option<crate::web::owned::Service>>,
+    #[cfg(test)]
+    panic_in_request: std::sync::atomic::AtomicBool,
 }
 struct Connection {
     id: u64,
@@ -575,7 +577,16 @@ fn handle(
                 model.execute_saved(request, || peer.gone())?,
             )?)
         }
-        "report" => Ok(model.report()?),
+        "report" => {
+            #[cfg(test)]
+            if service
+                .panic_in_request
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                panic!("injected owner request panic");
+            }
+            Ok(model.report()?)
+        }
         "rebuild" => model.rebuild(|| false),
         "explorer" => {
             let mut web = service.web.lock().unwrap();
@@ -662,6 +673,65 @@ fn handle(
             Err(error) => json!({"error":error.message,"reason":error.reason,"data":error.data}),
         },
     )
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn panicking_owner_handler_does_not_stop_later_requests_or_rebuilds() {
+    let fixture = crate::model_builder::tests::Fixture::new();
+    let workspace = Workspace::load(&fixture.root).unwrap();
+    let baseline = fixture.model.rebuild(|| false).unwrap();
+    let owners: Owners = Default::default();
+    owners
+        .lock()
+        .unwrap()
+        .insert("test-client".into(), Context::default());
+    let service = Arc::new(Service::default());
+    let request = |method: &str| {
+        let (client, server) = Stream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        write(
+            &client,
+            &json!({
+                "token":"test-token", "compatibility":compatibility(&workspace),
+                "owner":"test-client", "method":method
+            }),
+        )
+        .unwrap();
+        let (workspace, model, owners, service) = (
+            workspace.clone(),
+            fixture.model.clone(),
+            owners.clone(),
+            service.clone(),
+        );
+        let connection = std::thread::spawn(move || {
+            handle(server, "test-token", &workspace, model, owners, service)
+        });
+        (read(&client), connection.join())
+    };
+    service
+        .panic_in_request
+        .store(true, std::sync::atomic::Ordering::Release);
+    let _failed = request("report");
+    assert!(!service
+        .panic_in_request
+        .load(std::sync::atomic::Ordering::Acquire));
+    let (report, connection) = request("report");
+    connection.unwrap().unwrap();
+    assert_eq!(report.unwrap()["result"]["revision"], baseline["revision"]);
+
+    let path = fixture.root.join("project.lua");
+    fs::write(
+        &path,
+        "local tq=require('typeql');tq.namespace('fixture').edited=tq.Number;return true",
+    )
+    .unwrap();
+    fixture.model.did_save(&path).unwrap();
+    let (rebuilt, connection) = request("rebuild");
+    connection.unwrap().unwrap();
+    assert!(rebuilt.unwrap()["result"]["revision"].as_u64() > baseline["revision"].as_u64());
 }
 
 fn socket_address(directory: &Path) -> Result<String, String> {

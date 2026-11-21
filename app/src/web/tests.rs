@@ -43,6 +43,79 @@ impl QueryBackend for Fixture {
         })
     }
 }
+
+struct BrowserQueryBackend;
+
+impl QueryBackend for BrowserQueryBackend {
+    fn databases(&self) -> ApiResult<Value> {
+        Fixture.databases()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        database: String,
+        preview: Value,
+        _parameters: Value,
+        _limit: usize,
+        _cancel: CancellationToken,
+    ) -> snowflake::BackendFuture<'a> {
+        Box::pin(async move {
+            let sql = preview["sql"]
+                .as_str()
+                .ok_or_else(|| ApiError::internal("Expected compiled SQL"))?;
+            let connection = rusqlite::Connection::open_in_memory().map_err(ApiError::internal)?;
+            // The browser fixture returns one unbound integer column using SQL common to
+            // Snowflake and SQLite. The HTTP server still compiles the actual saved file.
+            let total: i64 = connection
+                .query_row(sql, [], |row| row.get("total"))
+                .map_err(|error| ApiError::internal(format!("{error}\n{sql}")))?;
+            Ok(json!({
+                "columns": [{"name": "total", "displayName": "total", "type": "type/Number"}],
+                "rows": [[total]], "rowCount": 1, "truncated": false, "elapsedMs": 0,
+                "database": database, "executedSql": sql
+            }))
+        })
+    }
+}
+
+#[tokio::test]
+#[ignore = "server process launched and stopped by the Playwright SDK query test"]
+async fn browser_saved_query_server() {
+    use std::io::Read;
+
+    let root = PathBuf::from(std::env::var_os("TYPEQL_BROWSER_QUERY_ROOT").unwrap());
+    let workspace = crate::workspace::Workspace::load(&root).unwrap();
+    let model = crate::model_builder::ModelBuilder::owned(workspace).unwrap();
+    model.register_owner();
+    let settings = Settings::with_environment(&root, Default::default()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = CancellationToken::new();
+    let stop = shutdown.clone();
+    let server = tokio::spawn(async move {
+        serve(
+            listener,
+            settings,
+            Arc::new(BrowserQueryBackend),
+            stop,
+            ACCESS.into(),
+        )
+        .await
+    });
+    println!(
+        "TYPEQL_BROWSER_QUERY {}",
+        json!({
+            "url": format!("http://{address}"), "token": ACCESS
+        })
+    );
+    tokio::task::spawn_blocking(|| std::io::stdin().read_to_end(&mut Vec::new()))
+        .await
+        .unwrap()
+        .unwrap();
+    shutdown.cancel();
+    server.await.unwrap().unwrap();
+    model.shutdown();
+}
 async fn get(client: &reqwest::Client, base: &str, path: &str) -> Value {
     let response = client.get(format!("{base}{path}")).send().await.unwrap();
     let status = response.status();
