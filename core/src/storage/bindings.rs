@@ -2,7 +2,12 @@
 //! multimaps; there is no physical dependency graph or native registry.
 use super::*;
 use crate::datum::Datum;
-use crate::semantic_plan::values::{StaticType, Value};
+use crate::semantic_plan::{
+    domains::Domain,
+    values::{StaticType, Value},
+    Expr, Lookup,
+};
+use cell_operation::{Method, Operation};
 use std::collections::BTreeMap;
 pub(super) const BINDINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("bindings");
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -292,6 +297,18 @@ pub(crate) struct Recovery {
     /// These are asserted by `from`, not queries against the database.
     pub constraints: DeclaredConstraints,
 }
+
+pub(crate) struct InverseBinding {
+    pub binding: String,
+    pub recovery: Recovery,
+    pub metric: InverseField,
+    pub identity: InverseField,
+}
+
+pub(crate) struct InverseField {
+    pub declared: CellId,
+    pub decoded: CellId,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct DeclaredConstraints {
     pub complete: bool,
@@ -391,7 +408,191 @@ impl Store {
             Ok(())
         })
     }
-    pub(crate) fn physical_validate(&self, recovery: &Recovery) -> Result<()> {
+    pub(crate) fn physical_inverse(
+        &self,
+        binding: &str,
+        scope: &Recovery,
+        function: &CellId,
+    ) -> Result<InverseBinding> {
+        let mut fetch = |id: &CellId| {
+            Ok((
+                self.cell_formula(id)?.ok_or("missing inverse key formula")?,
+                self.cell_result_required(id)?,
+            ))
+        };
+        let (formula, value) = fetch(function)?;
+        let domain = Domain::metric(&formula, &value, &mut fetch)?
+            .ok_or("inverse lookup requires a metric domain")?;
+        let mut metric = *function;
+        // Unwrap the selected member or a saved alias. The exact domain above
+        // still belongs to the receiver of the inverse, including any subset.
+        loop {
+            let (formula, value) = fetch(&metric)?;
+            let Value::Metric(plan) = value.value else {
+                return Err("inverse lookup requires a metric".into());
+            };
+            if !plan.unique || plan.properties.nullable {
+                return Err("inverse lookup requires a nonnull invertible key".into());
+            }
+            match (formula.operation, plan.expression) {
+                (Operation::NamedValue { .. }, Expr::Input(input))
+                | (Operation::Member(_), Expr::Apply { function: input, .. }) => metric = input,
+                _ => break,
+            }
+        }
+
+        let mut selected = None;
+        let recoveries = self
+            .physical_bindings()?
+            .into_iter()
+            .filter_map(|(key, candidate)| {
+                if key == binding
+                    || self.cell_declaration_retiring(
+                        &candidate.owner,
+                        &CellNameKey::Project(ProjectName::Binding(key.clone())),
+                    )
+                {
+                    return None;
+                }
+                match candidate.contract {
+                    Contract::Recovery(recovery) => Some((key, recovery)),
+                    Contract::Representation(_) => None,
+                }
+            });
+        let current = std::iter::once((binding.to_owned(), scope.clone()));
+        for (key, recovery) in current.chain(recoveries) {
+            if !recovery
+                .sources
+                .values()
+                .all(|read| scope.sources.values().any(|selected| selected == read))
+            {
+                continue;
+            }
+            let Some(candidate) = self.cell_dimension_domain(&recovery.target.cell(self)?)?
+            else {
+                continue;
+            };
+            if !domain.equivalent(&candidate)? {
+                continue;
+            }
+            let target = columns(self, &recovery.target_selection.cell(self)?)?;
+            if !target.iter().any(|(_, cell)| cell == &metric) {
+                continue;
+            }
+            let decoded = columns(self, &recovery.decoded_selection.cell(self)?)?
+                .into_iter()
+                .collect::<BTreeMap<_, _>>();
+            let field = |(name, declared): &(String, CellId)| -> Result<InverseField> {
+                Ok(InverseField {
+                    declared: *declared,
+                    decoded: *decoded
+                        .get(name)
+                        .ok_or("decoder lost its selected inverse field")?,
+                })
+            };
+            let identity = target
+                .iter()
+                .find(|(name, _)| name == &recovery.identity)
+                .ok_or("decoder lost its selected inverse identity")?;
+            for key_field in target.iter().filter(|(_, cell)| cell == &metric) {
+                if selected.is_some() {
+                    return Err("ambiguous physical implementations for inverse lookup".into());
+                }
+                selected = Some(InverseBinding {
+                    binding: key.clone(),
+                    recovery: recovery.clone(),
+                    metric: field(key_field)?,
+                    identity: field(identity)?,
+                });
+            }
+        }
+        selected
+            .ok_or_else(|| "inverse lookup needs an explicitly selected physical implementation".into())
+    }
+
+    fn physical_validate_reads(
+        &self,
+        binding: &str,
+        scope: &Recovery,
+        mut pending: Vec<CellId>,
+        active_lookups: &mut BTreeSet<(String, CellId)>,
+        validated_lookups: &mut BTreeSet<(String, CellId)>,
+    ) -> Result<()> {
+        let mut seen = BTreeSet::new();
+        while let Some(cell) = pending.pop() {
+            if !seen.insert(cell) {
+                continue;
+            }
+            let formula = self.cell_formula(&cell)?.ok_or("missing decoder formula")?;
+            match formula.operation {
+                Operation::ImplementationRead(key) => {
+                    if !scope.sources.values().any(|source| source == &key) {
+                        return Err("decoder reads an unselected physical source".into());
+                    }
+                }
+                Operation::ImplementationColumn(_) => {
+                    if let Some(CellInput::Cell(read)) = formula.inputs.first() {
+                        pending.push(*read);
+                    }
+                }
+                Operation::SourceField { .. } => {
+                    return Err("decoder needs an explicitly selected physical read; logical properties are not physical inputs".into());
+                }
+                Operation::Call {
+                    method: Method::Inverse,
+                    ..
+                } => {
+                    let Value::Metric(plan) = self.cell_result_required(&cell)?.value else {
+                        continue;
+                    };
+                    let Expr::Lookup {
+                        function,
+                        receiver,
+                        lookup: Lookup::Inverse,
+                    } = plan.expression
+                    else {
+                        continue;
+                    };
+                    let selected = self.physical_inverse(binding, scope, &function)?;
+                    let request = (selected.binding.clone(), selected.metric.decoded);
+                    if !validated_lookups.contains(&request) {
+                        if !active_lookups.insert(request.clone()) {
+                            return Err("cycle in physical implementation without a terminal read".into());
+                        }
+                        self.physical_validate_reads(
+                            &selected.binding,
+                            &selected.recovery,
+                            vec![
+                                selected.recovery.decoded.cell(self)?,
+                                selected.metric.decoded,
+                                selected.identity.decoded,
+                            ],
+                            active_lookups,
+                            validated_lookups,
+                        )?;
+                        active_lookups.remove(&request);
+                        validated_lookups.insert(request);
+                    }
+                    pending.push(receiver);
+                }
+                Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_) => {}
+                _ => pending.extend(formula.inputs.into_iter().filter_map(|input| match input {
+                        CellInput::Cell(cell) => Some(cell),
+                        CellInput::Name(_) => None,
+                })),
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn physical_validate(&self, binding: &str, recovery: &Recovery) -> Result<()> {
+        self.physical_validate_reads(
+            binding,
+            recovery,
+            vec![recovery.decoded.cell(self)?, recovery.decoded_selection.cell(self)?],
+            &mut BTreeSet::new(),
+            &mut BTreeSet::new(),
+        )?;
         let target = columns(self, &recovery.target_selection.cell(self)?)?;
         let decoded = columns(self, &recovery.decoded_selection.cell(self)?)?
             .into_iter()

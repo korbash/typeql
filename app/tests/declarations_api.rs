@@ -1641,17 +1641,137 @@ return Item"#
     );
     let transitive=capture.replace("local raw=captured:with_namespace(other.columns);local out=read:with_namespace(decoded)","local raw=read:with_namespace(source.columns);local selected=read:filter(read:is(captured));local out=selected:with_namespace(decoded)");
     for (source, message) in [
-        (capture, "unselected physical source"),
-        (transitive, "unselected physical source"),
-        (cycle, "logical properties are not physical inputs"),
+        (capture, "decoder reads an unselected physical source"),
+        (transitive, "decoder reads an unselected physical source"),
+        (cycle, "decoder needs an explicitly selected physical read; logical properties are not physical inputs"),
     ] {
         let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
-        assert!(
-            report["errors"].to_string().contains(message),
-            "expected {message}: {}",
-            report["errors"]
-        );
+        let errors = report["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{report}");
+        assert_eq!(errors[0]["message"], message, "{report}");
     }
+}
+
+#[test]
+fn h_inverse_reader_uses_the_selected_key_implementation_and_keeps_missing_orders() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.namespace('schema')
+ns.Person=tq.dimension();ns.Order=tq.dimension()
+local Person=ns.Person:with_namespace(ns)
+local Order=ns.Order:with_namespace(ns)
+Person:declare('id',tq.String,{inverse=true})
+Person:declare('uid',tq.String,{inverse=true})
+Order:declare('id',tq.Number,{inverse=true})
+Order:declare('fk',tq.String)
+Order:declare('buyer',ns.Person|nil)
+local people=Person:materialized_as{database='main',table='people'}
+local archive=Person:materialized_as{database='main',table='archived_people'}
+local function decode_people(handle,suffix)
+  Person:from(handle,function(read)
+    local raw=read:with_namespace(handle.columns)
+    local out=read:with_namespace(tq.file_namespace(suffix))
+    out.id=raw.id
+    out.uid=raw.uid:lower()
+    return out
+  end,{identity='id'})
+end
+decode_people(people,'people')
+decode_people(archive,'archive')
+local orders=Order:with_namespace(ns:only{'id','fk'}):materialized_as{
+  database='main',table='orders'
+}
+Order:from({orders=orders,people=people},function(read)
+  local raw=read.orders:with_namespace(orders.columns)
+  local out=read.orders:with_namespace(tq.file_namespace('orders'))
+  out.id=raw.id
+  out.fk=raw.fk
+  out.buyer=Person.uid:inverse(raw.fk)
+  return out
+end,{identity='id'})
+return Order:with_namespace(ns:only{'id','buyer'})
+"#;
+    for (sources, expected) in [
+        ("{orders=orders}", "inverse lookup needs an explicitly selected physical implementation"),
+        ("{orders=orders,people=people,archive=archive}", "ambiguous physical implementations for inverse lookup"),
+    ] {
+        let source = source.replace("{orders=orders,people=people}", sources);
+        let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
+        let errors = report["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{report}");
+        assert_eq!(errors[0]["message"], expected, "{report}");
+    }
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let query = model.rpc(
+        "typeql/explorer",
+        json!({"args":["--compile",json!({"selector":{"path": model.0.join("demo/model.lua")}}).to_string()]}),
+    );
+    let sql = query["sql"].as_str().expect("lookup SQL");
+    assert!(sql.contains("\"main\".\"people\""), "{sql}");
+    assert!(!sql.contains("archived_people"), "{sql}");
+    assert_eq!(sql_execution::check(&json!({
+        "tables": [
+            {"database":"main","name":"people","fields":[{"name":"id","kind":"string"},{"name":"uid","kind":"string"}],
+             "rows":[{"id":"p1","uid":"P1"}]},
+            {"database":"main","name":"orders","fields":[{"name":"id","kind":"number"},{"name":"fk","kind":"string"}],
+             "rows":[{"id":1,"fk":"p1"},{"id":2,"fk":"missing"}]}
+        ],
+        "queries":[{"name":"selected inverse inside decoder","sql":sql,"parameters":query["parameters"],
+                    "expected":[{"id":1,"buyer":"p1"},{"id":2,"buyer":null}]}]
+    }), false), 1);
+}
+
+#[test]
+fn h_inverse_reader_can_use_its_own_anchored_key_but_rejects_a_key_cycle() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.namespace('schema')
+ns.Person=tq.dimension()
+local Person=ns.Person:with_namespace(ns)
+Person:declare('id',tq.Number,{inverse=true})
+Person:declare('uid',tq.String,{inverse=true})
+Person:declare('manager',ns.Person|nil)
+local people=Person:with_namespace(ns:only{'id','uid'}):materialized_as{
+  database='main',table='people'
+}
+Person:from(people,function(read)
+  local raw=read:with_namespace(people.columns)
+  local out=read:with_namespace(tq.file_namespace('people'))
+  out.id=raw.id
+  out.uid=raw.uid
+  out.manager=Person.uid:inverse(raw.uid:lower())
+  return out
+end,{identity='id'})
+return Person
+"#;
+    let cyclic = source.replace(
+        "out.uid=raw.uid",
+        "out.uid=read:case{{Person.uid:inverse(raw.uid):is(),raw.uid:lower()},default=raw.uid}",
+    );
+    let report = Model::new(&[("demo/model.lua", &cyclic)]).rebuild();
+    let errors = report["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{report}");
+    assert_eq!(
+        errors[0]["message"],
+        "cycle in physical implementation without a terminal read",
+        "{report}"
+    );
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let query = model.rpc(
+        "typeql/explorer",
+        json!({"args":["--compile",json!({"selector":{"path": model.0.join("demo/model.lua")}}).to_string()]}),
+    );
+    let sql = query["sql"].as_str().expect("lookup SQL");
+    assert_eq!(sql_execution::check(&json!({
+        "tables":[{"database":"main","name":"people","fields":[{"name":"id","kind":"number"},{"name":"uid","kind":"string"}],
+                   "rows":[{"id":1,"uid":"p1"},{"id":2,"uid":"P1"},{"id":3,"uid":"P3"}]}],
+        "queries":[{"name":"same dimension inverse", "sql":sql,"parameters":query["parameters"],
+                    "expected":[{"id":1,"uid":"p1","manager":1},{"id":2,"uid":"P1","manager":1},{"id":3,"uid":"P3","manager":null}]}]
+    }), false), 1);
 }
 
 #[test]

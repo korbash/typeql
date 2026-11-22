@@ -344,50 +344,8 @@ impl Graph {
                 identity_image: true,
             },
         };
-        let mut pending = crate::context::with(|c| {
-            Ok::<_, CoreError>(vec![
-                recovery.decoded.cell(&c.store)?,
-                recovery.decoded_selection.cell(&c.store)?,
-            ])
-        })?;
-        let mut seen = std::collections::BTreeSet::new();
-        while let Some(cell) = pending.pop() {
-            if !seen.insert(cell.clone()) {
-                continue;
-            }
-            let formula = crate::context::with(|c| c.store.cell_formula(&cell))?
-                .ok_or("missing decoder formula")?;
-            if let Operation::ImplementationRead(key) = &formula.operation {
-                if !recovery.sources.values().any(|source| source == key) {
-                    return Err("decoder reads an unselected physical source".into());
-                }
-                continue;
-            }
-            if matches!(formula.operation, Operation::ImplementationColumn(_)) {
-                if let Some(CellInput::Cell(read)) = formula.inputs.first() {
-                    pending.push(read.clone());
-                }
-                continue;
-            }
-            if matches!(formula.operation, Operation::SourceField { .. }) {
-                return Err("decoder needs an explicitly selected physical read; logical properties are not physical inputs".into());
-            }
-            if matches!(
-                formula.operation,
-                Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_)
-            ) {
-                continue;
-            }
-            pending.extend(formula.inputs.into_iter().filter_map(|input| {
-                if let CellInput::Cell(cell) = input {
-                    Some(cell)
-                } else {
-                    None
-                }
-            }));
-        }
         self.saved_cell_wave()?;
-        crate::context::with(|c| c.store.physical_validate(&recovery))?;
+        crate::context::with(|c| c.store.physical_validate(&key, &recovery))?;
         self.physical_publish(&key, &target, Contract::Recovery(recovery), origin)
     }
 }

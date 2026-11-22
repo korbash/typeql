@@ -78,6 +78,7 @@ pub(crate) fn dimension(
         day: evaluator.builtin("Day").cloned(),
         physical_columns: BTreeMap::new(),
         active_bindings: BTreeSet::new(),
+        decoder_scope: None,
         expressions: Expressions::standalone(),
         plans: vec![],
         nominal_plans: BTreeMap::new(),
@@ -134,13 +135,14 @@ struct View<'a> {
     day: Option<Type>,
     physical_columns: BTreeMap<(String, CellId), (usize, String)>,
     active_bindings: BTreeSet<String>,
+    decoder_scope: Option<(String, crate::storage::bindings::Recovery)>,
     pullbacks: Vec<Pullback>,
     fetch: &'a mut dyn FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     expressions: Expressions,
     plans: Vec<model::Relation>,
     nominal_plans: BTreeMap<String, usize>,
-    cells: BTreeMap<CellId, usize>,
-    active: BTreeSet<CellId>,
+    cells: BTreeMap<(Option<String>, CellId), usize>,
+    active: BTreeSet<(Option<String>, CellId)>,
 }
 impl View<'_> {
     fn load(&mut self, id: &CellId) -> Result<(CellFormula, Completed)> {
@@ -192,10 +194,16 @@ impl View<'_> {
                 }
             }
         }
-        if let Some(result) = self.cells.get(id).filter(|_| self.pullbacks.is_empty()) {
+        // The same immutable decoder formula can be used with different
+        // explicitly selected representations in one SQL request.
+        let key = (
+            self.decoder_scope.as_ref().map(|(binding, _)| binding.clone()),
+            *id,
+        );
+        if let Some(result) = self.cells.get(&key).filter(|_| self.pullbacks.is_empty()) {
             return Ok(*result);
         }
-        if !self.active.insert(id.clone()) {
+        if !self.active.insert(key.clone()) {
             return Err("cycle in owned expression inputs".into());
         }
         let (formula, value) = self.load(id)?;
@@ -226,9 +234,9 @@ impl View<'_> {
             _ => return Err("expression input is not a metric or literal".into()),
         };
         let result = self.expression(id, &formula, expression)?;
-        self.active.remove(id);
+        self.active.remove(&key);
         if self.pullbacks.is_empty() {
-            self.cells.insert(id.clone(), result);
+            self.cells.insert(key, result);
         }
         Ok(result)
     }
@@ -601,39 +609,49 @@ impl View<'_> {
         use crate::formula::{Expression, Metadata};
         let parent = self.cell(receiver)?;
         self.independent(|view| {
-            let (formula, completed) = view.load(function)?;
-            let Value::Metric(plan) = completed.value else {
-                return Err("lookup input is not a metric".into());
-            };
-            let source = view.source(function, &formula, &plan.source)?;
-            let (key, value, asof, name) = match lookup {
-                Lookup::Asof { next } => (
-                    *source
-                        .dimensions()
-                        .first()
-                        .ok_or("asof lost its grouping key")?,
-                    view.cell(function)?,
-                    Some(if next {
-                        crate::formula::AsofFallback::Next
-                    } else {
-                        crate::formula::AsofFallback::None
-                    }),
-                    "asof",
-                ),
-                Lookup::Inverse => {
-                    let key = view.cell(function)?;
-                    let value = view.expression(
-                        function,
-                        &formula,
-                        Expr::Node(Box::new(Expression {
-                            meta: Metadata::default(),
-                            kind: ExpressionKind::Field {
-                                plan: plan.source,
-                                name: crate::model::FACT_IDENTITY.into(),
-                            },
-                        })),
-                    )?;
-                    (key, value, None, "inverse")
+            let (source, key, value, asof, name) = match (&lookup, &view.decoder_scope) {
+                (Lookup::Inverse, Some((binding, scope))) => {
+                    let selected = view.physical.physical_inverse(binding, scope, function)?;
+                    let (source, key, value) = view.inverse_binding(selected)?;
+                    (source, key, value, None, "inverse")
+                }
+                _ => {
+                    let (formula, completed) = view.load(function)?;
+                    let Value::Metric(plan) = completed.value else {
+                        return Err("lookup input is not a metric".into());
+                    };
+                    let source = view.source(function, &formula, &plan.source)?;
+                    let (key, value, asof, name) = match lookup {
+                        Lookup::Asof { next } => (
+                            *source
+                                .dimensions()
+                                .first()
+                                .ok_or("asof lost its grouping key")?,
+                            view.cell(function)?,
+                            Some(if next {
+                                crate::formula::AsofFallback::Next
+                            } else {
+                                crate::formula::AsofFallback::None
+                            }),
+                            "asof",
+                        ),
+                        Lookup::Inverse => {
+                            let key = view.cell(function)?;
+                            let value = view.expression(
+                                function,
+                                &formula,
+                                Expr::Node(Box::new(Expression {
+                                    meta: Metadata::default(),
+                                    kind: ExpressionKind::Field {
+                                        plan: plan.source,
+                                        name: model::FACT_IDENTITY.into(),
+                                    },
+                                })),
+                            )?;
+                            (key, value, None, "inverse")
+                        }
+                    };
+                    (source, key, value, asof, name)
                 }
             };
             view.allocate(Expression {
