@@ -100,6 +100,7 @@ function M.member(receiver,key)
 end
 function M.invoke_method(receiver,site,args)
   local name=site.name
+  if M.is_value(receiver) then receiver=M.expression(receiver) end
   if name=='with_namespace' then return methods.with_namespace(receiver,args[1]) end
   local method=methods[name]
   if method then return method(receiver,site,table.unpack(args,1,args.n)) end
@@ -108,6 +109,7 @@ function M.invoke_method(receiver,site,args)
   return require('typeql.runtime.declarations').builtin(receiver,site,args)
 end
 sets.lookup=M.member
+fact_mt.__index=M.member
 expr_mt.__index=M.member
 expr_mt.__tostring=function(x)
   local state=es[x]

@@ -4,6 +4,10 @@ tq.set_default_namespace(tq.file_namespace('group_keys'))
 local native=require('typeql.native')
 local name=assert(arg[1],'expected example module name')
 native.construction_scope(function()
+  if name=='examples.metrics' then
+    -- The public project supplies the declarations that this module imports.
+    require('examples.project')
+  end
   local value=require(name)
   if name=='spec.cube_support' then
     local rows=value('cube_input')

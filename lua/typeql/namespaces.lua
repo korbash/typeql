@@ -25,24 +25,39 @@ function M.begin_file(path)
 end
 function M.state(value) return spaces[value] or views[value] end
 function M.is(value) return M.state(value)~=nil end
+local function object_member(ns,key)
+  local published=ns.published[key]
+  if published~=true then
+    local definitions=require('typeql.runtime.definitions')
+    if published then return definitions.namespace_function(published) end
+    local exports=callable_exports[ns.name]
+    local saved=exports and exports[key]
+    if saved and saved.owner~=definitions.executing_module() then
+      return definitions.namespace_function(nil,saved)
+    end
+  end
+  return declarations.returned_dimension{ Name={kind='object',value={namespace=ns.name,name=key}} }
+end
+local function callable_member(receiver,method,object)
+  local function call(...)
+    if rawequal((...),receiver) then return method(...) end
+    if type(object)=='function' then return object(...) end
+    error('attempt to call a dimension value',2)
+  end
+  if type(object)=='function' then return call end
+  local mt=copy(getmetatable(object))
+  mt.__call=function(_,...) return call(...) end
+  return setmetatable(object,mt)
+end
 function M.restore(state)
   state.published={}
   local value=setmetatable({}, {
     __index=function(self,key)
-      if methods[key] then return methods[key] end
-      local ns=spaces[self]
       if type(key)~='string' then return nil end
-      local published=ns.published[key]
-      if published~=true then
-        local definitions=require('typeql.runtime.definitions')
-        if published then return definitions.namespace_function(published) end
-        local exports=callable_exports[ns.name]
-        local saved=exports and exports[key]
-        if saved and saved.owner~=definitions.executing_module() then
-          return definitions.namespace_function(nil,saved)
-        end
-      end
-      return declarations.returned_dimension{ Name={kind='object',value={namespace=ns.name,name=key}} }
+      local object=object_member(spaces[self],key)
+      local method=methods[key]
+      if method then return callable_member(self,method,object) end
+      return object
     end,
     __newindex=function(self,name,value)
       local ns=spaces[self];local where=D().scope.location()

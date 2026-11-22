@@ -74,6 +74,30 @@ fn method_groups(
     ]
 }
 
+#[cfg(test)]
+#[test]
+fn completion_separates_dot_metrics_from_colon_methods() {
+    let doc = serde_json::from_value(json!({
+        "kind":"metric", "name":"text", "type":{"key":"String","name":"String"},
+        "invertible":false,
+        "metrics":[{"name":"alias","typeLabel":"String","applicability":"full",
+            "binding":{"cell":"id","namespace":"test","exported_name":"alias","effective_name":"alias"}}],
+        "functions":[
+            {"name":"lower","kind":"function","capability":"typeql.string","capabilities":[]},
+            {"name":"+","kind":"operator","capability":"typeql.operator","capabilities":[]}
+        ],
+        "commonFunctions":[{"name":"defined","kind":"function","capability":"typeql.metric","capabilities":[]}]
+    })).unwrap();
+    let labels = |method_access| {
+        let presentation = EditorPresentation::Completion { prefix: String::new(), method_access };
+        let completion = render(&presentation, &doc, None).unwrap();
+        completion["items"].as_array().unwrap().iter()
+            .map(|item| item["label"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(labels(false), ["alias"]);
+    assert_eq!(labels(true), ["lower", "defined"]);
+}
+
 pub(crate) fn render(
     presentation: &EditorPresentation,
     doc: &ExpressionView,
@@ -138,7 +162,7 @@ pub(crate) fn render(
     {
         let mut items = Vec::new();
         match doc {
-            ExpressionView::Namespace { members, .. } => {
+            ExpressionView::Namespace { members, .. } if !method_access => {
                 for entry in members
                     .iter()
                     .filter(|entry| entry.name.starts_with(prefix))
@@ -184,27 +208,28 @@ pub(crate) fn render(
                         );
                         items.push(json!({"label":name,"kind":5,"detail":detail,"sortText":format!("{sort}_{name}"),"documentation":{"kind":"markdown","value":documentation}}));
                     }
-                }
-                for (entries, _, title, sort) in method_groups(view) {
-                    for entry in entries
-                        .iter()
-                        .filter(|entry| entry.name.starts_with(prefix))
-                    {
-                        let capability = entry
-                            .capability
-                            .trim_start_matches("typeql.")
-                            .split('_')
-                            .map(|s| {
-                                let mut chars = s.chars();
-                                chars
-                                    .next()
-                                    .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
-                                    .unwrap_or_default()
-                            })
-                            .collect::<Vec<_>>()
-                            .join("");
-                        let name = &entry.name;
-                        items.push(json!({"label":name,"kind":if entry.kind == MethodKind::Operator {24} else {2},"detail":format!("{title} · {capability}"),"sortText":format!("{sort}{name}")}));
+                } else {
+                    for (entries, _, title, sort) in method_groups(view) {
+                        for entry in entries
+                            .iter()
+                            .filter(|entry| entry.kind == MethodKind::Function && entry.name.starts_with(prefix))
+                        {
+                            let capability = entry
+                                .capability
+                                .trim_start_matches("typeql.")
+                                .split('_')
+                                .map(|s| {
+                                    let mut chars = s.chars();
+                                    chars
+                                        .next()
+                                        .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+                                        .unwrap_or_default()
+                                })
+                                .collect::<Vec<_>>()
+                                .join("");
+                            let name = &entry.name;
+                            items.push(json!({"label":name,"kind":2,"detail":format!("{title} · {capability}"),"sortText":format!("{sort}{name}")}));
+                        }
                     }
                 }
             }

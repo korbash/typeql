@@ -142,28 +142,33 @@ impl Evaluator {
         }
         if method == Some(Method::Filter) {
             if let StaticType::Set(domain) = &first.value.r#type {
-                if arguments.len() != 1 {
+                let [argument] = arguments else {
                     return Err("filter requires one predicate".into());
-                }
-                let index = arguments[0]
-                    .input()
-                    .ok_or("filter requires a symbolic predicate")?;
-                let predicate = inputs.get(index).ok_or("filter lost its predicate")?;
-                let (_, dtype) = metric(predicate)?;
-                let key = &dtype.result;
+                };
+                let (key, predicate, domain) = if let Some(index) = argument.input() {
+                    let predicate = inputs.get(index).ok_or("filter lost its predicate")?;
+                    let (_, dtype) = metric(predicate)?;
+                    (
+                        dtype.result.clone(),
+                        Expr::Input(predicate.cell.clone()),
+                        self.filtered_domain(first, predicate, domain, &mut *fetch)?,
+                    )
+                } else {
+                    let literal = self.basic_literal(argument, None)?.value;
+                    (literal.value_type, literal.expression, domain.clone())
+                };
                 let boolean = self.builtins.require("Bool")?;
                 let null = self.builtins.require("Null")?;
                 let accepted = boolean.union(null)?;
                 if !key.subtype(&accepted)? {
                     return Err("filter predicate must be boolean".into());
                 }
-                let domain = self.filtered_domain(first, predicate, domain, &mut *fetch)?;
                 return Completed::new(
                     Value::Set {
                         plan: super::super::values::SetPlan::Static(domain.clone()),
                         source: Some(Source::Filter {
                             input: Box::new(Source::Input(first.cell.clone())),
-                            predicate: Expr::Input(predicate.cell.clone()),
+                            predicate,
                         }),
                     },
                     StaticType::Set(domain),

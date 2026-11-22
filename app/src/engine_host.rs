@@ -186,28 +186,19 @@ impl Host {
                             Some(Message::Quiesce(session,answer)) => {state.disconnect(session);let _=answer.send(Ok(()));}
                             Some(Message::RebuildBegin(answer)) => {let result=state.rebuild_begin();let _=answer.send(result.map_err(|e|e.to_string()));}
                             Some(Message::PlanModules(root, answer)) => {
-                                if let Some(error) = &state.rebuild_failure {
-                                    let _ = answer.send(Err(error.clone().into()));
-                                    continue;
-                                }
-                                let engine = &state.engines[&1].engine;
-                                #[cfg(test)]
-                                if root.name == "panic-during-module-plan" {
-                                    engine.with(|| panic!("injected engine module planning panic"));
-                                }
-                                let result = engine.plan_modules(Some(root)).and_then(|mut plan| {
+                                let result = state.rebuild_step(|engine| {
+                                    #[cfg(test)]
+                                    if root.name == "panic-during-module-plan" {
+                                        engine.with(|| panic!("injected engine module planning panic"));
+                                    }
+                                    let mut plan = engine.plan_modules(Some(root))?;
                                     let step = engine.advance_modules(&mut plan, false)?;
                                     Ok((plan, step))
                                 });
                                 let _ = answer.send(result.map_err(RequestFailure::from));
                             }
                             Some(Message::ModuleFinished(mut plan, completion, answer)) => {
-                                if let Some(error) = &state.rebuild_failure {
-                                    let _ = answer.send(Err(error.clone().into()));
-                                    continue;
-                                }
-                                let engine = &state.engines[&1].engine;
-                                let result: Result<_, CoreError> = (|| {
+                                let result = state.rebuild_step(|engine| {
                                     let project = match completion {
                                         ModuleCompletion::Executed => false,
                                         ModuleCompletion::ProjectLoaded => true,
@@ -218,7 +209,7 @@ impl Host {
                                     };
                                     let step = engine.advance_modules(&mut plan, project)?;
                                     Ok((plan, step))
-                                })();
+                                });
                                 let _ = answer.send(result.map_err(RequestFailure::from));
                             }
                             Some(Message::RebuildFinish(success,pending,answer)) => {let result=state.rebuild_finish(success,pending);let _=answer.send(result.map_err(|e|e.to_string()));}
@@ -970,6 +961,22 @@ impl State {
         self.rebuild_memo_hits = 0;
         Ok(())
     }
+
+    fn rebuild_step<T>(
+        &mut self,
+        step: impl FnOnce(&Engine) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        if let Some(error) = &self.rebuild_failure {
+            return Err(error.clone());
+        }
+        crate::saved::catch_request_panic("Semantic engine", || step(&self.engines[&1].engine))
+            .unwrap_or_else(|failure| {
+                let error = CoreError::Internal(failure.message);
+                self.rebuild_failure = Some(error.clone());
+                Err(error)
+            })
+    }
+
     fn rebuild_finish(
         &mut self,
         success: bool,
@@ -978,11 +985,12 @@ impl State {
         let saved = self.engines.get_mut(&1).unwrap();
         let finish_error = self.rebuild_failure.take().or_else(|| {
             if success {
-                saved
-                    .engine
-                    .saved_names_finish()
-                    .and_then(|_| saved.engine.complete_saved(&pending).map(|_| ()))
-                    .err()
+                crate::saved::catch_request_panic("Semantic engine", || {
+                    saved.engine.saved_names_finish()?;
+                    saved.engine.complete_saved(&pending).map(|_| ())
+                })
+                .unwrap_or_else(|failure| Err(CoreError::Internal(failure.message)))
+                .err()
             } else {
                 None
             }
@@ -1000,6 +1008,9 @@ impl State {
         self.rebuilding = false;
         saved.owner = None;
         saved.engine.saved_rebuild(true);
+        if !committed || result.is_err() {
+            saved.executor_session = None;
+        }
         if result.is_err() {
             let _ = saved.engine.command(Transaction::Abort);
         }
@@ -1077,7 +1088,16 @@ impl State {
             progress = false;
             if self.saved_available() {
                 if let Some((workspace, snapshot, answer)) = self.refreshes.pop_front() {
-                    let result = self.refresh(workspace.clone(), snapshot.clone());
+                    let result = crate::saved::catch_request_panic("Semantic engine", || {
+                        self.refresh(workspace, snapshot)
+                    })
+                    .unwrap_or_else(|failure| {
+                        let error = CoreError::Internal(failure.message);
+                        if self.rebuilding {
+                            self.rebuild_failure = Some(error.clone());
+                        }
+                        Err(error)
+                    });
                     let _ = answer.send(result.map_err(RequestFailure::from));
                     progress = true;
                 }
@@ -1160,7 +1180,23 @@ impl State {
             ..
         } = packet;
         let result = if claimed == session {
-            self.execute(session, engine, request, measured)
+            crate::saved::catch_request_panic("Semantic engine", || {
+                self.execute(session, engine, request, measured)
+            })
+            .unwrap_or_else(|failure| {
+                let error = CoreError::Internal(failure.message);
+                if self.rebuilding && engine == 1 {
+                    self.rebuild_failure = Some(error.clone());
+                } else if let Some(engine) = self.engines.get_mut(&engine) {
+                    if engine.owner == Some(session) {
+                        let _ = engine.engine.command(Transaction::Abort);
+                        engine.owner = None;
+                        engine.executor_session = None;
+                        self.aborts += 1;
+                    }
+                }
+                Err(error)
+            })
         } else {
             Err("engine session mismatch".into())
         };
@@ -1766,28 +1802,48 @@ mod tests {
     }
 
     #[test]
-    fn engine_planning_panic_revokes_published_reads_and_releases_writer() {
+    fn engine_planning_panic_aborts_rebuild_and_keeps_owner_available() {
         let (root, host) = fixture();
+        let path = root.join("project.lua");
+        std::fs::write(&path, "return true").unwrap();
+        let files = host.saved_files().unwrap();
+        files.record(&path, None).unwrap();
+        let pending = files.pending().unwrap();
+        assert!(!pending.is_empty());
+
         assert!(host.published().is_ok());
         host.rebuild_begin().unwrap();
         let failure = host
             .run_module_plan(
                 ModulePath {
                     name: "panic-during-module-plan".into(),
-                    path: root.join("project.lua").to_string_lossy().into_owned(),
+                    path: crate::platform::normalized(&path),
                 },
                 || Ok(()),
                 |_| unreachable!("module executed after planning panic"),
             )
             .unwrap_err();
         assert_eq!(failure.reason, crate::saved::FailureReason::Internal);
-        assert!(host.stats().is_err());
-        assert!(
-            host.published().is_err(),
-            "engine returned a stale published model"
+        assert_eq!(
+            failure.message,
+            "Semantic engine panicked: injected engine module planning panic"
         );
-        drop(host);
-        drop(Host::start_owned(fixture_workspace(root.clone())).unwrap());
+        let aborted = host.rebuild_finish(true, pending.clone()).unwrap();
+        assert!(!aborted.committed);
+        assert_eq!(aborted.error.unwrap().to_string(), failure.message);
+        assert_eq!(files.pending().unwrap(), pending);
+        assert!(host.stats().is_ok());
+        assert!(host.published().is_ok());
+
+        let workspace = fixture_workspace(root.clone());
+        host.rebuild_begin().unwrap();
+        host.refresh(workspace.clone()).recv().unwrap().unwrap();
+        let mut worker = crate::worker::Worker::builder(host.clone());
+        worker.build_model(&workspace).unwrap();
+        let rebuilt = host.rebuild_finish(true, pending).unwrap();
+        assert!(rebuilt.committed, "{:?}", rebuilt.error);
+        assert!(files.pending().unwrap().is_empty());
+        drop((worker, host));
         std::fs::remove_dir_all(root).unwrap();
     }
 

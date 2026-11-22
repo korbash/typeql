@@ -215,9 +215,11 @@ impl Compiler {
     }
 
     pub(super) fn comparison_keys(&mut self, left: Id, right: Id) -> Result<(Id, Id)> {
-        let left_key = self.fact_key(left)?;
-        let right_key = self.fact_key(right)?;
-        Ok(left_key.zip(right_key).unwrap_or((left, right)))
+        match (self.fact_key(left)?, self.fact_key(right)?) {
+            (Some(left), Some(right)) => Ok((left, right)),
+            (None, None) => Ok((left, right)),
+            _ => Err("cannot compare a fact with an untyped value".into()),
+        }
     }
 
     fn column_fact_key(&mut self, plan: Id, name: &str, value: Id) -> Result<Option<Id>> {

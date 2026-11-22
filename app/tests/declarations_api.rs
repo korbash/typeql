@@ -2214,28 +2214,15 @@ fn model_code_cannot_read_inferred_types_or_semantic_proofs() {
     let typed = format!("{source} local measured=tq.type_of(Row.result);return Row");
     let model = Model::new(&[("demo/model.lua", &typed)]);
     let rejected = model.rebuild();
-    assert!(
-        rejected["errors"]
-            .to_string()
-            .contains("attempt to call a nil value (field 'type_of')"),
-        "{rejected}"
-    );
+    assert_eq!(rejected["errors"][0]["message"], "attempt to call a nil value (field 'type_of')", "{rejected}");
 
     let proof = format!("{source} assert(tq.is_subtype(tq.Number,tq.Number));return Row");
     let rejected = model.save("demo/model.lua", &proof);
-    assert!(
-        rejected["errors"]
-            .to_string()
-            .contains("attempt to call a nil value (field 'is_subtype')"),
-        "{rejected}"
-    );
+    assert_eq!(rejected["errors"][0]["message"], "attempt to call a nil value (field 'is_subtype')", "{rejected}");
 
     let method = format!("{source} local measured=Row.result:returns();return Row");
     let rejected = model.save("demo/model.lua", &method);
-    assert!(
-        rejected["errors"].to_string().contains("no method returns"),
-        "{rejected}"
-    );
+    assert_eq!(rejected["errors"][0]["message"], "no method returns for receiver", "{rejected}");
 
     let current = model.save(
         "demo/model.lua",
@@ -2263,6 +2250,67 @@ fn model_code_cannot_read_inferred_types_or_semantic_proofs() {
         json!({"Base":{"Builtin":"Null"}}),
         "{inspected}"
     );
+}
+
+#[test]
+fn a_provably_empty_receiver_has_no_applicable_metric() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.use('empty_receiver')
+tq.set_default_namespace(ns)
+ns.User=tq.dimension()
+ns.Deal=tq.dimension()
+local User,Deal=ns.User,ns.Deal
+User.x=1
+Deal.x=2
+local valid=Deal:filter(true).x
+local unused=Deal:filter(false).x
+return true
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    let messages: Vec<_> = report["errors"].as_array().unwrap().iter()
+        .map(|error| error["message"].as_str().unwrap()).collect();
+    assert_eq!(messages, ["metric x is not applicable to receiver domain"], "{}", report["errors"]);
+}
+
+#[test]
+fn a_unit_fact_resolves_dot_access_as_a_metric() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.use('unit_fact')
+tq.set_default_namespace(ns)
+tq.Unit.x=3
+local valid=tq.unit.x
+local missing=tq.unit.absent
+return true
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    let messages: Vec<_> = report["errors"].as_array().unwrap().iter()
+        .map(|error| error["message"].as_str().unwrap()).collect();
+    assert_eq!(messages, ["no metric absent"], "{}", report["errors"]);
+}
+
+#[test]
+fn namespace_method_names_also_address_objects() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.namespace('method_names')
+ns.Row=tq.dimension()
+ns.Row.with_namespace(ns):declare('amount',tq.Number)
+local out=tq.namespace('aliased_objects')
+out:include(ns:only{'amount'}:hide{}:rename{amount='imported'}:prefix('p_'):suffix('_s'))
+for _, name in ipairs{'include','only','hide','rename','prefix','suffix'} do
+  ns[name]=ns.Row
+  out[name]=ns[name]
+end
+return out.include.with_namespace(out)
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["p_imported_s"]);
 }
 
 #[test]

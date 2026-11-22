@@ -1217,6 +1217,61 @@ fn sql_rejects_cyclic_expression_graphs() {
 
 #[cfg(test)]
 #[test]
+fn mixed_fact_comparison_does_not_fall_back_to_raw_carriers() {
+    use crate::formula::Branch;
+    use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
+
+    for operator in [Operator::Equal, Operator::NotEqual] {
+        for swap_operands in [false, true] {
+            let mut expressions = crate::formula::Expressions::standalone();
+            let mut add = |kind, fact_domain| {
+                expressions
+                    .add(Expression {
+                        meta: crate::formula::Metadata {
+                            fact_domain,
+                            ..Default::default()
+                        },
+                        kind,
+                    })
+                    .unwrap()
+            };
+            let user = add(
+                ExpressionKind::Literal { value: "shared".into() },
+                Some(FactDomain::Nominal(BaseIdentity::Declared(NominalDeclKey {
+                    namespace: "fixture".into(),
+                    name: "User".into(),
+                }))),
+            );
+            let raw = add(ExpressionKind::Literal { value: "shared".into() }, None);
+            let yes = add(ExpressionKind::Literal { value: true.into() }, None);
+            let mixed = add(
+                ExpressionKind::Case {
+                    branches: vec![Branch { when: yes, then_value: user }],
+                    default: raw,
+                },
+                None,
+            );
+            let (left, right) = if swap_operands { (raw, mixed) } else { (mixed, raw) };
+            let expression = add(ExpressionKind::Compare { left, right, operator }, None);
+            let graph = Graph {
+                expressions,
+                plans: vec![],
+                entries: vec![Entry { name: "result".into(), expression }],
+                source: Source::Unit,
+                row_plan: None,
+                export_grouping: false,
+                grouping: None,
+            };
+            assert_eq!(
+                compile_graph(graph).unwrap_err().to_string(),
+                "cannot compare a fact with an untyped value"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn aggregate_stage_diagnostics_distinguish_incompatible_keys_from_missing_planner_state() {
     use crate::CoreError;
 

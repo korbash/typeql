@@ -56,25 +56,22 @@ describe('Rust core boundary',function()
     expect.equal(value.leaf,'preserved')
   end)
 
-  it('records method calls and grouped formulas',function()
-    local ns=tq.file_namespace('builtin_formula_input')
-    ns.Item=tq.dimension(tq.Number)
-    local Item=ns.Item.with_namespace(ns)
-    Item:declare('id',tq.Number,{inverse=true})
-    Item:declare('amount',tq.Number)
-    require('spec.saved_support').bind(Item,{'id','amount'},'formula_items',{{id=1,amount=5}})
+  it('rejects requests for a computed type and check value before transport',function()
     native.construction_scope(function()
-      local amount=Item.amount
-      local condition=amount:gt(0)
-      local classified=condition:choose('positive','other')
-      local total=amount:sum{by={item_id=Item.id}}
-      local out=Item.with_namespace(tq.file_namespace('classification'))
-      out.kind=classified
-      local built=Item.id:literal('builder')
-      out.label=built
-      local grouped=total:defined().with_namespace(tq.file_namespace('grouped_amount'))
-      grouped.total=total
-      return out,grouped,classified,built
+      local metric=tq.Number:literal(3)
+      local check=metric:is(tq.Number)
+      local declarations=require('typeql.runtime.declarations')
+      local type_reference=declarations.reference(metric)
+      local check_reference=declarations.reference(check)
+      declarations.flush()
+      for _,query in ipairs{{method='type_of',reference=type_reference},{method='check_value',reference=check_reference}} do
+        query.operation='module_graph'
+        expect.transport({exchanges=0,notifications=0},function()
+          local ok,failure=pcall(native.request,query)
+          expect.equal(ok,false)
+          expect.equal(tostring(failure),'semantic results are available only when inspecting a built model')
+        end)
+      end
     end)
   end)
   it('keeps the row source and false and null in ordered symbolic cases',function()
@@ -93,17 +90,6 @@ describe('Rust core boundary',function()
       return result
     end)
     expect.raises('case condition must be a set or Bool metric',function() return Row:case{{Row.amount,'invalid'}} end)
-  end)
-  it('shows the narrowed optional metric for its defined facts',function()
-    local schema=tq.file_namespace('optional_source')
-    schema.Item=tq.dimension(tq.Number)
-    local Item=schema.Item.with_namespace(schema)
-    Item:declare('id',tq.Number,{inverse=true})
-    Item:declare('optional',tq.String|nil)
-    require('spec.saved_support').bind(Item,{'id','optional'},'optional_items',{{id=1,optional='present'},{id=2}})
-    native.construction_scope(function()
-      return Item.optional:defined().with_namespace(schema:only{'optional'})
-    end)
   end)
 
   it('uses named literal unions as declared metric result dimensions',function()

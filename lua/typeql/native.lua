@@ -13,20 +13,7 @@ end
 function M.capture_failure(value)
   if getmetatable(value)==error_mt then return value end
   local message=tostring(value)
-  local cause=message
-  -- Lua adds the source prefix to string errors. Match it to a live
-  -- diagnostic frame; the remainder is user data, including all newlines.
-  if type(value)=='string' then
-    for level=2,64 do
-      local site=debug.getinfo(level,'Sl')
-      if not site then break end
-      if site.currentline>0 then
-        local prefix=site.short_src..':'..site.currentline..': '
-        if message:sub(1,#prefix)==prefix then cause=message:sub(#prefix+1);break end
-      end
-    end
-  end
-  return setmetatable({cause=cause,message=debug.traceback(message,2),original=value},error_mt)
+  return setmetatable({cause=message,message=debug.traceback(message,2),original=value},error_mt)
 end
 function M.error_cause(value) return getmetatable(value)==error_mt and value.cause or tostring(value) end
 function M.error_value(value)

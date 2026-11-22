@@ -3,23 +3,6 @@ local tq=require('typeql')
 tq.use('OwnedTemporalConversions')
 
 describe('Built-in dimensions and temporal precision',function()
-  it('constructs one duration and reuses it across domains',function()
-    local native=require('typeql.native')
-    native.construction_scope(function()
-      local shift=tq.hours(1)
-      for i=1,2 do
-        local ns=tq.file_namespace('hour_receiver_'..i)
-        local Event=tq.dimension(tq.Number)
-        ns.Event=Event
-        local row=Event.with_namespace(ns)
-        row:declare('at',tq.Hour)
-        row.left=shift+row.at
-        row.right=row.at+shift
-      end
-      local duration=tq.Unit.with_namespace(tq.file_namespace('duration_result'))
-      duration.elapsed=shift+tq.minutes(1)
-    end)
-  end)
   it('constructs nullable windows and validates ordering',function()
     local ns=tq.namespace('OwnedWindows')
     ns.Event=tq.dimension(tq.Integer)

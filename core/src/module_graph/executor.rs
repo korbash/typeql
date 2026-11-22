@@ -100,11 +100,12 @@ impl Graph {
     pub(super) fn reject_module(
         &mut self,
         reference: Option<&str>,
-        location: crate::lua_boundary::DeclarationLocation,
+        mut location: crate::lua_boundary::DeclarationLocation,
         code: Option<crate::storage::DiagnosticCode>,
         owner: Option<&str>,
         message: &str,
     ) -> Result<CellId> {
+        let message = lua_failure_cause(message, &mut location);
         let formula = CellFormula {
             operation: Operation::Error(message.into()),
             inputs: vec![],
@@ -123,4 +124,32 @@ impl Graph {
         }
         Ok(cell)
     }
+}
+
+fn lua_failure_cause<'a>(
+    message: &'a str,
+    location: &mut crate::lua_boundary::DeclarationLocation,
+) -> &'a str {
+    let Some((frame, cause)) = message.split_once(": ") else {
+        return message;
+    };
+    let Some((source, line)) = frame.rsplit_once(':') else {
+        return message;
+    };
+    let Ok(line) = line.parse::<u64>() else {
+        return message;
+    };
+    if line == 0 || !source.ends_with(".lua") || source.contains('\n') {
+        return message;
+    }
+    // Lua shortens long source paths by putting an ellipsis before the suffix.
+    // Keep the canonical module path when the abbreviated source matches it.
+    let suffix = source.strip_prefix("...").unwrap_or(source);
+    if std::path::Path::new(source).is_absolute() {
+        location.path = source.into();
+        location.line = line;
+    } else if location.path.ends_with(suffix) {
+        location.line = line;
+    }
+    cause
 }

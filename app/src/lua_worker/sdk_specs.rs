@@ -5,9 +5,12 @@ use std::{fs::File, process::Command};
 
 const TEST: &str = "lua_worker::sdk_specs::sdk_specs";
 const CASE: &str = "TYPEQL_RUST_SPEC_CASE";
-const MODELS: [&str; 6] = [
+const MODELS: [&str; 9] = [
     "examples.project",
+    "examples.metrics",
+    "examples.dimensions.builtin_schema",
     "examples.dimensions.schema",
+    "examples.dimensions.storage",
     "examples.dimensions.main",
     "examples.dimensions.builtins",
     "examples.reverse_sources",
@@ -68,7 +71,7 @@ fn run_fixture(workspace: Workspace, case: &str) {
         Transport::connected(file, session, engine).unwrap(),
     ));
     let vm = Vm::new(transport, false).unwrap();
-    install_assertions(&vm, &workspace, host, session, case).unwrap();
+    install_assertions(&vm, &workspace, host.clone(), session, case).unwrap();
     let mut args = vec!["--run".into()];
     match case {
         "suite" => args.push("spec/run.lua".into()),
@@ -77,6 +80,10 @@ fn run_fixture(workspace: Workspace, case: &str) {
         _ => args.extend(["spec/construct_model.lua".into(), case.into()]),
     }
     assert_eq!(vm.run_script(&args).unwrap(), 0);
+    if case.starts_with("examples.") {
+        let diagnostics = host.published().unwrap().diagnostics(None).unwrap();
+        assert!(diagnostics.is_empty(), "{case}: {diagnostics:?}");
+    }
 }
 
 fn install_assertions(

@@ -246,6 +246,19 @@ fn owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover()
             consumer,
             "local value=input.",
         );
+        let dot_labels: Vec<_> = completion["items"]
+            .as_array().unwrap().iter().map(|item| item["label"].as_str().unwrap()).collect();
+        assert_eq!(dot_labels, ["alias"]);
+        let method_completion = editor_at(
+            &model,
+            "textDocument/completion",
+            "demo/consumer.lua",
+            consumer,
+            "input.alias:",
+        );
+        let method_items = method_completion["items"].as_array().unwrap();
+        assert!(method_items.iter().any(|item| item["label"] == "lower"));
+        assert!(method_items.iter().all(|item| item["kind"] == 2));
         let alias = completion["items"]
             .as_array()
             .unwrap()

@@ -121,13 +121,11 @@ impl Domain {
     }
 
     pub(crate) fn covers(&self, receiver: &Self) -> Result<bool> {
-        if receiver.upper.is_empty()? {
+        if receiver.is_empty()? {
             return Ok(true);
         }
         if self.upper.disjoint(&receiver.upper)? {
-            // An empty exact population belongs to every domain, even when
-            // the two upper types are disjoint.
-            return disjoint(&receiver.source, &receiver.source);
+            return Ok(false);
         }
         covers(&self.source, &receiver.source, &receiver.upper)
     }
@@ -137,7 +135,14 @@ impl Domain {
     }
 
     pub(crate) fn disjoint(&self, other: &Self) -> Result<bool> {
-        Ok(self.upper.disjoint(&other.upper)? || disjoint(&self.source, &other.source)?)
+        Ok(self.upper.disjoint(&other.upper)?
+            || disjoint(&self.source, &other.source)?
+            || self.is_empty()?
+            || other.is_empty()?)
+    }
+
+    fn is_empty(&self) -> Result<bool> {
+        Ok(self.upper.is_empty()? || disjoint(&self.source, &self.source)?)
     }
 
     pub(crate) fn compatibility(&self, other: &Self) -> Result<Compatibility> {

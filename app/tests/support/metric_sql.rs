@@ -28,6 +28,53 @@ fn deal_table(rows: Value) -> Value {
 }
 
 #[test]
+fn catalog_keeps_country_without_deals_while_defined_revenue_drops_it() {
+    let shared = r#"
+local tq=require('typeql')
+local Deal=require('demo.deals')
+local ns=tq.namespace('countries')
+tq.set_default_namespace(tq.file_namespace('group_keys'))
+ns.Country=tq.dimension(tq.String)
+local Country=ns.Country.with_namespace(ns)
+Country:declare('id',tq.String,{inverse=true})
+local identity=Country.with_namespace(ns:only{'id'})
+local catalog=tq.catalog{schema=identity,rows={{id='FR'},{id='RU'}}}
+local decoded=tq.file_namespace('decoded_countries')
+identity:from(catalog,function(read)
+  local raw=read.with_namespace(catalog.columns)
+  local out=read.with_namespace(decoded)
+  out.id=raw.id
+  return out
+end,{identity='id'})
+local key=Country.id:inverse(Deal.country)
+local revenue=Deal.amount:sum{by={country=key}}
+Country.revenue=revenue
+return {catalog=Country,populated=revenue:defined().with_namespace(ns)}
+"#;
+    let model = Model::new(&[
+        ("demo/model.lua", "require('demo.catalog');require('demo.populated');return true"),
+        ("demo/deals.lua", DEALS),
+        ("demo/countries.lua", shared),
+        ("demo/catalog.lua", "return require('demo.countries').catalog"),
+        ("demo/populated.lua", "return require('demo.countries').populated"),
+    ]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let catalog = aggregate_sql(&model, "demo/catalog.lua");
+    let populated = aggregate_sql(&model, "demo/populated.lua");
+    let fixture = json!({
+        "tables":[deal_table(json!([{"id":1,"country":"RU","amount":10}]))],
+        "queries":[
+            {"name":"country catalog","sql":catalog["sql"],"parameters":catalog["parameters"],
+             "expected":[{"id":"FR","revenue":null},{"id":"RU","revenue":10}]},
+            {"name":"defined revenue","sql":populated["sql"],"parameters":populated["parameters"],
+             "expected":[{"id":"RU","revenue":10}]}
+        ]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 2);
+}
+
+#[test]
 fn named_projection_uses_the_computed_group_key() {
     let source = r#"
 local tq=require('typeql')

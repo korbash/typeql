@@ -661,6 +661,45 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn rethrown_lua_error_keeps_its_cell_after_its_source_line_moves() {
+        use typeql_core::read_model::{InspectTarget, Inspection};
+        let fixture = Fixture::new();
+        let path = fixture.root.join("project.lua");
+        let source = "local ok, failure = pcall(function()\n  error('rebroadcast cause')\nend)\nassert(not ok)\nerror(failure, 0)\n";
+        let error_at = |source: &str| {
+            std::fs::write(&path, source).unwrap();
+            fixture.model.did_save(&path).unwrap();
+            let report = fixture.model.rebuild(|| false).unwrap();
+            assert_eq!(report["attempt"]["modules_executed"], 1);
+            let Inspection::Names(names) = fixture
+                .model
+                .host
+                .published()
+                .unwrap()
+                .inspect(InspectTarget::Diagnostics {
+                    module: "project".into(),
+                })
+                .unwrap()
+            else {
+                panic!("expected saved module diagnostic names");
+            };
+            let [failure]: [_; 1] = names.into_values().flatten().collect::<Vec<_>>().try_into()
+                .unwrap_or_else(|failures: Vec<_>| panic!("expected one diagnostic, got {}", failures.len()));
+            (failure.cell, failure.message, saved::wire(failure.location).unwrap())
+        };
+
+        let (first, first_message, first_location) = error_at(source);
+        let (second, second_message, second_location) =
+            error_at(&format!("local moved = true\n\n{source}"));
+        assert_eq!(first, second);
+        assert_eq!(first_message.as_deref(), Some("rebroadcast cause"));
+        assert_eq!(second_message, first_message);
+        assert_eq!(first_location["line"], 2);
+        assert_eq!(second_location["line"], 4);
+        assert_eq!(second_location["path"], crate::platform::normalized(&path));
+    }
+
     impl Drop for Fixture {
         fn drop(&mut self) {
             self.model.shutdown();

@@ -415,8 +415,9 @@ function M.member(receiver,name,namespace)
   if namespace then context.namespace=namespace.namespace or namespace.name;context.views=namespace.views;context.source=namespace.source and M.reference(namespace.source) end
   local value=D.symbol_expression()
   local ref=token()
+  local input=D.is_value(receiver) and D.expression(receiver) or receiver
   local member={receiver=receiver,record={
-    kind='member',ref=ref,receiver=M.reference(receiver),name=name,scope=context,location=location()
+    kind='member',ref=ref,receiver=M.reference(input),name=name,scope=context,location=location()
   }}
   remember(value,ref)
   members[value]=member
