@@ -16,7 +16,7 @@ for _, mode in ipairs {'plain', 'filtered', 'archive'} do
   local queries = tq.namespace(namespace .. '.queries')
   queries.events = Event
   queries.count = tq.Unit
-  local count = tq.Unit.with_namespace(tq.namespace(namespace .. '.count'))
+  local count = tq.Unit:with_namespace(tq.namespace(namespace .. '.count'))
   count.value = Event:count()
 end
 

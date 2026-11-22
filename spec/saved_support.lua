@@ -11,8 +11,8 @@ function M.bind(row, fields, table_name, rows)
   end
   local decoded=tq.file_namespace(table_name..'_decoder')
   row:from(source,function(read)
-    local raw=read.with_namespace(source.columns)
-    local out=read.with_namespace(decoded)
+    local raw=read:with_namespace(source.columns)
+    local out=read:with_namespace(decoded)
     for _,field in ipairs(fields) do out[field]=raw[field] end
     return out
   end,{identity='id'})

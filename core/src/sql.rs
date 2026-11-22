@@ -1481,7 +1481,7 @@ impl Compiler {
         }
         let sql = {
             match &p.plan {
-                Plan::Result { result_source } | Plan::Cube { result_source } => {
+                Plan::Result { result_source } | Plan::Image { result_source } | Plan::Cube { result_source } => {
                     let entries = selected
                         .iter()
                         .map(|c| {
@@ -2531,7 +2531,7 @@ impl Compiler {
         }
         let passthrough = matches!(p.plan, Plan::Filter { .. });
         match p.plan {
-            Plan::Result { result_source } | Plan::Cube { result_source } => {
+            Plan::Result { result_source } | Plan::Image { result_source } | Plan::Cube { result_source } => {
                 self.parameter_source(&result_source, expressions, c)?;
             }
             Plan::Filter { input, conditions } | Plan::Project { input, conditions } => {

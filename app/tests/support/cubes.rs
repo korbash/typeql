@@ -3,8 +3,8 @@ local tq=require('typeql')
 local schema=tq.namespace('trading')
 schema.User=tq.dimension()
 schema.Deal=tq.dimension()
-local User=schema.User.with_namespace(schema)
-local Deal=schema.Deal.with_namespace(schema)
+local User=schema.User:with_namespace(schema)
+local Deal=schema.Deal:with_namespace(schema)
 User:declare('id',tq.Number,{inverse=true})
 User:declare('label',tq.String)
 Deal:declare('id',tq.Number,{inverse=true})
@@ -15,8 +15,8 @@ local function bind(target, table_name, fields)
   local source=target:materialized_as{database='main',table=table_name}
   local decoder=tq.file_namespace(table_name)
   target:from(source,function(read)
-    local raw=read.with_namespace(source.columns)
-    local out=read.with_namespace(decoder)
+    local raw=read:with_namespace(source.columns)
+    local out=read:with_namespace(decoder)
     for _,name in ipairs(fields) do out[name]=raw[name] end
     return out
   end,{identity='id'})
@@ -50,14 +50,14 @@ tq.set_default_namespace(tq.file_namespace('group_keys'))
 require('demo.trading')
 local schema=tq.namespace('trading')
 tq.use(schema)
-local Deal=schema.Deal.with_namespace(schema)
+local Deal=schema.Deal:with_namespace(schema)
 local keys={by={buyer=Deal.buyer:cube(),seller=Deal.seller:cube()}}
 local paid=require('demo.paid')(Deal,schema)
 local ns=tq.file_namespace('output')
 local Rows=tq.cube{by=keys.by, namespace=ns, metrics={
   a_paid=paid,total=Deal.amount:sum(keys),mean=Deal.amount:avg(keys),
   distinct=Deal.amount:uniq(keys)}}
-local out=Rows.with_namespace(ns)
+local out=Rows:with_namespace(ns)
 out.buyer_label=out.buyer.label
 return out
 "#;
@@ -65,7 +65,7 @@ return out
 local tq=require('typeql')
 tq.set_default_namespace(tq.file_namespace('paid_keys'))
 return function(Deal,schema)
-  local Paid=Deal:filter(Deal.id:lt(12)).with_namespace(schema)
+  local Paid=Deal:filter(Deal.id:lt(12)):with_namespace(schema)
   return Paid.amount:sum{by={buyer=Paid.buyer:cube(),seller=Paid.seller:cube()}}
 end
 "#;
@@ -157,8 +157,8 @@ end
             "local ns=tq.namespace('cube_output')\ntq.use(ns)",
         )
         .replace(
-            "local out=Rows.with_namespace(ns)",
-            "ns.Rows=Rows\nlocal out=Rows.with_namespace(ns)",
+            "local out=Rows:with_namespace(ns)",
+            "ns.Rows=Rows\nlocal out=Rows:with_namespace(ns)",
         );
     let report = model.save("demo/model.lua", &exported);
     assert_eq!(report["errors"], json!([]));
@@ -185,7 +185,7 @@ end
             .iter()
             .any(|m| m["name"] == "level" && m["typeLabel"] == "CubeLevel")
     );
-    let empty = query.replace("local keys=", "Deal=Deal:filter(Deal.id:lt(0)).with_namespace(schema)\nlocal keys=")
+    let empty = query.replace("local keys=", "Deal=Deal:filter(Deal.id:lt(0)):with_namespace(schema)\nlocal keys=")
         .replace("distinct=Deal.amount:uniq(keys)", "distinct=Deal.amount:uniq(keys), observations=Deal.amount:count(keys),\n  low=Deal.amount:min(keys), high=Deal.amount:max(keys)");
     assert_eq!(model.save("demo/model.lua", &empty)["errors"], json!([]));
     let empty = aggregate_sql(&model, "demo/model.lua");
@@ -206,11 +206,11 @@ local tq=require('typeql')
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 require('demo.trading')
 local schema=tq.namespace('trading')
-local Deal=schema.Deal.with_namespace(schema)
+local Deal=schema.Deal:with_namespace(schema)
 local by={buyer=Deal.buyer,seller=Deal.seller:cube()}
 local output=tq.file_namespace('partial')
 local Rows=tq.cube{by=by,namespace=output,metrics={total=Deal.amount:sum{by=by}}}
-return Rows.with_namespace(output)
+return Rows:with_namespace(output)
 "#;
     let model = Model::new(&[("demo/trading.lua", CUBE_SOURCE), ("demo/model.lua", query)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
@@ -224,8 +224,8 @@ return Rows.with_namespace(output)
         ])
     );
     let renamed_query = query.replace(
-        "return Rows.with_namespace(output)",
-        "return Rows.with_namespace(output:rename{buyer='customer',total='turnover'})",
+        "return Rows:with_namespace(output)",
+        "return Rows:with_namespace(output:rename{buyer='customer',total='turnover'})",
     );
     assert_eq!(
         model.save("demo/model.lua", &renamed_query)["errors"],
@@ -270,16 +270,16 @@ local tq=require('typeql')
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 require('demo.trading')
 local schema=tq.namespace('trading')
-local Deal=schema.Deal.with_namespace(schema)
+local Deal=schema.Deal:with_namespace(schema)
 local by={buyer=Deal.buyer:cube(),seller=Deal.seller}
 local ns=tq.file_namespace('seller_groups')
 local Rows=tq.cube{namespace=ns,by=by,metrics={readings=Deal:count{by=by}}}
-local groups=Rows.with_namespace(ns)
+local groups=Rows:with_namespace(ns)
 "#;
     let totals = format!(
         r#"{body}
-local selected=Rows:filter(groups.buyer:is()).with_namespace(ns)
-local out=tq.Unit.with_namespace(tq.file_namespace('output'))
+local selected=Rows:filter(groups.buyer:is()):with_namespace(ns)
+local out=tq.Unit:with_namespace(tq.file_namespace('output'))
 out.sellers=selected:count()
 out.repeats=selected.readings:gte(2):sum()
 return out
@@ -287,9 +287,9 @@ return out
     );
     let details = format!(
         r#"{body}
-local selected=Rows:filter(groups.buyer:is_not()).with_namespace(ns)
-local out=schema.User.with_namespace(tq.file_namespace('output'))
-out.id=schema.User.with_namespace(schema).id
+local selected=Rows:filter(groups.buyer:is_not()):with_namespace(ns)
+local out=schema.User:with_namespace(tq.file_namespace('output'))
+out.id=schema.User:with_namespace(schema).id
 out.sellers=selected:count{{by={{selected_buyer=selected.buyer}}}}
 out.repeats=selected.readings:gte(2):sum{{by={{selected_buyer=selected.buyer}}}}
 return out
@@ -321,12 +321,12 @@ local schema=require('demo.trading')
 local methods=tq.file_namespace('metrics')
 tq.set_default_namespace(methods)
 tq.use(methods,{only={'count'}})
-local deal=schema.Deal.with_namespace(schema)
-local D=schema.Deal.with_namespace(methods)
+local deal=schema.Deal:with_namespace(schema)
+local D=schema.Deal:with_namespace(methods)
 D.filter=7
-schema.User.with_namespace(methods).count=99
+schema.User:with_namespace(methods).count=99
 local selected=D:filter(deal.id:lt(12))
-local out=selected.with_namespace(tq.file_namespace('output'))
+local out=selected:with_namespace(tq.file_namespace('output'))
 out.id=deal.id
 out.x=D.filter
 out.named_count=deal.buyer.count
@@ -353,12 +353,12 @@ fn named_group_roles_keep_projected_nominal_facts_under_reordering() {
 local tq=require('typeql')
 local schema=require('demo.trading')
 tq.use(schema)
-local Deal=schema.Deal.with_namespace(schema)
+local Deal=schema.Deal:with_namespace(schema)
 local keys=tq.namespace('sales_keys')
 tq.set_default_namespace(keys)
 local total=Deal.amount:sum{by={email=Deal.seller.label:lower(),buyer=Deal.buyer}}
-local sales=total:defined().with_namespace(keys)
-local out=sales.with_namespace(tq.file_namespace('output'))
+local sales=total:defined():with_namespace(keys)
+local out=sales:with_namespace(tq.file_namespace('output'))
 out.email=sales.email
 out.buyer_id=sales.buyer.id
 out.amount=total

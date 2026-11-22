@@ -29,6 +29,10 @@ pub(crate) enum Compatibility {
 }
 
 impl Domain {
+    pub(crate) fn is_image(&self) -> bool {
+        matches!(self.source, Source::Image { .. })
+    }
+
     pub(crate) fn typed(upper: Type) -> Self {
         Self {
             source: Source::Nominal {
@@ -496,6 +500,10 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
                     }
                 }
             }
+            Source::Image { input, key } => Source::Image {
+                input: Box::new(self.source(*input)?),
+                key: self.expression(key)?,
+            },
             Source::Group { input, dimensions } => Source::Group {
                 input: Box::new(self.source(*input)?),
                 dimensions: dimensions

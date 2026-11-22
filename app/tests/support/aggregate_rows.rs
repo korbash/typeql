@@ -3,8 +3,8 @@ local tq=require('typeql')
 local schema=tq.namespace('observations')
 schema.Group=tq.dimension()
 schema.Observation=tq.dimension()
-local Group=schema.Group.with_namespace(schema)
-local Observation=schema.Observation.with_namespace(schema)
+local Group=schema.Group:with_namespace(schema)
+local Observation=schema.Observation:with_namespace(schema)
 Group:declare('id',tq.Number,{inverse=true})
 Observation:declare('id',tq.Number,{inverse=true})
 Observation:declare('group',schema.Group|nil)
@@ -16,8 +16,8 @@ local function bind(target, table_name, columns)
   local source=target:materialized_as{database='main',table=table_name}
   local decoder=tq.file_namespace(table_name)
   target:from(source,function(read)
-    local raw=read.with_namespace(source.columns)
-    local out=read.with_namespace(decoder)
+    local raw=read:with_namespace(source.columns)
+    local out=read:with_namespace(decoder)
     for _,name in ipairs(columns) do out[name]=raw[name] end
     return out
   end,{identity='id'})
@@ -31,9 +31,9 @@ const AGGREGATE_QUERY: &str = r#"
 local tq=require('typeql')
 require('demo.observations')
 local schema=tq.namespace('observations')
-local Observation=schema.Observation.with_namespace(schema)
-local out=schema.Group.with_namespace(tq.file_namespace('totals'))
-out.id=schema.Group.with_namespace(schema).id
+local Observation=schema.Observation:with_namespace(schema)
+local out=schema.Group:with_namespace(tq.file_namespace('totals'))
+out.id=schema.Group:with_namespace(schema).id
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 local key={by={group=Observation.group}}
 out.total=Observation.amount:sum(key)
@@ -63,10 +63,10 @@ const POPULATED_GROUPS: &str = r#"
 local tq=require('typeql')
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 local schema=require('demo.observations')
-local observed=schema.Observation.with_namespace(schema)
+local observed=schema.Observation:with_namespace(schema)
 local total=observed.amount:sum{by={group=observed.group}}
-local out=total:defined().with_namespace(tq.file_namespace('populated'))
-out.id=schema.Group.with_namespace(schema).id
+local out=total:defined():with_namespace(tq.file_namespace('populated'))
+out.id=schema.Group:with_namespace(schema).id
 out.total=total
 return out
 "#;
@@ -77,9 +77,9 @@ fn aggregate_unit_query(group: u8) -> String {
 local tq=require('typeql')
 require('demo.observations')
 local schema=tq.namespace('observations')
-local observations=schema.Observation.with_namespace(schema)
-local selected=observations:filter({selection}).with_namespace(schema)
-local out=tq.Unit.with_namespace(tq.file_namespace('totals'))
+local observations=schema.Observation:with_namespace(schema)
+local selected=observations:filter({selection}):with_namespace(schema)
+local out=tq.Unit:with_namespace(tq.file_namespace('totals'))
 out.total=selected.amount:sum()
 out.amounts=selected.amount:count()
 out.distinct_amounts=selected.amount:uniq()
@@ -298,8 +298,8 @@ local tq=require('typeql')
 require('demo.observations')
 local schema=tq.namespace('observations')
 tq.use(schema,{only={'note'}})
-local Observation=schema.Observation.with_namespace(schema)
-local out=schema.Observation.with_namespace(tq.file_namespace('inverse'))
+local Observation=schema.Observation:with_namespace(schema)
+local out=schema.Observation:with_namespace(tq.file_namespace('inverse'))
 out.id=Observation.id
 out.label=Observation.id:inverse(Observation.id).note
 out.next_label=Observation.id:inverse(Observation.id+1).note
@@ -328,7 +328,7 @@ fn empty_sql_cube_total_preserves_the_fact_and_has_null_observations() {
 local tq=require('typeql')
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 local schema=require('demo.observations')
-local rows=schema.Observation.with_namespace(schema)
+local rows=schema.Observation:with_namespace(schema)
 local output=tq.file_namespace('totals')
 local by={key=rows.note:cube()}
 local options={by=by}
@@ -336,7 +336,7 @@ local cube=tq.cube{namespace=output,by=by,metrics={
   sum=rows.amount:sum(options),count=rows.amount:count(options),uniq=rows.amount:uniq(options),
   avg=rows.amount:avg(options),min=rows.amount:min(options),max=rows.amount:max(options),
 }}
-return cube.with_namespace(output)
+return cube:with_namespace(output)
 "#;
     let model = Model::new(&[("demo/observations.lua", AGGREGATE_SOURCE), ("demo/model.lua", query)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
@@ -361,7 +361,7 @@ schema.User=User
 local Bot=tq.dimension(User)
 local Deal=tq.dimension()
 schema.Bot=Bot;schema.Deal=Deal
-local user,deal=User.with_namespace(schema),Deal.with_namespace(schema)
+local user,deal=User:with_namespace(schema),Deal:with_namespace(schema)
 user:declare('id',tq.Number,{inverse=true})
 user:declare('is_bot',tq.Bool)
 deal:declare('id',tq.Number,{inverse=true})
@@ -371,24 +371,24 @@ local users=user:materialized_as{database='main',table='users'}
 local deals=deal:materialized_as{database='main',table='deals'}
 local function bind(target,source,columns,condition,name)
   target:from(source,function(read)
-    local raw=read.with_namespace(source.columns)
+    local raw=read:with_namespace(source.columns)
     local rows=read
     if condition then rows=read:filter(raw.is_bot:eq(true)) end
-    local out=rows.with_namespace(tq.file_namespace(name))
+    local out=rows:with_namespace(tq.file_namespace(name))
     for _,column in ipairs(columns) do out[column]=raw[column] end
     return out
   end,{identity='id'})
 end
 bind(user,users,{'id','is_bot'},false,'user')
-bind(Bot.with_namespace(schema:only{'id'}),users,{'id'},true,'bot')
+bind(Bot:with_namespace(schema:only{'id'}),users,{'id'},true,'bot')
 bind(deal,deals,{'id','buyer','amount'},false,'deal')
 local output=tq.file_namespace('metrics')
-local bot=Bot.with_namespace(output)
+local bot=Bot:with_namespace(output)
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 local key={by={buyer=deal.buyer}}
 bot.deal_count=Deal:count(key)
 bot.deal_min=deal.amount:min(key)
-local users_out=User.with_namespace(output)
+local users_out=User:with_namespace(output)
 users_out.id=user.id
 return users_out
 "#;
@@ -421,7 +421,7 @@ tq.set_default_namespace(tq.file_namespace('group_keys'))
 local schema=tq.namespace('calendar')
 local Rate,Event=tq.dimension(),tq.dimension()
 schema.Rate=Rate;schema.Event=Event
-local rate,event=Rate.with_namespace(schema),Event.with_namespace(schema)
+local rate,event=Rate:with_namespace(schema),Event:with_namespace(schema)
 rate:declare('id',tq.Date,{inverse=true})
 rate:declare('value',tq.Number)
 event:declare('id',tq.Number,{inverse=true})
@@ -429,8 +429,8 @@ event:declare('timestamp',tq.Time|nil)
 local function bind(target,name,field)
   local stored=target:materialized_as{database='main',table=name}
   target:from(stored,function(read)
-    local raw=read.with_namespace(stored.columns)
-    local out=read.with_namespace(tq.file_namespace(name))
+    local raw=read:with_namespace(stored.columns)
+    local out=read:with_namespace(tq.file_namespace(name))
     out.id=raw.id
     out[field]=raw[field]
     return out
@@ -439,7 +439,7 @@ end
 bind(rate,'rates','value')
 bind(event,'events','timestamp')
 local mapping=rate.value:min{by={day=rate.id}}
-local out=Event.with_namespace(tq.file_namespace('asof'))
+local out=Event:with_namespace(tq.file_namespace('asof'))
 out.id=event.id
 out.hour=event.timestamp:to_hour()
 for _,name in ipairs{'to_day','to_date','to_week','to_month','to_quarter','to_year'} do

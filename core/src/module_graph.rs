@@ -32,6 +32,7 @@ enum AddressValue {
         key: crate::storage::CellNameKey,
     },
     Namespace(String),
+    FieldDestination { namespace: String, fields: String },
     Physical(String),
 }
 impl AddressValue {

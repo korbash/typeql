@@ -60,6 +60,7 @@ pub enum ProjectName {
     BindingInput { binding: String, slot: String },
     ModuleReturn(String),
     CallOutput { call: String, name: String },
+    LocalDimension { path: String, reference: String },
     Composition(CellId),
 }
 
@@ -194,6 +195,12 @@ impl NameKey {
         key
     }
 
+    pub(super) fn local_dimension_prefix(path: &str) -> Vec<u8> {
+        let mut key = vec![5];
+        push_segment(&mut key, path);
+        key
+    }
+
     pub(super) fn call_output_prefix(call: &str) -> Vec<u8> {
         let mut key = vec![3];
         push_segment(&mut key, call);
@@ -214,6 +221,7 @@ impl NameKey {
             } => Self::metric_prefix(namespace, name),
             Self::Diagnostic { module, .. } => Self::diagnostic_prefix(Some(module)),
             Self::Project(ProjectName::CallOutput { call, .. }) => Self::call_output_prefix(call),
+            Self::Project(ProjectName::LocalDimension { path, .. }) => Self::local_dimension_prefix(path),
             _ => vec![4],
         }
     }

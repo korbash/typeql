@@ -96,6 +96,9 @@ pub enum Plan {
     Result {
         result_source: Source,
     },
+    Image {
+        result_source: Source,
+    },
     Cube {
         result_source: Source,
     },
@@ -129,6 +132,7 @@ impl Plan {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Result { .. } => "result",
+            Self::Image { .. } => "image",
             Self::Cube { .. } => "cube",
             Self::Cross { .. } => "cross",
             Self::Values { .. } => "values",

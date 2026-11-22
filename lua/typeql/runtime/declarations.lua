@@ -6,6 +6,8 @@ local records=J.array()
 local seed_builtins=true
 local builtins
 local unbound=setmetatable({}, {__mode='k'})
+local prepared=setmetatable({}, {__mode='k'})
+function M.is_prepared(value) return prepared[value]==true end
 local symbols=setmetatable({}, {__mode='k'})
 local members=setmetatable({}, {__mode='k'})
 local pending_members={}
@@ -17,8 +19,10 @@ local function emit_member(member)
 end
 local function remember(value,ref) symbols[value]=ref end
 local generation=N.reference_generation()
+local nominals
 function M.begin_request()
   seed_builtins=true
+  nominals=nil
   pending_members={}
   members=setmetatable({}, {__mode='k'})
   local current=N.reference_generation()
@@ -29,10 +33,20 @@ local function location(value)
   value=value or require('typeql.dimensions.scope').location()
   return {path=value.path,line=value.line}
 end
-local function append(record)
+local function emit_record(record)
   records[#records+1]=record
   if #records>=64 then M.flush() end
 end
+local function nominal_channel()
+  if not nominals then nominals=N.nominal_references(emit_record) end
+  return nominals
+end
+local function append(record)
+  if nominals then nominals.append(record) else emit_record(record) end
+end
+function M.begin_nominals() return nominal_channel().begin_scope() end
+function M.finish_nominals(scope) if nominals then nominals.finish_scope(scope) end end
+function M.cancel_nominals(scope) if nominals then nominals.cancel_scope(scope) end end
 function M.discard_pending() records=J.array();pending_members={} end
 function M.begin_reads()
   local previous=pending_members
@@ -56,10 +70,13 @@ function M.flush()
   N.emit{operation='module_graph',method='append',records=batch,builtins=sdk}
 end
 function M.symbol(value) return symbols[value] end
+function M.output_reference(value)
+  if unbound[value] then unbound[value].referenced=true end
+  return M.reference(value)
+end
 function M.reference(value,slot)
   if value==nil then return nil end
   value=require("typeql.dimensions.core").qualified_receiver(value) or value
-  assert(not unbound[value],'virtual declarations must be exported to a namespace before use')
   local physical=require('typeql.source').state(value)
   if physical and physical.key then return {['$typeql_binding']=physical.key} end
   local D=require('typeql.dimensions.core')
@@ -100,8 +117,12 @@ function M.returned_dimension(input)
   D.symbol_dimension(value,{type=value})
   return value
 end
-function M.returned_object(shape,input)
-  if shape=='Dimension' then return M.returned_dimension(input) end
+function M.returned_object(shape,input,local_fields)
+  if shape=='Dimension' then
+    local value=M.returned_dimension(input)
+    if local_fields then prepared[value]=true end
+    return value
+  end
   local D=require('typeql.dimensions.core')
   local value=D.symbol_expression()
   local state=D.state(value)
@@ -129,23 +150,26 @@ local function dimension_location(value)
   local definition=D.sets.is(value) and D.sets.state(value).definition
   return definition and location(definition) or nil
 end
-function M.export(namespace,name,value,where)
+function M.export(namespace,name,value,where,destination)
   local ns=require('typeql.namespaces').state(namespace)
   local valid_name=type(name)=='string' and name:match('^[%a_][%w_]*$')~=nil
   if value==nil then value=M.literal(value) end
   local valid=require('typeql.dimensions.core').sets.is(value) or type(value)=='function'
   -- Unsupported Lua keys are shape facts, never serialized tables/functions.
   -- Rust validates the write and publishes its diagnostic through this ref.
-  if valid_name and valid then M.bind_virtual(value,ns.name,name,where) end
+  local base=valid_name and valid and ns and ns.name and M.bind_virtual(value,ns.name,name,where) or nil
   local D=require('typeql.dimensions.core')
   local state=valid_name and valid and (D.stored_owner(value) or D.is_expr(value) and D.state(value))
   local doc=state and rawget(state,'doc') or D.sets.is(value) and rawget(D.sets.state(value),'description') or nil
   local source=state and rawget(state,'name_reference') or D.sets.is(value) and rawget(D.sets.state(value),'name_reference') or nil
-  append{kind='export',source=source,doc=doc,ref=token(),namespace=assert(symbols[namespace]),
+  append{kind='export',source=source,doc=doc,ref=token(),namespace=destination or assert(symbols[namespace]),
     name=type(name)=='string' and name or nil,invalid=not valid,
-    callable=valid_name and type(value)=='function' and require('typeql.runtime.definitions').declare_namespace_function(ns.name,name,value) or nil,
+    callable=ns and ns.name and valid_name and type(value)=='function' and require('typeql.runtime.definitions').declare_namespace_function(ns.name,name,value) or nil,
     value=valid_name and valid and type(value)~='function' and M.reference(value) or nil,
-    construction=dimension_location(value),location=location(where)}
+    construction=dimension_location(value),location=location(where),
+    qualified_local=M.is_prepared(D.qualified_receiver(value)),base_reference=base,
+    local_fields=M.is_prepared(D.qualified_receiver(value) or value)}
+  if base then prepared[value]=nil;remember(value,base) end
   return valid_name and valid
 end
 
@@ -154,18 +178,27 @@ function M.virtual_dimension(...)
   local args=table.pack(...)
   local ref=token();local where=D.scope.location();local value=D.sets.symbol('',where)
   remember(value,ref);D.symbol_dimension(value,{type=value})
-  unbound[value]=function(namespace,name,export_location)
+  local declaration={ref=ref,location=location(where)}
+  declaration.bind=function(namespace,name,export_location)
     D.sets.state(value).name=name
     local parent=args[1]
     append{kind='dimension',ref=ref,namespace=namespace,name=name,arguments=args.n,
       parent=args.n==1 and D.is(parent) and M.reference(parent,'type') or nil,
       parent_location=dimension_location(parent),location=location(export_location)}
   end
+  unbound[value]=declaration;prepared[value]=true
+  nominal_channel().hold(declaration)
   return value
 end
 function M.bind_virtual(value,namespace,name,where)
-  local bind=unbound[value];if not bind then return end
-  unbound[value]=nil;bind(namespace,name,where)
+  local declaration=unbound[value];if not declaration then return end
+  unbound[value]=nil;declaration.bound=true;declaration.bind(namespace,name,where)
+  return declaration.ref
+end
+function M.field_destination(namespace,fields,where)
+  local ref=token()
+  append{kind="sdk",name="with_fields_in",ref=ref,namespace=symbols[namespace],fields=symbols[fields],location=location(where)}
+  return ref
 end
 function M.namespace_include(namespace,view,where)
   local ns=require('typeql.namespaces').state(namespace)
@@ -186,6 +219,15 @@ function M.publish_metric(domain,name,value,namespace,path,cube_measure)
   local D=require('typeql.dimensions.core');assert(D.sets.is(domain),'metric receiver must be a dimension')
   local expression=D.expression(value)
   local ref=token()
+  if prepared[domain] then
+    local input=M.reference(domain)
+    append{kind='sdk',name='prepare_field',ref=ref,domain=input,
+      value=M.reference(expression),name_field=type(name)=='string' and name or nil,
+      qualified=namespace~=nil,location=location(),construction=dimension_location(domain)}
+    remember(domain,ref)
+    local state=D.sets.state(domain);state.name_reference=nil;state.cell_reference=nil
+    return
+  end
   append{kind='formula',ref=ref,namespace=publication_namespace(namespace),cube_measure=cube_measure,
     access_path=path,domain=M.reference(domain),name=name,formula={reference=M.reference(expression)},location=location()}
 end
@@ -381,6 +423,30 @@ function M.product(name,...)
   end
   return node('sdk',{name=name,values=values,named=named,scope=file_scope_context()})
 end
+function M.named_product(value)
+  local product=node("sdk",{name="named_product",value=M.reference(value,"type"),
+    dimension_result=true,location=dimension_location(value)})
+  prepared[product]=true
+  return product
+end
+function M.image(value,site,...)
+  local args=table.pack(...)
+  local names
+  if args.n>0 then
+    if require('typeql.util').is_plain(args[1]) then
+      local entries=J.object()
+      for index,name in pairs(args[1]) do
+        entries[type(index):sub(1,1)..':'..tostring(index)]={value=type(name)=='string' and name or J.null}
+      end
+      names={kind='table',entries=entries}
+    else names={value=J.null} end
+  end
+  local image=node('sdk',{name='image',value=M.reference(value),
+    names=names,argument_count=args.n,
+    dimension_result=true,location=site.location})
+  prepared[image]=true
+  return image
+end
 function M.support(name,value,site)
   return node('sdk',{name=name,value=M.reference(value),dimension_result=name=='defined',
     scope=site and site.scope or file_scope_context(),location=site and site.location})
@@ -423,14 +489,9 @@ function M.call(value,...)
   local args=table.pack(...)
   local member=members[value]
   if member then
-    local name=member.record.name
     if rawequal(args[1],member.receiver) then
       member.called=true
       return require('typeql.dimensions.core').invoke_method(member.receiver,member.record,table.pack(table.unpack(args,2,args.n)))
-    end
-    if name=='with_namespace' and args.n==1 then
-      member.called=true
-      return require('typeql.dimensions.core').invoke_method(member.receiver,member.record,args)
     end
   end
   local arguments=J.array()

@@ -10,7 +10,7 @@ schema.Reading = tq.dimension()
 schema.Empty = tq.dimension()
 schema.Flags = tq.dimension()
 
-local Site = schema.Site.with_namespace(schema)
+local Site = schema.Site:with_namespace(schema)
 Site:declare('id', tq.String, {inverse=true})
 Site:declare('region', tq.String)
 local sites = fixture.storage(Site, 'sql.sample.sites', 'sites', {site_key=Site.id, region=Site.region})
@@ -19,7 +19,7 @@ fixture.bind(Site, sites, function(out, raw)
   out.region = raw.region
 end)
 
-local Sensor = schema.Sensor.with_namespace(schema)
+local Sensor = schema.Sensor:with_namespace(schema)
 Sensor:declare('id', tq.String, {inverse=true})
 Sensor:declare('site', schema.Site | nil)
 Sensor:declare('label', tq.String | nil)
@@ -35,7 +35,7 @@ fixture.bind(Sensor, sensors, function(out, raw)
   out.score = raw.score + offset
 end)
 
-local Reading = schema.Reading.with_namespace(schema)
+local Reading = schema.Reading:with_namespace(schema)
 Reading:declare('row_key', tq.Number, {inverse=true})
 Reading:declare('id', tq.Number)
 Reading:declare('sensor', schema.Sensor | nil)
@@ -52,13 +52,13 @@ fixture.bind(Reading, readings, function(out, raw)
   out.timestamp = raw.at
 end, 'row_key')
 
-local Empty = schema.Empty.with_namespace(schema)
+local Empty = schema.Empty:with_namespace(schema)
 Empty:declare('id', tq.String, {inverse=true})
 local empty_source = tq.catalog{schema=Empty, rows={}}
 fixture.bind(Empty, {source=empty_source, namespace='sql.sample.empty_input'}, function(out, raw)
   out.id = raw.id
 end)
-local Flags = schema.Flags.with_namespace(schema)
+local Flags = schema.Flags:with_namespace(schema)
 Flags:declare('id', tq.Number, {inverse=true})
 Flags:declare('enabled', tq.Bool | nil)
 local flag_source = tq.catalog{schema=Flags, rows={{id=1,enabled=false},{id=2,enabled=true},{id=3}}}
@@ -69,7 +69,7 @@ end)
 
 local measures = tq.namespace('sql.sample.measures')
 tq.use(measures)
-local measured = Sensor.with_namespace(measures)
+local measured = Sensor:with_namespace(measures)
 measured.total_value = Reading.value:sum{by={sensor=Reading.sensor}}
 measured.mean_value = Reading.value:avg{by={sensor=Reading.sensor}}
 local sensor = Reading.sensor
@@ -98,5 +98,5 @@ query('previous_calendar_day', Reading, {
 local by_site = {site=site.id:cube()}
 local site_view = tq.namespace('sql.sample.by_site')
 local site_rows = tq.cube{namespace=site_view,by=by_site,metrics={value=Reading.value:sum{by=by_site}}}
-local subtotal = site_rows.with_namespace(site_view)
+local subtotal = site_rows:with_namespace(site_view)
 query('cube', site_rows, {site=subtotal.site, level=subtotal.level, value=subtotal.value})

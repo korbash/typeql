@@ -3,7 +3,7 @@ local fixture = require('support')
 local query = fixture.queries('constants')
 local schema = tq.file_namespace('schema')
 schema.Values = tq.dimension()
-local Values = schema.Values.with_namespace(schema)
+local Values = schema.Values:with_namespace(schema)
 Values:declare('id', tq.Integer, {inverse=true})
 Values:declare('amount', tq.Number | nil)
 local storage = Values:materialized_as{database='fixture',table='ValueRows'}

@@ -1537,6 +1537,26 @@ impl View<'_> {
                     dimension_filter: predicate,
                 })
             }
+            Source::Image { input, key } => {
+                let source_key = self.source_key(source, formula)?;
+                let plan = if let Some(plan) = self.nominal_plans.get(&source_key) {
+                    *plan
+                } else {
+                    let input = self.source(owner, formula, input)?;
+                    let key = self.expression(owner, formula, key.clone())?;
+                    let population = model::Source::Group {
+                        key: Some(source_key.clone()),
+                        dimension_filter: input.dimension_filter(),
+                        input: Box::new(input),
+                        dimensions: vec![key],
+                    };
+                    let plan = self.plan(model::Plan::Image { result_source: population }, key);
+                    self.plans[plan - 1].name = "Image".into();
+                    self.nominal_plans.insert(source_key, plan);
+                    plan
+                };
+                Ok(model::Source::relation(plan))
+            }
             Source::Group { input, dimensions } => {
                 let key = self.source_key(source, formula)?;
                 let input = self.source(owner, formula, input)?;

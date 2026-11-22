@@ -1,0 +1,553 @@
+use super::*;
+
+const SETUP: &str = r#"
+local tq = require('typeql')
+local shop = tq.namespace('shop')
+local reports = tq.namespace('reports')
+tq.set_default_namespace(shop)
+tq.use(shop)
+shop.Order = tq.dimension()
+local Order = shop.Order
+Order:declare('customer', tq.String)
+Order:declare('purchase_day', tq.Integer)
+local key = tq.tuple(Order.customer, Order.purchase_day)
+"#;
+
+#[test]
+fn local_image_shows_prepared_fields_without_publishing_names() {
+    let source = format!(
+        "{SETUP}{}",
+        r#"
+local Days = key:image{'buyer', 'day'}
+Days.orders = 2
+Days.total = Days.orders + 3
+return Days
+"#
+    );
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(
+        column_names(&display(&model, "demo/model.lua")),
+        ["buyer", "day", "orders", "total"]
+    );
+    assert!(
+        !report["names"].as_array().unwrap().iter().any(|row| {
+            row[0] == "shop"
+                && row[1].as_str().is_some_and(|key| {
+                    matches!(
+                        key.split('\0').next(),
+                        Some("buyer" | "day" | "orders" | "total")
+                    )
+                })
+        }),
+        "{report}"
+    );
+}
+
+#[test]
+fn image_exports_fields_in_one_operation_and_aliases_only_object() {
+    let source = format!(
+        "{SETUP}{}",
+        r#"
+local Days = tq.tuple{buyer = Order.customer, day = Order.purchase_day}:image()
+Days.orders = 2
+shop:with_fields_in(reports).Days = Days
+shop.Alias = shop.Days
+return shop.Alias:with_namespace(reports)
+"#
+    );
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(
+        column_names(&display(&model, "demo/model.lua")),
+        ["buyer", "day", "orders"]
+    );
+    for [namespace, name] in [
+        ["shop", "Days"],
+        ["shop", "Alias"],
+        ["reports", "buyer"],
+        ["reports", "day"],
+        ["reports", "orders"],
+    ] {
+        assert_eq!(
+            report["names"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| {
+                    row[0] == namespace
+                        && row[1].as_str().and_then(|key| key.split('\0').next()) == Some(name)
+                })
+                .count(),
+            1,
+            "expected one {namespace}.{name}, got {report}"
+        );
+    }
+}
+
+#[test]
+fn image_field_conflict_leaves_no_partial_export() {
+    let source = format!(
+        "{SETUP}{}",
+        r#"
+local occupied = key:image()
+shop.Occupied = occupied
+shop.Occupied:with_namespace(reports).day = 1
+local Days = key:image{'buyer', 'day'}
+shop:with_fields_in(reports).Days = Days
+return shop.Occupied:with_namespace(reports)
+"#
+    );
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    let report = model.rebuild();
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["day"]);
+    assert!(
+        !report["names"].as_array().unwrap().iter().any(|row| {
+            row[0] == "shop" && row[1] == "Days"
+                || row[0] == "reports"
+                    && row[1].as_str().and_then(|key| key.split('\0').next()) == Some("buyer")
+        }),
+        "{report}"
+    );
+    assert_eq!(
+        messages(&report),
+        ["duplicate export reports.day"],
+        "{report}"
+    );
+}
+
+fn messages(report: &Value) -> Vec<&str> {
+    let mut messages: Vec<_> = report["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|error| error["message"].as_str().unwrap())
+        .collect();
+    messages.sort_unstable();
+    messages.dedup();
+    messages
+}
+
+#[test]
+fn image_projection_names_and_qualified_local_writes_have_exact_diagnostics() {
+    for (expression, expected) in [
+        (
+            "key:image{'buyer'}",
+            "image expects 2 projection names, got 1",
+        ),
+        (
+            "key:image{'buyer', 'buyer'}",
+            "duplicate image projection name buyer",
+        ),
+        (
+            "key:image{'buyer', '2day'}",
+            "image projection name must be an identifier",
+        ),
+        (
+            "key:image{[2]='day'}",
+            "image projection names must be a list",
+        ),
+    ] {
+        let source = format!("{SETUP}local D={expression}\nreturn true\n");
+        let model = Model::new(&[("demo/model.lua", &source)]);
+        let report = model.rebuild();
+        assert_eq!(messages(&report), [expected], "{report}");
+        assert_eq!(report["errors"][0]["line"], 12, "{report}");
+    }
+    let source = format!(
+        "{SETUP}{}",
+        r#"
+local Days = key:image{'buyer', 'day'}
+Days.day = 1
+Days:with_namespace(reports).other = 2
+shop.Days = Days:with_namespace(reports)
+return Days:with_namespace(reports)
+"#
+    );
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    let report = model.rebuild();
+    assert_eq!(
+        messages(&report),
+        [
+            "cannot export a qualified local dimension",
+            "cannot prepare a field through a qualified local dimension",
+            "duplicate prepared field day",
+        ],
+        "{report}"
+    );
+    assert!(column_names(&display(&model, "demo/model.lua")).is_empty());
+}
+
+#[test]
+fn image_projections_and_imports_use_the_same_specificity_and_ambiguity_rules() {
+    let source = format!(
+        "{SETUP}{}",
+        r#"
+local broad = tq.namespace('broad')
+tq.String:with_namespace(broad).address = 23
+tq.use(broad)
+local addresses = Order.customer:image{'address'}
+local published = Order.customer:image()
+shop.Addresses = published
+shop.Addresses:with_namespace(reports).visible = 42
+tq.use(reports)
+local from_local = addresses.address
+addresses.local_read = from_local:lower()
+return addresses
+"#
+    );
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(
+        column_names(&display(&model, "demo/model.lua")),
+        ["address", "local_read", "visible"]
+    );
+
+    let equal = source.replace(
+        "shop.Addresses:with_namespace(reports).visible = 42",
+        "shop.Addresses:with_namespace(reports).address = 42",
+    );
+    let model = Model::new(&[("demo/model.lua", &equal)]);
+    let report = model.rebuild();
+    assert_eq!(messages(&report), ["ambiguous metric address"], "{report}");
+}
+
+#[test]
+fn exported_image_forbids_base_declarations_at_its_creation_site() {
+    let source = format!(
+        "{SETUP}{}",
+        r#"
+local Sales = key:image{'buyer', 'day'}
+shop.Sales = Sales
+shop.Sales:declare('impossible', tq.Number)
+shop.Subset = tq.dimension(shop.Sales)
+shop.Sales.total = 5
+return shop.Sales:with_namespace(shop:only{'buyer','day','total'})
+"#
+    );
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    let report = model.rebuild();
+    assert_eq!(
+        messages(&report),
+        [
+            "declare requires a declared base dimension",
+            "dimension parent must be a built-in or declared base dimension",
+        ],
+        "{report}"
+    );
+    for error in report["errors"].as_array().unwrap() {
+        assert_eq!(error["related"][0]["line"], 13, "{error}");
+    }
+    assert_eq!(
+        column_names(&display(&model, "demo/model.lua")),
+        ["buyer", "day", "total"]
+    );
+}
+
+#[test]
+fn local_root_defers_formula_reads_and_method_calls_until_its_export() {
+    let source = r#"
+local tq = require('typeql')
+local shop = tq.namespace('shop')
+tq.set_default_namespace(shop)
+tq.use(shop)
+local D = tq.dimension()
+D.amount = 7
+D.total = D.amount + 1
+local F = D:filter(true)
+shop.Item = D
+return F
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(
+        column_names(&display(&model, "demo/model.lua")),
+        ["amount", "total"]
+    );
+
+    let no_export = source.replace("shop.Item = D\n", "");
+    let model = Model::new(&[("demo/model.lua", &no_export)]);
+    let report = model.rebuild();
+    assert_eq!(
+        messages(&report),
+        ["local dimension must be exported before its references can be resolved",],
+        "{report}"
+    );
+}
+
+#[test]
+fn image_sql_deduplicates_rows_and_keeps_tuple_null_components() {
+    let source = r#"
+local tq = require('typeql')
+local Deal = require('demo.deals')
+local key = tq.tuple{buyer = Deal.buyer, country = Deal.country}
+local Days = key:image()
+Days.orders = 2
+Days.total = Days.orders + 3
+return Days
+"#;
+    let model = Model::new(&[("demo/model.lua", source), ("demo/deals.lua", DEALS)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({
+        "tables":[deal_table(json!([
+            {"id":1,"buyer":"B","country":"FR"},
+            {"id":2,"buyer":"B","country":"FR"},
+            {"id":3,"buyer":"B"},
+            {"id":4,"buyer":"","country":"US"}
+        ]))],
+        "queries":[{"name":"local image","sql":query["sql"],"parameters":query["parameters"],
+            "expected":[
+                {"buyer":"B","country":"FR","orders":2,"total":5},
+                {"buyer":"B","country":null,"orders":2,"total":5},
+                {"buyer":"","country":"US","orders":2,"total":5}
+            ]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn scalar_image_sql_drops_null_and_keeps_empty_string() {
+    let source = r#"
+local Deal = require('demo.deals')
+return Deal.buyer:image{'address'}
+"#;
+    let model = Model::new(&[("demo/model.lua", source), ("demo/deals.lua", DEALS)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(
+        column_names(&display(&model, "demo/model.lua")),
+        ["address"]
+    );
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({
+        "tables":[deal_table(json!([
+            {"id":1,"buyer":"A"}, {"id":2,"buyer":"A"}, {"id":3,"buyer":""}, {"id":4}
+        ]))],
+        "queries":[{"name":"scalar image","sql":query["sql"],"parameters":query["parameters"],
+            "expected":[{"address":"A"},{"address":""}]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn local_image_completion_and_hover_resolve_prepared_fields() {
+    let source = format!(
+        "{SETUP}{}",
+        r#"
+local Key = tq.tuple{buyer=Order.customer, day=Order.purchase_day}
+local Days = Key:image()
+Days.orders = 2
+local used = Days.orders
+return Days
+"#
+    );
+    let file = "demo/model.lua";
+    let model = Model::new(&[(file, &source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let editor = |method: &str, needle: &str| {
+        let offset = source.find(needle).unwrap() + needle.len();
+        let head = &source[..offset];
+        model.rpc(method, json!({
+            "textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join(file))},
+            "position":{"line":head.matches('\n').count(),"character":head.rsplit('\n').next().unwrap().len()}
+        }))
+    };
+    let completion = editor("textDocument/completion", "local used = Days.");
+    let labels: Vec<_> = completion["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["buyer", "day", "orders"], "{completion}");
+    let hover = editor("textDocument/hover", "local used = Days.ord");
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .is_some_and(|value| value.contains("`Number`")),
+        "{hover}"
+    );
+}
+
+fn image_editor_request(
+    model: &Model,
+    file: &str,
+    source: &str,
+    method: &str,
+    token: &str,
+    inside: usize,
+) -> Value {
+    let offset = source.find(token).unwrap() + inside;
+    let head = &source[..offset];
+    model.rpc(
+        method,
+        json!({
+            "textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join(file))},
+            "position":{
+                "line":head.matches('\n').count(),
+                "character":head.rsplit('\n').next().unwrap().len()
+            }
+        }),
+    )
+}
+
+#[test]
+fn factory_image_editor_requests_without_a_unique_instance_are_unavailable() {
+    let source = format!(
+        "{SETUP}{}",
+        r#"
+local function image(key)
+    local Rows = key:image{'value'}
+    local value = Rows.value
+    return Rows
+end
+shop:with_fields_in(reports).Customers = image(Order.customer)
+shop:with_fields_in(reports).Days = image(Order.purchase_day)
+return shop.Customers
+"#
+    );
+    let file = "demo/model.lua";
+    let model = Model::new(&[(file, &source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+
+    let request = |method, token, inside| image_editor_request(&model, file, &source, method, token, inside);
+    assert_eq!(request("textDocument/hover", "Rows = key", 1), Value::Null);
+    assert_eq!(request("textDocument/definition", "Rows.value", 7), Value::Null);
+    assert_eq!(
+        request("textDocument/completion", "Rows.value", "Rows.".len()),
+        json!({"isIncomplete":false,"items":[]})
+    );
+}
+
+#[test]
+fn prepared_export_editor_resolves_its_receiver_and_published_target() {
+    let source = format!(
+        "{SETUP}{}",
+        r#"
+local Days = key:image{'buyer', 'day'}
+shop:with_fields_in(reports).Days = Days
+return shop.Days
+"#
+    );
+    let file = "demo/model.lua";
+    let model = Model::new(&[(file, &source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+
+    let export = "shop:with_fields_in(reports).Days";
+    let receiver = image_editor_request(&model, file, &source, "textDocument/hover", export, 2);
+    assert_eq!(receiver["contents"]["value"], "**namespace:** `shop`");
+    let target_offset = export.len() - 2;
+    let target = image_editor_request(&model, file, &source, "textDocument/hover", export, target_offset);
+    assert!(
+        target["contents"]["value"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("**dimension:**") && value.contains("Declared at")),
+        "{target}"
+    );
+    let definition = image_editor_request(
+        &model, file, &source, "textDocument/definition", export, target_offset,
+    );
+    let declaration_line = source[..source.find(export).unwrap()].matches('\n').count();
+    assert_eq!(definition["range"]["start"]["line"], declaration_line);
+}
+
+#[test]
+fn saved_local_image_returns_keep_their_fields_until_the_caller_exports_them() {
+    let producer = format!(
+        "{SETUP}{}",
+        r#"
+local Days = key:image{'buyer', 'day'}
+Days.orders = 2
+return Days
+"#
+    );
+    let consumer = r#"
+local tq = require('typeql')
+local consumer = tq.namespace('consumer')
+local report = tq.namespace('caller_report')
+tq.set_default_namespace(report)
+local Days = require('demo.producer')
+Days.total = Days.orders + 3
+consumer.Days = Days
+return consumer.Days:with_namespace(report)
+"#;
+    let model = Model::new(&[
+        ("demo/model.lua", consumer),
+        ("demo/producer.lua", &producer),
+    ]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(
+        column_names(&display(&model, "demo/model.lua")),
+        ["buyer", "day", "orders", "total"]
+    );
+    assert_eq!(
+        column_names(&display(&model, "demo/producer.lua")),
+        ["buyer", "day", "orders"]
+    );
+    let rebuilt = model.save("demo/model.lua", &consumer.replace(" + 3", " + 4"));
+    assert_eq!(rebuilt["errors"], json!([]), "{rebuilt}");
+    assert_eq!(
+        column_names(&display(&model, "demo/model.lua")),
+        ["buyer", "day", "orders", "total"]
+    );
+}
+
+#[test]
+fn named_products_prepare_and_export_roles_through_the_same_descriptor() {
+    let source = format!(
+        "{SETUP}{}",
+        r#"
+local Grid = tq.product{buyer=tq.String, day=tq.Integer}
+Grid.orders = 2
+Grid.total = Grid.orders + 3
+shop:with_fields_in(reports).Grid = Grid
+shop.Alias = shop.Grid
+return Grid
+"#
+    );
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(
+        column_names(&display(&model, "demo/model.lua")),
+        ["buyer", "day", "orders", "total"]
+    );
+    let qualified = model.save(
+        "demo/model.lua",
+        &source.replace("return Grid", "return shop.Alias:with_namespace(reports)"),
+    );
+    assert_eq!(qualified["errors"], json!([]), "{qualified}");
+    assert_eq!(
+        column_names(&display(&model, "demo/model.lua")),
+        ["buyer", "day", "orders", "total"]
+    );
+}
+
+#[test]
+fn positional_image_uses_the_tuple_arity_through_a_published_metric() {
+    let source = format!(
+        "{SETUP}{}",
+        r#"
+Order.lookup_key=tq.tuple(Order.customer, Order.purchase_day, Order.customer)
+local Days = Order.lookup_key:image{'buyer', 'day', 'customer'}
+return Days
+"#
+    );
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(
+        column_names(&display(&model, "demo/model.lua")),
+        ["buyer", "customer", "day"]
+    );
+}

@@ -8,9 +8,9 @@ local ns=tq.namespace('bad');tq.set_default_namespace(ns);tq.use(ns)\n\
 ns.Item=tq.dimension();local Item=ns.Item\n\
 Item:declare('id',tq.Number,{inverse=true})\n\
 Item:declare('field',tq.String)\n\
-local view=ns:only{'id','field'};local target=Item.with_namespace(view)\n\
+local view=ns:only{'id','field'};local target=Item:with_namespace(view)\n\
 local source=target:materialized_as{database='main',table='items'}\n\
-target:from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(tq.file_namespace('decoded'));out.id=raw.id;out.field=raw.field;return out end,{identity='id'})\n";
+target:from(source,function(read) local raw=read:with_namespace(source.columns);local out=read:with_namespace(tq.file_namespace('decoded'));out.id=raw.id;out.field=raw.field;return out end,{identity='id'})\n";
 const READER: &str = "local tq=require('typeql')\n\
 local ns=tq.use('bad');tq.set_default_namespace(ns)\n\
 local Item=ns.Item;local i=Item\n\

@@ -1,9 +1,9 @@
 //! Saved namespace changes exercise aggregate graph substitution, never consumer Lua.
 use super::*;
 fn provider(value: &str, key: &str) -> String {
-    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension()\ncore.Deal=tq.dimension()\ncore.Deal.with_namespace(core):declare('base',tq.Integer)\ncore.Key={key}\ncore.Deal.with_namespace(core):declare('key',core.Key|nil)\ncore.Deal.with_namespace(core):declare('flag',tq.Bool)\ntq.use('core')\ncore.Deal.with_namespace(core).value={value}\nreturn true\n")
+    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension()\ncore.Deal=tq.dimension()\ncore.Deal:with_namespace(core):declare('base',tq.Integer)\ncore.Key={key}\ncore.Deal:with_namespace(core):declare('key',core.Key|nil)\ncore.Deal:with_namespace(core):declare('flag',tq.Bool)\ntq.use('core')\ncore.Deal:with_namespace(core).value={value}\nreturn true\n")
 }
-const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\nlocal Key=tq.namespace('core').Key\nlocal Pair=Key*tq.Bool\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\ntq.set_default_namespace(tq.file_namespace('group_keys'))\nKey.with_namespace(out).total=Deal.value:sum{by={key=Deal.key}}\nPair.with_namespace(out).paired=Deal.value:sum{by={key=Deal.key,paid=Deal.flag}}\ntq.Unit.with_namespace(out).all=Deal:count()\nKey.with_namespace(out).values=Deal.value:count{by={key=Deal.key}}\nKey.with_namespace(out).distinct=Deal.value:uniq{by={key=Deal.key}}\nKey.with_namespace(out).minimum=Deal.value:min{by={key=Deal.key}}\nKey.with_namespace(out).maximum=Deal.value:max{by={key=Deal.key}}\nKey.with_namespace(out).average=Deal.value:avg{by={key=Deal.key}}\nKey.with_namespace(out).flags=Deal.flag:sum{by={key=Deal.key}}\nKey.with_namespace(out).dependent=Key.total+1\ntq.use('out',{only={'total'}})\nlocal observed_total=Key.total\nreturn true\n";
+const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\nlocal Key=tq.namespace('core').Key\nlocal Pair=Key*tq.Bool\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\ntq.set_default_namespace(tq.file_namespace('group_keys'))\nKey:with_namespace(out).total=Deal.value:sum{by={key=Deal.key}}\nPair:with_namespace(out).paired=Deal.value:sum{by={key=Deal.key,paid=Deal.flag}}\ntq.Unit:with_namespace(out).all=Deal:count()\nKey:with_namespace(out).values=Deal.value:count{by={key=Deal.key}}\nKey:with_namespace(out).distinct=Deal.value:uniq{by={key=Deal.key}}\nKey:with_namespace(out).minimum=Deal.value:min{by={key=Deal.key}}\nKey:with_namespace(out).maximum=Deal.value:max{by={key=Deal.key}}\nKey:with_namespace(out).average=Deal.value:avg{by={key=Deal.key}}\nKey:with_namespace(out).flags=Deal.flag:sum{by={key=Deal.key}}\nKey:with_namespace(out).dependent=Key.total+1\ntq.use('out',{only={'total'}})\nlocal observed_total=Key.total\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     published_body(
         model,
@@ -96,7 +96,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     let (_, hover) = hover_type(&model, "demo/consumer.lua", CONSUMER, "Key.total");
     assert!(hover.contains("**Domain:** [`Key`]"), "{hover}");
     let broken = provider(
-        "core.Deal.with_namespace(core):declare('bad',tq.String)",
+        "core.Deal:with_namespace(core):declare('bad',tq.String)",
         "tq.String",
     );
     let failed = model.save("demo/provider.lua", &broken);
@@ -169,7 +169,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
 
 #[test]
 fn owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover() {
-    let provider="local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension();local Row=core.User.with_namespace(core);Row:declare('raw',tq.String)\n--- Main score\nRow.score=Row.raw\n--- Alias score\nRow.alias=Row.raw\nreturn true\n";
+    let provider="local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension();local Row=core.User:with_namespace(core);Row:declare('raw',tq.String)\n--- Main score\nRow.score=Row.raw\n--- Alias score\nRow.alias=Row.raw\nreturn true\n";
     let consumer="local tq=require('typeql')\ntq.use('core',{only={'alias'}})\nlocal input=tq.namespace('core').User\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal value=input.alias\nlocal lowered=input.alias:lower()\nreturn true\n";
     let model = Model::new(&[
         (
@@ -295,8 +295,8 @@ fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64)
 
 #[test]
 fn expression_export_comments_are_authoritative_in_saved_inspection() {
-    let provider="local tq=require('typeql')\nlocal ns=tq.namespace('docs')\ntq.use('docs')\nns.Item=tq.dimension()\nlocal Item=ns.Item\n--- This comment is overridden.\nItem.with_namespace(ns):declare('amount',tq.Number,{doc='Explicit amount'})\n--- Twice the amount.\nItem.with_namespace(ns).double=Item.amount*2\n--- Alias description.\nItem.with_namespace(ns).alias=Item.double\nItem.with_namespace(ns).bare=Item.double\nreturn true\n";
-    let reader="local tq=require('typeql')\nlocal ns=tq.namespace('docs');local Item=ns.Item.with_namespace(ns)\nlocal double,alias,bare,amount=Item.double,Item.alias,Item.bare,Item.amount\nreturn true\n";
+    let provider="local tq=require('typeql')\nlocal ns=tq.namespace('docs')\ntq.use('docs')\nns.Item=tq.dimension()\nlocal Item=ns.Item\n--- This comment is overridden.\nItem:with_namespace(ns):declare('amount',tq.Number,{doc='Explicit amount'})\n--- Twice the amount.\nItem:with_namespace(ns).double=Item.amount*2\n--- Alias description.\nItem:with_namespace(ns).alias=Item.double\nItem:with_namespace(ns).bare=Item.double\nreturn true\n";
+    let reader="local tq=require('typeql')\nlocal ns=tq.namespace('docs');local Item=ns.Item:with_namespace(ns)\nlocal double,alias,bare,amount=Item.double,Item.alias,Item.bare,Item.amount\nreturn true\n";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -329,8 +329,8 @@ fn expression_export_comments_are_authoritative_in_saved_inspection() {
 
 #[test]
 fn symbolic_operation_uses_the_method_receiver_without_a_construction_read() {
-    let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();ns.Item.with_namespace(ns):declare('amount',tq.Number);return true";
-    let reader="local tq=require('typeql');local ns=tq.use('core');local input=ns.Item;local out=tq.namespace('out');input.with_namespace(out).rounded=input.amount:floor();return true";
+    let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('amount',tq.Number);return true";
+    let reader="local tq=require('typeql');local ns=tq.use('core');local input=ns.Item;local out=tq.namespace('out');input:with_namespace(out).rounded=input.amount:floor();return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -359,7 +359,7 @@ local tq=require('typeql')
 local ns=tq.namespace('diagnostic_groups')
 tq.set_default_namespace(ns)
 ns.Row=tq.dimension()
-local D=ns.Row.with_namespace(ns)
+local D=ns.Row:with_namespace(ns)
 D:declare('amount',tq.Number)
 D.value=7
 local bare=D.amount:sum{by=D.amount}
@@ -389,7 +389,7 @@ fn removed_builder_names_use_the_normal_missing_method_diagnostic() {
 local tq=require('typeql')
 local ns=tq.namespace('diagnostic_methods')
 ns.Row=tq.dimension()
-local D=ns.Row.with_namespace(ns)
+local D=ns.Row:with_namespace(ns)
 D:keys{}
 D:nest()
 D:assign()

@@ -7,13 +7,13 @@ describe('Set union identity', function()
   it('retains the explicit identity and its parameter when the display hides ID',function()
     local schema=tq.file_namespace('parameterized_facts')
     schema.Row=tq.dimension()
-    local Row=schema.Row.with_namespace(schema)
+    local Row=schema.Row:with_namespace(schema)
     Row:declare('id',tq.Number,{inverse=true})
     Row:declare('label',tq.Number)
     local source=tq.catalog{schema=Row,rows={{id=1,label=5},{id=2,label=5}}}
     Row:from(source,function(read)
-      local raw=read.with_namespace(source.columns)
-      local out=read.with_namespace(tq.file_namespace('decoded_parameterized_facts'))
+      local raw=read:with_namespace(source.columns)
+      local out=read:with_namespace(tq.file_namespace('decoded_parameterized_facts'))
       out.id=raw.id+tq.Number:parameter('identity_salt','Offset applied to fact IDs')
       out.label=raw.label
       return out
@@ -21,13 +21,13 @@ describe('Set union identity', function()
     local first=Row:filter(Row.id:lte(8))
     local second=Row:filter(Row.id:gte(8))
     local both=tq.one_of{first,second}
-    local display=both.with_namespace(schema:only{'label'})
+    local display=both:with_namespace(schema:only{'label'})
     expect.truthy(symbolic.sets.is(display))
-    local count=tq.Unit.with_namespace(tq.file_namespace('hidden_id_count'))
+    local count=tq.Unit:with_namespace(tq.file_namespace('hidden_id_count'))
     count.total=both:count()
   end)
   it('uses metric inputs as Defined(f), including repeated and empty populations',function()
-    ns.Row=tq.dimension();ns.Row.with_namespace(ns):declare('flag',tq.Bool|nil)
+    ns.Row=tq.dimension();ns.Row:with_namespace(ns):declare('flag',tq.Bool|nil)
     local full=tq.one_of{ns.Row.flag:choose(false,false),ns.Row.flag:choose(0,0),ns.Row.flag:choose('','')}
     expect.truthy(symbolic.sets.is(full))
     local empty=tq.one_of{ns.Row.flag:choose(nil,nil),ns.Row.flag:choose(nil,nil)}

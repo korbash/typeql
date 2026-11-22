@@ -22,7 +22,7 @@ use std::{
 mod description;
 pub use description::*;
 mod metrics;
-pub(crate) use metrics::metric_ambiguity;
+pub(crate) use metrics::{metric_ambiguity, selection_binding};
 use metrics::metric_packet;
 
 #[derive(Clone)]
@@ -651,7 +651,7 @@ fn resolve_modules(store: &Store, reference: &mut Reference) -> Result<bool, Cor
             }
             Ok(true)
         }
-        Reference::Literal(_) | Reference::LuaGlobal(_) => Ok(true),
+        Reference::Literal(_) | Reference::LuaGlobal(_) | Reference::LocalDimension { .. } => Ok(true),
     }
 }
 
@@ -686,7 +686,8 @@ fn read_expression(
         sdk_exports,
     } = request;
     let parts: Vec<_> = expression.split('.').collect();
-    if reference.is_none()
+    if declaration.is_none()
+        && reference.is_none()
         && parts
             .iter()
             .any(|p| p.is_empty() || !p.chars().all(|c| c == '_' || c.is_alphanumeric()))
@@ -728,6 +729,7 @@ fn read_expression(
             | Reference::Binary { .. }
             | Reference::Call { .. }
             | Reference::Member { .. }
+            | Reference::LocalDimension { .. }
             | Reference::Qualified { .. }),
         ) => {
             return metrics::read_reference(store, engine, &types, reference, path, expression)

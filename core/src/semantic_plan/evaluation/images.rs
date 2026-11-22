@@ -1,0 +1,108 @@
+use super::*;
+
+impl Evaluator {
+    pub(super) fn image(
+        &mut self,
+        formula: &CellFormula,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Completed> {
+        let Some(CellInput::Cell(key)) = formula.inputs.first() else {
+            return Err("image requires a scalar metric".into());
+        };
+        let (_, value) = fetch(key)?;
+        let dtype = match (value.r#type, value.value) {
+            (StaticType::Metric(dtype), Value::Metric(plan))
+                if plan.shape == crate::model::MetricShape::Scalar =>
+            {
+                dtype.result
+            }
+            (_, Value::Error(cause)) => return Err(cause.into()),
+            _ => return Err("image requires a scalar metric".into()),
+        };
+        let dtype = dtype.without_null(self.builtins.require("Null")?)?;
+        Completed::new(
+            Value::Set {
+                plan: super::super::values::SetPlan::Static(dtype.clone()),
+                source: Some(Source::Image {
+                    input: Box::new(Source::Filter {
+                        input: Box::new(Source::Input(key.clone())),
+                        predicate: Expr::Node(Box::new(Expression {
+                            meta: crate::formula::Metadata {
+                                negated: true,
+                                ..Default::default()
+                            },
+                            kind: crate::formula::ExpressionKind::NullCheck {
+                                value: Expr::Input(key.clone()),
+                            },
+                        })),
+                    }),
+                    key: Expr::Input(key.clone()),
+                }),
+            },
+            StaticType::Set(dtype),
+        )
+    }
+
+    pub(super) fn prepare_projection(
+        &mut self,
+        formula: &CellFormula,
+        path: &[String],
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Completed> {
+        let Some(CellInput::Cell(domain)) = formula.inputs.first() else {
+            return Err("prepared projection has no dimension".into());
+        };
+        let (_, value) = fetch(domain)?;
+        let StaticType::Set(dtype) = value.r#type else {
+            return Err(match value.value {
+                Value::Error(cause) => cause.into(),
+                _ => "prepared projection requires a dimension".into(),
+            });
+        };
+        let null = self.builtins.require("Null")?;
+        let (expression, result) =
+            super::super::product::project(Expr::Input(domain.clone()), &dtype, path, null)?;
+        let nullable = !result.disjoint(null)?;
+        Completed::new(
+            Value::Metric(MetricPlan {
+                shape: crate::model::MetricShape::Scalar,
+                source: Source::Input(domain.clone()),
+                expression,
+                properties: crate::metric_properties::Properties {
+                    nullable,
+                    unused: false,
+                    unused_origins: None,
+                },
+                unique: path.is_empty(),
+            }),
+            StaticType::Metric(MetricType {
+                domain: dtype,
+                result,
+            }),
+        )
+    }
+
+    pub(super) fn prepared_fields(
+        &mut self,
+        formula: &CellFormula,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Completed> {
+        let Some(CellInput::Cell(domain)) = formula.inputs.first() else {
+            return Err("local dimension has no source".into());
+        };
+        let (_, value) = fetch(domain)?;
+        let StaticType::Set(dtype) = value.r#type else {
+            return Err(match value.value {
+                Value::Error(cause) => cause.into(),
+                _ => "prepared fields require a dimension".into(),
+            });
+        };
+        Completed::new(
+            Value::Set {
+                plan: super::super::values::SetPlan::Static(dtype.clone()),
+                source: Some(Source::Input(domain.clone())),
+            },
+            StaticType::Set(dtype),
+        )
+    }
+}

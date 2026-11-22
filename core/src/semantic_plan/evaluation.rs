@@ -23,6 +23,7 @@ mod case;
 mod declarations;
 mod implementation;
 mod inference;
+mod images;
 mod membership;
 mod metric_family;
 mod name_cycles;
@@ -65,6 +66,9 @@ impl Evaluator {
         use Operation::*;
         let value = match &formula.operation {
             Defined | Witness => self.support(formula, &mut fetch),
+            Image => self.image(formula, &mut fetch),
+            PreparedProjection(path) => self.prepare_projection(formula, path, &mut fetch),
+            PreparedFields(_) => self.prepared_fields(formula, &mut fetch),
             GroupKey(role) => self.group_key(formula, role, &mut fetch),
             ImplementationRead(_) | ImplementationColumn(_) => {
                 self.implementation(formula, &mut fetch)

@@ -117,7 +117,7 @@ impl Drop for Model {
         }
     }
 }
-const BASE:&str="local tq=require('typeql');local ns=tq.namespace('demo');ns.Item=tq.dimension();local Item=ns.Item;(Item).with_namespace(ns):declare('a',tq.Number);";
+const BASE:&str="local tq=require('typeql');local ns=tq.namespace('demo');ns.Item=tq.dimension();local Item=ns.Item;(Item):with_namespace(ns):declare('a',tq.Number);";
 fn named(report: &Value, namespace: &str, name: &str) -> String {
     report["names"]
         .as_array()
@@ -162,8 +162,8 @@ fn published_body(model: &Model, publication: Value) -> Value {
 }
 #[test]
 fn whole_file_use_before_and_after_expression_has_the_same_cell() {
-    let before = format!("{BASE}Item.with_namespace(ns).total=Item.a+1;tq.use('demo')");
-    let after = format!("{BASE}tq.use('demo');Item.with_namespace(ns).total=Item.a+1");
+    let before = format!("{BASE}Item:with_namespace(ns).total=Item.a+1;tq.use('demo')");
+    let after = format!("{BASE}tq.use('demo');Item:with_namespace(ns).total=Item.a+1");
     let a = Model::new(&[("demo/model.lua", &before)]).rebuild();
     let b = Model::new(&[("demo/model.lua", &after)]).rebuild();
     assert_eq!(a["errors"], json!([]));
@@ -182,14 +182,14 @@ fn whole_file_use_before_and_after_expression_has_the_same_cell() {
 }
 #[test]
 fn own_export_without_use_is_not_visible_and_equal_domains_have_no_priority() {
-    let source = format!("{BASE}Item.with_namespace(ns).total=Item.a+1");
+    let source = format!("{BASE}Item:with_namespace(ns).total=Item.a+1");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
     assert!(
         report["errors"].to_string().contains("no metric a"),
         "{}",
         report["errors"]
     );
-    let source=format!("{BASE}local other=tq.namespace('other');(Item).with_namespace(other):declare('a',tq.Number);tq.use('demo');tq.use('other');Item.with_namespace(ns).total=Item.a+1");
+    let source=format!("{BASE}local other=tq.namespace('other');(Item):with_namespace(other):declare('a',tq.Number);tq.use('demo');tq.use('other');Item:with_namespace(ns).total=Item.a+1");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
     assert!(
         report["errors"].to_string().contains("ambiguous metric a"),
@@ -210,7 +210,7 @@ fn own_export_without_use_is_not_visible_and_equal_domains_have_no_priority() {
 }
 #[test]
 fn independent_virtual_declarations_conflict_but_alias_and_structural_cse_survive() {
-    let source = format!("{BASE}(Item).with_namespace(ns):declare('a',tq.Number)");
+    let source = format!("{BASE}(Item):with_namespace(ns):declare('a',tq.Number)");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
     assert!(
         report["errors"]
@@ -219,7 +219,7 @@ fn independent_virtual_declarations_conflict_but_alias_and_structural_cse_surviv
         "{}",
         report["errors"]
     );
-    let source=format!("{BASE}tq.use('demo');local x=Item.a+1;Item.with_namespace(ns).one=x;Item.with_namespace(ns).two=x;Item.with_namespace(ns).three=Item.a+1;local other=tq.namespace('other');Item.with_namespace(other).a=Item.with_namespace(ns).a");
+    let source=format!("{BASE}tq.use('demo');local x=Item.a+1;Item:with_namespace(ns).one=x;Item:with_namespace(ns).two=x;Item:with_namespace(ns).three=Item.a+1;local other=tq.namespace('other');Item:with_namespace(other).a=Item:with_namespace(ns).a");
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]));
@@ -250,7 +250,7 @@ fn top_level_use_checks_the_actual_frame_including_tail_calls_and_aliases() {
 }
 #[test]
 fn file_namespace_is_an_ordinary_global_namespace_with_dynamic_exports() {
-    let source=format!("{BASE}tq.use('demo');local loc=tq.file_namespace();for i=1,3 do Item.with_namespace(loc)['share_'..i]=Item.a/i end;tq.use(loc);Item.with_namespace(ns).answer=Item.share_2+1");
+    let source=format!("{BASE}tq.use('demo');local loc=tq.file_namespace();for i=1,3 do Item:with_namespace(loc)['share_'..i]=Item.a/i end;tq.use(loc);Item:with_namespace(ns).answer=Item.share_2+1");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
     assert_eq!(report["errors"], json!([]));
     assert!(report["names"]
@@ -269,7 +269,7 @@ fn file_namespace_is_an_ordinary_global_namespace_with_dynamic_exports() {
 }
 #[test]
 fn explicit_views_and_include_preserve_the_chosen_object() {
-    let source=format!("{BASE}local other=tq.namespace('other');(Item).with_namespace(other):declare('a',tq.Number);tq.use(tq.namespace('demo'):only{{'a'}}:suffix('_demo'));tq.use('other',{{rename={{a='a_other'}}}});local all=tq.namespace('all');all:include(tq.namespace('demo'):only{{'a'}}:prefix('shared_'));tq.use('all');Item.with_namespace(ns).one=Item.a_demo;Item.with_namespace(ns).two=Item.a_other;Item.with_namespace(ns).three=Item.shared_a");
+    let source=format!("{BASE}local other=tq.namespace('other');(Item):with_namespace(other):declare('a',tq.Number);tq.use(tq.namespace('demo'):only{{'a'}}:suffix('_demo'));tq.use('other',{{rename={{a='a_other'}}}});local all=tq.namespace('all');all:include(tq.namespace('demo'):only{{'a'}}:prefix('shared_'));tq.use('all');Item:with_namespace(ns).one=Item.a_demo;Item:with_namespace(ns).two=Item.a_other;Item:with_namespace(ns).three=Item.shared_a");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
     assert_eq!(report["errors"], json!([]));
     assert_ne!(named(&report, "demo", "a"), named(&report, "other", "a"));
@@ -291,9 +291,9 @@ fn explicit_views_and_include_preserve_the_chosen_object() {
 #[test]
 fn namespace_import_does_not_require_a_file_and_mutual_use_is_not_a_loading_cycle() {
     let common="local tq=require('typeql');local core=tq.namespace('core');core.Input=tq.dimension();return true";
-    let left="local tq=require('typeql');tq.use('right');local core=tq.namespace('core');local left=tq.namespace('left');(tq.namespace('core').Input).with_namespace(left):declare('a',tq.Number);return true";
-    let right="local tq=require('typeql');tq.use('left');local right=tq.namespace('right');(tq.namespace('core').Input).with_namespace(right):declare('b',tq.Number);return true";
-    let model="local tq=require('typeql');require('demo.common');require('demo.left');require('demo.right');tq.use('left');tq.use('right');local User=tq.namespace('core').Input;local ns=tq.namespace('result');User.with_namespace(ns).total=User.a+User.b";
+    let left="local tq=require('typeql');tq.use('right');local core=tq.namespace('core');local left=tq.namespace('left');(tq.namespace('core').Input):with_namespace(left):declare('a',tq.Number);return true";
+    let right="local tq=require('typeql');tq.use('left');local right=tq.namespace('right');(tq.namespace('core').Input):with_namespace(right):declare('b',tq.Number);return true";
+    let model="local tq=require('typeql');require('demo.common');require('demo.left');require('demo.right');tq.use('left');tq.use('right');local User=tq.namespace('core').Input;local ns=tq.namespace('result');User:with_namespace(ns).total=User.a+User.b";
     let report = Model::new(&[
         ("demo/model.lua", model),
         ("demo/common.lua", common),
@@ -311,7 +311,7 @@ fn namespace_import_does_not_require_a_file_and_mutual_use_is_not_a_loading_cycl
 #[test]
 fn a_helper_uses_its_definition_file_scope_including_tail_returns() {
     let helper="local tq=require('typeql');tq.use('foreign');local function read(x) return x.a end;return {read=read,loc=function() return tq.file_namespace() end}";
-    let source=format!("{BASE}local foreign=tq.namespace('foreign');(Item).with_namespace(foreign):declare('a',tq.String);tq.use('demo');local helper=require('demo.helper');Item.with_namespace(ns).answer=helper.read(Item);local loc=helper.loc();Item.with_namespace(loc).saved=Item.with_namespace(ns).answer;Item.with_namespace(ns).caller=Item.a");
+    let source=format!("{BASE}local foreign=tq.namespace('foreign');(Item):with_namespace(foreign):declare('a',tq.String);tq.use('demo');local helper=require('demo.helper');Item:with_namespace(ns).answer=helper.read(Item);local loc=helper.loc();Item:with_namespace(loc).saved=Item:with_namespace(ns).answer;Item:with_namespace(ns).caller=Item.a");
     let model = Model::new(&[("demo/model.lua", &source), ("demo/helper.lua", helper)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -356,8 +356,8 @@ raw.Value=tq.Number
 raw.Value=tq.String
 raw.Row=tq.dimension()
 local Row=raw.Row
-Row.with_namespace(raw):declare('value',tq.Number)
-Row.with_namespace(core):declare('value',tq.String)
+Row:with_namespace(raw):declare('value',tq.Number)
+Row:with_namespace(core):declare('value',tq.String)
 report:include(raw:only{'value'})
 tq.use(report,{only={'value'},rename={value='conflicting_value'}})
 tq.use(core,{only={'value'},rename={value='conflicting_value'}})
@@ -397,12 +397,12 @@ return true
     check(
         conflict,
         Some("raw.value"),
-        "Row.with_namespace(raw):declare('value',tq.Number)",
+        "Row:with_namespace(raw):declare('value',tq.Number)",
     );
     check(
         conflict,
         Some("core.value"),
-        "Row.with_namespace(core):declare('value',tq.String)",
+        "Row:with_namespace(core):declare('value',tq.String)",
     );
 }
 
@@ -448,11 +448,11 @@ fn cycle_names(report: &Value, names: &[&str]) {
 }
 #[test]
 fn name_cycle_self_and_pair_are_original_operations_with_closed_chains_and_stable_cutoff() {
-    for (body,names) in [("Item.with_namespace(ns).a=Item.a+1",vec!["a"]),("Item.with_namespace(ns).a=Item.b+1;Item.with_namespace(ns).b=Item.a+1;Item.with_namespace(ns).dependent=Item.a+2",vec!["a","b"])] {
+    for (body,names) in [("Item:with_namespace(ns).a=Item.a+1",vec!["a"]),("Item:with_namespace(ns).a=Item.b+1;Item:with_namespace(ns).b=Item.a+1;Item:with_namespace(ns).dependent=Item.a+2",vec!["a","b"])] {
         let source=format!("{BASE}tq.use('demo');{body}");
         // BASE.a is removed: independent virtual declarations may not be silently
         // replaced by an expression while constructing a recursive definition.
-        let source=source.replace("(Item).with_namespace(ns):declare('a',tq.Number);","");
+        let source=source.replace("(Item):with_namespace(ns):declare('a',tq.Number);","");
         let model=Model::new(&[("demo/model.lua",&source)]);let first=model.rebuild();cycle_names(&first,&names);
         let original=published_body(&model,model.rpc("typeql/inspect",json!({"cell":named(&first,"demo",names[0])})));assert_eq!(original["formula"]["operation"],"binary","{original}");
         let second=model.rebuild();assert_eq!(first["revision"],second["revision"]);for name in &names {assert_eq!(named(&first,"demo",name),named(&second,"demo",name));}
@@ -462,20 +462,20 @@ fn name_cycle_self_and_pair_are_original_operations_with_closed_chains_and_stabl
 }
 #[test]
 fn name_cycle_long_and_fanout_components_diagnose_every_metric() {
-    for (body,names) in [("Item.with_namespace(ns).a=Item.b+1;Item.with_namespace(ns).b=Item.c+1;Item.with_namespace(ns).c=Item.a+1",vec!["a","b","c"]),("Item.with_namespace(ns).a=Item.b+Item.c;Item.with_namespace(ns).b=Item.d+1;Item.with_namespace(ns).c=Item.d+2;Item.with_namespace(ns).d=Item.a+1",vec!["a","b","c","d"])] {
-        let source=format!("{BASE}tq.use('demo');{body}").replace("(Item).with_namespace(ns):declare('a',tq.Number);","");
+    for (body,names) in [("Item:with_namespace(ns).a=Item.b+1;Item:with_namespace(ns).b=Item.c+1;Item:with_namespace(ns).c=Item.a+1",vec!["a","b","c"]),("Item:with_namespace(ns).a=Item.b+Item.c;Item:with_namespace(ns).b=Item.d+1;Item:with_namespace(ns).c=Item.d+2;Item:with_namespace(ns).d=Item.a+1",vec!["a","b","c","d"])] {
+        let source=format!("{BASE}tq.use('demo');{body}").replace("(Item):with_namespace(ns):declare('a',tq.Number);","");
         let report=Model::new(&[("demo/model.lua",&source)]).rebuild();cycle_names(&report,&names);
         assert!(report["errors"].as_array().unwrap().iter().any(|error|error["related"].as_array().is_some_and(|places|places.len()>=names.len())),"{}",report["errors"]);
     }
 }
 
-const FOREIGN:&str="local tq=require('typeql');local core=tq.namespace('core');core.Input=tq.dimension();(core.Input).with_namespace(core):declare('a',tq.Number);return true";
+const FOREIGN:&str="local tq=require('typeql');local core=tq.namespace('core');core.Input=tq.dimension();(core.Input):with_namespace(core):declare('a',tq.Number);return true";
 #[test]
 fn name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections() {
     let common="local tq=require('typeql');local core=tq.namespace('core');core.Input=tq.dimension();return true";
-    let left="local tq=require('typeql');local Input=tq.namespace('core').Input;local ns=tq.namespace('cycle');tq.use('cycle');Input.with_namespace(ns).a=Input.b+1;return true";
-    let right="local tq=require('typeql');local Input=tq.namespace('core').Input;local ns=tq.namespace('cycle');tq.use('cycle');Input.with_namespace(ns).b=Input.a+1;return true";
-    let dependent="local tq=require('typeql');local Input=tq.namespace('core').Input;local ns=tq.namespace('dependent');tq.use('cycle');Input.with_namespace(ns).value=Input.a+2;return true";
+    let left="local tq=require('typeql');local Input=tq.namespace('core').Input;local ns=tq.namespace('cycle');tq.use('cycle');Input:with_namespace(ns).a=Input.b+1;return true";
+    let right="local tq=require('typeql');local Input=tq.namespace('core').Input;local ns=tq.namespace('cycle');tq.use('cycle');Input:with_namespace(ns).b=Input.a+1;return true";
+    let dependent="local tq=require('typeql');local Input=tq.namespace('core').Input;local ns=tq.namespace('dependent');tq.use('cycle');Input:with_namespace(ns).value=Input.a+2;return true";
     let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.left');require('demo.right');require('demo.dependent');return true"),("demo/common.lua",common),("demo/left.lua",left),("demo/right.lua",right),("demo/dependent.lua",dependent)]);
     let first = model.rebuild();
     cycle_names(&first, &["a", "b"]);
@@ -492,8 +492,8 @@ fn name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections
     }
     let old = named(&first, "cycle", "a");
     let fixed = right.replace(
-        "Input.with_namespace(ns).b=Input.a+1",
-        "Input.with_namespace(ns):declare('b',tq.Number)",
+        "Input:with_namespace(ns).b=Input.a+1",
+        "Input:with_namespace(ns):declare('b',tq.Number)",
     );
     let report = model.save("demo/right.lua", &fixed);
     assert_eq!(report["errors"], json!([]));
@@ -519,7 +519,7 @@ fn call_roots(report: &Value) -> Vec<Value> {
 }
 #[test]
 fn namespace_memo_canonical_arguments_recreate_collected_nominal_results() {
-    let declare="local tq=require('typeql');return function(Input,kind) local f=assert(io.open('calls','ab'));f:write('x');f:close();local ns=tq.namespace('memo');return Input.with_namespace(ns):declare('a',kind=='integer' and tq.Integer or tq.Number) end";
+    let declare="local tq=require('typeql');return function(Input,kind) local f=assert(io.open('calls','ab'));f:write('x');f:close();local ns=tq.namespace('memo');return Input:with_namespace(ns):declare('a',kind=='integer' and tq.Integer or tq.Number) end";
     let caller = |kind| {
         format!("local tq=require('typeql');local Input=tq.namespace('core').Input;require('demo.declare')(Input,'{kind}');return true")
     };
@@ -560,7 +560,7 @@ fn namespace_memo_canonical_arguments_recreate_collected_nominal_results() {
 fn namespace_memo_structural_cse_keeps_both_caller_roots_until_last_removal() {
     let factory="local tq=require('typeql');tq.use('core');return function(Input) local f=assert(io.open('calls','ab'));f:write('x');f:close();return Input.a+1 end";
     let caller = |name| {
-        format!("local tq=require('typeql');local Input=tq.namespace('core').Input;local value=require('demo.factory')(Input);local ns=tq.namespace('out');Input.with_namespace(ns).{name}=value;return true")
+        format!("local tq=require('typeql');local Input=tq.namespace('core').Input;local value=require('demo.factory')(Input);local ns=tq.namespace('out');Input:with_namespace(ns).{name}=value;return true")
     };
     let model = Model::new(&[
         (
@@ -594,7 +594,7 @@ fn namespace_memo_structural_cse_keeps_both_caller_roots_until_last_removal() {
 }
 #[test]
 fn namespace_memo_retained_second_caller_does_not_retain_the_first_nominal() {
-    let declare="local tq=require('typeql');return function(namespace,kind) local f=assert(io.open('calls','ab'));f:write('x');f:close();local ns=tq.namespace(namespace);ns[kind]=tq.dimension();return ns[kind].with_namespace(ns):declare('a',kind=='IntegerItem' and tq.Integer or tq.Number) end";
+    let declare="local tq=require('typeql');return function(namespace,kind) local f=assert(io.open('calls','ab'));f:write('x');f:close();local ns=tq.namespace(namespace);ns[kind]=tq.dimension();return ns[kind]:with_namespace(ns):declare('a',kind=='IntegerItem' and tq.Integer or tq.Number) end";
     let caller = |ns, kind| format!("require('demo.declare')('{ns}','{kind}');return true");
     let model = Model::new(&[
         (
@@ -638,7 +638,7 @@ fn namespace_memo_retained_second_caller_does_not_retain_the_first_nominal() {
 #[test]
 fn exported_lua_function_preserves_nil_slots_false_and_symbolic_metric() {
     let factory="local tq=require('typeql');tq.use('core');return function(Input) local a=Input.a;return a,nil,{metric=a,flag=false},nil end";
-    let caller="local tq=require('typeql');local Input=tq.namespace('core').Input;local values=table.pack(require('demo.factory')(Input));assert(values.n==4 and values[2]==nil and values[4]==nil and values[3].flag==false and values[1]==values[3].metric);Input.with_namespace(tq.namespace('out')).value=values[3].metric;return true";
+    let caller="local tq=require('typeql');local Input=tq.namespace('core').Input;local values=table.pack(require('demo.factory')(Input));assert(values.n==4 and values[2]==nil and values[4]==nil and values[3].flag==false and values[1]==values[3].metric);Input:with_namespace(tq.namespace('out')).value=values[3].metric;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -663,8 +663,8 @@ fn exported_lua_function_preserves_nil_slots_false_and_symbolic_metric() {
 }
 #[test]
 fn module_replacement_keeps_outputs_redeclared_after_a_foreign_reference() {
-    let provider="local tq=require('typeql');local Input=tq.namespace('core').Input;local ns=tq.namespace('provider');ns.Item=tq.dimension();local Item=ns.Item.with_namespace(ns);Item:declare('a',tq.Number);tq.use('core');local foreign=Input.a;Item:declare('b',tq.Number);return true";
-    let consumer="local tq=require('typeql');tq.use('provider');local Item=tq.namespace('provider').Item;local f=assert(io.open('calls','ab'));f:write('x');f:close();Item.with_namespace(tq.namespace('out')).total=Item.b+1;return true";
+    let provider="local tq=require('typeql');local Input=tq.namespace('core').Input;local ns=tq.namespace('provider');ns.Item=tq.dimension();local Item=ns.Item:with_namespace(ns);Item:declare('a',tq.Number);tq.use('core');local foreign=Input.a;Item:declare('b',tq.Number);return true";
+    let consumer="local tq=require('typeql');tq.use('provider');local Item=tq.namespace('provider').Item;local f=assert(io.open('calls','ab'));f:write('x');f:close();Item:with_namespace(tq.namespace('out')).total=Item.b+1;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -691,7 +691,7 @@ fn module_replacement_keeps_outputs_redeclared_after_a_foreign_reference() {
 }
 #[test]
 fn namespace_memo_presentation_tracks_current_source_without_changing_identity() {
-    let declare="local tq=require('typeql')\nreturn function(Input)\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\nlocal ns=tq.namespace('memo');local a=Input.with_namespace(ns):declare('a',tq.Number,{doc='old documentation'});return a\nend";
+    let declare="local tq=require('typeql')\nreturn function(Input)\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\nlocal ns=tq.namespace('memo');local a=Input:with_namespace(ns):declare('a',tq.Number,{doc='old documentation'});return a\nend";
     let caller="local tq=require('typeql');require('demo.declare')(tq.namespace('core').Input);return true";
     let model = Model::new(&[
         (
@@ -750,10 +750,10 @@ fn namespace_memo_presentation_tracks_current_source_without_changing_identity()
 #[test]
 fn namespace_saved_provider_substitution_repairs_original_errors_without_consumer_lua() {
     let provider = FOREIGN.replace(
-        "(core.Input).with_namespace(core):declare('a',tq.Number)",
-        "(core.Input).with_namespace(core):declare('a',tq.String)",
+        "(core.Input):with_namespace(core):declare('a',tq.Number)",
+        "(core.Input):with_namespace(core):declare('a',tq.String)",
     );
-    let consumer="local tq=require('typeql');tq.use('core');local Input=tq.namespace('core').Input;local f=assert(io.open('calls','ab'));f:write('x');f:close();local ns=tq.namespace('out');Input.with_namespace(ns).a=Input.a+1;tq.use('out',{only={'a'},rename={a='repair_a'}});Input.with_namespace(ns).dependent=Input.repair_a+1;return true";
+    let consumer="local tq=require('typeql');tq.use('core');local Input=tq.namespace('core').Input;local f=assert(io.open('calls','ab'));f:write('x');f:close();local ns=tq.namespace('out');Input:with_namespace(ns).a=Input.a+1;tq.use('out',{only={'a'},rename={a='repair_a'}});Input:with_namespace(ns).dependent=Input.repair_a+1;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -803,7 +803,7 @@ fn hover_type(model: &Model, path: &str, source: &str, needle: &str) -> (String,
 }
 #[test]
 fn saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_context() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.LongName=tq.dimension()\nns.ZZ=ns.LongName;ns.AA=ns.LongName;ns.Longer=ns.LongName\nns.LongName.with_namespace(ns):declare('AA',tq.Number)\nns.LongName.with_namespace(ns):declare('value',ns.LongName)\ntq.use('demo',{hide={'LongName'}})\nlocal item=ns.LongName\nlocal projected=ns.LongName.with_namespace(ns)\nlocal probe=projected\nlocal read=item.value\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.LongName=tq.dimension()\nns.ZZ=ns.LongName;ns.AA=ns.LongName;ns.Longer=ns.LongName\nns.LongName:with_namespace(ns):declare('AA',tq.Number)\nns.LongName:with_namespace(ns):declare('value',ns.LongName)\ntq.use('demo',{hide={'LongName'}})\nlocal item=ns.LongName\nlocal projected=ns.LongName:with_namespace(ns)\nlocal probe=projected\nlocal read=item.value\nreturn true\n";
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]));
@@ -889,7 +889,7 @@ fn saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_
 #[test]
 fn saved_type_alias_views_and_provider_edits_read_current_names_without_lua_on_requests() {
     let provider="local tq=require('typeql');local ns=tq.namespace('types');ns.LongName=tq.dimension();ns.Alias=ns.LongName;return true";
-    let source="local tq=require('typeql')\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\ntq.use('types',{only={'Alias'},rename={Alias='Visible'}})\nlocal ns=tq.namespace('demo')\nlocal item=tq.namespace('types').LongName.with_namespace(ns);item:declare('field',tq.namespace('types').LongName);local value=item.field\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\ntq.use('types',{only={'Alias'},rename={Alias='Visible'}})\nlocal ns=tq.namespace('demo')\nlocal item=tq.namespace('types').LongName:with_namespace(ns);item:declare('field',tq.namespace('types').LongName);local value=item.field\nreturn true\n";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -928,13 +928,13 @@ fn saved_type_alias_views_and_provider_edits_read_current_names_without_lua_on_r
 }
 #[test]
 fn saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Wide=tq.dimension()\nns.Narrow=tq.dimension(ns.Wide)\nns.X=ns.Wide\nlocal item=ns.Wide.with_namespace(ns);item:declare('value',ns.Narrow);local value=item.value\ntq.use('demo',{only={'X','Narrow'}})\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Wide=tq.dimension()\nns.Narrow=tq.dimension(ns.Wide)\nns.X=ns.Wide\nlocal item=ns.Wide:with_namespace(ns);item:declare('value',ns.Narrow);local value=item.value\ntq.use('demo',{only={'X','Narrow'}})\nreturn true\n";
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let (label, text) = hover_type(&model, "demo/model.lua", source, "item.value");
     assert_eq!(label, "Narrow");
     assert!(text.contains("**Domain:** [`X`]"), "{text}");
-    let plain="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension();ns.Boolean=tq.Bool\nlocal item=ns.Input.with_namespace(ns);item:declare('flag',tq.Bool);local value=item.flag\nreturn true\n";
+    let plain="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension();ns.Boolean=tq.Bool\nlocal item=ns.Input:with_namespace(ns);item:declare('flag',tq.Bool);local value=item.flag\nreturn true\n";
     let model = Model::new(&[("demo/model.lua", plain)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     assert_eq!(
@@ -959,7 +959,7 @@ fn saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports() {
 }
 #[test]
 fn saved_type_aliases_format_exact_nullable_and_shortest_union_covers() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension();ns.A=tq.String;ns.B=tq.Number;ns.C=tq.Time;ns.D=tq.Duration;ns.N=(tq.Empty|nil)\nns.Good=tq.String|tq.Number|tq.Time\nlocal item=ns.Input.with_namespace(ns);item:declare('nullable',tq.String|tq.Number|tq.Time|nil)\nns.Input.with_namespace(ns):declare('narrow',tq.String|tq.Number)\nns.Input.with_namespace(ns):declare('all',tq.String|tq.Number|tq.Time|tq.Duration)\ntq.use('demo',{only={'A','B','C','D','N','Good'}})\nlocal nullable=item.nullable;local narrow=item.narrow;local all=item.all\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension();ns.A=tq.String;ns.B=tq.Number;ns.C=tq.Time;ns.D=tq.Duration;ns.N=(tq.Empty|nil)\nns.Good=tq.String|tq.Number|tq.Time\nlocal item=ns.Input:with_namespace(ns);item:declare('nullable',tq.String|tq.Number|tq.Time|nil)\nns.Input:with_namespace(ns):declare('narrow',tq.String|tq.Number)\nns.Input:with_namespace(ns):declare('all',tq.String|tq.Number|tq.Time|tq.Duration)\ntq.use('demo',{only={'A','B','C','D','N','Good'}})\nlocal nullable=item.nullable;local narrow=item.narrow;local all=item.all\nreturn true\n";
     let model = Model::new(&[("demo/model.lua", source)]);
     let first = model.rebuild();
     assert_eq!(first["errors"], json!([]));
@@ -1025,7 +1025,7 @@ fn saved_type_aliases_format_exact_nullable_and_shortest_union_covers() {
 }
 #[test]
 fn saved_type_aliases_use_executed_include_and_metric_views() {
-    let source="local tq=require('typeql')\nlocal base=tq.namespace('base');base.Text=tq.String;base.Hidden=tq.Number\nlocal all=tq.namespace('all');all:include(tq.namespace('base'):hide{'Hidden'}:rename{Text='Word'}:prefix('p_'):suffix('_s'))\ntq.use('all',{only={'p_Word_s'}})\nlocal ns=tq.namespace('demo');ns.Input=tq.dimension();local item=ns.Input.with_namespace(ns);item:declare('field',tq.String);item:declare('hidden',tq.Number)\nlocal value=item.field;local number=item.hidden\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal base=tq.namespace('base');base.Text=tq.String;base.Hidden=tq.Number\nlocal all=tq.namespace('all');all:include(tq.namespace('base'):hide{'Hidden'}:rename{Text='Word'}:prefix('p_'):suffix('_s'))\ntq.use('all',{only={'p_Word_s'}})\nlocal ns=tq.namespace('demo');ns.Input=tq.dimension();local item=ns.Input:with_namespace(ns);item:declare('field',tq.String);item:declare('hidden',tq.Number)\nlocal value=item.field;local number=item.hidden\nreturn true\n";
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     for _ in 0..3 {
@@ -1050,8 +1050,8 @@ fn editor_at(model: &Model, method: &str, path: &str, source: &str, needle: &str
 }
 #[test]
 fn selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata() {
-    let provider="local tq=require('typeql')\nlocal ns=tq.namespace('metrics')\nns.Input=tq.dimension()\nlocal Input=ns.Input.with_namespace(ns)\nInput:declare('score',tq.String)\nInput.alias_score=Input.score\nInput:declare('secret',tq.Number)\nlocal bridge=tq.namespace('bridge');bridge:include(tq.namespace('metrics'):only{'alias_score','secret'}:suffix('_included'))\nlocal all=tq.namespace('all');all:include(tq.namespace('metrics'):only{'alias_score','secret'}:suffix('_included'));all:include(tq.namespace('bridge'))\nreturn true\n";
-    let source="local tq=require('typeql')\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\ntq.use('all',{only={'alias_score_included','secret_included'},hide={'secret_included'},rename={alias_score_included='points'},prefix='p_',suffix='_s'})\nlocal input=tq.namespace('metrics').Input\nlocal ns=tq.namespace('private');(input).with_namespace(ns):declare('unimported',tq.Number)\nlocal value=input.p_points_s\nreturn true\n";
+    let provider="local tq=require('typeql')\nlocal ns=tq.namespace('metrics')\nns.Input=tq.dimension()\nlocal Input=ns.Input:with_namespace(ns)\nInput:declare('score',tq.String)\nInput.alias_score=Input.score\nInput:declare('secret',tq.Number)\nlocal bridge=tq.namespace('bridge');bridge:include(tq.namespace('metrics'):only{'alias_score','secret'}:suffix('_included'))\nlocal all=tq.namespace('all');all:include(tq.namespace('metrics'):only{'alias_score','secret'}:suffix('_included'));all:include(tq.namespace('bridge'))\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\ntq.use('all',{only={'alias_score_included','secret_included'},hide={'secret_included'},rename={alias_score_included='points'},prefix='p_',suffix='_s'})\nlocal input=tq.namespace('metrics').Input\nlocal ns=tq.namespace('private');(input):with_namespace(ns):declare('unimported',tq.Number)\nlocal value=input.p_points_s\nreturn true\n";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -1148,7 +1148,7 @@ fn selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata
 
 #[test]
 fn outside_model_editor_reads_explicit_saved_names_and_sdk_without_executing_uses() {
-    let source="local tq=require('typeql')\ntq.use('demo')\nlocal ns=tq.namespace('demo')\nlocal item=ns.Item\nlocal explicit=item.with_namespace(ns)\nlocal value=explicit.a\nlocal hidden=item.a\nlocal builtin=tq.Number\nlocal marker=assert(io.open('outside-calls','ab'));marker:write('x');marker:close()\nerror('this file must not execute')\n";
+    let source="local tq=require('typeql')\ntq.use('demo')\nlocal ns=tq.namespace('demo')\nlocal item=ns.Item\nlocal explicit=item:with_namespace(ns)\nlocal value=explicit.a\nlocal hidden=item.a\nlocal builtin=tq.Number\nlocal marker=assert(io.open('outside-calls','ab'));marker:write('x');marker:close()\nerror('this file must not execute')\n";
     let model = Model::new(&[("demo/model.lua", BASE), ("view.lua", source)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     assert_eq!(
@@ -1392,7 +1392,7 @@ fn editor_completion_groups_selected_nullable_metrics_and_excludes_disjoint_and_
 
 #[test]
 fn editor_completion_reports_ambiguity_with_declarations_and_import_scope() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo');ns.User=tq.dimension();local User=ns.User\nUser.with_namespace(tq.namespace('left')):declare('same',tq.Number)\nUser.with_namespace(tq.namespace('right')):declare('same',tq.String)\ntq.use('left');tq.use('right')\nif false then local value=User.same end\nreturn User\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo');ns.User=tq.dimension();local User=ns.User\nUser:with_namespace(tq.namespace('left')):declare('same',tq.Number)\nUser:with_namespace(tq.namespace('right')):declare('same',tq.String)\ntq.use('left');tq.use('right')\nif false then local value=User.same end\nreturn User\n";
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let reply=model.rpc_response("textDocument/completion",json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/model.lua"))},"position":{"line":5,"character":"if false then local value=User.".len()}}));
@@ -1424,7 +1424,7 @@ fn editor_completion_reports_ambiguity_with_declarations_and_import_scope() {
 
 #[test]
 fn saved_ast_arithmetic_and_method_results_use_current_cells_without_lua_or_writes() {
-    let provider="local tq=require('typeql');local ns=tq.namespace('demo');ns.Item=tq.dimension();local Item=ns.Item.with_namespace(ns);Item:declare('amount',tq.Number);Item:declare('label',tq.String);return true";
+    let provider="local tq=require('typeql');local ns=tq.namespace('demo');ns.Item=tq.dimension();local Item=ns.Item:with_namespace(ns);Item:declare('amount',tq.Number);Item:declare('label',tq.String);return true";
     let source="local tq=require('typeql')\ntq.use('demo')\nlocal Item=tq.namespace('demo').Item\nlocal doubled=Item.amount*2\nlocal negative=-doubled\nlocal lower=Item.label:lower()\nlocal a=doubled;local b=negative;local c=lower\nlocal f=assert(io.open('reader-calls','ab'));f:write('x');f:close()\nreturn Item\n";
     let model = Model::new(&[
         (
@@ -1480,7 +1480,7 @@ mod case;
 #[test]
 fn namespace_export_reexecution_replaces_own_candidates_and_updates_saved_consumers() {
     let provider = format!("{BASE}return true");
-    let consumer="local tq=require('typeql');tq.use('demo');local Item=tq.namespace('demo').Item;local out=tq.namespace('out');Item.with_namespace(out).selected=Item.a;return true";
+    let consumer="local tq=require('typeql');tq.use('demo');local Item=tq.namespace('demo').Item;local out=tq.namespace('out');Item:with_namespace(out).selected=Item.a;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -1516,13 +1516,13 @@ fn compound_metric_domains_publish_and_rebind_saved_consumers() {
 local tq=require('typeql')
 local ns=tq.namespace('raw')
 ns.Items=tq.dimension();ns.Archive=tq.dimension();ns.Other=tq.dimension()
-local Items,Archive=ns.Items.with_namespace(ns),ns.Archive.with_namespace(ns)
+local Items,Archive=ns.Items:with_namespace(ns),ns.Archive:with_namespace(ns)
 Items:declare('raw_amount',tq.Number);Archive:declare('raw_amount',tq.Number)
 local Combined=ns.Items|ns.Archive
-Combined.with_namespace(ns).amount=Combined:case{{Items,Items.raw_amount},{Archive,Archive.raw_amount}}
+Combined:with_namespace(ns).amount=Combined:case{{Items,Items.raw_amount},{Archive,Archive.raw_amount}}
 return true
 "#;
-    let consumer="local tq=require('typeql');tq.use('raw');local Items=tq.namespace('raw').Items;local Archive=tq.namespace('raw').Archive;local Other=tq.namespace('raw').Other;local out=tq.namespace('out');Items.with_namespace(out).items=Items.amount*2;Archive.with_namespace(out).archive=Archive.amount*2;(Items|Archive|Other).with_namespace(out).wide=(Items|Archive|Other).amount;return true";
+    let consumer="local tq=require('typeql');tq.use('raw');local Items=tq.namespace('raw').Items;local Archive=tq.namespace('raw').Archive;local Other=tq.namespace('raw').Other;local out=tq.namespace('out');Items:with_namespace(out).items=Items.amount*2;Archive:with_namespace(out).archive=Archive.amount*2;(Items|Archive|Other):with_namespace(out).wide=(Items|Archive|Other).amount;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -1626,8 +1626,8 @@ return true
 
 #[test]
 fn direct_namespace_aliases_follow_saved_rebinding_without_consumer_lua() {
-    let provider="local tq=require('typeql');local ns=tq.namespace('raw');ns.Item=tq.dimension();local Row=ns.Item.with_namespace(ns);Row:declare('base',tq.Number);Row.a=Row.base+1;Row.independent=Row.base+1;return true";
-    let consumer="local tq=require('typeql');local f=assert(io.open('calls','ab'));f:write('x');f:close();local raw=tq.namespace('raw');local out=tq.namespace('out');local Item=raw.Item;local source=Item.with_namespace(raw);local target=Item.with_namespace(out);target.b=source.a;target.c=target.b;target.derived=source.a+0;target.independent=source.independent;tq.use('out',{only={'c'},rename={c='chosen'},prefix='p_'});target.result=Item.p_chosen+1;return true";
+    let provider="local tq=require('typeql');local ns=tq.namespace('raw');ns.Item=tq.dimension();local Row=ns.Item:with_namespace(ns);Row:declare('base',tq.Number);Row.a=Row.base+1;Row.independent=Row.base+1;return true";
+    let consumer="local tq=require('typeql');local f=assert(io.open('calls','ab'));f:write('x');f:close();local raw=tq.namespace('raw');local out=tq.namespace('out');local Item=raw.Item;local source=Item:with_namespace(raw);local target=Item:with_namespace(out);target.b=source.a;target.c=target.b;target.derived=source.a+0;target.independent=source.independent;tq.use('out',{only={'c'},rename={c='chosen'},prefix='p_'});target.result=Item.p_chosen+1;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -1713,10 +1713,10 @@ fn direct_namespace_aliases_follow_saved_rebinding_without_consumer_lua() {
 
 #[test]
 fn direct_alias_deletion_error_and_cycle_repair_preserve_independent_cells_and_metadata() {
-    let provider="local tq=require('typeql');local ns=tq.namespace('raw');ns.Item=tq.dimension();local Row=ns.Item.with_namespace(ns);Row:declare('base',tq.Number);Row.a=Row.base+1;Row.independent=Row.base+1;return true";
+    let provider="local tq=require('typeql');local ns=tq.namespace('raw');ns.Item=tq.dimension();local Row=ns.Item:with_namespace(ns);Row:declare('base',tq.Number);Row.a=Row.base+1;Row.independent=Row.base+1;return true";
     let consumer="local tq=require('typeql')
 local f=assert(io.open('calls','ab'));f:write('x');f:close()
-local raw=tq.namespace('raw');local out=tq.namespace('out');local source=raw.Item.with_namespace(raw);local target=raw.Item.with_namespace(out)
+local raw=tq.namespace('raw');local out=tq.namespace('out');local source=raw.Item:with_namespace(raw);local target=raw.Item:with_namespace(out)
 --- Alias B documentation.
 target.b=source.a
 --- Alias C documentation.
@@ -1740,7 +1740,7 @@ return true";
     for body in [
         "",
         "Row.a=Row.base+'bad'",
-        "Row.a=ns.Item.with_namespace(tq.namespace('out')).b",
+        "Row.a=ns.Item:with_namespace(tq.namespace('out')).b",
         "Row.a=Row.a",
     ] {
         let broken = model.save(
@@ -1795,9 +1795,9 @@ return true";
 
 #[test]
 fn memo_returned_actual_namespace_reference_keeps_its_source_after_replay() {
-    let provider="local tq=require('typeql');local ns=tq.namespace('raw');ns.Item=tq.dimension();(ns.Item).with_namespace(ns):declare('base',tq.Number);tq.use('raw');ns.Item.with_namespace(ns).a=ns.Item.base+1;return true";
-    let factory="local tq=require('typeql');return function() local f=assert(io.open('imports','ab'));f:write('x');f:close();local raw=tq.namespace('raw');return raw.Item.with_namespace(raw).a end";
-    let consumer="local tq=require('typeql');local marker=1;local raw=tq.namespace('raw');raw.Item.with_namespace(tq.namespace('out')).alias=require('demo.reference')();return true";
+    let provider="local tq=require('typeql');local ns=tq.namespace('raw');ns.Item=tq.dimension();(ns.Item):with_namespace(ns):declare('base',tq.Number);tq.use('raw');ns.Item:with_namespace(ns).a=ns.Item.base+1;return true";
+    let factory="local tq=require('typeql');return function() local f=assert(io.open('imports','ab'));f:write('x');f:close();local raw=tq.namespace('raw');return raw.Item:with_namespace(raw).a end";
+    let consumer="local tq=require('typeql');local marker=1;local raw=tq.namespace('raw');raw.Item:with_namespace(tq.namespace('out')).alias=require('demo.reference')();return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -1867,7 +1867,7 @@ fn memo_returned_actual_namespace_reference_keeps_its_source_after_replay() {
     assert_eq!(fs::read(model.0.join("imports")).unwrap(), b"x");
     let missing = model.save(
         "demo/provider.lua",
-        &provider.replace("ns.Item.with_namespace(ns).a=ns.Item.base+1;", ""),
+        &provider.replace("ns.Item:with_namespace(ns).a=ns.Item.base+1;", ""),
     );
     assert!(missing["errors"].to_string().contains("no metric a"));
     assert!(missing["names"]
@@ -1881,7 +1881,7 @@ fn memo_returned_actual_namespace_reference_keeps_its_source_after_replay() {
 
 #[test]
 fn failed_module_before_late_use_keeps_its_cause_after_owner_reopen() {
-    let valid=format!("require('demo.independent');local f=assert(io.open('attempts','a'));f:write('x');f:close();{BASE}Item.with_namespace(ns).total=Item.a+1;tq.use('demo');return true");
+    let valid=format!("require('demo.independent');local f=assert(io.open('attempts','a'));f:write('x');f:close();{BASE}Item:with_namespace(ns).total=Item.a+1;tq.use('demo');return true");
     let model=Model::new(&[("demo/model.lua",&valid),("demo/independent.lua",
         "local tq=require('typeql');local ns=tq.namespace('healthy');ns.Item=tq.dimension();return true")]);
     assert_eq!(model.rebuild()["errors"], json!([]));
@@ -1926,9 +1926,9 @@ fn failed_module_before_late_use_keeps_its_cause_after_owner_reopen() {
 
 #[test]
 fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change() {
-    let provider="local tq=require('typeql');local core=tq.namespace('core');core.Row=tq.dimension();local first=tq.namespace('first');local second=tq.namespace('second');(core.Row).with_namespace(first):declare('one',tq.Number);(core.Row).with_namespace(second):declare('two',tq.Number);return true";
+    let provider="local tq=require('typeql');local core=tq.namespace('core');core.Row=tq.dimension();local first=tq.namespace('first');local second=tq.namespace('second');(core.Row):with_namespace(first):declare('one',tq.Number);(core.Row):with_namespace(second):declare('two',tq.Number);return true";
     let bridge="local tq=require('typeql');local report=tq.namespace('report');report:include(tq.namespace('first'));return true";
-    let consumer="local tq=require('typeql');local f=assert(io.open('calls','ab'));f:write('x');f:close();tq.use('report');local Row=tq.namespace('core').Row;local out=tq.namespace('out');Row.with_namespace(out).one=Row.one;Row.with_namespace(out).two=Row.two;Row.with_namespace(out).three=Row.three;return true";
+    let consumer="local tq=require('typeql');local f=assert(io.open('calls','ab'));f:write('x');f:close();tq.use('report');local Row=tq.namespace('core').Row;local out=tq.namespace('out');Row:with_namespace(out).one=Row.one;Row:with_namespace(out).two=Row.two;Row:with_namespace(out).three=Row.three;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -1944,7 +1944,7 @@ fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change
         "demo/provider.lua",
         &provider.replace(
             "return true",
-            "core.Row.with_namespace(first).two=core.Row.with_namespace(second).two;return true",
+            "core.Row:with_namespace(first).two=core.Row:with_namespace(second).two;return true",
         ),
     );
     assert!(
@@ -1976,7 +1976,7 @@ fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change
             .any(|i| i["Cell"] == named(&switched, "second", "two")),
         "{selected}"
     );
-    let grown=model.save("demo/provider.lua",&provider.replace("return true","core.Row.with_namespace(second).three=core.Row.with_namespace(second).two+3;return true"));
+    let grown=model.save("demo/provider.lua",&provider.replace("return true","core.Row:with_namespace(second).three=core.Row:with_namespace(second).two+3;return true"));
     assert!(
         !grown["errors"].to_string().contains("no metric three"),
         "{grown}"
@@ -1985,7 +1985,7 @@ fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change
         named(&switched, "out", "three"),
         named(&grown, "out", "three")
     );
-    let changed=model.save("demo/provider.lua",&provider.replace("(core.Row).with_namespace(second):declare('two',tq.Number)","(core.Row).with_namespace(second):declare('two',tq.String)").replace("return true","core.Row.with_namespace(second).three=core.Row.with_namespace(second).two;return true"));
+    let changed=model.save("demo/provider.lua",&provider.replace("(core.Row):with_namespace(second):declare('two',tq.Number)","(core.Row):with_namespace(second):declare('two',tq.String)").replace("return true","core.Row:with_namespace(second).three=core.Row:with_namespace(second).two;return true"));
     let alias = published_body(
         &model,
         model.rpc(
@@ -2027,8 +2027,8 @@ local second = tq.namespace('second')
 first.Code = tq.String
 second.Code = tq.String
 second.Alias = first.Code
-first.Product = tq.product{code=tq.String,time=tq.Time}
-second.Product = tq.product{{'time',tq.Time},{'code',tq.String}}
+first:with_fields_in(first).Product = tq.product{code=tq.String,time=tq.Time}
+second:with_fields_in(second).Product = tq.product{{'time',tq.Time},{'code',tq.String}}
 first.A = tq.dimension()
 first.B = tq.dimension()
 second.Combined = first.A | first.B

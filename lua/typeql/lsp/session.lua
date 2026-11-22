@@ -44,6 +44,7 @@ function M.new(read_only)
     local recorded=false
     local declarations=require("typeql.runtime.declarations")
     local previous_reads=declarations.begin_reads()
+    local nominal_scope=declarations.begin_nominals()
     local execution_failure
     local ok,result=xpcall(function()
       local input=assert(source_open(path,'rb'))
@@ -56,19 +57,19 @@ function M.new(read_only)
       require('typeql.namespaces').begin_file(path)
       local value=definitions.execute_module(chunk,name,path,source,function(err) execution_failure=err end)
       declarations.finish_reads(previous_reads)
-      declarations.flush()
       if value==nil then value=true end
-      if not self.read_only then
-        local output,callables,bind=definitions.module_output(value,name,source)
-        if output then
-          local saved=native.request{operation='storage',method='module_save',name=name,path=path,output=output,callables=callables,
-            conservative=info.policy.conservative,requires=info.policy.imports}
-          value=bind(saved);recorded=true
-        end
+      local output,callables,bind
+      if not self.read_only then output,callables,bind=definitions.module_output(value,name,source) end
+      declarations.finish_nominals(nominal_scope)
+      declarations.flush()
+      if output then
+        local saved=native.request{operation='storage',method='module_save',name=name,path=path,output=output,callables=callables,
+          conservative=info.policy.conservative,requires=info.policy.imports}
+        value=bind(saved);recorded=true
       end
       return value
     end,native.capture_failure)
-    if not ok then declarations.discard_pending();declarations.cancel_reads(previous_reads) end
+    if not ok then declarations.cancel_nominals(nominal_scope);declarations.discard_pending();declarations.cancel_reads(previous_reads) end
     if executing then
       local failure
       if not ok then

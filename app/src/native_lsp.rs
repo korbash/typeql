@@ -22,6 +22,9 @@ fn reference(name: &str, location: Option<&DeclarationLocation>) -> String {
 }
 
 fn binding_label(binding: &BindingView) -> String {
+    if binding.namespace.is_empty() {
+        return binding.effective_name.clone();
+    }
     let namespace = if binding.namespace == "@sdk" {
         "typeql"
     } else {

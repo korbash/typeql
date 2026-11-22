@@ -312,7 +312,7 @@ impl Graph {
         let location = declaration.location.clone();
         let name = declaration.name.clone().unwrap_or_default();
         let namespace = match self.values.get(&declaration.namespace) {
-            Some(AddressValue::Namespace(name)) => Some(name.clone()),
+            Some(AddressValue::Namespace(name) | AddressValue::FieldDestination { namespace: name, .. }) => Some(name.clone()),
             _ => None,
         };
         match self.bind_export(declaration, &location) {
@@ -348,10 +348,15 @@ impl Graph {
         use crate::lua_boundary::DimensionInput;
         use crate::storage::CellInput;
 
-        let AddressValue::Namespace(namespace) = self.address_value(&declaration.namespace)? else {
-            return Err("unknown export namespace".into());
+        let (namespace, fields_namespace) = match self.address_value(&declaration.namespace)? {
+            AddressValue::Namespace(namespace) => (namespace.clone(), None),
+            AddressValue::FieldDestination { namespace, fields } => (namespace.clone(), Some(fields.as_str())),
+            AddressValue::Cell(cell) => {
+                if let Some(message) = self.error_message(cell)? { return Err(message.into()); }
+                return Err("unknown export namespace".into());
+            }
+            _ => return Err("unknown export namespace".into()),
         };
-        let namespace = namespace.clone();
         let name = declaration
             .name
             .as_deref()
@@ -378,7 +383,9 @@ impl Graph {
                         && c.store.cell_declaration_retiring(&module, &key)
                 })
             });
-            let initial_declaration = matches!(&declaration.value, Some(DimensionInput::Address(reference)) if previous.metadata.declaration_ref() == Some(reference.as_str()));
+            let initial_declaration = declaration.base_reference.as_deref()
+                .is_some_and(|reference| previous.metadata.declaration_ref() == Some(reference))
+                || matches!(&declaration.value, Some(DimensionInput::Address(reference)) if previous.metadata.declaration_ref() == Some(reference.as_str()));
             if !retiring && (previous.metadata.is_exported() || !initial_declaration) {
                 return Err(crate::error::SemanticError::new(
                     crate::error::SemanticErrorKind::DuplicateDeclaration,
@@ -388,6 +395,9 @@ impl Graph {
             }
         }
         if let Some(callable) = declaration.callable {
+            if fields_namespace.is_some() {
+                return Err("with_fields_in requires a local result".into());
+            }
             crate::context::with(|c| {
                 c.store
                     .define_namespace_callable(&callable.key, callable.code)
@@ -427,7 +437,10 @@ impl Graph {
                 .value
                 .ok_or("namespace object has no logical declaration")?,
         )?;
-        let (cell, source) = match (declaration.source, input) {
+        if declaration.qualified_local {
+            return Err("cannot export a qualified local dimension".into());
+        }
+        let (mut cell, mut source) = match (declaration.source, input) {
             (Some(source), _) | (None, CellInput::Name(source)) => {
                 let binding = crate::context::with(|c| c.store.cell_get_name(&source))?
                     .ok_or("alias source is absent")?;
@@ -443,6 +456,30 @@ impl Graph {
             crate::semantic_plan::values::StaticType::Metric(_)
         ) {
             return Err("publish metrics through Receiver.name".into());
+        }
+        if declaration.local_fields && declaration.base_reference.is_none() {
+            if let Some(message) = self.error_message(&cell)? {
+                return Err(message.into());
+            }
+        }
+        let mut fields = Vec::new();
+        if source.as_ref().is_none_or(|key| key.member().is_none()) {
+            let descriptor = crate::context::with(|c| c.store.cell_formula(&cell))?
+                .ok_or("missing object declaration formula")?;
+            if let Some((domain, prepared)) = cell_operation::prepared_descriptor(descriptor, |id| {
+                crate::context::with(|c| c.store.cell_formula(id))?
+                    .ok_or_else(|| "missing prepared dimension formula".into())
+            })? {
+                cell = domain;
+                source = None;
+                fields = self.prepare_export_fields(
+                    &cell, prepared.iter().map(|(name, cell)| (name.as_str(), cell)), fields_namespace, location,
+                )?;
+            } else if fields_namespace.is_some() {
+                return Err("with_fields_in requires a local result".into());
+            };
+        } else if fields_namespace.is_some() {
+            return Err("with_fields_in requires a local result".into());
         }
         let doc = declaration.doc;
         crate::context::with(|c| {
@@ -461,7 +498,7 @@ impl Graph {
                 metadata
             } else {
                 NameMetadata::new(
-                    origin,
+                    origin.clone(),
                     NameProvenance::Export {
                         kind: NameKind::Export,
                         publication,
@@ -469,6 +506,25 @@ impl Graph {
                 )
             }
             .with_construction(declaration.construction);
+            for (key, field) in &fields {
+                c.store.cell_put_name(&key.name_key(), &CellName {
+                    source: None,
+                    cell: field.clone(),
+                    metadata: NameMetadata::new(
+                        origin.clone(),
+                        NameProvenance::Declaration {
+                            kind: NameKind::MetricDeclaration,
+                            reference: declaration.reference.clone(),
+                            exported_at: None,
+                            publication: Publication {
+                                definition: location.clone(),
+                                doc: None,
+                                explicit_doc: None,
+                            },
+                        },
+                    ),
+                })?;
+            }
             c.store.cell_put_name(
                 &key,
                 &CellName {
@@ -478,6 +534,9 @@ impl Graph {
                 },
             )
         })?;
+        for (key, _) in fields {
+            self.validate_family_at(location, &key.namespace, Some(&key.name))?;
+        }
         Ok(())
     }
 }

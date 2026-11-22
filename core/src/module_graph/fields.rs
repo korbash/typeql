@@ -234,3 +234,64 @@ impl Graph {
         })
     }
 }
+
+impl Graph {
+    pub(super) fn prepare_export_fields<'a>(
+        &self,
+        domain: &CellId,
+        fields: impl Iterator<Item = (&'a str, &'a CellId)>,
+        namespace: Option<&str>,
+        location: &DeclarationLocation,
+    ) -> Result<Vec<(MetricDeclKey, CellId)>> {
+        use crate::scope::{FileScope, Import};
+        use crate::semantic_plan::{evaluation::Evaluator, values::Value};
+        let mut fields = fields.peekable();
+        if fields.peek().is_none() {
+            return Ok(Vec::new());
+        }
+        let namespace = if let Some(namespace) = namespace {
+            namespace.to_owned()
+        } else {
+            self.default_metric_namespace(&location.path)?
+        };
+        let domain_key = crate::context::with(|c| c.store.cell_dimension_domain(domain))?
+            .ok_or("prepared fields require a dimension")?
+            .key()?;
+        let scope = FileScope {
+            imports: vec![Import { namespace: namespace.clone().into(), views: vec![] }],
+        };
+        let mut evaluator = cell_evaluator()?;
+        crate::context::with(|c| {
+            let mut fetch = |cell: &CellId| {
+                Ok((
+                    c.store.cell_formula(cell)?.ok_or("missing prepared field formula")?,
+                    c.store.cell_result_required(cell)?,
+                ))
+            };
+            fields.map(|(name, cell)| {
+                let key = MetricDeclKey { namespace: namespace.clone(), name: name.into(), domain: domain_key.clone() };
+                if let Value::Error(cause) = c.store.cell_result_required(cell)?.value {
+                    return Err(cause.into());
+                }
+                c.store.cell_check_metric_declaration(&key, domain)?;
+                let (visible, _) = Evaluator::visible_metrics(
+                    &scope,
+                    Some(name),
+                    &mut |key| c.store.cell_selector_bindings(key),
+                    &mut fetch,
+                )?;
+                let mut family = Vec::new();
+                for (binding, _) in visible {
+                    if binding.domain().is_none() { continue; }
+                    if c.store.saved_name_context().is_some_and(|(owner, _)| c.store.cell_declaration_retiring(&owner, &binding)) {
+                        continue;
+                    }
+                    family.extend(c.store.cell_selector_bindings(&binding)?.into_iter().map(|binding| binding.cell));
+                }
+                family.push(cell.clone());
+                evaluator.check_metric_domains(&namespace.clone().into(), name, family.iter(), &mut fetch)?;
+                Ok((key, cell.clone()))
+            }).collect()
+        })
+    }
+}

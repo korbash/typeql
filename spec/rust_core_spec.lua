@@ -77,12 +77,12 @@ describe('Rust core boundary',function()
   it('keeps the row source and false and null in ordered symbolic cases',function()
     local ns=tq.file_namespace('case_rows')
     ns.Row=tq.dimension()
-    local Row=ns.Row.with_namespace(ns)
+    local Row=ns.Row:with_namespace(ns)
     Row:declare('id',tq.Number,{inverse=true})
     Row:declare('amount',tq.Number)
     require('spec.saved_support').bind(Row,{'id','amount'},'case_rows',{{id=1,amount=5}})
     native.construction_scope(function()
-      local result=Row.with_namespace(tq.file_namespace('case_output'))
+      local result=Row:with_namespace(tq.file_namespace('case_output'))
       result.flag=Row:case{{true,false},default=true}
       result.absent=Row:case{{true,nil},default=1}
       result.amount=Row:case{{false,0},{Row.amount:gt(0),Row.amount},default=nil}
@@ -98,7 +98,7 @@ describe('Rust core boundary',function()
     local a,b,c=S.literal('a',S.String),S.literal('b',S.String),S.literal('c',S.String)
     ns.Pair=a|b
     ns.Input=tq.dimension()
-    local Input=ns.Input.with_namespace(ns)
+    local Input=ns.Input:with_namespace(ns)
     Input:declare('expanded',ns.Pair|c)
     Input:declare('distinct',a|c)
     expect.truthy(symbolic.is_expr(Input.expanded))

@@ -16,7 +16,7 @@ local Bot, bot = catalog('Bot', tq.String, {bot_type=tq.String, comment=tq.Strin
   {id='shared',bot_type='interactive',comment='Requests'},
 })
 local Actor = tq.one_of{User,Bot}
-local actor = Actor.with_namespace(schema)
+local actor = Actor:with_namespace(schema)
 local actor_id = Actor:case{{User,user.id},{Bot,bot.id}}
 query('actors', Actor, {kind=actor.bot_type})
 query('actor_values', Actor, {id=actor_id, kind=actor.bot_type})
@@ -38,7 +38,7 @@ query('references', Deal, {
 
 local total = Deal:count{by={actor=reference}}
 local grouped = total:defined()
-local keys = grouped.with_namespace(group_keys)
+local keys = grouped:with_namespace(group_keys)
 local key = keys.actor
 query('grouped', grouped, {id=key,total=total,kind=key.bot_type})
 query('group_lookup', Deal, {id=deal.id,total=reference.total})
@@ -47,19 +47,19 @@ schema.UserAlias = User
 local AliasDeal, alias_deal = catalog('AliasDeal', tq.Integer, {actor_id=tq.String, aliased=tq.Bool}, {
   {id=1,actor_id='shared',aliased=false}, {id=2,actor_id='shared',aliased=true},
 })
-local alias_user = schema.UserAlias.with_namespace(schema)
+local alias_user = schema.UserAlias:with_namespace(schema)
 local alias_reference = alias_deal.aliased:choose(
   alias_user.id:inverse(alias_deal.actor_id), user.id:inverse(alias_deal.actor_id)
 )
 local alias_count = AliasDeal:count{by={id=alias_reference}}
 local alias_groups = alias_count:defined()
-local alias_keys = alias_groups.with_namespace(group_keys)
+local alias_keys = alias_groups:with_namespace(group_keys)
 query('alias_group', alias_groups, {id=alias_keys.id,total=alias_count})
 
 local by = {buyer=reference:cube(),seller=reference:cube()}
 local cube_view = tq.file_namespace('actor_cube')
 local cube = tq.cube{namespace=cube_view,by=by,metrics={total=Deal:count{by=by}}}
-local axes = cube.with_namespace(cube_view)
+local axes = cube:with_namespace(cube_view)
 query('actor_cube', cube, {
   buyer=axes.buyer, seller=axes.seller, level=axes.level, total=axes.total,
   buyer_kind=axes.buyer.bot_type, seller_kind=axes.seller.bot_type,

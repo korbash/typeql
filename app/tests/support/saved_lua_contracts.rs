@@ -7,22 +7,22 @@ fn symbolic_support_uses_unit_and_keeps_false_as_an_observation() {
 local tq=require('typeql')
 local raw=tq.use('witness_input')
 raw.Row=tq.dimension()
-local Row=raw.Row.with_namespace(raw)
+local Row=raw.Row:with_namespace(raw)
 Row:declare('id',tq.Number,{inverse=true})
 Row:declare('flag',tq.Bool|nil)
 Row:declare('country',tq.String|nil)
 local stored=tq.catalog{schema=Row,rows={{id=1,flag=false,country='DE'},{id=2}}}
 local decoder=tq.file_namespace('decoded')
 Row:from(stored,function(read)
-  local source=read.with_namespace(stored.columns)
-  local target=read.with_namespace(decoder)
+  local source=read:with_namespace(stored.columns)
+  local target=read:with_namespace(decoder)
   target.id=source.id
   target.flag=source.flag
   target.country=source.country
   return target
 end,{identity='id'})
 local output=tq.file_namespace('witness_output')
-local shown=Row.with_namespace(output)
+local shown=Row:with_namespace(output)
 shown.key=Row.id
 shown.support=tq.witness(Row.flag)
 shown.total=tq.witness(Row.id)
@@ -81,19 +81,19 @@ local tq=require('typeql')
 local ns=tq.use('optional_rows')
 ns.Row=tq.dimension()
 local Row=ns.Row
-local declared=Row.with_namespace(ns)
+local declared=Row:with_namespace(ns)
 declared:declare('id',tq.Number,{inverse=true})
 declared:declare('optional',tq.String|nil)
 declared:declare('parent',Row|nil)
 local stored=declared:materialized_as{database='fixture',table='optional_rows'}
 local decoder=tq.file_namespace('decoded')
 declared:from(stored,function(read)
-  local raw=read.with_namespace(stored.columns)
-  local out=read.with_namespace(decoder)
+  local raw=read:with_namespace(stored.columns)
+  local out=read:with_namespace(decoder)
   out.id=raw.id;out.optional=raw.optional;out.parent=raw.parent
   return out
 end,{identity='id'})
-return Row.optional:defined().with_namespace(ns:only{'id','optional'})
+return Row.optional:defined():with_namespace(ns:only{'id','optional'})
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let tables = json!([{
@@ -137,20 +137,20 @@ fn selected_inverse_key_changes_recovered_facts_and_invalid_key_repairs() {
 local tq=require('typeql')
 local ns=tq.namespace('inverse_source')
 ns.Item=tq.dimension()
-local Item=ns.Item.with_namespace(ns)
+local Item=ns.Item:with_namespace(ns)
 Item:declare('id',tq.Number,{inverse=true})
 Item:declare('account',tq.Number,{inverse=true})
 local stored=tq.catalog{schema=Item,rows={{id=1,account=99}}}
 local decoder=tq.file_namespace('decoded')
 Item:from(stored,function(read)
-  local raw=read.with_namespace(stored.columns)
-  local out=read.with_namespace(decoder)
+  local raw=read:with_namespace(stored.columns)
+  local out=read:with_namespace(decoder)
   out.id=raw.id;out.account=raw.account
   return out
 end,{identity='id'})
 local shown=tq.file_namespace('shown');tq.set_default_namespace(shown)
 local keys=Item:count{by={key=Item}}:defined()
-local out=keys.with_namespace(shown)
+local out=keys:with_namespace(shown)
 return out
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
@@ -195,7 +195,7 @@ fn saved_constructor_errors_keep_independent_causes_and_repair() {
 local tq=require('typeql')
 local ns=tq.namespace('constructor_errors')
 ns.Row=tq.dimension()
-local Row=ns.Row.with_namespace(ns)
+local Row=ns.Row:with_namespace(ns)
 Row:declare('broken',tq.Number|nil,{inverse=true})
 Row:declare('healthy',tq.Number)
 Row.bad_name=Row.healthy:parameter('', 'Missing name')
@@ -258,19 +258,19 @@ local tq=require('typeql')
 local data=require('demo.data')
 local ns=tq.namespace('shared_model')
 ns.Item=tq.dimension()
-local Item=ns.Item.with_namespace(ns)
+local Item=ns.Item:with_namespace(ns)
 Item:declare('id',tq.Number,{inverse=true})
 Item:declare('amount',tq.Number)
 local source=tq.catalog{schema=Item,rows={{id=1,amount=data.amount}}}
 local decoded=tq.file_namespace('decoded')
 Item:from(source,function(read)
-  local raw=read.with_namespace(source.columns)
-  local out=read.with_namespace(decoded)
+  local raw=read:with_namespace(source.columns)
+  local out=read:with_namespace(decoded)
   out.id=raw.id;out.amount=raw.amount
   return out
 end,{identity='id'})
 if data.marker then ns.Marker=tq.String end
-ns.query=function() return Item.with_namespace(ns:only{'amount'}) end
+ns.query=function() return Item:with_namespace(ns:only{'amount'}) end
 return ns
 "#;
     let entry = "return require('demo.provider').query()";
@@ -316,7 +316,7 @@ local bots=tq.use('bots')
 core.User=tq.dimension()
 core.Bot=tq.dimension(core.User)
 local User,Bot=core.User,core.Bot
-local user,bot=User.with_namespace(core),Bot.with_namespace(bots)
+local user,bot=User:with_namespace(core),Bot:with_namespace(bots)
 user:declare('id',tq.Number,{inverse=true})
 user:declare('name',tq.String)
 user:declare('email',tq.String|nil)
@@ -385,7 +385,7 @@ local tq=require('typeql')
 local ns=tq.use('filter_types')
 ns.User=tq.dimension()
 ns.Bot=tq.dimension(ns.User)
-local User,Bot=ns.User.with_namespace(ns),ns.Bot
+local User,Bot=ns.User:with_namespace(ns),ns.Bot
 User:declare('active',tq.Bool)
 User.is_bot=User:is(Bot)
 ns.Direct=User:filter(User:is(Bot))

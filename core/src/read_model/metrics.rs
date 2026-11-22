@@ -125,19 +125,18 @@ fn metric_view(
             }
         };
         let (key, cell) = &selection.candidates[candidate.id - 1];
-        let metadata = candidate_metadata(store, key, cell)?;
+        let binding = selection_binding(store, key.as_ref(), cell, name, path)?;
         let completed = store.cell_result_required(cell)?;
         let StaticType::Metric(dtype) = &completed.r#type else {
             continue;
         };
         let result_type = entry.result.as_ref().unwrap_or(&dtype.result);
         let result = types.owned(engine, store, result_type)?;
-        let binding = binding_descriptor(key, cell, name, &metadata, path);
         metrics.push(MetricMember {
             name: name.clone(),
             type_label: result.name,
-            definition: metadata.definition().cloned(),
-            description: metadata.doc().map(str::to_owned),
+            definition: binding.definition.clone(),
+            description: binding.description.clone(),
             binding,
             applicability: if entry.full {
                 Applicability::Full
@@ -180,9 +179,32 @@ fn candidate_metadata(
         .ok_or_else(|| "missing editor candidate".into())
 }
 
+pub(crate) fn selection_binding(
+    store: &Store,
+    key: Option<&Key>,
+    cell: &crate::storage::CellId,
+    name: &str,
+    path: Option<&str>,
+) -> Result<BindingView, CoreError> {
+    if let Some(key) = key {
+        let metadata = candidate_metadata(store, key, cell)?;
+        return Ok(binding_descriptor(key, cell, name, &metadata, path));
+    }
+    Ok(BindingView {
+        cell: cell.to_string(),
+        namespace: String::new(),
+        domain: None,
+        exported_name: name.into(),
+        effective_name: name.into(),
+        imported_in: None,
+        definition: None,
+        description: None,
+    })
+}
+
 pub(crate) fn metric_ambiguity(
     store: &Store,
-    candidates: &[(Key, crate::storage::CellId)],
+    candidates: &[(Option<Key>, crate::storage::CellId)],
     best: &[crate::dimensions::Candidate],
     name: &str,
     path: Option<&str>,
@@ -192,8 +214,7 @@ pub(crate) fn metric_ambiguity(
         .iter()
         .map(|candidate| {
             let (key, cell) = &candidates[candidate.id - 1];
-            let metadata = candidate_metadata(store, key, cell)?;
-            Ok(binding_descriptor(key, cell, name, &metadata, path))
+            selection_binding(store, key.as_ref(), cell, name, path)
         })
         .collect::<Result<Vec<_>, CoreError>>()?;
     Ok(CoreError::Read(crate::ReadFailure::AmbiguousMetric {
@@ -425,6 +446,13 @@ impl Reader<'_> {
                     .map(|value| self.namespace(value))
                     .transpose()?;
                 return self.chain(candidate.cell.clone(), members, qualification.as_deref());
+            }
+            Reference::LocalDimension { constructor_line, before_line } => {
+                let cell = self.store.cell_local_dimension(self.path, *constructor_line, *before_line)?
+                    .ok_or_else(|| CoreError::UnavailableReference(
+                        "no unique saved local dimension at the declaration".into(),
+                    ))?;
+                return Ok((cell, None));
             }
             Reference::Qualified { receiver, .. } => return self.reference(receiver, depth),
             Reference::Literal(_) | Reference::LuaGlobal(_) => {

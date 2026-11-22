@@ -6,7 +6,7 @@ tq.use(ns)
 local function row(name)
   ns[name]=tq.dimension()
   local Row=ns[name]
-  local receiver=Row.with_namespace(tq.namespace('NilSemantics.'..name))
+  local receiver=Row:with_namespace(tq.namespace('NilSemantics.'..name))
   receiver:declare('nil_amount',tq.Number|nil)
   return receiver
 end
@@ -20,11 +20,11 @@ describe('Lua nil semantics',function()
   it('preserves first middle and trailing nil operands and distinguishes omitted arguments',function()
     ns.NilRow=tq.dimension()
     local Row=ns.NilRow
-    expect.raises('requires a declared result dimension',function() return Row.with_namespace(ns):declare('omitted') end)
-    Row.with_namespace(ns):declare('nil_amount',tq.Number|nil)
-    Row.with_namespace(ns):declare('nil_flag',tq.Bool|nil)
-    Row.with_namespace(ns):declare('nil_text',tq.String|nil)
-    Row.with_namespace(ns).always_nil=nil
+    expect.raises('requires a declared result dimension',function() return Row:with_namespace(ns):declare('omitted') end)
+    Row:with_namespace(ns):declare('nil_amount',tq.Number|nil)
+    Row:with_namespace(ns):declare('nil_flag',tq.Bool|nil)
+    Row:with_namespace(ns):declare('nil_text',tq.String|nil)
+    Row:with_namespace(ns).always_nil=nil
     for _,value in ipairs{
       Row.nil_amount:coalesce(nil,0,nil),Row.nil_amount:coalesce(nil,nil,0),
       Row.nil_flag:choose(nil,false),Row.nil_flag:choose(false,nil),

@@ -5,10 +5,10 @@ local input = tq.file_namespace('input')
 input.A = tq.dimension()
 input.B = tq.dimension()
 input.Currency = tq.dimension()
-local A = input.A.with_namespace(input)
-local B = input.B.with_namespace(input)
+local A = input.A:with_namespace(input)
+local B = input.B:with_namespace(input)
 local Currency = input.Currency
-local currency = Currency.with_namespace(input)
+local currency = Currency:with_namespace(input)
 currency:declare('id', tq.String, {inverse=true})
 local currencies = tq.catalog{schema=currency,rows={{id='rub'},{id='usd'}}}
 fixture.bind(currency, {namespace='sql.money.currency',source=currencies}, function(out,raw) out.id=raw.id end)
@@ -42,11 +42,11 @@ end)
 
 query('scalar', A, {amount=A.price.amount,currency=A.price.currency})
 query('nested', A, {amount=A.nested.price.amount,currency=A.nested.price.currency,flag=A.nested.enabled})
-local computed = A.with_namespace(tq.file_namespace('computed'))
+local computed = A:with_namespace(tq.file_namespace('computed'))
 computed.price = tq.tuple{amount=A.price.amount*2,currency=A.price.currency}
 query('doubled', A, {amount=computed.price.amount,currency=computed.price.currency})
 local all = tq.one_of{input.A,input.B}
-local output = all.with_namespace(tq.file_namespace('union_output'))
+local output = all:with_namespace(tq.file_namespace('union_output'))
 output.price = all:case{{input.A,A.price},{input.B,B.price}}
 query('money_union', all, {amount=output.price.amount,currency=output.price.currency,only_b=B.only_b})
 query('identifiers', all, {id=all:case{{input.A,A.id},{input.B,B.id}}})

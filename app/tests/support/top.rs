@@ -1,7 +1,7 @@
 const TOP_KEYS: &str = r#"
 local tq=require('typeql')
 local Reading=require('demo.readings')
-local out=Reading.with_namespace(tq.namespace('reading_buckets'))
+local out=Reading:with_namespace(tq.namespace('reading_buckets'))
 out.bucket=Reading.sensor:top{by=Reading.value,limit=1,other='Other'}
 out.leading_only=Reading.sensor:top{by=Reading.value,limit=1}
 return tq.namespace('readings').Reading
@@ -14,7 +14,7 @@ tq.use('readings',{only={'value'}})
 tq.use('reading_buckets')
 local ns=tq.file_namespace('output');tq.set_default_namespace(ns)
 local total=Reading.value:sum{by={bucket=Reading.bucket}}
-local out=total:defined().with_namespace(ns)
+local out=total:defined():with_namespace(ns)
 out.value=total
 require('demo.row_keys')
 require('demo.cube')
@@ -29,7 +29,7 @@ local tq=require('typeql')
 local Reading=require('demo.buckets')
 tq.use('readings',{only={'key'}})
 tq.use('reading_buckets',{only={'bucket'}})
-local out=Reading.with_namespace(tq.file_namespace('output'))
+local out=Reading:with_namespace(tq.file_namespace('output'))
 out.key=Reading.key
 out.bucket=Reading.bucket
 return out
@@ -38,8 +38,8 @@ return out
 const TOP_FILTERED_INPUT: &str = r#"
 local tq=require('typeql')
 local Reading=require('demo.readings')
-local Selected=Reading:filter(Reading.key:gte(13)).with_namespace(tq.namespace('readings'))
-local out=Selected.with_namespace(tq.file_namespace('output'))
+local Selected=Reading:filter(Reading.key:gte(13)):with_namespace(tq.namespace('readings'))
+local out=Selected:with_namespace(tq.file_namespace('output'))
 out.key=Selected.key
 out.bucket=Selected.sensor:top{by=Selected.value,limit=1,other='Other'}
 return out
@@ -50,7 +50,7 @@ local tq=require('typeql')
 local Reading=require('demo.readings')
 local ns=tq.file_namespace('output');tq.set_default_namespace(ns)
 local score=Reading.value:sum{by={category=Reading.sensor}}
-local out=score:defined().with_namespace(ns)
+local out=score:defined():with_namespace(ns)
 out.score=score
 out.bucket=out.category:top{by=out.score,limit=1,other='Other'}
 return out
@@ -65,7 +65,7 @@ tq.use('reading_buckets')
 local ns=tq.file_namespace('output')
 local by={bucket=Reading.bucket:cube()}
 local Rows=tq.cube{namespace=ns,by=by,metrics={value=Reading.value:sum{by=by}}}
-return Rows.with_namespace(ns)
+return Rows:with_namespace(ns)
 "#;
 
 #[test]
@@ -169,7 +169,7 @@ local tq=require('typeql')
 local ns=tq.namespace('rank_fixture')
 ns.Sensor=tq.dimension()
 ns.Reading=tq.dimension()
-local Reading=ns.Reading.with_namespace(ns)
+local Reading=ns.Reading:with_namespace(ns)
 Reading:declare('key',tq.Integer,{inverse=true})
 Reading:declare('sensor',ns.Sensor|nil)
 Reading:declare('fallback',ns.Sensor)
@@ -177,12 +177,12 @@ Reading:declare('value',tq.Number)
 local storage=Reading:materialized_as{database='main',table='readings'}
 local decoder=tq.file_namespace('decoder')
 Reading:from(storage,function(read)
-  local raw=read.with_namespace(storage.columns)
-  local out=read.with_namespace(decoder)
+  local raw=read:with_namespace(storage.columns)
+  local out=read:with_namespace(decoder)
   for _,field in ipairs{'key','sensor','fallback','value'} do out[field]=raw[field] end
   return out
 end,{identity='key'})
-local out=Reading.with_namespace(tq.file_namespace('result'))
+local out=Reading:with_namespace(tq.file_namespace('result'))
 out.key=Reading.key
 out.bucket=Reading.sensor:top{by=Reading.value,limit=1,other=Reading.fallback}
 return out

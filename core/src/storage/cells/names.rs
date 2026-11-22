@@ -1534,3 +1534,37 @@ mod side_effect_exports_tests {
         assert!(db.cell_result(&cell).unwrap().is_none());
     }
 }
+
+impl Store {
+    pub(crate) fn cell_local_dimension(
+        &self,
+        path: &str,
+        constructor_line: u64,
+        before_line: u64,
+    ) -> Result<Option<CellId>> {
+        let path = self.canonical_file_path(path);
+        let rows = self.cell_name_prefix(&NameKey::local_dimension_prefix(&path))?;
+        let mut latest = 0;
+        let mut candidates = BTreeSet::new();
+        for (_, value) in rows {
+            let Some(construction) = value.metadata.construction() else {
+                continue;
+            };
+            if construction.line != constructor_line {
+                continue;
+            }
+            let Some(location) = value.metadata.definition() else {
+                continue;
+            };
+            if location.line < latest || location.line > before_line {
+                continue;
+            }
+            if location.line > latest {
+                latest = location.line;
+                candidates.clear();
+            }
+            candidates.insert(value.cell);
+        }
+        Ok((candidates.len() == 1).then(|| *candidates.first().unwrap()))
+    }
+}

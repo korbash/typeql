@@ -6,7 +6,7 @@ local source = tq.use('example', { only = { 'amount' }, rename = { amount = 'raw
 local Item = source.Item
 --- Twice the item's original amount.
 Item.double_amount = Item.raw_amount * 2
-Item.adjusted_amount = Item.with_namespace(source).amount * 2 + 1
+Item.adjusted_amount = Item:with_namespace(source).amount * 2 + 1
 local M = {}
 function M.amount(row)
   return row.raw_amount

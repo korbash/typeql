@@ -14,7 +14,7 @@ test('HTTP saved Explorer opens the chosen declaration without physical bindings
  await writeFile(join(root,'typeql.json'),JSON.stringify({entrypoint:'sample.project',library:repository}));
  const source=`local tq=require('typeql')
 local ns=tq.namespace('sample')
-ns.Model=tq.dimension(tq.Number);local Row=ns.Model.with_namespace(ns);Row:declare('raw',tq.String)
+ns.Model=tq.dimension(tq.Number);local Row=ns.Model:with_namespace(ns);Row:declare('raw',tq.String)
 local metric=Row.raw
 --- First name
 Row.first=metric

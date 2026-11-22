@@ -6,8 +6,8 @@ local function model()
   local rate_dimension,event_dimension=tq.dimension(),tq.dimension()
   schema.Rate=rate_dimension
   schema.Event=event_dimension
-  local Rate=rate_dimension.with_namespace(schema)
-  local Event=event_dimension.with_namespace(schema)
+  local Rate=rate_dimension:with_namespace(schema)
+  local Event=event_dimension:with_namespace(schema)
   Rate:declare('day',tq.Number,{inverse=true})
   Rate:declare('value',tq.Number|nil)
   Event:declare('id',tq.Number,{inverse=true})
@@ -16,8 +16,8 @@ local function model()
     local table=target:materialized_as{database='main',table=name}
     local decoded=tq.file_namespace(name)
     target:from(table,function(read)
-      local raw=read.with_namespace(table.columns)
-      local out=read.with_namespace(decoded)
+      local raw=read:with_namespace(table.columns)
+      local out=read:with_namespace(decoded)
       for _,property in ipairs(properties) do out[property]=raw[property] end
       return out
     end,{identity=identity})
@@ -25,18 +25,18 @@ local function model()
   bind(Rate,'RateHistory','day',{'day','value'})
   bind(Event,'RateEvents','id',{'id','day'})
   local mapping=Rate.value:min{by={day=Rate.day}}
-  local empty=Rate:filter(Rate.day:lt(0)).with_namespace(schema)
+  local empty=Rate:filter(Rate.day:lt(0)):with_namespace(schema)
   local empty_mapping=empty.value:min{by={empty_day=empty.day}}
-  local filled=Event.with_namespace(tq.file_namespace('lookup'))
+  local filled=Event:with_namespace(tq.file_namespace('lookup'))
   filled.id=Event.id;filled.day=Event.day
   filled.previous=mapping:asof(Event.day)
   filled.filled=mapping:asof(Event.day,{fallback='next'})
   filled.exact=mapping:at(Event.day)
   filled.empty=empty_mapping:asof(Event.day,{fallback='next'})
-  local renamed=Event:filter(Event.id:gte(1)).with_namespace(tq.file_namespace('renamed'))
+  local renamed=Event:filter(Event.id:gte(1)):with_namespace(tq.file_namespace('renamed'))
   renamed.id=Event.id
   renamed.rate=filled.filled
-  local total=tq.Unit.with_namespace(tq.file_namespace('aggregate'))
+  local total=tq.Unit:with_namespace(tq.file_namespace('aggregate'))
   total.total=filled.filled:sum()
 
   return {mapping=mapping,event=Event,queries={lookup=filled,renamed=renamed,aggregate=total}}

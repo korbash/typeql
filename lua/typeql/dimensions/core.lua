@@ -38,7 +38,7 @@ function M.product(raw_fields)
   for _,entry in ipairs(entries) do assert(sets.is(entry.value),'product fields must be dimensions') end
   local binary=entries[1].value
   for i=2,#entries do binary=binary*entries[i].value end
-  return sets.named_product(entries,binary)
+  return require("typeql.runtime.declarations").named_product(sets.named_product(entries,binary))
 end
 local fact_mt={__newindex=function() error('facts are immutable',2) end}
 fact_mt.__tostring=function(x) return rawequal(x,M.unit) and 'unit' or (sets.name(facts[x].type)..'('..tostring(facts[x].value)..')') end
@@ -72,6 +72,9 @@ end
 function methods.defined(receiver,site)
   return require('typeql.runtime.declarations').support('defined',receiver,site)
 end
+function methods.image(receiver,site,...)
+  return require('typeql.runtime.declarations').image(receiver,site,...)
+end
 function methods.from(receiver,site,physical,builder,options)
   return require('typeql.runtime.declarations').reverse(receiver,physical,builder,options,site)
 end
@@ -86,7 +89,7 @@ function methods.declare(receiver,site,name,dtype,options)
   local q=qualified[receiver];local domain=q and q.receiver or receiver
   return require('typeql.runtime.declarations').declare(domain,name,dtype,options,q and q.namespace,site)
 end
-function methods.with_namespace(receiver,namespace)
+function methods.with_namespace(receiver,site,namespace)
   receiver=M.qualified_receiver(receiver) or receiver
   local NS=require('typeql.namespaces');local ns=assert(NS.state(namespace),'expected a namespace or view')
   local q=setmetatable({}, {__index=M.member,__newindex=publish,__metatable=false})
@@ -101,7 +104,6 @@ end
 function M.invoke_method(receiver,site,args)
   local name=site.name
   if M.is_value(receiver) then receiver=M.expression(receiver) end
-  if name=='with_namespace' then return methods.with_namespace(receiver,args[1]) end
   local method=methods[name]
   if method then return method(receiver,site,table.unpack(args,1,args.n)) end
   local set_method=sets.is(receiver) and sets.method(name)

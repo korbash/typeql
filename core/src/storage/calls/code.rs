@@ -218,6 +218,7 @@ mod tests {
                 input,
                 shape: crate::lua_boundary::LogicalShape::Dimension,
                 view: None,
+                    local_fields: false,
                 construction: None,
             };
             let mut handles = Vec::new();

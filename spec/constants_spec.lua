@@ -5,7 +5,7 @@ describe('Lua constants',function()
   it('constructs source-free tuple and pair values',function()
     local tuple=tq.tuple{amount=0,flag=false,note=''}
     local pair=tq.pair(0,false)
-    local output=tq.Unit.with_namespace(tq.file_namespace('constant_records'))
+    local output=tq.Unit:with_namespace(tq.file_namespace('constant_records'))
     output.tuple=tuple
     output.pair=pair
     expect.truthy(symbolic.is_expr(tuple.amount))

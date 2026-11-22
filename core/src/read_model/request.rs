@@ -79,6 +79,10 @@ pub enum Reference {
         qualification: Option<Namespace>,
     },
     LuaGlobal(String),
+    LocalDimension {
+        constructor_line: u64,
+        before_line: u64,
+    },
     Literal(crate::datum::Datum),
     Unary {
         operand: Box<Reference>,

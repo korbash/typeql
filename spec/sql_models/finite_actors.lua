@@ -15,7 +15,7 @@ local Bot, bot = catalog('Bot', tq.String, {kind_key=tq.String, comment=tq.Strin
   {id='shared',kind_key='interactive',comment='Requests'},
   {id='historical',kind_key='worker',comment='Old work'},
 })
-local computed = Bot.with_namespace(derived)
+local computed = Bot:with_namespace(derived)
 computed.bot_type = bot.kind_key:case{{'interactive','interactive'},default='worker'}
 local User, user = catalog('User', tq.String, {email=tq.String}, {
   {id='human',email='human@example.test'}, {id='shared',email='shared@example.test'},
@@ -33,7 +33,7 @@ local reference = Deal:case{
   {deal.variant:eq('user'), user.id:inverse(deal.actor_key)},
   {deal.variant:eq('bot'), bot.id:inverse(deal.actor_key)},
 }
-Actor.with_namespace(derived).is_bot = Actor:is(Bot)
+Actor:with_namespace(derived).is_bot = Actor:is(Bot)
 
 query('bots', Bot, {id=bot.id,kind=computed.bot_type})
 query('actors', Actor, {id=Actor:case{{User,user.id},{Bot,bot.id}},kind=Actor.bot_type})

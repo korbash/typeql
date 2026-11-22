@@ -268,12 +268,14 @@ mod tests {
                     input: DimensionInput::Cell { cell: cell.clone() },
                     shape: LogicalShape::Metric,
                     view: None,
+                    local_fields: false,
                     construction: None,
                 },
                 MemoValue::Symbolic {
                     input: DimensionInput::Cell { cell: cell.clone() },
                     shape: LogicalShape::Metric,
                     view: None,
+                    local_fields: false,
                     construction: None,
                 },
             ]
@@ -371,6 +373,7 @@ pub(super) fn project(
             input: key,
             shape,
             view,
+            local_fields,
             ..
         } => {
             let input = reference(db, key)?;
@@ -383,6 +386,7 @@ pub(super) fn project(
                     input,
                     shape: *shape,
                     view: view.clone(),
+                    local_fields: *local_fields,
                     construction: None,
                 },
             }

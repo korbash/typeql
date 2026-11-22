@@ -127,14 +127,14 @@ fn saved_type_inspection_preserves_temporal_precision_and_nullable_windows() {
 local tq=require('typeql')
 local ns=tq.namespace('input')
 ns.Event=tq.dimension()
-local Event=ns.Event.with_namespace(ns)
+local Event=ns.Event:with_namespace(ns)
 for name,dtype in pairs{
   id=tq.Integer, at=tq.Time, maybe=tq.Time|nil, duration=tq.Hours,
   minutes=tq.Minutes, days=tq.Days, months=tq.Months, years=tq.Years,
   date_text=tq.String, clock=tq.TimeOfDay, year=tq.Year,
 } do Event:declare(name,dtype) end
 local hour=Event.at:to_hour()
-local out=Event.with_namespace(tq.namespace('observed'))
+local out=Event:with_namespace(tq.namespace('observed'))
 out.hour=hour
 out.finer=hour:to_minute()
 out.plus=hour+Event.duration*2
@@ -179,21 +179,21 @@ out.maybe_shift=Event.maybe:to_hour()+tq.hours(1)
 local shift=tq.hours(1)
 for _,name in ipairs{'First','Second'} do
   ns[name]=tq.dimension()
-  local row=ns[name].with_namespace(ns)
+  local row=ns[name]:with_namespace(ns)
   row:declare('at',tq.Hour)
-  local shifted=row.with_namespace(tq.namespace('observed'))
+  local shifted=row:with_namespace(tq.namespace('observed'))
   shifted[name..'_left']=shift+row.at
   shifted[name..'_right']=row.at+shift
 end
-local unit=tq.Unit.with_namespace(tq.namespace('observed'))
+local unit=tq.Unit:with_namespace(tq.namespace('observed'))
 unit.shift=shift+tq.minutes(1)
 local obs=tq.namespace('observed');tq.set_default_namespace(obs)
-local keys=tq.Hour.with_namespace(obs)
+local keys=tq.Hour:with_namespace(obs)
 keys.total=Event.duration:sum{by={group_hour=hour}}
 keys.avg=Event.duration:avg{by={group_hour=hour}}
 local count=Event:count{by={group_hour=hour}}
 local Rows=count:defined()
-local grouped=Rows.with_namespace(tq.namespace('observed'))
+local grouped=Rows:with_namespace(tq.namespace('observed'))
 grouped.group_count=count
 grouped.group_previous=grouped.group_count:lag{order_by={group_hour=hour}}
 grouped.group_delta=grouped.group_count-grouped.group_previous
@@ -271,10 +271,10 @@ fn saved_types_follow_guards_and_keep_the_exact_falsy_and_null_branches() {
 local tq=require('typeql')
 local ns=tq.namespace('input')
 ns.Row=tq.dimension()
-local Row=ns.Row.with_namespace(ns)
+local Row=ns.Row:with_namespace(ns)
 for name,dtype in pairs{value=tq.Number|nil,other=tq.Number,flag=tq.Bool|nil,text=tq.String|nil,
   null_input=(tq.Empty|nil)} do Row:declare(name,dtype) end
-local out=Row.with_namespace(tq.namespace('observed'))
+local out=Row:with_namespace(tq.namespace('observed'))
 local positive=Row.value:gt(0)
 out.narrowed=positive:choose(Row.value*2,0)
 out.fallback=positive:choose(0,Row.value)
@@ -371,45 +371,48 @@ local ns=tq.use('records')
 ns.A=tq.dimension()
 ns.B=tq.dimension()
 local A,B=ns.A,ns.B
-local row=A.with_namespace(ns)
+local row=A:with_namespace(ns)
 row:declare('is_null',tq.String)
 row:declare('value',tq.Number)
 row:declare('optional',tq.Number|nil)
-B.with_namespace(ns):declare('relation',A|nil)
+B:with_namespace(ns):declare('relation',A|nil)
 row.payload=tq.tuple{buyer=row.value,seller=row.value+1,nested=tq.tuple{amount=row.value,flag=false}}
 row.paired=tq.pair(row.value,row.value+2)
 local obs=tq.namespace('observed')
 local named=tq.product{buyer=A,seller=A,details=tq.product{flag=tq.Bool,text=tq.String}}
-local roles=named.with_namespace(obs)
+ns:with_fields_in(tq.file_namespace("named_roles")).Named=named
+local roles=ns.Named:with_namespace(obs)
 roles.buyer_role=named.buyer
 roles.seller_role=named.seller
 roles.flag_role=named.details.flag
 roles.negated=named.details.flag:not_()
 local same=A*A
-local pair=same.with_namespace(obs)
+local pair=same:with_namespace(obs)
 pair.left_role=same.left
 pair.right_role=same.right
 local nested=(A*B)*A
-nested.with_namespace(obs).nested_role=nested.left.right
+nested:with_namespace(obs).nested_role=nested.left.right
 local tagged=A*tq.Number
-tagged.with_namespace(obs).tagged=tagged.left.is_null
+tagged:with_namespace(obs).tagged=tagged.left.is_null
 local builtin=tq.Number*tq.String
-builtin.with_namespace(obs).floored=builtin.left:floor()
+builtin:with_namespace(obs).floored=builtin.left:floor()
 local static=tq.product{flag=tq.Bool,missing=(tq.Empty|nil)}
-static.with_namespace(obs).static_flag=static.flag
-static.with_namespace(obs).static_missing=static.missing
+ns:with_fields_in(tq.file_namespace("static_roles")).Static=static
+ns.Static:with_namespace(obs).static_flag=static.flag
+ns.Static:with_namespace(obs).static_missing=static.missing
 local equal=tq.product{left=tq.String,right=tq.String,stamp=tq.Hour}
-equal.with_namespace(obs).text_left=equal.left
-equal.with_namespace(obs).text_right=equal.right
-equal.with_namespace(obs).stamp=equal.stamp
-local outro=row.with_namespace(obs)
+ns:with_fields_in(tq.file_namespace("equal_roles")).Equal=equal
+ns.Equal:with_namespace(obs).text_left=equal.left
+ns.Equal:with_namespace(obs).text_right=equal.right
+ns.Equal:with_namespace(obs).stamp=equal.stamp
+local outro=row:with_namespace(obs)
 outro.buyer=row.payload.buyer
 outro.seller=row.payload.seller
 outro.nested_amount=row.payload.nested.amount
 outro.paired_left=row.paired.left
-B.with_namespace(obs).paired_right=B.with_namespace(ns).relation.paired.right
+B:with_namespace(obs).paired_right=B:with_namespace(ns).relation.paired.right
 local v=tq.tuple{amount=0,currency='usd',flag=false,note=''}
-local unit=tq.Unit.with_namespace(obs)
+local unit=tq.Unit:with_namespace(obs)
 unit.tuple=v
 unit.amount=v.amount
 unit.currency=v.currency
@@ -497,7 +500,7 @@ base.Bot=tq.dimension(base.User)
 base.Other=tq.dimension()
 base.Outsider=tq.dimension()
 local User,Bot=base.User,base.Bot
-local user,bot=User.with_namespace(base),Bot.with_namespace(base)
+local user,bot=User:with_namespace(base),Bot:with_namespace(base)
 local out=tq.namespace('observed')
 user:declare('id',tq.Number,{inverse=true})
 user:declare('price',tq.Number)
@@ -505,20 +508,20 @@ user:declare('email',tq.String|nil)
 user:declare('phone',tq.String|nil)
 user:declare('reference',User|nil)
 user.value=7
-Bot.with_namespace(alternate).value='bot'
+Bot:with_namespace(alternate).value='bot'
 bot.missing=nil
-User.with_namespace(alias).value=user.value
-local computed=User.with_namespace(renamed)
+User:with_namespace(alias).value=user.value
+local computed=User:with_namespace(renamed)
 computed.price=user.price:to_string()
 computed.extra=user.price*2
-local imported=User.with_namespace(renamed:only{'price','extra'}:rename{extra='double_price'})
+local imported=User:with_namespace(renamed:only{'price','extra'}:rename{extra='double_price'})
 local mixed=tq.one_of{User,base.Other}
-local mixed_view=mixed.with_namespace(renamed:rename{extra='double_price'})
-local filtered=User:filter(user.id:eq(1)).with_namespace(renamed)
-local user_out=User.with_namespace(out)
+local mixed_view=mixed:with_namespace(renamed:rename{extra='double_price'})
+local filtered=User:filter(user.id:eq(1)):with_namespace(renamed)
+local user_out=User:with_namespace(out)
 user_out.base=user.price
 user_out.value=User.value
-user_out.same=User.with_namespace(alias).value
+user_out.same=User:with_namespace(alias).value
 user_out.double_price=imported.double_price
 user_out.computed=computed.price
 user_out.email=user.email
@@ -528,22 +531,22 @@ user_out.reference_id=user.reference.id
 user_out.identity_fact=user.id:inverse(user.id)
 user_out.same_fact=user_out.identity_fact
 user_out.identity=user.id
-Bot.with_namespace(out).specific=Bot.value
-Bot.with_namespace(out).missing=Bot.missing
-mixed.with_namespace(out).partial_price=mixed_view.price
-mixed.with_namespace(out).partial_double=mixed_view.double_price
-filtered.with_namespace(out).filtered_price=filtered.price
+Bot:with_namespace(out).specific=Bot.value
+Bot:with_namespace(out).missing=Bot.missing
+mixed:with_namespace(out).partial_price=mixed_view.price
+mixed:with_namespace(out).partial_double=mixed_view.double_price
+filtered:with_namespace(out).filtered_price=filtered.price
 local flags=tq.one_of{User,base.Other}
-flags.with_namespace(renamed).is_bot=flags:is(Bot)
-user_out.renamed_flag=User.with_namespace(renamed:only{'is_bot'}).is_bot
-local family=(User|base.Other).with_namespace(alternate)
+flags:with_namespace(renamed).is_bot=flags:is(Bot)
+user_out.renamed_flag=User:with_namespace(renamed:only{'is_bot'}).is_bot
+local family=(User|base.Other):with_namespace(alternate)
 family.family=7
-user_out.family=User.with_namespace(alternate).family
-user_out.family_scaled=User.with_namespace(alternate).family*2
-base.Other.with_namespace(out).family_other=base.Other.with_namespace(alternate).family
-mixed.with_namespace(out).family_all=family.family
+user_out.family=User:with_namespace(alternate).family
+user_out.family_scaled=User:with_namespace(alternate).family*2
+base.Other:with_namespace(out).family_other=base.Other:with_namespace(alternate).family
+mixed:with_namespace(out).family_all=family.family
 local all=User|base.Other|base.Outsider
-all.with_namespace(out).family_partial=all.with_namespace(alternate).family
+all:with_namespace(out).family_partial=all:with_namespace(alternate).family
 return user_out
 "#,
         &[
@@ -585,8 +588,8 @@ ns.Machine=tq.dimension()
 ns.Row=tq.dimension()
 ns.View=tq.dimension()
 local Person,Machine=ns.Person,ns.Machine
-local Row,View=ns.Row.with_namespace(ns),ns.View.with_namespace(ns)
-Person.with_namespace(ns):declare('bonus',tq.Number|nil)
+local Row,View=ns.Row:with_namespace(ns),ns.View:with_namespace(ns)
+Person:with_namespace(ns):declare('bonus',tq.Number|nil)
 Row:declare('actor',Person|Machine)
 Row:declare('value',tq.Number|nil)
 Row:declare('flag',tq.Bool|nil)
@@ -594,13 +597,13 @@ Row:declare('person',Person)
 View:declare('record',Row)
 View:declare('flag',tq.Bool|nil)
 local obs=tq.namespace('observed')
-local result=Row.with_namespace(obs)
+local result=Row:with_namespace(obs)
 result.person_case=Row.actor:case{{Person,Row.actor},default=nil}
 result.machine_case=Row.actor:case{{Machine,Row.actor},default=nil}
 result.actor=Row.actor
 result.link=Row.flag:choose(Row.person:as_type(Person),nil)
 result.link_bonus=result.link.bonus
-local projected=View.with_namespace(obs)
+local projected=View:with_namespace(obs)
 projected.nested=View.flag:choose(View.record.person:as_type(Person),nil)
 projected.nested_bonus=projected.nested.bonus
 local values={
@@ -655,10 +658,10 @@ ns.Calendar=tq.dimension()
 ns.Event=tq.dimension()
 ns.User=tq.dimension()
 ns.Purchase=tq.dimension()
-local calendar=ns.Calendar.with_namespace(ns)
-local event=ns.Event.with_namespace(ns)
-local user=ns.User.with_namespace(ns)
-local purchase=ns.Purchase.with_namespace(ns)
+local calendar=ns.Calendar:with_namespace(ns)
+local event=ns.Event:with_namespace(ns)
+local user=ns.User:with_namespace(ns)
+local purchase=ns.Purchase:with_namespace(ns)
 calendar:declare('day',tq.Day,{inverse=true})
 event:declare('key',tq.product{source=tq.String,code=tq.String},{inverse=true})
 event:declare('day',tq.Day)
@@ -667,12 +670,12 @@ user:declare('email',tq.String,{inverse=true})
 purchase:declare('buyer_email',tq.String|nil)
 purchase:declare('user',ns.User|nil)
 local obs=tq.namespace('observed')
-local out=calendar.with_namespace(obs)
+local out=calendar:with_namespace(obs)
 local key=tq.tuple{day=event.day,code=event.key.code}
 local grouped=event.amount:sum{by={event_key=key}}
 out.day=calendar.day
 out.total=event.amount:sum{by={day=event.day}}:at(calendar.day)
-local event_out=event.with_namespace(obs)
+local event_out=event:with_namespace(obs)
 event_out.source=event.key.source
 event_out.code=event.key.code
 event_out.previous=event.day-tq.days(1)
@@ -680,10 +683,10 @@ event_out.next_day=tq.days(1)+event.day
 event_out.next_month=event.day+tq.months(1)
 event_out.shifted=event.day+tq.hours(1)
 event_out.lookup=grouped:at(tq.tuple{day=event_out.previous,code=event.key.code})
-local summary=tq.Unit.with_namespace(obs)
+local summary=tq.Unit:with_namespace(obs)
 summary.count_tuple=tq.tuple{count=event:count(),label='summary'}
 summary.count_result=summary.count_tuple.count
-local buyers=purchase.with_namespace(obs)
+local buyers=purchase:with_namespace(obs)
 buyers.relation=purchase.user
 buyers.buyer=user.email:inverse(purchase.buyer_email)
 buyers.none=user.email:inverse(nil)

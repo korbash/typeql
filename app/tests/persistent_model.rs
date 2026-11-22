@@ -33,14 +33,14 @@ local tq=require('typeql')
 local record=assert(io.open("builds","a"));record:write("x");record:close()
 local ns=tq.namespace('core')
 ns.Item=tq.dimension()
-local Item=ns.Item.with_namespace(ns)
+local Item=ns.Item:with_namespace(ns)
 Item:declare('id',tq.Number,{inverse=true})
 Item:declare('field',tq.String)
 local source=Item:materialized_as{database='main',table='items'}
 local decoded=tq.file_namespace('decoded')
 Item:from(source,function(read)
-  local raw=read.with_namespace(source.columns)
-  local out=read.with_namespace(decoded)
+  local raw=read:with_namespace(source.columns)
+  local out=read:with_namespace(decoded)
   out.id=raw.id;out.field=raw.field
   return out
 end,{identity='id'})
@@ -187,7 +187,7 @@ impl Drop for Lsp {
 #[test]
 fn initialize_and_shutdown_remain_responsive_while_preparation_waits_for_database_lock() {
     let fixture = Fixture::new();
-    fs::write(fixture.0.join("lua/demo/model.lua"),"local tq=require('typeql');local ns=tq.namespace('owner');ns.Item=tq.dimension();ns.Item.with_namespace(ns):declare('field',tq.String);return true").unwrap();
+    fs::write(fixture.0.join("lua/demo/model.lua"),"local tq=require('typeql');local ns=tq.namespace('owner');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('field',tq.String);return true").unwrap();
     fs::create_dir_all(fixture.0.join(".typeql")).unwrap();
     let lock = fs::File::options()
         .read(true)
@@ -265,7 +265,7 @@ fn set_union_fact_identity_survives_saved_plan_and_result_restarts() {
     let source = fs::read_to_string(&model)
         .unwrap()
         .replace("Item:from(source,function(read)", "Item:from({a=source,b=source},function(reads)\n  local read=tq.one_of{reads.a,reads.b}")
-        .replace("local raw=read.with_namespace", "local raw=reads.a.with_namespace");
+        .replace("local raw=read:with_namespace", "local raw=reads.a:with_namespace");
     fs::write(&model, source).unwrap();
     let first = fixture.run(&["sql"]).stdout;
     let sql = String::from_utf8_lossy(&first);

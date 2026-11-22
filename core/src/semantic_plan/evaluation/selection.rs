@@ -71,7 +71,7 @@ pub(crate) struct Selection {
     pub formula: CellFormula,
     pub names: Vec<(CellNameKey, CellId)>,
     pub response: Ranking,
-    pub candidates: Vec<(CellNameKey, CellId)>,
+    pub candidates: Vec<(Option<CellNameKey>, CellId)>,
 }
 impl Selection {
     pub(super) fn empty(formula: CellFormula) -> Self {
@@ -100,7 +100,7 @@ impl From<(CellNameKey, CellId)> for NameBinding {
     }
 }
 impl Evaluator {
-    pub(super) fn visible_metrics(
+    pub(crate) fn visible_metrics(
         scope: &crate::scope::FileScope,
         wanted: Option<&str>,
         name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
@@ -347,6 +347,21 @@ impl Evaluator {
         Ok(current)
     }
 
+    fn projection_uses_prepared_fields(
+        mut formula: CellFormula,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<bool> {
+        while matches!(formula.operation, Operation::NamedValue { .. } | Operation::PreparedFields(_)) {
+            let Some(CellInput::Cell(parent)) = formula.inputs.first() else {
+                return Ok(false);
+            };
+            formula = fetch(parent)?.0;
+        }
+        Ok(matches!(formula.operation, Operation::SetExpression {
+            operator: crate::lua_boundary::SetOperator::NamedProduct, ..
+        }))
+    }
+
     pub(super) fn select_candidates(
         &mut self,
         formula: &CellFormula,
@@ -421,9 +436,15 @@ impl Evaluator {
             Some(domain) => domain.nonnull(nonnull),
             None => Domain::typed(nonnull),
         };
-        // A named component is structural even when an imported metric has
-        // that spelling. Positional sides retain ordinary metric precedence.
-        let structural = if matches!(formula.operation, Operation::Member(_)) {
+        // Named product and image dimensions expose their role declarations
+        // through normal selection. Tuple values remain structural.
+        let prepared_roles = matches!(&value.r#type, StaticType::Set(Type::Set(node))
+            if matches!(node.as_ref(), crate::sets::Node::Product { fields, .. } if !fields.is_empty()))
+            && Self::projection_uses_prepared_fields(receiver_formula.clone(), &mut fetch)?;
+        let structural = if matches!(formula.operation, Operation::Member(_))
+            && !exact_receiver.is_image()
+            && !prepared_roles
+        {
             wanted
                 .map(|name| super::super::product::projection_path(dtype, name, &null))
                 .transpose()?
@@ -525,11 +546,33 @@ impl Evaluator {
                     semantic_id: semantic_id.to_string(),
                 });
                 cells.push(cell);
-                keys.push(key.clone());
+                keys.push(Some(key.clone()));
                 exact_domains.push(
                     Domain::metric(&candidate_formula, &value, &mut fetch)?
                         .unwrap_or(Domain::typed(dtype.domain)),
                 );
+            }
+        }
+        if !access.qualified {
+            if let Some((_, fields)) = cell_operation::prepared_descriptor(
+                receiver_formula, |id| fetch(id).map(|(formula, _)| formula),
+            )? {
+                for (name, cell) in fields.into_iter().filter(|(name, _)| wanted.is_none_or(|wanted| name == wanted)) {
+                    let (formula, value) = fetch(&cell)?;
+                    let Some(dtype) = Self::metric_shape(&cell, &mut fetch)? else { continue; };
+                    let id = cells.len() + 1;
+                    declarations.push(Declaration {
+                        id,
+                        result: dtype.result,
+                        name: name.into(),
+                        namespace: crate::storage::NameNamespace::from(String::new()),
+                        canonical: true,
+                        semantic_id: self.metric_identity(&cell, &mut fetch)?.to_string(),
+                    });
+                    cells.push(cell.clone());
+                    keys.push(None);
+                    exact_domains.push(Domain::metric(&formula, &value, &mut fetch)?.unwrap_or(Domain::typed(dtype.domain)));
+                }
             }
         }
         // An errored binding with no computable domain still carries the original cause; inventing a domain or
@@ -607,7 +650,7 @@ impl Evaluator {
                     name: wanted.unwrap_or("").into(),
                     bindings: selected
                         .iter()
-                        .filter_map(|candidate| keys.get(candidate.id - 1).cloned())
+                        .filter_map(|candidate| keys.get(candidate.id - 1).cloned().flatten())
                         .collect(),
                 }],
             })
@@ -664,11 +707,11 @@ impl Evaluator {
         result.operation.set_condition(condition);
         let bindings = selected
             .iter()
-            .map(|candidate| {
+            .filter_map(|candidate| {
                 let index = candidate.id - 1;
-                Ok((keys[index].clone(), cells[index].clone()))
+                Some((keys[index].clone()?, cells[index].clone()))
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect();
         Ok(Selection {
             formula: result,
             names: bindings,

@@ -172,14 +172,14 @@ async fn http_disconnect_cancels_sql_and_releases_query_limit() {
         r#"local tq=require('typeql')
 local ns=tq.namespace('core')
 ns.Item=tq.dimension()
-local Item=ns.Item.with_namespace(ns)
+local Item=ns.Item:with_namespace(ns)
 Item:declare('id',tq.Number,{inverse=true})
 Item:declare('field',tq.String)
 local source=Item:materialized_as{database='main',table='items'}
 local decoded=tq.file_namespace('decoded')
 Item:from(source,function(read)
-  local raw=read.with_namespace(source.columns)
-  local out=read.with_namespace(decoded)
+  local raw=read:with_namespace(source.columns)
+  local out=read:with_namespace(decoded)
   out.id=raw.id;out.field=raw.field
   return out
 end,{identity='id'})

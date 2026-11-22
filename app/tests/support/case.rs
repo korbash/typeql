@@ -1,9 +1,9 @@
 //! Public case construction, branch-local narrowing and saved Name repair.
 use super::*;
 fn provider(offset: u32, kind: &str) -> String {
-    format!("local tq=require('typeql');local ns=tq.namespace('cases');ns.User=tq.dimension();ns.Bot=tq.dimension(ns.User);ns.Contact=tq.dimension();ns.Bot.with_namespace(ns):declare('owner',ns.Contact);ns.User.with_namespace(ns):declare('contact',ns.Contact);ns.Contact.with_namespace(ns):declare('email',tq.String);ns.User.with_namespace(ns):declare('flag',tq.Bool|nil);ns.Bot.with_namespace(ns):declare('only',tq.True);ns.User.with_namespace(ns):declare('amount',tq.Number);ns.Bot.with_namespace(ns):declare('raw',tq.{kind});tq.use('cases');ns.Bot.with_namespace(ns).value=ns.Bot.raw+{offset};return true")
+    format!("local tq=require('typeql');local ns=tq.namespace('cases');ns.User=tq.dimension();ns.Bot=tq.dimension(ns.User);ns.Contact=tq.dimension();ns.Bot:with_namespace(ns):declare('owner',ns.Contact);ns.User:with_namespace(ns):declare('contact',ns.Contact);ns.Contact:with_namespace(ns):declare('email',tq.String);ns.User:with_namespace(ns):declare('flag',tq.Bool|nil);ns.Bot:with_namespace(ns):declare('only',tq.True);ns.User:with_namespace(ns):declare('amount',tq.Number);ns.Bot:with_namespace(ns):declare('raw',tq.{kind});tq.use('cases');ns.Bot:with_namespace(ns).value=ns.Bot.raw+{offset};return true")
 }
-const CONSUMER:&str="local tq=require('typeql');tq.use('cases');local User=tq.namespace('cases').User;local Bot=tq.namespace('cases').Bot;local f=assert(io.open('case-calls','ab'));f:write('x');f:close();local out=User.with_namespace(tq.namespace('case_out'));out.email=User:case{{Bot,Bot.owner.email},default=User.contact.email};out.value=User:case{{Bot,Bot.value},default=0};out.scalar=User.amount:case{{User.flag,User.amount},default=0};out.false_key=User.flag:case{{false,99},{tq.False,0},{tq.True,1},default=2};out.missing=User:case{{User.flag}};out.partial=User:case{{Bot.only,1}};tq.namespace('case_out').defined=tq.one_of{User.flag,User.amount,User.flag};tq.namespace('case_out').empty=tq.one_of{User.flag:choose(nil,nil),User.flag:choose(nil,nil)};return true";
+const CONSUMER:&str="local tq=require('typeql');tq.use('cases');local User=tq.namespace('cases').User;local Bot=tq.namespace('cases').Bot;local f=assert(io.open('case-calls','ab'));f:write('x');f:close();local out=User:with_namespace(tq.namespace('case_out'));out.email=User:case{{Bot,Bot.owner.email},default=User.contact.email};out.value=User:case{{Bot,Bot.value},default=0};out.scalar=User.amount:case{{User.flag,User.amount},default=0};out.false_key=User.flag:case{{false,99},{tq.False,0},{tq.True,1},default=2};out.missing=User:case{{User.flag}};out.partial=User:case{{Bot.only,1}};tq.namespace('case_out').defined=tq.one_of{User.flag,User.amount,User.flag};tq.namespace('case_out').empty=tq.one_of{User.flag:choose(nil,nil),User.flag:choose(nil,nil)};return true";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     published_body(
         model,
@@ -93,8 +93,8 @@ fn case_narrowing_keeps_the_receiver_domain_and_repairs_saved_names_without_cons
     saved(&model, &repaired);
     assert_eq!(named(&repaired, "case_out", "value"), changed_cell);
     let rebound = provider(2, "Number").replace(
-        "ns.Bot.with_namespace(ns).value=ns.Bot.raw+2",
-        "ns.Bot.with_namespace(ns).value=ns.Bot.raw+3",
+        "ns.Bot:with_namespace(ns).value=ns.Bot.raw+2",
+        "ns.Bot:with_namespace(ns).value=ns.Bot.raw+3",
     );
     let rebound = model.save("demo/provider.lua", &rebound);
     assert_eq!(rebound["errors"], json!([]), "{rebound}");
@@ -110,9 +110,9 @@ fn case_public_literals_order_defaults_and_retired_names() {
     let source = r#"local tq=require('typeql')
 local ns=tq.use('literals')
 ns.Row=tq.dimension()
-local Row=ns.Row.with_namespace(ns)
+local Row=ns.Row:with_namespace(ns)
 Row:declare('seed',tq.Number)
-local out=Row.with_namespace(tq.namespace('case_out'))
+local out=Row:with_namespace(tq.namespace('case_out'))
 local function literal(v) return Row.seed:eq(0):choose(v,v) end
 out.ordered=literal(0):case{{false,99},{true,false},{true,'wrong'},default='wrong'}
 out.false_matching=literal(false):case{{false,99},{tq.False,0},{tq.True,1},default=2}
@@ -180,11 +180,11 @@ fn case_over_independent_base_union_uses_namespace_bindings_and_saved_substituti
             ("flag", "tq.Bool|nil"),
             ("amount", "tq.Number"),
         ] {
-            let field = format!("ns.User.with_namespace(ns):declare('{name}',{dtype});");
+            let field = format!("ns.User:with_namespace(ns):declare('{name}',{dtype});");
             let replacement = format!(
-                "local human,bot=ns.Human.with_namespace(ns),ns.Bot.with_namespace(ns);\
+                "local human,bot=ns.Human:with_namespace(ns),ns.Bot:with_namespace(ns);\
                  human:declare('base_{name}',{dtype});bot:declare('base_{name}',{dtype});\
-                 ns.User.with_namespace(ns).{name}=ns.User:case{{{{human,human.base_{name}}},{{bot,bot.base_{name}}}}};"
+                 ns.User:with_namespace(ns).{name}=ns.User:case{{{{human,human.base_{name}}},{{bot,bot.base_{name}}}}};"
             );
             initial = initial.replace(&field, &replacement);
         }

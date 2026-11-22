@@ -2,6 +2,8 @@
 //! Lua supplies lexical references and never chooses a field or an overload.
 use super::*;
 mod grouping;
+mod images;
+
 mod lexical;
 mod members;
 mod products;

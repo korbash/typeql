@@ -211,11 +211,6 @@ pub(crate) fn project(
         else {
             return Err("display column has no metric plan".into());
         };
-        let binding = store
-            .cell_get_name(&key)?
-            .into_iter()
-            .find(|binding| binding.cell == *metric)
-            .ok_or("missing display binding")?;
         let nullable = !entry.full || metric_plan.properties.nullable;
         let result = presentation.owned(engine, store, &metric_type.result)?;
         columns.push(ProjectedColumn {
@@ -228,13 +223,13 @@ pub(crate) fn project(
             } else {
                 Applicability::Partial
             },
-            binding: crate::read_model::binding_descriptor(
-                key,
+            binding: crate::read_model::selection_binding(
+                store,
+                key.as_ref(),
                 metric,
                 name,
-                &binding.metadata,
                 scope.path.as_deref(),
-            ),
+            )?,
             expression: metric_plan.expression.clone(),
             value: if reference_type(&metric_type.result) {
                 ColumnType::Reference(metric_type.result.clone())

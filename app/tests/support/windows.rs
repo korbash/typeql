@@ -2,7 +2,7 @@ const WINDOW_READINGS: &str = r#"
 local tq=require('typeql')
 local schema=tq.namespace('readings')
 schema.Reading=tq.dimension()
-local Reading=schema.Reading.with_namespace(schema)
+local Reading=schema.Reading:with_namespace(schema)
 Reading:declare('key',tq.Integer,{inverse=true})
 Reading:declare('id',tq.Integer)
 Reading:declare('sensor',tq.String|nil)
@@ -13,8 +13,8 @@ Reading:declare('optional_value',tq.Number|nil)
 local source=Reading:materialized_as{database='main',table='readings'}
 local decoded=tq.file_namespace('decoded')
 Reading:from(source,function(read)
-  local raw=read.with_namespace(source.columns)
-  local out=read.with_namespace(decoded)
+  local raw=read:with_namespace(source.columns)
+  local out=read:with_namespace(decoded)
   for _,field in ipairs{'key','id','sensor','site','day','value','optional_value'} do
     out[field]=raw[field]
   end
@@ -55,7 +55,7 @@ const WINDOW_ROW_MODEL: &str = r#"
 local tq=require('typeql')
 local Reading=require('demo.readings')
 local ns=tq.file_namespace('output')
-local ranked=Reading.with_namespace(ns)
+local ranked=Reading:with_namespace(ns)
 local order={Reading.day,Reading.id,Reading.key}
 ranked.id=Reading.id
 ranked.position=Reading.optional_value:row_number{partition_by=Reading.sensor,order_by=order}
@@ -68,10 +68,10 @@ local tq=require('typeql')
 local Reading=require('demo.readings')
 local output=tq.file_namespace('output');tq.set_default_namespace(output)
 local total=Reading.value:sum{by={day=Reading.day}}
-local out=total:defined().with_namespace(output)
-local large=Reading:filter(Reading.value:gte(10)).with_namespace(tq.namespace('readings'))
+local out=total:defined():with_namespace(output)
+local large=Reading:filter(Reading.value:gte(10)):with_namespace(tq.namespace('readings'))
 out.value=large.value:sum{by={large_day=large.day}}
-return out.with_namespace(output:only{'day','value'})
+return out:with_namespace(output:only{'day','value'})
 "#;
 
 const WINDOW_GROUP_MODEL: &str = r#"
@@ -79,11 +79,11 @@ local tq=require('typeql')
 local Reading=require('demo.readings')
 local output=tq.file_namespace('output');tq.set_default_namespace(output)
 local total=Reading.value:sum{by={day=Reading.day}}
-local out=total:defined().with_namespace(output)
+local out=total:defined():with_namespace(output)
 out.value=total
 out.previous=total:lag{order_by=Reading.day}
 out.scoped_previous=out.value:lag{order_by=out.day}
-local keys=tq.Day.with_namespace(tq.namespace('window_keys'))
+local keys=tq.Day:with_namespace(tq.namespace('window_keys'))
 keys.position=total:row_number{order_by=Reading.day}
 return out
 "#;
@@ -94,7 +94,7 @@ local Reading=require('demo.readings')
 local axes={day=Reading.day,site=Reading.site:cube()}
 local ns=tq.file_namespace('output')
 local cube=tq.cube{namespace=ns,by=axes,metrics={value=Reading.value:sum{by=axes}}}
-local out=cube.with_namespace(ns)
+local out=cube:with_namespace(ns)
 out.previous=out.value:lag{partition_by=out.site,order_by=out.day}
 return out
 "#;
@@ -103,14 +103,14 @@ return out
 fn saved_row_windows_keep_grain_under_display_and_predicate_filters() {
     let filtered = WINDOW_ROW_MODEL.replace(
         "return ranked",
-        "return Reading:filter(Reading.id:eq(2)).with_namespace(ns)",
+        "return Reading:filter(Reading.id:eq(2)):with_namespace(ns)",
     );
     let count = WINDOW_ROW_MODEL.replace(
         "return ranked",
         r#"
 local prior_day=Reading.day:lag{partition_by=Reading.sensor,order_by=order}
 local rows=Reading:filter(prior_day:is_not())
-local count=tq.Unit.with_namespace(tq.file_namespace('count'))
+local count=tq.Unit:with_namespace(tq.file_namespace('count'))
 count.value=rows:count()
 return count
 "#,

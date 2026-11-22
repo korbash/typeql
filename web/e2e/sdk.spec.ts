@@ -33,7 +33,7 @@ test('runs a saved file query and displays the returned rows',async({page})=>{
   await writeFile(join(root,'typeql.json'),JSON.stringify({entrypoint:'report',library}));
   await writeFile(join(root,'report.lua'),[
    "local tq=require('typeql')",
-   "local rows=tq.Unit.with_namespace(tq.namespace('report'))",
+   "local rows=tq.Unit:with_namespace(tq.namespace('report'))",
    'rows.total=20',
    'return rows',
   ].join('\n'));

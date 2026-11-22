@@ -6,7 +6,7 @@ input.A = tq.dimension()
 input.B = tq.dimension()
 input.Person = tq.dimension()
 
-local A = input.A.with_namespace(input)
+local A = input.A:with_namespace(input)
 A:declare('id', tq.Number, {inverse=true})
 A:declare('amount', tq.Number)
 A:declare('backend', tq.String)
@@ -14,17 +14,17 @@ local a = A:materialized_as{database='fixture',table='ImportAStorage'}
 local decoded = tq.file_namespace('grouped_a')
 tq.set_default_namespace(decoded)
 A:from(a, function(read)
-  local raw = read.with_namespace(a.columns)
+  local raw = read:with_namespace(a.columns)
   local key = raw.id
   local grouped = (read:count{by={id=key}}):defined()
-  local out = grouped.with_namespace(decoded)
+  local out = grouped:with_namespace(decoded)
   -- Copies have identical values for each declared key.
   out.amount = raw.amount:min{by={id=key}}
   out.backend = raw.backend:min{by={id=key}}
   return out
 end, {identity='id'})
 
-local B = input.B.with_namespace(input)
+local B = input.B:with_namespace(input)
 B:declare('id', tq.String, {inverse=true})
 B:declare('amount', tq.Number)
 B:declare('extra', tq.Bool)
@@ -45,15 +45,15 @@ query('hidden_identity', both, {label='same'})
 
 local filtered = both:filter(public.amount:gt(1))
 local computed = tq.file_namespace('computed')
-filtered.with_namespace(computed).twice = public.amount * 2
-local renamed = filtered.with_namespace(computed:rename{twice='double_amount'})
+filtered:with_namespace(computed).twice = public.amount * 2
+local renamed = filtered:with_namespace(computed:rename{twice='double_amount'})
 query('filtered', filtered, {amount=public.amount,double_amount=renamed.double_amount})
 
-local Person = input.Person.with_namespace(input)
+local Person = input.Person:with_namespace(input)
 Person:declare('id', tq.String, {inverse=true})
 local people = Person:materialized_as{database='fixture',table='ImportPeople'}
 fixture.bind(Person, {namespace='sql.imports.people',source=people}, function(out,raw) out.id = raw.id end)
-local aliases = Person.with_namespace(tq.file_namespace('aliases'))
+local aliases = Person:with_namespace(tq.file_namespace('aliases'))
 aliases.user = Person.id:inverse(Person.id)
 aliases.user_id = aliases.user
 local selected = Person:filter(Person.id:eq('u1'))

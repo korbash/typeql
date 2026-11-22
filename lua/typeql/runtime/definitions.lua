@@ -145,7 +145,8 @@ local function logical_output(value,diagnostic)
   if not (D.is(receiver)) then return nil end
   local ns=D.qualified_namespace(value)
   local view=ns and NS.state(ns)
-  return {input=declarations.reference(receiver),shape=S.is(receiver) and "Dimension" or "Metric",
+  return {input=declarations.output_reference(receiver),shape=S.is(receiver) and "Dimension" or "Metric",
+    local_fields=declarations.is_prepared(receiver) or nil,
     construction=diagnostic and S.is(receiver) and S.state(receiver).definition or nil,
     view=view and {namespace=view.namespace or view.name,views=view.views or J.array()}}
 end
@@ -157,8 +158,8 @@ local function fact_output(value)
 end
 
 local function restore_logical(value)
-  local reference=require("typeql.runtime.declarations").returned_object(value.shape,value.input)
-  if clean(value.view) then reference=reference.with_namespace(NS.restore_view(value.view)) end
+  local reference=require("typeql.runtime.declarations").returned_object(value.shape,value.input,value.local_fields==true)
+  if clean(value.view) then reference=reference:with_namespace(NS.restore_view(value.view)) end
   return reference
 end
 

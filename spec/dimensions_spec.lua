@@ -8,14 +8,14 @@ describe('Dimension and independent metric core', function()
   it('keeps named filtered branches separately addressable in their union',function()
     local ns=tq.file_namespace('named_subsets')
     ns.Deal=tq.dimension()
-    local Deal=ns.Deal.with_namespace(ns)
+    local Deal=ns.Deal:with_namespace(ns)
     Deal:declare('id',tq.Number,{inverse=true})
     Deal:declare('amount',tq.Number)
     require('spec.saved_support').bind(Deal,{'id','amount'},'named_subsets',{{id=1,amount=5},{id=2,amount=15}})
     ns.Cheap=Deal:filter(Deal.amount:lt(10))
     ns.Expensive=Deal:filter(Deal.amount:gte(10))
     ns.Selected=tq.one_of{ns.Cheap,ns.Expensive}
-    local result=ns.Selected.with_namespace(tq.file_namespace('named_subset_outputs'))
+    local result=ns.Selected:with_namespace(tq.file_namespace('named_subset_outputs'))
     result.double=ns.Selected:case{{ns.Cheap,Deal.amount*2},{ns.Expensive,Deal.amount*2}}
     assert.truthy(symbolic.sets.is(ns.Cheap))
     assert.truthy(symbolic.sets.is(ns.Expensive))
@@ -39,12 +39,12 @@ describe('Dimension and independent metric core', function()
     local User=catalog('User',{email=tq.String},{{id='shared',email='shared@example.test'}})
     local Service=catalog('Service',{},{{id='service'}})
     local metrics=tq.file_namespace('actor_kind')
-    Bot.with_namespace(metrics).bot_type=kind.id:inverse(bot.kind_key)
+    Bot:with_namespace(metrics).bot_type=kind.id:inverse(bot.kind_key)
     local Actor=tq.one_of{User,Bot}
     local AnyActor=tq.one_of{Actor,Service}
-    local nested=AnyActor.with_namespace(metrics).bot_type
-    assert.raises('metric email is not applicable',function() return Bot.with_namespace(ns).email end)
-    local out=AnyActor.with_namespace(tq.file_namespace('actor_detail'))
+    local nested=AnyActor:with_namespace(metrics).bot_type
+    assert.raises('metric email is not applicable',function() return Bot:with_namespace(ns).email end)
+    local out=AnyActor:with_namespace(tq.file_namespace('actor_detail'))
     out.title=nested.title
   end)
 
@@ -55,7 +55,7 @@ describe('Dimension and independent metric core', function()
   it('keeps independent declarations and prevents null inverse keys',function()
     local ns=tq.file_namespace('independent_declarations')
     ns.User=tq.dimension()
-    local User=ns.User.with_namespace(ns)
+    local User=ns.User:with_namespace(ns)
     User:declare('email',tq.String|nil)
     User:declare('phone',tq.String|nil)
     assert.truthy(symbolic.sets.is(User))
@@ -68,8 +68,8 @@ describe('Dimension and independent metric core', function()
     require('examples.project')
     local Item = tq.namespace('example').Item
     local raw = tq.namespace('example')
-    local example_amount = Item.with_namespace(raw).label
-    local nested = { example_amount = Item.with_namespace(raw).label }
+    local example_amount = Item:with_namespace(raw).label
+    local nested = { example_amount = Item:with_namespace(raw).label }
     assert.truthy(example_amount);assert.truthy(nested.example_amount)
     assert.raises('no metric amount', function() return Item.amount end)
   end)
@@ -77,18 +77,18 @@ describe('Dimension and independent metric core', function()
   it('uses an explicit decoder for a stored normalization',function()
     local ns=tq.file_namespace('normalized_user')
     ns.User=tq.dimension()
-    local User=ns.User.with_namespace(ns)
+    local User=ns.User:with_namespace(ns)
     User:declare('id',tq.Number,{inverse=true})
     User:declare('email',tq.String)
     local storage=tq.file_namespace('user_columns')
-    local stored=User.with_namespace(storage)
+    local stored=User:with_namespace(storage)
     stored.user_id=User.id
     stored.normalized=User.email:lower()
     local source=stored:materialized_as{database='fixture',table='normalized_users'}
     assert.raises('explicit builder',function() User:from(source) end)
     User:from(source,function(read)
-      local raw=read.with_namespace(source.columns)
-      local out=read.with_namespace(tq.file_namespace('decoded_normalization'))
+      local raw=read:with_namespace(source.columns)
+      local out=read:with_namespace(tq.file_namespace('decoded_normalization'))
       out.id=raw.user_id
       out.email=raw.normalized
       return out
@@ -99,7 +99,7 @@ describe('Dimension and independent metric core', function()
     local ns=tq.file_namespace('buyer_emails')
     ns.User=tq.dimension()
     ns.Deal=tq.dimension()
-    local User,Deal=ns.User.with_namespace(ns),ns.Deal.with_namespace(ns)
+    local User,Deal=ns.User:with_namespace(ns),ns.Deal:with_namespace(ns)
     User:declare('id',tq.Number,{inverse=true})
     User:declare('email',tq.String,{inverse=true})
     Deal:declare('deal_id',tq.Number,{inverse=true})
@@ -107,15 +107,15 @@ describe('Dimension and independent metric core', function()
     require('spec.saved_support').bind(User,{'id','email'},'users_by_email')
     local source=Deal:materialized_as{database='fixture',table='deals_by_email'}
     Deal:from(source,function(read)
-      local raw=read.with_namespace(source.columns)
-      local out=read.with_namespace(tq.file_namespace('decoded_deal_email'))
+      local raw=read:with_namespace(source.columns)
+      local out=read:with_namespace(tq.file_namespace('decoded_deal_email'))
       out.deal_id=raw.deal_id
       out.buyer_email=raw.buyer_email
       return out
     end,{identity='deal_id'})
     local buyer=User.email:inverse(Deal.buyer_email)
     local ns_out=tq.file_namespace('buyer_email_output')
-    local out=Deal.with_namespace(ns_out)
+    local out=Deal:with_namespace(ns_out)
     out.buyer=buyer
   end)
 

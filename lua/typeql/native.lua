@@ -65,7 +65,7 @@ function M.command(fn,...)
     local values=table.pack(xpcall(fn,M.capture_failure,table.unpack(args,1,args.n)))
     if not values[1] then error(values[2],0) end
     local declarations=package.loaded['typeql.runtime.declarations']
-    if declarations then declarations.finish_reads();declarations.flush() end
+    if declarations then declarations.finish_reads();declarations.finish_nominals();declarations.flush() end
     return table.unpack(values,2,values.n)
   end
   local result=table.pack(native.command(body))
@@ -93,4 +93,94 @@ package.searchers[2]=function(name)
     return table.unpack(values,2,values.n)
   end,path
 end
+-- Construction references can precede the namespace assignment that supplies
+-- their address. Hold only the notifications that depend on those references.
+function M.nominal_references(send)
+  local current={roots={}}
+  local pending,waiting={},{}
+  local function ready(record)
+    local function known(value)
+      if type(value)=="table" then
+        local complete=true
+        for _,child in pairs(value) do if not known(child) then complete=false end end
+        return complete
+      end
+      if type(value)=="string" then
+        local dependency=waiting[(value:gsub(":type$",""))]
+        if dependency then
+          if type(dependency)=="table" then dependency.referenced=true end
+          return false
+        end
+      end
+      return true
+    end
+    local complete=true
+    for key,value in pairs(record) do
+      if key~='ref' and not known(value) then complete=false end
+    end
+    return complete
+  end
+  local function send_ready(record)
+    if record.ref then waiting[record.ref]=nil end
+    send(record)
+  end
+  local function drain()
+    local progressed=true
+    while progressed and #pending>0 do
+      local remaining={}
+      progressed=false
+      for _,item in ipairs(pending) do
+        if ready(item.record) then send_ready(item.record);progressed=true
+        else remaining[#remaining+1]=item end
+      end
+      pending=remaining
+    end
+  end
+  local channel={}
+  function channel.append(record)
+    if next(waiting)==nil or ready(record) then
+      send_ready(record)
+      if #pending>0 then drain() end
+    else
+      if record.ref then waiting[record.ref]=true end
+      pending[#pending+1]={scope=current,record=record}
+    end
+  end
+  function channel.begin_scope()
+    current={parent=current,roots={}}
+    return current
+  end
+  function channel.hold(root)
+    local roots=current.roots
+    roots[#roots+1]=root
+    waiting[root.ref]=root
+  end
+  function channel.finish_scope(scope)
+    if scope and scope~=current then return end
+    for _,root in ipairs(current.roots) do
+      if not root.bound then
+        if root.referenced then
+          channel.append{kind='sdk',name='unpublished_dimension',ref=root.ref,location=root.location}
+        else
+          waiting[root.ref]=nil
+        end
+      end
+    end
+    drain()
+    current=current.parent or {roots={}}
+  end
+  function channel.cancel_scope(scope)
+    if not scope or scope~=current then return end
+    for _,root in ipairs(current.roots) do waiting[root.ref]=nil end
+    local remaining={}
+    for _,item in ipairs(pending) do
+      if item.scope~=scope then remaining[#remaining+1]=item
+      elseif item.record.ref then waiting[item.record.ref]=nil end
+    end
+    pending=remaining
+    current=current.parent
+  end
+  return channel
+end
+
 return M

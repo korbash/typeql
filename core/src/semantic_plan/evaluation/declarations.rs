@@ -24,7 +24,7 @@ fn is_base_declaration(
         let (formula, value) = fetch(&cell)?;
         match formula.operation {
             Operation::Dimension { .. } => return Ok(true),
-            Operation::NamedValue { .. } => {
+            Operation::NamedValue { .. } | Operation::PreparedFields(_) => {
                 let Some(CellInput::Cell(selected)) = formula.inputs.first() else {
                     return Ok(false);
                 };

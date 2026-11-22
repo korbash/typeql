@@ -18,16 +18,16 @@ describe('Named Cartesian products',function()
     local ns=projection_ns
     ns.Item=tq.dimension()
     ns.Other=tq.dimension()
-    ns.Item.with_namespace(ns):declare('raw',tq.Number)
-    ns.Other.with_namespace(ns):declare('optional',ns.Item| nil)
-    ns.Item.with_namespace(ns).payload=tq.tuple{buyer=ns.Item.raw,seller=ns.Item.raw+1,
+    ns.Item:with_namespace(ns):declare('raw',tq.Number)
+    ns.Other:with_namespace(ns):declare('optional',ns.Item| nil)
+    ns.Item:with_namespace(ns).payload=tq.tuple{buyer=ns.Item.raw,seller=ns.Item.raw+1,
       nested=tq.tuple{amount=ns.Item.raw,flag=false}}
-    ns.Item.with_namespace(ns).paired=tq.pair(ns.Item.raw,ns.Item.raw+2)
+    ns.Item:with_namespace(ns).paired=tq.pair(ns.Item.raw,ns.Item.raw+2)
     expect.raises('no metric',function() return ns.Item.payload.left end)
   end)
   it('publishes named record shapes',function()
     local ns=tq.namespace('ProductExport')
-    ns.PromoRecord=tq.product{code=tq.String,time=tq.Time}
+    ns:with_fields_in(ns).PromoRecord=tq.product{code=tq.String,time=tq.Time}
     local named=ns.PromoRecord
     expect.truthy(symbolic.sets.is(named))
   end)
@@ -42,8 +42,8 @@ describe('Named Cartesian products',function()
     local ns=tq.file_namespace('product_recovery')
     ns.Row=tq.dimension()
     ns.Storage=tq.dimension()
-    local Row=ns.Row.with_namespace(ns)
-    local Stored=ns.Storage.with_namespace(ns)
+    local Row=ns.Row:with_namespace(ns)
+    local Stored=ns.Storage:with_namespace(ns)
     local price=tq.product{amount=tq.Number,currency=tq.String}
     local record=tq.product{enabled=tq.Bool,label=tq.String,price=price}
     Row:declare('id',tq.Number,{inverse=true})
@@ -57,14 +57,14 @@ describe('Named Cartesian products',function()
     Stored:declare('optional_currency',tq.String|nil)
     local source=Stored:materialized_as{database='fixture',table='flat_products'}
     Row:from(source,function(read)
-      local raw=read.with_namespace(source.columns)
-      local out=read.with_namespace(tq.file_namespace('decoded_product'))
+      local raw=read:with_namespace(source.columns)
+      local out=read:with_namespace(tq.file_namespace('decoded_product'))
       out.id=raw.id
       out.payload=tq.tuple{enabled=raw.enabled,label=raw.label,price=tq.tuple{amount=raw.amount,currency=raw.currency}}
       out.optional=raw.optional_currency:is_not():choose(tq.tuple{amount=raw.amount,currency=raw.optional_currency:coalesce('usd')},nil)
       return out
     end,{identity='id'})
-    local out=Row.with_namespace(tq.file_namespace('display_product'))
+    local out=Row:with_namespace(tq.file_namespace('display_product'))
     out.amount=Row.payload.price.amount*2
     out.optional_amount=Row.optional.amount
     out.enabled=Row.payload.enabled
@@ -76,8 +76,8 @@ describe('Named Cartesian products',function()
     local ns=tq.namespace('JoinRoleInputs')
     ns.User=tq.dimension()
     ns.Flag=tq.dimension()
-    local User=ns.User.with_namespace(ns)
-    local Flag=ns.Flag.with_namespace(ns)
+    local User=ns.User:with_namespace(ns)
+    local Flag=ns.Flag:with_namespace(ns)
     User:declare('id',tq.String,{inverse=true})
     User:declare('email',tq.String)
     Flag:declare('id',tq.Bool,{inverse=true})
@@ -86,7 +86,8 @@ describe('Named Cartesian products',function()
     saved.bind(Flag,{'id'},'join_flags',{{id=false},{id=true}})
     local grid=tq.product{buyer=ns.User,seller=ns.User,enabled=ns.Flag}
     local Buyer,Seller=grid.buyer,grid.seller
-    local out=grid.with_namespace(tq.file_namespace('joined_roles'))
+    ns:with_fields_in(tq.file_namespace("join_projections")).Grid=grid
+    local out=ns.Grid:with_namespace(tq.file_namespace("joined_roles"))
     out.buyer_email=Buyer.email
     out.seller_email=Seller.email
     out.enabled_value=grid.enabled.id

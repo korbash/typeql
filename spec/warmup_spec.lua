@@ -8,7 +8,7 @@ describe('Warmup caches',function()
   local function scoped_construction_errors()
     local ns=tq.namespace('WarmErrorScope')
     ns.Row=tq.dimension()
-    ns.Row.with_namespace(ns):declare('text',tq.String)
+    ns.Row:with_namespace(ns):declare('text',tq.String)
     local Row=ns.Row
     expect.raises('no metric missing_one',function() return Row.text.missing_one end)
     expect.raises('expected callback to fail',function()
@@ -30,19 +30,19 @@ describe('Warmup caches',function()
     local ns=tq.file_namespace('reverse_builder_item')
     local dimension=tq.dimension()
     ns.Item=dimension
-    local Item=dimension.with_namespace(ns)
+    local Item=dimension:with_namespace(ns)
     Item:declare('id',tq.String,{inverse=true})
     Item:declare('amount',tq.Number)
     local calls=0
     native.construction_scope(function()
-      local view=dimension.with_namespace(tq.file_namespace('physical_columns'))
+      local view=dimension:with_namespace(tq.file_namespace('physical_columns'))
       view.public_id=Item.id
       view.amount_cents=Item.amount*100
       local source=view:materialized_as{database='fixture',table='reverse_builder'}
       Item:from({source=source},function(reads)
         calls=calls+1
-        local raw=reads.source.with_namespace(source.columns)
-        local out=reads.source.with_namespace(tq.file_namespace('reverse_builder_output'))
+        local raw=reads.source:with_namespace(source.columns)
+        local out=reads.source:with_namespace(tq.file_namespace('reverse_builder_output'))
         out.id=raw.public_id
         out.amount=raw.amount_cents/100
         return out
@@ -71,8 +71,8 @@ describe('Warmup caches',function()
   it('keeps failed namespace expressions separate from valid file bindings',function()
     local ns=tq.namespace('WarmFailedFileScope')
     ns.CaptureRow=tq.dimension()
-    ns.CaptureRow.with_namespace(ns):declare('capture_text',tq.String)
-    local text=ns.CaptureRow.with_namespace(ns).capture_text
+    ns.CaptureRow:with_namespace(ns):declare('capture_text',tq.String)
+    local text=ns.CaptureRow:with_namespace(ns).capture_text
     expect.raises('no metric sub',function() return text.sub end)
     expect.raises('namespace exports must be dimensions, metrics or functions',function() ns.capture_broken=text.sub end)
   end)
@@ -89,7 +89,7 @@ describe('Warmup caches',function()
       ns.B=tq.dimension()
       local A,B=ns.A,ns.B
       ns.Population=A|B
-      local Population=ns.Population.with_namespace(ns)
+      local Population=ns.Population:with_namespace(ns)
       Population:declare('optional',tq.String| nil)
       Population:declare('pair',tq.product{number=tq.Number,text=tq.String})
       local product=A*B
@@ -103,7 +103,7 @@ describe('Warmup caches',function()
     local ns=tq.file_namespace('symbolic_formula')
     local dimension=tq.dimension()
     ns.Row=dimension
-    local Row=dimension.with_namespace(ns)
+    local Row=dimension:with_namespace(ns)
     Row:declare('amount',tq.Number)
     records.flush()
     expect.transport({exchanges=0,notifications=1},function()
@@ -133,7 +133,7 @@ describe('Warmup caches',function()
       local ns=tq.namespace('TransportDeclarations')
       for i=1,100 do
         ns['Row'..i]=tq.dimension()
-        local row=ns['Row'..i].with_namespace(ns)
+        local row=ns['Row'..i]:with_namespace(ns)
         row:declare('amount',tq.Number)
         row:declare('label',tq.String)
       end
@@ -147,7 +147,7 @@ describe('Warmup caches',function()
       local ns=tq.namespace('WarmParent')
       ns.Parent=tq.dimension()
       ns.Child=tq.dimension(ns.Parent)
-      ns.Child.with_namespace(ns):declare('enabled',tq.Bool)
+      ns.Child:with_namespace(ns):declare('enabled',tq.Bool)
       records.flush()
     end)
   end)
@@ -160,8 +160,8 @@ describe('Warmup caches',function()
     expect.transport({exchanges=0},function()
       ns.Alias=A|B
       ns.Nullable=ns.Alias|nil
-      ns.Product=tq.product{one=A,two=B}
-      local product=ns.Product.with_namespace(ns)
+      ns:with_fields_in(ns).Product=tq.product{one=A,two=B}
+      local product=ns.Product:with_namespace(ns)
       product.first=product.one
       product.second=product.two
       records.flush()

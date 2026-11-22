@@ -137,4 +137,10 @@ function methods:include(value)
   declarations.namespace_include(self,normalize(value),D().scope.location())
   return self
 end
+function methods:with_fields_in(fields)
+  local destination=declarations.field_destination(self,fields,D().scope.location())
+  return setmetatable({}, {__newindex=function(_,name,value)
+    declarations.export(self,name,value,D().scope.location(),destination)
+  end,__metatable=false})
+end
 return M

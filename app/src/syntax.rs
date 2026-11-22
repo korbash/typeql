@@ -35,6 +35,8 @@ pub struct Binding {
     pub name: String,
     pub expression: String,
     pub declaration_start_offset: usize,
+    #[serde(skip)]
+    local_dimension: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -266,17 +268,14 @@ fn assignment_parts(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
 fn assignment_target<'tree>(
     identifier: Node<'tree>,
 ) -> Option<(Node<'tree>, Node<'tree>, Node<'tree>)> {
-    let mut variable = identifier;
-    let variables = loop {
-        let parent = variable.parent()?;
-        if parent.kind() == "variable_list" {
-            break parent;
-        }
-        if matches!(parent.kind(), "expression_list" | "field" | "arguments") {
-            return None;
-        }
-        variable = parent;
-    };
+    let variable = identifier
+        .parent()
+        .filter(|parent| {
+            parent.kind() == "dot_index_expression"
+                && parent.child_by_field_name("field") == Some(identifier)
+        })
+        .unwrap_or(identifier);
+    let variables = variable.parent().filter(|parent| parent.kind() == "variable_list")?;
     let assignment = variables.parent()?;
     let (variables, expressions) = assignment_parts(assignment)?;
     let variable_nodes = named_children(variables);
@@ -467,6 +466,21 @@ fn containing_scope(mut node: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
+fn local_dimension(source: &str, mut expression: Node<'_>) -> Option<u64> {
+    while expression.kind() == "parenthesized_expression" {
+        expression = expression.named_child(0)?;
+    }
+    if expression.kind() != "function_call" { return None; }
+    let callee = expression.child_by_field_name("name")?;
+    let (name, constructor) = match callee.kind() {
+        "method_index_expression" => (callee.child_by_field_name("method")?, "image"),
+        "dot_index_expression" => (callee.child_by_field_name("field")?, "product"),
+        _ => return None,
+    };
+    if text(source, name) != constructor { return None; }
+    Some((name.start_position().row as u64) + 1)
+}
+
 fn collect_bindings(
     source: &str,
     node: Node<'_>,
@@ -494,6 +508,9 @@ fn collect_bindings(
                             name: text(source, *variable),
                             expression: text(source, *expression),
                             declaration_start_offset: node.start_byte() + 1,
+                            local_dimension: local_dimension(source, *expression).map(|line| {
+                                (line, (utf16_position(source, before_offset).line as u64) + 1)
+                            }),
                         });
                     }
                 }
@@ -717,6 +734,9 @@ pub(crate) fn saved_namespace_reference(
                     .contains(&name.as_str())
                     .then_some(Reference::LuaGlobal(name));
                 };
+                if let Some((constructor_line, before_line)) = binding.local_dimension {
+                    return Some(Reference::LocalDimension { constructor_line, before_line });
+                }
                 walk(
                     source,
                     tree,
@@ -747,6 +767,48 @@ pub(crate) fn saved_namespace_reference(
                 if call.kind() == "method_index_expression" {
                     let receiver = call.child_by_field_name("table")?;
                     let method = text(&wrapped, call.child_by_field_name("method")?);
+                    if method == "with_fields_in" {
+                        // The write address has no value to inspect. Exported names
+                        // from the assignment are resolved through their declaration.
+                        return None;
+                    }
+                    if method == "with_namespace" {
+                        let mut reference = walk(source, tree, &text(&wrapped, receiver), bindings, depth + 1)?;
+                        let args = expr.child_by_field_name("arguments")?;
+                        if args.named_child_count() != 1 {
+                            return None;
+                        }
+                        let namespace = walk(
+                            source,
+                            tree,
+                            &text(&wrapped, args.named_child(0)?),
+                            bindings,
+                            depth + 1,
+                        )?;
+                        let Reference::Namespace {
+                            namespace, members, ..
+                        } = namespace
+                        else {
+                            return None;
+                        };
+                        if !members.is_empty() {
+                            return None;
+                        }
+                        return Some(match &mut reference {
+                            Reference::Namespace { qualification, .. } => {
+                                *qualification = Some(namespace);
+                                reference
+                            }
+                            Reference::Qualified { qualification, .. } => {
+                                *qualification = namespace;
+                                reference
+                            }
+                            _ => Reference::Qualified {
+                                receiver: Box::new(reference),
+                                qualification: namespace,
+                            },
+                        });
+                    }
                     let arguments = named_children(expr.child_by_field_name("arguments")?)
                         .into_iter()
                         .map(|arg| walk(source, tree, &text(&wrapped, arg), bindings, depth + 1))
@@ -781,43 +843,6 @@ pub(crate) fn saved_namespace_reference(
                 }
                 let receiver = text(&wrapped, call.child_by_field_name("table")?);
                 let method = text(&wrapped, call.child_by_field_name("field")?);
-                if method == "with_namespace" {
-                    let mut reference = walk(source, tree, &receiver, bindings, depth + 1)?;
-                    let args = expr.child_by_field_name("arguments")?;
-                    if args.named_child_count() != 1 {
-                        return None;
-                    }
-                    let namespace = walk(
-                        source,
-                        tree,
-                        &text(&wrapped, args.named_child(0)?),
-                        bindings,
-                        depth + 1,
-                    )?;
-                    let Reference::Namespace {
-                        namespace, members, ..
-                    } = namespace
-                    else {
-                        return None;
-                    };
-                    if !members.is_empty() {
-                        return None;
-                    }
-                    return Some(match &mut reference {
-                        Reference::Namespace { qualification, .. } => {
-                            *qualification = Some(namespace);
-                            reference
-                        }
-                        Reference::Qualified { qualification, .. } => {
-                            *qualification = namespace;
-                            reference
-                        }
-                        _ => Reference::Qualified {
-                            receiver: Box::new(reference),
-                            qualification: namespace,
-                        },
-                    });
-                }
                 if !matches!(method.as_str(), "namespace" | "file_namespace") {
                     return None;
                 }
@@ -943,11 +968,6 @@ pub fn hover(
                 .child_by_field_name("table")
                 .map(|node| text(source, node));
             expression = Some(text(source, parent));
-            if name == "with_namespace"
-                && parent.parent().is_some_and(|n| n.kind() == "function_call")
-            {
-                role = HoverRole::Method;
-            }
         } else if parent.kind() == "method_index_expression"
             && parent
                 .child_by_field_name("method")

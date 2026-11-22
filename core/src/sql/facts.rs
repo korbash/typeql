@@ -84,7 +84,13 @@ impl Compiler {
                 ..
             } if name == FACT => {
                 let population = self.plan(plan)?;
-                if matches!(population.plan, Plan::Union { .. }) {
+                let image_key = if matches!(population.plan, Plan::Image { .. }) {
+                    let identity = population.schema.iter().find(|column| Some(&column.name) == population.identity.as_ref()).and_then(|column| column.expression).ok_or("image has no logical key")?;
+                    self.fact_key(identity)?.is_some()
+                } else {
+                    false
+                };
+                if matches!(population.plan, Plan::Union { .. }) || image_key {
                     Expression {
                         meta: Default::default(),
                         kind: ExpressionKind::Field {
@@ -372,7 +378,7 @@ impl Compiler {
                 expression,
             });
             self.compile_cube_rows(entries, result_source.clone())?
-        } else if let (Plan::Result { result_source }, None) = (&p.plan, &p.fact_domain) {
+        } else if let (Plan::Result { result_source } | Plan::Image { result_source }, None) = (&p.plan, &p.fact_domain) {
             // Bound dimensions have an explicit nominal domain and decoded
             // identity. Only anonymous result populations use grouping keys.
             let source = result_source.clone();

@@ -11,7 +11,7 @@ describe('Automatic formula nullability', function()
     ns.Other=tq.dimension()
     ns.Row=tq.dimension()
     local Code, Other = ns.Code, ns.Other
-    local Row=ns.Row.with_namespace(ns)
+    local Row=ns.Row:with_namespace(ns)
     Row:declare('code',Code)
     expect.raises('as_type cannot prove',function() return Row.code:as_type(Other) end)
     expect.raises('invalid literal for Code',function() return tq.value(Code,'A') end)

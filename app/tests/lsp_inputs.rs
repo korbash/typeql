@@ -44,11 +44,11 @@ fn saved_model_inputs(check_completion: bool, helper_namespace: bool) {
             r#"
 local tq = require('typeql')
 local builds=assert(io.open('builds','a'));builds:write('x');builds:close()
-local ns=tq.namespace('inputs');ns.Item=tq.dimension();ns.Item.with_namespace(ns):declare('field',tq.String);ns.Item.with_namespace(ns):declare('number_field',tq.Number)
+local ns=tq.namespace('inputs');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('field',tq.String);ns.Item:with_namespace(ns):declare('number_field',tq.Number)
 tq.use('inputs');tq.use('inputs',{rename={field='renamed'}});local model=ns.Item;tq.namespace('file:demo/model')
 local file=tq.file_namespace()
 file.Item=ns.Item
-local file_view=ns.Item;tq.use(file,{prefix='saved_'});for i=1,2 do ns.Item.with_namespace(file)['short_'..i]=model.field end
+local file_view=ns.Item;tq.use(file,{prefix='saved_'});for i=1,2 do ns.Item:with_namespace(file)['short_'..i]=model.field end
 local first_value=file.Item
 local file_alias=tq.file_namespace()
 local chained=file_alias.Item
@@ -374,8 +374,8 @@ return true
                 // A saved rebind replaces the current dynamic Name; neither
                 // the original alias nor reopening may keep its old Cell.
                 let changed = model.replace(
-                    "ns.Item.with_namespace(file)['short_'..i]=model.field",
-                    "ns.Item.with_namespace(file)['short_'..i]=model.number_field",
+                    "ns.Item:with_namespace(file)['short_'..i]=model.field",
+                    "ns.Item:with_namespace(file)['short_'..i]=model.number_field",
                 );
                 fs::write(
                     root.join("demo/model.lua"),

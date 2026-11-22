@@ -2,7 +2,7 @@ const DEALS: &str = r#"
 local tq=require('typeql')
 local ns=tq.use('metric_sql')
 ns.Deal=tq.dimension()
-local Deal=ns.Deal.with_namespace(ns)
+local Deal=ns.Deal:with_namespace(ns)
 Deal:declare('id',tq.Number,{inverse=true})
 Deal:declare('country',tq.String|nil)
 Deal:declare('buyer',tq.String|nil)
@@ -10,8 +10,8 @@ Deal:declare('amount',tq.Number|nil)
 local stored=Deal:materialized_as{database='main',table='deals'}
 local decoded=tq.file_namespace('decoded')
 Deal:from(stored,function(read)
-  local raw=read.with_namespace(stored.columns)
-  local out=read.with_namespace(decoded)
+  local raw=read:with_namespace(stored.columns)
+  local out=read:with_namespace(decoded)
   out.id=raw.id;out.country=raw.country;out.buyer=raw.buyer;out.amount=raw.amount
   return out
 end,{identity='id'})
@@ -35,21 +35,21 @@ local Deal=require('demo.deals')
 local ns=tq.namespace('countries')
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 ns.Country=tq.dimension()
-local Country=ns.Country.with_namespace(ns)
+local Country=ns.Country:with_namespace(ns)
 Country:declare('id',tq.String,{inverse=true})
-local identity=Country.with_namespace(ns:only{'id'})
+local identity=Country:with_namespace(ns:only{'id'})
 local catalog=tq.catalog{schema=identity,rows={{id='FR'},{id='RU'}}}
 local decoded=tq.file_namespace('decoded_countries')
 identity:from(catalog,function(read)
-  local raw=read.with_namespace(catalog.columns)
-  local out=read.with_namespace(decoded)
+  local raw=read:with_namespace(catalog.columns)
+  local out=read:with_namespace(decoded)
   out.id=raw.id
   return out
 end,{identity='id'})
 local key=Country.id:inverse(Deal.country)
 local revenue=Deal.amount:sum{by={country=key}}
 Country.revenue=revenue
-return {catalog=Country,populated=revenue:defined().with_namespace(ns)}
+return {catalog=Country,populated=revenue:defined():with_namespace(ns)}
 "#;
     let model = Model::new(&[
         ("demo/model.lua", "require('demo.catalog');require('demo.populated');return true"),
@@ -82,10 +82,10 @@ local Deal=require('demo.deals')
 local lower=tq.namespace('lower_sales');tq.set_default_namespace(lower)
 local key={email=Deal.buyer:lower()}
 local revenue=Deal.amount:sum{by=key}
-local sales=revenue:defined().with_namespace(lower)
+local sales=revenue:defined():with_namespace(lower)
 sales.revenue=revenue;sales.deals=Deal:count{by=key}
 require('demo.alternate')
-local observed=sales.with_namespace(tq.file_namespace('observed'))
+local observed=sales:with_namespace(tq.file_namespace('observed'))
 observed.email=sales.email;observed.revenue=sales.revenue;observed.deals=sales.deals
 return observed
 "#;
@@ -94,7 +94,7 @@ local tq=require('typeql')
 local Deal=require('demo.deals')
 local upper=tq.namespace('upper_sales');tq.set_default_namespace(upper)
 local total=Deal.amount:sum{by={email=Deal.buyer:upper()}}
-return total:defined().with_namespace(upper)
+return total:defined():with_namespace(upper)
 "#;
     let model = Model::new(&[("demo/deals.lua", DEALS), ("demo/model.lua", source), ("demo/alternate.lua",alternate)]);
     let report = model.rebuild();
@@ -142,10 +142,10 @@ local Deal=require('demo.deals')
 local groups=tq.file_namespace('buyers');tq.set_default_namespace(groups)
 local by={country=Deal.country,buyer=Deal.buyer}
 local total=Deal.amount:sum{by=by}
-local buyers=total:defined().with_namespace(groups)
+local buyers=total:defined():with_namespace(groups)
 buyers.total=total
 local mean=buyers.total:avg{by={average_country=buyers.country}}
-local out=tq.Unit.with_namespace(tq.file_namespace('out'))
+local out=tq.Unit:with_namespace(tq.file_namespace('out'))
 out.largest=mean:max()
 out.smallest=mean:min()
 out.facts=Deal:count()
@@ -204,17 +204,17 @@ local Deal=require('demo.deals')
 local groups=tq.file_namespace('buyers');tq.set_default_namespace(groups)
 local by={buyer=Deal.buyer,country=Deal.country}
 local count=Deal:count{by=by}
-local buyers=count:defined().with_namespace(groups)
-local big=Deal:filter(Deal.amount:gte(10)).with_namespace(tq.namespace('metric_sql'))
+local buyers=count:defined():with_namespace(groups)
+local big=Deal:filter(Deal.amount:gte(10)):with_namespace(tq.namespace('metric_sql'))
 buyers.total=big.amount:sum{by={big_buyer=big.buyer,big_country=big.country}}
 buyers.deals=count
 local means=(buyers.total+buyers.deals):avg{by={mean_country=buyers.country}}
 local counts=buyers.deals:avg{by={mean_country=buyers.country}}
-local countries=counts:defined().with_namespace(tq.file_namespace('countries'))
-countries.country=counts:defined().with_namespace(groups).mean_country
+local countries=counts:defined():with_namespace(tq.file_namespace('countries'))
+countries.country=counts:defined():with_namespace(groups).mean_country
 countries.mean=means
 countries.mean_deals=counts
-local summary=tq.Unit.with_namespace(tq.file_namespace('summary'))
+local summary=tq.Unit:with_namespace(tq.file_namespace('summary'))
 summary.largest=(countries.mean+countries.mean_deals):max()
 return {countries=countries,summary=summary}
 "#;
@@ -262,12 +262,12 @@ fn aggregates_on_one_filtered_population_share_a_grouped_cte() {
 local tq=require('typeql')
 local Deal=require('demo.deals')
 local groups=tq.file_namespace('buyers');tq.set_default_namespace(groups)
-local big=Deal:filter(Deal.amount:gte(10)).with_namespace(tq.namespace('metric_sql'))
+local big=Deal:filter(Deal.amount:gte(10)):with_namespace(tq.namespace('metric_sql'))
 local total=big.amount:sum{by={buyer=big.buyer}}
-local buyers=total:defined().with_namespace(groups)
+local buyers=total:defined():with_namespace(groups)
 buyers.total=total
 buyers.deals=big:count{by={buyer=big.buyer}}
-local out=tq.Unit.with_namespace(tq.file_namespace('out'))
+local out=tq.Unit:with_namespace(tq.file_namespace('out'))
 out.total=(buyers.total+buyers.deals):sum()
 return out
 "#;
@@ -285,9 +285,9 @@ fn fact_is_an_ordinary_metric_name_and_the_old_call_is_rejected() {
 local tq=require('typeql')
 local ns=tq.use('facts')
 ns.Row=tq.dimension()
-local row=ns.Row.with_namespace(ns)
+local row=ns.Row:with_namespace(ns)
 row:declare('fact',tq.String)
-local out=ns.Row.with_namespace(tq.file_namespace('out'))
+local out=ns.Row:with_namespace(tq.file_namespace('out'))
 out.shown=ns.Row.fact
 return out
 "#;
@@ -314,11 +314,11 @@ fn totals_with_different_filters_keep_independent_populations() {
 local tq=require('typeql')
 local Deal=require('demo.deals')
 local ns=tq.namespace('metric_sql')
-local low=Deal:filter(Deal.amount:lt(20)).with_namespace(ns)
-local high=Deal:filter(Deal.amount:gte(20)).with_namespace(ns)
+local low=Deal:filter(Deal.amount:lt(20)):with_namespace(ns)
+local high=Deal:filter(Deal.amount:gte(20)):with_namespace(ns)
 local low_total=low.amount:sum()
 local high_total=high.amount:sum()
-local out=tq.Unit.with_namespace(tq.file_namespace('out'))
+local out=tq.Unit:with_namespace(tq.file_namespace('out'))
 out.low_sales=low_total
 out.high_sales=high_total
 require('demo.empty')
@@ -331,12 +331,12 @@ return out
     let empty = separate
         .replace("Deal.amount:lt(20)", "Deal.amount:lt(0)")
         .replace(
-            "tq.Unit.with_namespace",
-            "low_total:defined().with_namespace",
+            "tq.Unit:with_namespace",
+            "low_total:defined():with_namespace",
         );
     let filtered = separate.replace(
         "return out",
-        "return tq.Unit:filter(out.low_sales:lt(0)).with_namespace(tq.file_namespace('out'))",
+        "return tq.Unit:filter(out.low_sales:lt(0)):with_namespace(tq.file_namespace('out'))",
     );
     let model = Model::new(&[
         ("demo/deals.lua", DEALS),
@@ -377,7 +377,7 @@ local tq=require('typeql')
 local Deal=require('demo.deals')
 local ns=tq.namespace('metric_sql')
 local min_amt=tq.Number:parameter('min_amt','Minimum deal amount')
-local large=Deal:filter(Deal.amount:gt(min_amt)).with_namespace(ns)
+local large=Deal:filter(Deal.amount:gt(min_amt)):with_namespace(ns)
 local out=tq.file_namespace('output');tq.set_default_namespace(out)
 "#;
     let rows = json!([
@@ -391,17 +391,17 @@ local out=tq.file_namespace('output');tq.set_default_namespace(out)
     for (name, source, expected) in [
         (
             "ordinary",
-            "local rows=large.with_namespace(out); rows.id=large.id; return rows",
+            "local rows=large:with_namespace(out); rows.id=large.id; return rows",
             json!([{"id":2},{"id":3}]),
         ),
         (
             "grouped",
-            "local total=large.amount:sum{by={buyer=large.buyer}}; local rows=total:defined().with_namespace(out); rows.total=total; return rows",
+            "local total=large.amount:sum{by={buyer=large.buyer}}; local rows=total:defined():with_namespace(out); rows.total=total; return rows",
             json!([{"buyer":"b","total":50}]),
         ),
         (
             "membership",
-            "local rows=Deal.with_namespace(out); rows.id=Deal.id; rows.large=Deal:is(large); return rows",
+            "local rows=Deal:with_namespace(out); rows.id=Deal.id; rows.large=Deal:is(large); return rows",
             json!([{"id":1,"large":false},{"id":2,"large":true},{"id":3,"large":true},
                    {"id":4,"large":false},{"id":5,"large":false}]),
         ),
@@ -430,9 +430,9 @@ fn as_type_requires_containment_in_the_exact_target_set() {
 local tq=require('typeql')
 local Deal=require('demo.deals')
 tq.set_default_namespace(tq.file_namespace('group_keys'))
-local RuDeals=Deal:filter(Deal.country:eq('RU')).with_namespace(tq.namespace('metric_sql'))
+local RuDeals=Deal:filter(Deal.country:eq('RU')):with_namespace(tq.namespace('metric_sql'))
 local RuKeys=RuDeals:count{by={country=RuDeals.country}}:defined()
-local out=Deal.with_namespace(tq.file_namespace('output'))
+local out=Deal:with_namespace(tq.file_namespace('output'))
 out.country=Deal.country:as_type(RuKeys)
 return out
 "#;
@@ -459,7 +459,7 @@ local internal=Deal.amount:sum{by={email=Deal.amount:literal('sales@internal.tes
 local external=Deal.amount:sum{by={email=Deal.amount:literal('sales@external.test')}}
 local internal_sales=internal:defined()
 local external_sales=external:defined()
-local out=tq.Unit.with_namespace(tq.file_namespace('output'))
+local out=tq.Unit:with_namespace(tq.file_namespace('output'))
 out.internal=internal_sales.email:min()
 out.external=external_sales.email:min()
 return out

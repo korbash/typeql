@@ -108,7 +108,7 @@ impl Evaluator {
         Completed::new(Value::Scope(FileScope::default()), StaticType::Scope)
     }
 
-    fn check_metric_domains<'a>(
+    pub(crate) fn check_metric_domains<'a>(
         &mut self,
         namespace: &crate::storage::NameNamespace,
         name: &str,

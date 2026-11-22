@@ -27,6 +27,10 @@ pub(crate) enum Source {
         input: Box<Source>,
         predicate: Expr,
     },
+    Image {
+        input: Box<Source>,
+        key: Expr,
+    },
     Group {
         input: Box<Source>,
         dimensions: Vec<Expr>,
@@ -231,6 +235,7 @@ impl Source {
         match self {
             Source::Read { .. } => true,
             Source::Filter { .. } => true,
+            Source::Image { .. } => true,
             Source::Group { .. } | Source::Cube { .. } => include_groups,
             Source::Union(parts) => parts
                 .iter()
@@ -258,6 +263,10 @@ impl Source {
             Source::Filter { input, predicate } => {
                 input.visit_inputs(visit)?;
                 predicate.visit_inputs(visit)
+            }
+            Source::Image { input, key } => {
+                input.visit_inputs(visit)?;
+                key.visit_inputs(visit)
             }
             Source::Group { input, dimensions }
             | Source::Cube {
@@ -377,6 +386,10 @@ pub(crate) fn resolve_source(
             Source::Filter { input, predicate } => Ok(Source::Filter {
                 input: Box::new(walk(input, formula, fetch, active)?),
                 predicate: predicate.clone(),
+            }),
+            Source::Image { input, key } => Ok(Source::Image {
+                input: Box::new(walk(input, formula, fetch, active)?),
+                key: key.clone(),
             }),
             Source::Group { input, dimensions } => Ok(Source::Group {
                 input: Box::new(walk(input, formula, fetch, active)?),

@@ -211,6 +211,7 @@ impl Methods<'_> {
                     "declare",
                     "with_namespace",
                     "defined",
+                    "image",
                     Method::At.name(),
                     Method::Asof.name(),
                     Method::Is.name(),
@@ -332,6 +333,7 @@ impl Methods<'_> {
             let signature = match name {
                 "declare" => Some(("metric", 2, 3)),
                 "with_namespace" => Some(("receiver", 1, 1)),
+                "image" => Some(("dimension", 0, 1)),
                 _ => Method::from_name(name)
                     .and_then(Method::display_signature)
                     .map(|(result, min, max)| {

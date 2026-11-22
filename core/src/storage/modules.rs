@@ -1311,6 +1311,7 @@ mod returned_dimension_tests {
                     input: DimensionInput::Cell { cell: cell.clone() },
                     shape: LogicalShape::Dimension,
                     view: None,
+                    local_fields: false,
                     construction: None,
                 },
                 callables: Default::default(),

@@ -16,7 +16,7 @@ test('explicit namespace exports are visible and ordinary Lua metrics introduce 
 local core=tq.namespace('core')
 core.Row=tq.dimension(tq.Number)
 local Row=core.Row
-Row.with_namespace(core):declare('visible',tq.Number)
+Row:with_namespace(core):declare('visible',tq.Number)
 tq.use(core)
 local local_only=Row.visible+1
 return Row

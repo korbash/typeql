@@ -18,7 +18,7 @@ local marker=assert(io.open(os.getenv('TYPEQL_ROOT')..'/executions.txt','a'))
 marker:write('run\n');marker:close()
 local ns=tq.namespace('core')
 ns.Rows=tq.dimension()
-local Rows=ns.Rows.with_namespace(ns)
+local Rows=ns.Rows:with_namespace(ns)
 --- Verified amount
 Rows:declare('amount',tq.Number)
 return Rows

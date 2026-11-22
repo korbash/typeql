@@ -7,21 +7,21 @@ describe('Logical membership checks',function()
   local function input(name)
     ns[name]=tq.dimension()
     local Input=ns[name]
-    Input.with_namespace(ns):declare('value',tq.Number| nil)
+    Input:with_namespace(ns):declare('value',tq.Number| nil)
     return Input
   end
   it('constructs symbolic membership and keeps retired module names absent',function()
     local Input=input('Input')
-    Input.with_namespace(ns):declare('flag',tq.Bool| nil)
+    Input:with_namespace(ns):declare('flag',tq.Bool| nil)
     expect.equal(tq.contains,nil)
     local classification=Input.value:is(tq.Number):choose(Input.flag,false)
     expect.truthy(symbolic.is_expr(classification))
-    Input.with_namespace(ns).classification=classification
+    Input:with_namespace(ns).classification=classification
   end)
   it('constructs the complement as a symbolic choice',function()
     local Input=input('ComplementInput')
     local complement=Input.value:is_not(tq.Number):choose(false,true)
     expect.truthy(symbolic.is_expr(complement))
-    Input.with_namespace(ns).complement=complement
+    Input:with_namespace(ns).complement=complement
   end)
 end)

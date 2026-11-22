@@ -289,6 +289,27 @@ pub(crate) enum SdkOperator {
     Defined {
         value: DimensionInput,
     },
+    Image {
+        value: DimensionInput,
+        names: Option<LuaArgument>,
+        argument_count: usize,
+    },
+    UnpublishedDimension,
+    NamedProduct {
+        value: DimensionInput,
+    },
+    WithFieldsIn {
+        namespace: Option<String>,
+        fields: Option<String>,
+    },
+    PrepareField {
+        domain: DimensionInput,
+        #[serde(rename = "name_field")]
+        name: Option<String>,
+        value: DimensionInput,
+        qualified: bool,
+        construction: Option<DeclarationLocation>,
+    },
     Witness {
         value: DimensionInput,
     },
@@ -332,6 +353,11 @@ impl SdkOperator {
             Self::Tuple { .. } => "tuple",
             Self::CubePopulation { .. } => "cube_population",
             Self::Defined { .. } => "defined",
+            Self::Image { .. } => "image",
+            Self::UnpublishedDimension => "unpublished_dimension",
+            Self::NamedProduct { .. } => "named_product",
+            Self::WithFieldsIn { .. } => "with_fields_in",
+            Self::PrepareField { .. } => "prepare_field",
             Self::Witness { .. } => "witness",
             Self::BindingSource { .. } => "binding_source",
             Self::BindingCatalog { .. } => "binding_catalog",
@@ -530,6 +556,11 @@ pub(crate) struct ExportDeclaration {
     pub(crate) doc: Option<String>,
     pub(crate) location: DeclarationLocation,
     pub(crate) construction: Option<DeclarationLocation>,
+    pub(crate) base_reference: Option<String>,
+    #[serde(default)]
+    pub(crate) local_fields: bool,
+    #[serde(default)]
+    pub(crate) qualified_local: bool,
     #[serde(default)]
     pub(crate) invalid: bool,
 }
@@ -579,6 +610,8 @@ pub enum LuaValue<Input, Physical = PhysicalInput> {
         input: Input,
         shape: LogicalShape,
         view: Option<NamespaceView>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        local_fields: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         construction: Option<DeclarationLocation>,
     },
@@ -600,6 +633,10 @@ pub enum LuaValue<Input, Physical = PhysicalInput> {
     },
     Alias(Vec<OutputKey>),
     Argument(Vec<ArgumentKey>),
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 pub type ModuleInput = LuaValue<DimensionInput>;
@@ -636,11 +673,13 @@ impl OutputTables {
                 input,
                 shape,
                 view,
+                local_fields,
                 construction,
             } => Symbolic {
                 input: logical(input, path, construction)?,
                 shape,
                 view,
+                local_fields,
                 construction: None,
             },
             Fact {

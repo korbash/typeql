@@ -73,6 +73,9 @@ pub(crate) enum Operation {
         fields: Vec<Component>,
     },
     Defined,
+    Image,
+    PreparedProjection(Vec<String>),
+    PreparedFields(Vec<String>),
     GroupKey(String),
     Witness,
     GroupPopulation(Argument),
@@ -249,3 +252,38 @@ pub(crate) struct Component {
 }
 
 pub(crate) use crate::operations::Method;
+
+pub(crate) fn prepared_fields(
+    formula: &super::Formula,
+) -> Option<(&super::CellId, impl Iterator<Item = (&str, &super::CellId)>)> {
+    let Operation::PreparedFields(names) = &formula.operation else {
+        return None;
+    };
+    let super::Input::Cell(domain) = formula.inputs.first()? else {
+        return None;
+    };
+    let fields = names.iter().zip(formula.inputs.iter().skip(1)).filter_map(
+        |(name, input)| match input {
+            super::Input::Cell(cell) => Some((name.as_str(), cell)),
+            super::Input::Name(_) => None,
+        },
+    );
+    Some((domain, fields))
+}
+
+/// A saved return may wrap a local descriptor with a Name reference. A published
+/// object already points to its underlying dimension and has no local fields.
+pub(crate) fn prepared_descriptor(
+    mut formula: super::Formula,
+    mut fetch: impl FnMut(&super::CellId) -> Result<super::Formula, crate::CoreError>,
+) -> Result<Option<(super::CellId, Vec<(String, super::CellId)>)>, crate::CoreError> {
+    while matches!(formula.operation, Operation::NamedValue { .. }) {
+        let Some(super::Input::Cell(selected)) = formula.inputs.first() else {
+            return Ok(None);
+        };
+        formula = fetch(selected)?;
+    }
+    let value = prepared_fields(&formula)
+        .map(|(domain, fields)| (*domain, fields.map(|(name, cell)| (name.to_owned(), *cell)).collect()));
+    Ok(value)
+}

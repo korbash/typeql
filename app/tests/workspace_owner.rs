@@ -250,7 +250,7 @@ fn stale_tcp_discovery_is_never_contacted_and_socket_is_private() {
 fn http_uses_saved_files_and_exposes_no_environment() {
     let fixture = Fixture::new();
     // Queries read only the model (architecture §7): hover a model declaration.
-    let source = "local tq=require('typeql')\nlocal ns=tq.namespace('owner')\nns.Item=tq.dimension()\nns.Item.with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal value=ns.Item.field\nreturn true\n";
+    let source = "local tq=require('typeql')\nlocal ns=tq.namespace('owner')\nns.Item=tq.dimension()\nns.Item:with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal value=ns.Item.field\nreturn true\n";
     fs::write(fixture.0.join("lua/demo/model.lua"), source).unwrap();
     let explorer: Value =
         serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
