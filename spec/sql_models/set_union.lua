@@ -43,15 +43,15 @@ query('distinct', distinct, {
 count('distinct_count', distinct)
 count('independent_count', tq.one_of{first_base,copied_base})
 
-local total = A.amount:sum{by={key=A.optional}}
-local grouped = total:defined()
-local keys = grouped:with_namespace(group_keys)
+local total = A.amount:sum{by=A.optional}
+local grouped = A.optional:image{'key'}
 local groups = tq.one_of{grouped,grouped}
-query('groups', groups, {key=keys.key, total=total})
+query('groups', groups, {key=grouped.key, total=total})
 
-local by = {key=A.optional:cube()}
-local cube_view = tq.namespace('sql.union.cube')
-local cube = tq.cube{namespace=cube_view,by=by,metrics={value=A.amount:sum{by=by}}}
+local report = require('spec.grouped_report')
+local cube = report(A, tq.namespace('sql.union.first'), function(input) return {key=input.optional} end,
+  {'key'}, {{},{'key'}},
+  {value=function(input,key) return input.amount:sum{by=key} end})
 count('cube_count', tq.one_of{cube,cube})
 
 local tags = tq.namespace('sql.union.tags')

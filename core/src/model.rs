@@ -99,9 +99,6 @@ pub enum Plan {
     Image {
         result_source: Source,
     },
-    Cube {
-        result_source: Source,
-    },
     Cross {
         left: Id,
         right: Id,
@@ -133,7 +130,6 @@ impl Plan {
         match self {
             Self::Result { .. } => "result",
             Self::Image { .. } => "image",
-            Self::Cube { .. } => "cube",
             Self::Cross { .. } => "cross",
             Self::Values { .. } => "values",
             Self::Table { .. } => "table",
@@ -170,64 +166,5 @@ pub struct Relation {
 pub(crate) enum MetricShape {
     Scalar,
     Row,
-    Pair {
-        components: usize,
-        contains_rollup: bool,
-    },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
-pub enum CubeProjection {
-    Value {
-        cast: CubeCast,
-        rolled: bool,
-        keyed: bool,
-    },
-    RawValue,
-    Key,
-    Grouping,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
-pub enum CubeCast {
-    Variant,
-    String,
-    Number,
-    Boolean,
-    DateTime,
-    Date,
-    Time,
-}
-
-impl CubeCast {
-    pub(crate) fn from_storage(storage: crate::storage_kind::StorageKind) -> Self {
-        use crate::storage_kind::StorageKind as Kind;
-        match storage {
-            Kind::String => Self::String,
-            Kind::Number => Self::Number,
-            Kind::Boolean => Self::Boolean,
-            Kind::DateTime => Self::DateTime,
-            Kind::Date => Self::Date,
-            Kind::Time => Self::Time,
-            _ => Self::Variant,
-        }
-    }
-
-    pub(crate) fn sql(self) -> Option<&'static str> {
-        Some(match self {
-            Self::String => "VARCHAR",
-            Self::Number => "DOUBLE",
-            Self::Boolean => "BOOLEAN",
-            Self::DateTime => "TIMESTAMP_TZ",
-            Self::Date => "DATE",
-            Self::Time => "TIME",
-            Self::Variant => return None,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
-pub struct CubeRole {
-    pub name: String,
-    pub rolled: bool,
-}

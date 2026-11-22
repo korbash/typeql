@@ -1801,7 +1801,6 @@ return item"#;
         "read",
         "read:defined()",
         "tq.one_of{read,read}",
-        "read:count{by={row=read}}",
     ] {
         let model = Model::new(&[(
             "demo/model.lua",
@@ -1970,7 +1969,7 @@ return flag"#;
 fn h_catalog_duplicates_are_preserved_until_an_explicit_grouped_decoder() {
     let source = r#"local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();local item=ns.Item:with_namespace(ns);item:declare('id',tq.String,{inverse=true});item:declare('copies',tq.Number)
 local source=tq.catalog{schema=item,rows={{id='same',copies=1},{id='same',copies=1},{id='',copies=1}}};local decoded=tq.file_namespace('decoded');tq.set_default_namespace(decoded)
-item:from(source,function(read) local raw=read:with_namespace(source.columns);local copies=read:count{by={id=raw.id}};local rows=copies:defined();local out=rows:with_namespace(decoded);out.copies=copies;return out end,{identity='id'});return item"#;
+item:from(source,function(read) local raw=read:with_namespace(source.columns);local rows=raw.id:image{'id'};rows.copies=read:count{by=raw.id};decoded:with_fields_in(decoded).Rows=rows;return decoded.Rows:with_namespace(decoded) end,{identity='id'});return item"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);

@@ -35,7 +35,7 @@ local Observation=schema.Observation:with_namespace(schema)
 local out=schema.Group:with_namespace(tq.file_namespace('totals'))
 out.id=schema.Group:with_namespace(schema).id
 tq.set_default_namespace(tq.file_namespace('group_keys'))
-local key={by={group=Observation.group}}
+local key={by=Observation.group}
 out.total=Observation.amount:sum(key)
 out.amounts=Observation.amount:count(key)
 out.distinct_amounts=Observation.amount:uniq(key)
@@ -64,7 +64,7 @@ local tq=require('typeql')
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 local schema=require('demo.observations')
 local observed=schema.Observation:with_namespace(schema)
-local total=observed.amount:sum{by={group=observed.group}}
+local total=observed.amount:sum{by=observed.group}
 local out=total:defined():with_namespace(tq.file_namespace('populated'))
 out.id=schema.Group:with_namespace(schema).id
 out.total=total
@@ -329,14 +329,23 @@ local tq=require('typeql')
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 local schema=require('demo.observations')
 local rows=schema.Observation:with_namespace(schema)
-local output=tq.file_namespace('totals')
-local by={key=rows.note:cube()}
-local options={by=by}
-local cube=tq.cube{namespace=output,by=by,metrics={
-  sum=rows.amount:sum(options),count=rows.amount:count(options),uniq=rows.amount:uniq(options),
-  avg=rows.amount:avg(options),min=rows.amount:min(options),max=rows.amount:max(options),
-}}
-return cube:with_namespace(output)
+local factory=require('spec.grouped_report')
+local measures={}
+for _,name in ipairs{'sum','count','uniq','avg','min','max'} do
+  measures[name]=function(input,key)
+    local amount=input.amount
+    return ({
+      sum=function() return amount:sum{by=key} end,
+      count=function() return amount:count{by=key} end,
+      uniq=function() return amount:uniq{by=key} end,
+      avg=function() return amount:avg{by=key} end,
+      min=function() return amount:min{by=key} end,
+      max=function() return amount:max{by=key} end,
+    })[name]()
+  end
+end
+return factory(rows,schema,function(input) return {key=input.note} end,
+  {'key'}, {{},{'key'}}, measures)
 "#;
     let model = Model::new(&[("demo/observations.lua", AGGREGATE_SOURCE), ("demo/model.lua", query)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
@@ -346,8 +355,8 @@ return cube:with_namespace(output)
             {"name":"group","kind":"number"},{"name":"flag","kind":"boolean"},{"name":"day","kind":"date"}],
         "rows":[{"id":1,"note":null,"amount":100}]}],
         "queries":[{"name":"empty cube total","sql":result["sql"],
-        "parameters":result["parameters"],"expected":[{"key":null,"sum":null,"count":null,"uniq":null,
-        "avg":null,"min":null,"max":null,"level":"[]","__typeql_axis_1":null,"__typeql_grouping_1":1}]}]});
+        "parameters":result["parameters"],"expected":[{"key":"all","sum":null,"count":null,"uniq":null,
+        "avg":null,"min":null,"max":null,"level":""}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
@@ -385,7 +394,7 @@ bind(deal,deals,{'id','buyer','amount'},false,'deal')
 local output=tq.file_namespace('metrics')
 local bot=Bot:with_namespace(output)
 tq.set_default_namespace(tq.file_namespace('group_keys'))
-local key={by={buyer=deal.buyer}}
+local key={by=deal.buyer}
 bot.deal_count=Deal:count(key)
 bot.deal_min=deal.amount:min(key)
 local users_out=User:with_namespace(output)
@@ -438,7 +447,7 @@ local function bind(target,name,field)
 end
 bind(rate,'rates','value')
 bind(event,'events','timestamp')
-local mapping=rate.value:min{by={day=rate.id}}
+local mapping=rate.value:min{by=rate.id}
 local out=Event:with_namespace(tq.file_namespace('asof'))
 out.id=event.id
 out.hour=event.timestamp:to_hour()

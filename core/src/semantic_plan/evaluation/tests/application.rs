@@ -378,13 +378,7 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
             arguments: vec![crate::storage::cell_operation::Argument::Table(
                 [(
                     cell_operation::TableKey::Name("by".into()),
-                    cell_operation::Argument::Table(
-                        [(
-                            cell_operation::TableKey::Name("buyer".into()),
-                            cell_operation::Argument::Input(1),
-                        )]
-                        .into(),
-                    ),
+                    cell_operation::Argument::Input(1),
                 )]
                 .into(),
             )],
@@ -575,13 +569,7 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
             arguments: vec![crate::storage::cell_operation::Argument::Table(
                 [(
                     cell_operation::TableKey::Name("by".into()),
-                    cell_operation::Argument::Table(
-                        [(
-                            cell_operation::TableKey::Name("buyer".into()),
-                            cell_operation::Argument::Input(1),
-                        )]
-                        .into(),
-                    ),
+                    cell_operation::Argument::Input(1),
                 )]
                 .into(),
             )],
@@ -593,7 +581,6 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     let declaration = CellFormula {
         operation: crate::storage::cell_operation::Operation::Formula {
             unique: false,
-            cube_measure: false,
         },
         inputs: vec![
             CellInput::Cell(users.clone()),
@@ -654,7 +641,6 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     let declaration = CellFormula {
         operation: crate::storage::cell_operation::Operation::Formula {
             unique: false,
-            cube_measure: false,
         },
         inputs: vec![CellInput::Cell(users), CellInput::Cell(filtered)],
     };

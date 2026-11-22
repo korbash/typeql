@@ -10,33 +10,39 @@ impl Evaluator {
             return Err("image requires a scalar metric".into());
         };
         let (_, value) = fetch(key)?;
-        let dtype = match (value.r#type, value.value) {
+        let (dtype, nullable) = match (value.r#type, value.value) {
             (StaticType::Metric(dtype), Value::Metric(plan))
                 if plan.shape == crate::model::MetricShape::Scalar =>
             {
-                dtype.result
+                (dtype.result, plan.properties.nullable)
             }
             (_, Value::Error(cause)) => return Err(cause.into()),
             _ => return Err("image requires a scalar metric".into()),
         };
         let dtype = dtype.without_null(self.builtins.require("Null")?)?;
+        let source = Source::Input(*key);
+        let input = if nullable {
+            Source::Filter {
+                input: Box::new(source),
+                predicate: Expr::Node(Box::new(Expression {
+                    meta: crate::formula::Metadata {
+                        negated: true,
+                        ..Default::default()
+                    },
+                    kind: crate::formula::ExpressionKind::NullCheck {
+                        value: Expr::Input(*key),
+                    },
+                })),
+            }
+        } else {
+            source
+        };
         Completed::new(
             Value::Set {
                 plan: super::super::values::SetPlan::Static(dtype.clone()),
                 source: Some(Source::Image {
-                    input: Box::new(Source::Filter {
-                        input: Box::new(Source::Input(key.clone())),
-                        predicate: Expr::Node(Box::new(Expression {
-                            meta: crate::formula::Metadata {
-                                negated: true,
-                                ..Default::default()
-                            },
-                            kind: crate::formula::ExpressionKind::NullCheck {
-                                value: Expr::Input(key.clone()),
-                            },
-                        })),
-                    }),
-                    key: Expr::Input(key.clone()),
+                    input: Box::new(input),
+                    key: Expr::Input(*key),
                 }),
             },
             StaticType::Set(dtype),

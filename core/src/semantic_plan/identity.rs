@@ -13,7 +13,6 @@ pub enum BuiltinKind {
     Duration,
     CalendarDuration,
     Record,
-    Pair,
 }
 impl BuiltinKind {
     pub(crate) fn name(&self) -> &'static str {
@@ -28,7 +27,6 @@ impl BuiltinKind {
             Self::Duration => "Duration",
             Self::CalendarDuration => "CalendarDuration",
             Self::Record => "Record",
-            Self::Pair => "Pair",
         }
     }
 }

@@ -828,32 +828,6 @@
       ],
       "additionalProperties": true
     },
-    "Grouping": {
-      "type": "object",
-      "properties": {
-        "cube": {
-          "type": "object",
-          "properties": {
-            "schema": { "type": "string" },
-            "axes": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "role": { "type": "string" },
-                  "key": { "type": "string" },
-                  "grouping": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
-                },
-                "required": ["role", "key", "grouping"]
-              }
-            }
-          },
-          "required": ["schema", "axes"]
-        }
-      },
-      "required": ["cube"],
-      "additionalProperties": true
-    },
     "Inspection": {
       "type": "object",
       "properties": {
@@ -902,9 +876,6 @@
           "items": {
             "$ref": "#/$defs/LiteralVariant"
           }
-        },
-        "grouping": {
-          "$ref": "#/$defs/Grouping"
         },
         "version": {
           "const": 1
@@ -1116,16 +1087,6 @@
           "const": "lua"
         },
         "nullable": {
-          "anyOf": [
-            {
-              "const": false
-            },
-            {
-              "const": true
-            }
-          ]
-        },
-        "groupKey": {
           "anyOf": [
             {
               "const": false
@@ -2719,9 +2680,6 @@
         },
         "inspection": {
           "$ref": "#/$defs/Inspection"
-        },
-        "grouping": {
-          "$ref": "#/$defs/Grouping"
         },
         "configuration": {
           "$ref": "#/$defs/Configuration"

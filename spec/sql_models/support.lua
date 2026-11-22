@@ -4,9 +4,13 @@ local M = {}
 function M.queries(group)
   local namespace = 'sql.' .. group
   local registry = tq.namespace(namespace)
-  return function(name, dimension, fields)
-    registry[name] = dimension
-    local out = dimension:with_namespace(tq.namespace(namespace .. '.' .. name))
+  return function(name, dimension, fields, prepared)
+    if prepared then
+      registry:with_fields_in(tq.namespace(namespace .. '.' .. name .. '.prepared'))[name] = dimension
+    else
+      registry[name] = dimension
+    end
+    local out = registry[name]:with_namespace(tq.namespace(namespace .. '.' .. name))
     for field, expr in pairs(fields) do out[field] = expr end
     return out
   end

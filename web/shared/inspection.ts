@@ -14,6 +14,5 @@ export type {
   Construction,
   ScopedMetric,
   RelatedModels,
-  Grouping,
   Inspection
 } from './wire.generated.ts';

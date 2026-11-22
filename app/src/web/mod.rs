@@ -1,7 +1,6 @@
 mod address;
 mod auth;
 mod code;
-mod cube_rows;
 mod freshness;
 pub use freshness::frontend_is_current;
 mod in_flight;
@@ -404,9 +403,6 @@ async fn route(
                 // The saved SQL compiler returns a projection. The wire
                 // inspection field belongs to the separate Explorer document.
                 fields.remove("inspection");
-                if fields.get("grouping").is_some_and(Value::is_null) {
-                    fields.remove("grouping");
-                }
             }
             if path == "/api/compile" {
                 let arguments = if preview["configuration"]["signature"]["kind"] == "function" {
@@ -468,11 +464,9 @@ async fn route(
                 app.sql_tasks
                     .spawn(async move {
                         let _permit = permit;
-                        let cube = preview["grouping"]["cube"].clone();
-                        let result = backend
+                        backend
                             .execute(database, preview, parameters, limit, cancel)
-                            .await?;
-                        cube_rows::decode(result, &cube)
+                            .await
                     })
                     .await
                     .map_err(ApiError::internal)??

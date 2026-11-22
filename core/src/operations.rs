@@ -144,7 +144,7 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
     (
         "typeql.dimension",
         false,
-        &[Method::Cube.name(), Method::Top.name()],
+        &[Method::Top.name()],
     ),
     (
         "typeql.window",
@@ -157,7 +157,6 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
         false,
         &[Method::Filter.name(), "rename"],
     ),
-    ("typeql.pair", false, &[]),
 ];
 pub(crate) struct Methods<'a> {
     pub(crate) groups: &'a [String],
@@ -182,7 +181,6 @@ impl Methods<'_> {
             let applicable = match name {
                 "typeql.symbol" => true,
                 "typeql.record" | "typeql.row_transform" => self.shape == Row,
-                "typeql.pair" => matches!(self.shape, Pair { .. }),
                 _ => self.shape == Scalar,
             };
             applicable.then_some(MethodGroup {
@@ -367,7 +365,6 @@ impl Methods<'_> {
 /// Classifies the evaluator and lowering of every executable built-in method.
 pub(crate) enum Evaluation {
     Aggregate,
-    Cube,
     Membership,
     Parameter,
     Apply,
@@ -395,7 +392,6 @@ pub(crate) enum SqlSyntax {
     Timestamp,
     ConvertTimezone,
     Tuple,
-    CompactTuple,
     FactKey,
     UtcDate,
     UtcWeek,
@@ -468,7 +464,6 @@ builtins! {
         Max => "max", Evaluation::Aggregate, None;
         Count => "count", Evaluation::Aggregate, None;
         Uniq => "uniq", Evaluation::Aggregate, None;
-        Cube => "cube", Evaluation::Cube, None;
         Is => "is", Evaluation::Membership, Some(("Bool", 1, usize::MAX));
         IsNot => "is_not", Evaluation::Membership, Some(("Bool", 1, usize::MAX));
         Parameter => "parameter", Evaluation::Parameter, None;
@@ -549,7 +544,6 @@ builtins! {
         ToTimestamp => "to_timestamp", "Time", 1, 2, SqlSyntax::Timestamp;
         ConvertTimezone => "convert_timezone", "Time", 2, 2, SqlSyntax::ConvertTimezone;
         Tuple => "tuple", "", 1, usize::MAX, SqlSyntax::Tuple;
-        CompactTuple => "compact_tuple", "", 1, usize::MAX, SqlSyntax::CompactTuple;
         FactKey => crate::model::FACT_KEY, "", 2, 2, SqlSyntax::FactKey;
         UtcDate => "utc_date", "Time", 1, 1, SqlSyntax::UtcDate;
         UtcWeek => "utc_week", "Time", 1, 1, SqlSyntax::UtcWeek;

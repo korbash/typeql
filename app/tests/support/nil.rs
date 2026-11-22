@@ -33,7 +33,7 @@ fn nil_export_replacement_reopen_and_comparison_error_repair_rebuild_saved_users
     assert_eq!(result["formula"]["operation"], "formula");
     assert_eq!(
         result["formula"]["literals"],
-        json!({"unique":false,"cube_measure":false})
+        json!({"unique":false})
     );
     let body = model.rpc(
         "typeql/inspect",

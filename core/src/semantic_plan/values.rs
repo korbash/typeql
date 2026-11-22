@@ -35,11 +35,6 @@ pub(crate) enum Source {
         input: Box<Source>,
         dimensions: Vec<Expr>,
     },
-    Cube {
-        input: Box<Source>,
-        axes: Vec<Expr>,
-        schema: super::CubeSchema,
-    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct MetricType {
@@ -139,7 +134,7 @@ impl Completed {
 impl Expr {
     pub(crate) fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
         match self {
-            Expr::Input(id) | Expr::PairElement { input: id, .. } => visit(id),
+            Expr::Input(id) => visit(id),
             Expr::Apply { function, receiver }
             | Expr::Lookup {
                 function, receiver, ..
@@ -189,6 +184,17 @@ impl Source {
         }
     }
 
+    fn observed_keys(&self) -> Option<(&Self, &Expr)> {
+        match self {
+            Self::Image { input, key } => Some((input, key)),
+            Self::Group { input, dimensions } => match dimensions.as_slice() {
+                [key] => Some((input, key)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Exact population inclusion justified by the expression itself. A filter
     /// only removes facts; a union requires coverage of every input population.
     /// This never guesses inclusion between two independent physical reads.
@@ -198,6 +204,13 @@ impl Source {
         }
         if let Source::Filter { input, .. } = receiver {
             return self.covers(input);
+        }
+        if let (Some((input, key)), Some((candidate, other_key))) =
+            (self.observed_keys(), receiver.observed_keys())
+        {
+            return Ok(crate::storage::canonical_key(key)?
+                == crate::storage::canonical_key(other_key)?
+                && input.covers(candidate)?);
         }
         if let Source::Union(parts) = receiver {
             for part in parts {
@@ -236,7 +249,7 @@ impl Source {
             Source::Read { .. } => true,
             Source::Filter { .. } => true,
             Source::Image { .. } => true,
-            Source::Group { .. } | Source::Cube { .. } => include_groups,
+            Source::Group { .. } => include_groups,
             Source::Union(parts) => parts
                 .iter()
                 .any(|part| part.dynamic_population(include_groups)),
@@ -268,12 +281,7 @@ impl Source {
                 input.visit_inputs(visit)?;
                 key.visit_inputs(visit)
             }
-            Source::Group { input, dimensions }
-            | Source::Cube {
-                input,
-                axes: dimensions,
-                ..
-            } => {
+            Source::Group { input, dimensions } => {
                 input.visit_inputs(visit)?;
                 for expr in dimensions {
                     expr.visit_inputs(visit)?;
@@ -394,15 +402,6 @@ pub(crate) fn resolve_source(
             Source::Group { input, dimensions } => Ok(Source::Group {
                 input: Box::new(walk(input, formula, fetch, active)?),
                 dimensions: dimensions.clone(),
-            }),
-            Source::Cube {
-                input,
-                axes,
-                schema,
-            } => Ok(Source::Cube {
-                input: Box::new(walk(input, formula, fetch, active)?),
-                axes: axes.clone(),
-                schema: schema.clone(),
             }),
         }
     }

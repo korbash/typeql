@@ -24,12 +24,7 @@ impl Evaluator {
         }
         let (domain, result, mut properties) = match (&parent.value, &parent.r#type) {
             (Value::Metric(plan), StaticType::Metric(dtype)) => {
-                if !matches!(
-                    plan.shape,
-                    crate::model::MetricShape::Scalar | crate::model::MetricShape::Pair { .. }
-                ) {
-                    return Err("projection requires a scalar product or pair".into());
-                }
+                crate::metrics::require_scalar(plan.shape, "projection")?;
                 (
                     dtype.domain.clone(),
                     dtype.result.clone(),
@@ -73,7 +68,6 @@ impl Evaluator {
     pub(super) fn product(
         &mut self,
         formula: &CellFormula,
-        pair: bool,
         named: bool,
         fields: &[cell_operation::Component],
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
@@ -118,19 +112,8 @@ impl Evaluator {
             };
             values.push(value);
         }
-        let shape = if pair {
-            let mut contains_rollup = false;
-            for value in &values {
-                contains_rollup |= super::aggregate::cube_marker(&value.expression, fetch)?;
-            }
-            crate::model::MetricShape::Pair {
-                components: values.len(),
-                contains_rollup,
-            }
-        } else {
-            crate::model::MetricShape::Scalar
-        };
-        let result = super::super::product::apply(pair, named.then_some(names.as_slice()), values)?;
+        let shape = crate::model::MetricShape::Scalar;
+        let result = super::super::product::apply(named.then_some(names.as_slice()), values)?;
         let domain = match result.source.declared_input()? {
             Some(id) => match &inputs
                 .iter()

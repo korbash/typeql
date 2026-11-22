@@ -493,6 +493,7 @@ expression_kinds! {
         value: Datum => data,
     },
     "null" => Null {},
+    "unit" => Unit {},
     "parameter" => Parameter { name: String => data },
     "binary" => Binary {
         operator: Operator => data,
@@ -557,17 +558,6 @@ expression_kinds! {
         #[serde(default)]
         order_by: Vec<E> => exprs,
     },
-    "cube" => Cube { value: E => expr },
-    "cube_axis" => CubeAxis {
-        row: E => expr,
-        index: usize => data,
-        projection: crate::model::CubeProjection => data,
-    },
-    "cube_level" => CubeLevel {
-        row: E => expr,
-        roles: Vec<crate::model::CubeRole> => data,
-    },
-    "grouping_flag" => GroupingFlag { value: E => expr },
     "top" => Top {
         value: E => expr,
         by: E => expr,
@@ -575,10 +565,6 @@ expression_kinds! {
         limit: u64 => data,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_source: Option<S> => optional_source,
-    },
-    "pair" => Pair {
-        #[serde(default)]
-        values: Vec<E> => exprs,
     },
     "metric_relation" => MetricRelation {
         parent: E => expr,

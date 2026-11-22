@@ -4,8 +4,6 @@ local tq=require('typeql')
 local objects=require('examples.dimensions.builtin_schema')
 local ns=tq.namespace('builtin_schema')
 tq.use(ns)
-local keys=tq.file_namespace('group_keys')
-tq.set_default_namespace(keys)
 local function catalog(name,values)
   local dimension=objects[name];local schema=dimension:with_namespace(ns)
   local rows={};for _,value in ipairs(values) do rows[#rows+1]={value=value} end
@@ -13,10 +11,9 @@ local function catalog(name,values)
   local decoded=tq.file_namespace(name)
   schema:from(source,function(read)
     local raw=read:with_namespace(source.columns)
-    local grouped=read:count{by={[name]=raw.value}}:defined()
-    local output=grouped:with_namespace(decoded)
-    output.value=grouped:with_namespace(keys)[name]
-    return output
+    local grouped=raw.value:image{'value'}
+    decoded:with_fields_in(decoded).Values=grouped
+    return decoded.Values:with_namespace(decoded)
   end,{identity='value'})
   return dimension
 end
@@ -27,9 +24,11 @@ local Countries=tq.one_of{Europe,Asia}
 local shared=Countries:filter(Countries:is(Europe))
 local outside=Countries:filter(Countries:is(Europe):not_())
 local combined=tq.namespace('builtin_countries')
-Countries:with_namespace(combined).value=Countries:case{
+Countries.value=Countries:case{
   {Europe,Europe:with_namespace(ns).value},{Asia,Asia:with_namespace(ns).value},
 }
+combined:with_fields_in(combined).Countries=Countries
+Countries=combined.Countries
 tq.use(combined)
 local Grid=tq.product{country=Countries,channel=Channels}
 local CountryPairs=tq.product{origin=Europe,destination=Europe}
@@ -53,11 +52,11 @@ exports.shared=shared
 local common=exports.shared:with_namespace(tq.namespace('builtin_query.shared'));common.country=Europe:with_namespace(ns).value
 exports.outside=outside
 local other=exports.outside:with_namespace(tq.namespace('builtin_query.outside'));other.country=Asia:with_namespace(ns).value
-exports.grid=Grid
+exports:with_fields_in(tq.file_namespace('grid_roles')).grid=Grid
 local grid=exports.grid:with_namespace(tq.namespace('builtin_query.grid'));grid.country=Grid.country.value;grid.channel=Grid.channel.value
-exports.self_product=CountryPairs
+exports:with_fields_in(tq.file_namespace('pair_roles')).self_product=CountryPairs
 local pairs=exports.self_product:with_namespace(tq.namespace('builtin_query.self_product'));pairs.a=CountryPairs.origin.value;pairs.b=CountryPairs.destination.value
-exports.nested=Nested
+exports:with_fields_in(tq.file_namespace('nested_roles')).nested=Nested
 local nested=exports.nested:with_namespace(tq.namespace('builtin_query.nested'));nested.country=Nested.market.country.value;nested.channel=Nested.market.channel.value;nested.asia=Nested.asia.value
 exports.values=Event
 local values=exports.values:with_namespace(tq.namespace('builtin_query.values'))
@@ -70,8 +69,10 @@ temporal.week=event.at:to_week();temporal.month=event.at:to_month();temporal.qua
 temporal.next_hour=hour+tq.hours(1);temporal.finer=hour+tq.minutes(1);temporal.next_month=event.at:to_month()+tq.months(1)
 temporal.work_seconds=(event.work+event.work):in_seconds();temporal.elapsed_seconds=((hour+tq.hours(1))-hour):in_seconds()
 temporal.optional_hour=event.optional_at:to_hour();temporal.aligned_hour=event.at:is(tq.Hour)
-local key={day=day,active=event.active}
-local daily_amount=event.amount:sum{by=key};local Daily=daily_amount:defined();exports.daily=Daily
-local daily=exports.daily:with_namespace(tq.namespace('builtin_query.daily'))
-daily.day=Daily:with_namespace(keys).day;daily.active=Daily:with_namespace(keys).active;daily.total=daily_amount;daily.count=Event:count{by=key}
+local observed=Event:filter(event.active:is_not()):with_namespace(ns)
+local key=tq.tuple{day=observed.at:to_day(),active=observed.active}
+local Daily=key:image()
+Daily.total=observed.amount:sum{by=key}
+Daily.count=observed:count{by=key}
+exports:with_fields_in(tq.namespace('builtin_query.daily')).daily=Daily
 return values

@@ -98,7 +98,6 @@ pub(crate) fn storage_capabilities(
         Kind::Date => result.extend(["ordered", "date"]),
         Kind::Time => result.extend(["ordered", "time"]),
         Kind::Record => result.extend(["record", "row_transform"]),
-        Kind::Pair => result.push("pair"),
         _ => {}
     }
     let mut names = Vec::new();

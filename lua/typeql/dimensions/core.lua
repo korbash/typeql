@@ -133,6 +133,5 @@ for _,mt in ipairs{expr_mt,decl_mt} do
   mt.__unm=function(value) return require('typeql.runtime.declarations').unary(value,'-') end
   mt.__call=function(value,...) return require('typeql.runtime.declarations').call(value,...) end
 end
-function M.pair(...) return require("typeql.runtime.declarations").product("pair",...) end
 function M.tuple(...) return require("typeql.runtime.declarations").product("tuple",...) end
 return M

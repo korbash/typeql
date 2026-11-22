@@ -60,9 +60,9 @@ return {
       {id=3,previous=null},{id=4,previous=null},{id=5,previous=null},
     }),
     query('cube',{
-      {site='north',level='["site"]',value=40,__typeql_axis_1='"north"',__typeql_grouping_1=0},
-      {site='south',level='["site"]',value=7,__typeql_axis_1='"south"',__typeql_grouping_1=0},
-      {site=null,level='[]',value=47,__typeql_axis_1=null,__typeql_grouping_1=1},
+      {site='north',level='site',value=40},
+      {site='south',level='site',value=7},
+      {site='all',level='',value=47},
     }),
   },
 }

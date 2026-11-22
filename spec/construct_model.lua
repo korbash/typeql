@@ -9,11 +9,15 @@ native.construction_scope(function()
     require('examples.project')
   end
   local value=require(name)
-  if name=='spec.cube_support' then
-    local rows=value('cube_input')
-    local by={day=rows.day:cube(),country=rows.country:cube()}
+  if name=='spec.readings_fixture' then
+    local rows, columns = value('report_input')
+    local report = require('spec.grouped_report')
+    local totals = report(rows, columns,
+      function(input) return {day=input.day,country=input.country} end,
+      {'country','day'}, {{},{'country'},{'day'},{'country','day'}},
+      {total=function(input,key) return input.amount:sum{by=key} end})
     local ns=tq.file_namespace('example_cube')
-    tq.cube{namespace=ns,by=by,metrics={total=rows.amount:sum{by=by}}}
+    ns:with_fields_in(ns).Totals=totals
   end
   require('typeql.runtime.declarations').flush()
 end)

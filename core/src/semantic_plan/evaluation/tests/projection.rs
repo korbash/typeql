@@ -42,11 +42,9 @@ fn product(
     cells: &mut Cells,
     parts: &[CellId],
     names: Option<&[&str]>,
-    pair: bool,
 ) -> CellId {
     let formula = CellFormula {
         operation: Operation::Product {
-            pair,
             named: names.is_some(),
             fields: parts
                 .iter()
@@ -88,13 +86,12 @@ fn public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells(
     let a = constant(&mut cells, &domain, &item, &types["Integer"], 11);
     let b = constant(&mut cells, &domain, &item, &types["Integer"], 22);
     let text = constant(&mut cells, &domain, &item, &types["String"], 0);
-    for pair in [false, true] {
+    {
         let parent = product(
             &mut e,
             &mut cells,
             &[a.clone(), b.clone(), text.clone()],
             None,
-            pair,
         );
         let (f, right) = projection(&mut e, &mut cells, &parent, "right");
         assert!(f.inputs.contains(&CellInput::Cell(parent.clone())));
@@ -124,7 +121,7 @@ fn public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells(
             dtype.result.hash().unwrap(),
             types["Integer"].hash().unwrap()
         );
-        // Presentation resolves PairElement through the preceding projection.
+        // Presentation resolves the nested tuple through the preceding projection.
         let nested = insert(&mut cells, f, nested);
         let graph = sql_fixture::dimension(&cells, &nested, "projected",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap()).unwrap();
         let sql = crate::sql::compile_graph(graph).unwrap().sql;
@@ -135,7 +132,6 @@ fn public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells(
         &mut cells,
         &[a, b],
         Some(&["buyer", "seller"]),
-        false,
     );
     let (first, buyer) = projection(&mut e, &mut cells, &named, "buyer");
     let (second, seller) = projection(&mut e, &mut cells, &named, "seller");
@@ -150,7 +146,7 @@ fn public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells(
 }
 
 #[test]
-fn selected_nullable_pair_projection_preserves_whole_parent_guard_original_error_and_repair() {
+fn selected_nullable_tuple_projection_preserves_whole_parent_guard_original_error_and_repair() {
     let (types, item) = setup();
     let mut e = Evaluator::new(&types).unwrap();
     let mut cells = Cells::new();
@@ -161,7 +157,6 @@ fn selected_nullable_pair_projection_preserves_whole_parent_guard_original_error
         &mut cells,
         &[integer.clone(), integer.clone(), integer.clone()],
         None,
-        true,
     );
     let key = item.clone();
     let null = e.builtins["Null"].clone();

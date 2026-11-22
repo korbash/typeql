@@ -21,6 +21,16 @@ pub(super) fn has_fact_domain(plan: &Relation) -> bool {
     )
 }
 
+fn fact_field(plan: Id) -> Expression {
+    Expression {
+        meta: Default::default(),
+        kind: ExpressionKind::Field {
+            plan,
+            name: KEY.into(),
+        },
+    }
+}
+
 impl Compiler {
     /// Build the key of a typed fact without changing its projected value.
     pub(super) fn fact_key(&mut self, id: Id) -> Result<Option<Id>> {
@@ -29,22 +39,6 @@ impl Compiler {
             return Ok(Some(self.tag_fact(id, domain.clone())?));
         }
         let expression = match expression {
-            Expression {
-                meta,
-                kind:
-                    ExpressionKind::CubeAxis {
-                        row,
-                        index,
-                        projection: CubeProjection::Value { keyed: true, .. },
-                    },
-            } => Expression {
-                meta,
-                kind: ExpressionKind::CubeAxis {
-                    row,
-                    index,
-                    projection: CubeProjection::Key,
-                },
-            },
             Expression {
                 kind: ExpressionKind::Top { value, .. },
                 ..
@@ -57,6 +51,28 @@ impl Compiler {
                 ..
             } => return Ok(Some(key)),
             Expression {
+                kind: ExpressionKind::Call { name, arguments },
+                ..
+            } if name.starts_with("tuple_left_keyed_")
+                || name.starts_with("tuple_right_keyed_") =>
+            {
+                let Some(key) = self.fact_key(arguments[0])? else {
+                    return Ok(None);
+                };
+                let side = if name.starts_with("tuple_left_") {
+                    "left"
+                } else {
+                    "right"
+                };
+                Expression {
+                    meta: Default::default(),
+                    kind: ExpressionKind::Call {
+                        name: format!("tuple_{side}_any"),
+                        arguments: vec![key],
+                    },
+                }
+            }
+            Expression {
                 meta,
                 kind:
                     ExpressionKind::Call {
@@ -65,6 +81,21 @@ impl Compiler {
                     },
             } if name == "tuple" => {
                 let mut typed = false;
+                if let Some(fields) = &meta.named_fields {
+                    let roles = fields
+                        .iter()
+                        .map(|field| field.name.as_str())
+                        .collect::<Vec<_>>();
+                    let roles = serde_json::to_string(&roles).map_err(|error| error.to_string())?;
+                    let label = format!("tuple roles {roles}");
+                    arguments.push(self.graph.expressions.add(Expression {
+                        meta: Default::default(),
+                        kind: ExpressionKind::Literal {
+                            value: label.into(),
+                        },
+                    })?);
+                    typed = true;
+                }
                 for value in &mut arguments {
                     if let Some(key) = self.fact_key(*value)? {
                         *value = key;
@@ -75,7 +106,7 @@ impl Compiler {
                     return Ok(None);
                 }
                 Expression {
-                    meta,
+                    meta: Default::default(),
                     kind: ExpressionKind::Call { name, arguments },
                 }
             }
@@ -84,20 +115,18 @@ impl Compiler {
                 ..
             } if name == FACT => {
                 let population = self.plan(plan)?;
-                let image_key = if matches!(population.plan, Plan::Image { .. }) {
-                    let identity = population.schema.iter().find(|column| Some(&column.name) == population.identity.as_ref()).and_then(|column| column.expression).ok_or("image has no logical key")?;
-                    self.fact_key(identity)?.is_some()
-                } else {
-                    false
-                };
-                if matches!(population.plan, Plan::Union { .. }) || image_key {
-                    Expression {
-                        meta: Default::default(),
-                        kind: ExpressionKind::Field {
-                            plan,
-                            name: KEY.into(),
-                        },
+                let exact = match &population.plan {
+                    Plan::Union { .. } => true,
+                    Plan::Image { result_source } => {
+                        let [key] = result_source.dimensions() else {
+                            return Err("image must have one key".into());
+                        };
+                        self.fact_key(*key)?.is_some()
                     }
+                    _ => false,
+                };
+                if exact {
+                    fact_field(plan)
                 } else if has_fact_domain(&population) {
                     return Ok(Some(self.tag_fact(id, population.fact_domain.unwrap())?));
                 } else {
@@ -245,12 +274,22 @@ impl Compiler {
         let Some(left_key) = self.fact_key(left)? else {
             return Ok((left, right));
         };
-        let right_key = match self.fact_key(right)? {
-            Some(key) => Some(key),
-            None => source
-                .grouping()
-                .map(|group| self.group_fact_key(group.dimensions()))
-                .transpose()?,
+        let right_key = if let Some(key) = self.fact_key(right)? {
+            Some(key)
+        } else {
+            match self.expr(right)?.kind {
+                // A scalar image can be compared as a scalar. When it is a
+                // branch of a union, membership uses the branch identity.
+                ExpressionKind::Field { plan, name }
+                    if name == FACT && matches!(self.plan(plan)?.plan, Plan::Image { .. }) =>
+                {
+                    Some(self.graph.expressions.add(fact_field(plan))?)
+                }
+                _ => source
+                    .grouping()
+                    .map(|group| self.group_fact_key(group.dimensions()))
+                    .transpose()?,
+            }
         };
         Ok(right_key.map_or((left, right), |key| (left_key, key)))
     }
@@ -357,28 +396,9 @@ impl Compiler {
         if !self.compiling.insert(cache.clone()) {
             return Err(format!("cyclic fact identity in {}", p.name).into());
         }
-        let sql = if let Plan::Cube { result_source } = &p.plan {
-            let mut entries = selected
-                .iter()
-                .map(|column| {
-                    Ok(Entry {
-                        name: column.name.clone(),
-                        expression: column.expression.ok_or("cube field has no expression")?,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let expression = p
-                .schema
-                .iter()
-                .find(|column| Some(&column.name) == p.identity.as_ref())
-                .and_then(|column| column.expression)
-                .ok_or("cube has no structural fact expression")?;
-            entries.push(Entry {
-                name: FACT.into(),
-                expression,
-            });
-            self.compile_cube_rows(entries, result_source.clone())?
-        } else if let (Plan::Result { result_source } | Plan::Image { result_source }, None) = (&p.plan, &p.fact_domain) {
+        let sql = if let (Plan::Result { result_source } | Plan::Image { result_source }, None) =
+            (&p.plan, &p.fact_domain)
+        {
             // Bound dimensions have an explicit nominal domain and decoded
             // identity. Only anonymous result populations use grouping keys.
             let source = result_source.clone();

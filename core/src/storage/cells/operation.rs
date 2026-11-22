@@ -33,7 +33,6 @@ pub(crate) enum Operation {
     },
     Formula {
         unique: bool,
-        cube_measure: bool,
     },
     LiftLiteral,
     Literal(Datum),
@@ -68,7 +67,6 @@ pub(crate) enum Operation {
     Case,
     OneOf,
     Product {
-        pair: bool,
         named: bool,
         fields: Vec<Component>,
     },
@@ -76,10 +74,7 @@ pub(crate) enum Operation {
     Image,
     PreparedProjection(Vec<String>),
     PreparedFields(Vec<String>),
-    GroupKey(String),
     Witness,
-    GroupPopulation(Argument),
-    CubeLevel,
     ImplementationRead(String),
     ImplementationColumn(String),
     Error(String),

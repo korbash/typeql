@@ -511,18 +511,6 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
                     .map(|dim| self.expression(dim))
                     .collect::<Result<_>>()?,
             },
-            Source::Cube {
-                input,
-                axes,
-                schema,
-            } => Source::Cube {
-                input: Box::new(self.source(*input)?),
-                axes: axes
-                    .into_iter()
-                    .map(|axis| self.expression(axis))
-                    .collect::<Result<_>>()?,
-                schema,
-            },
             source => source,
         })
     }
@@ -547,10 +535,6 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
     fn expression(&mut self, expression: Expr) -> Result<Expr> {
         Ok(match expression {
             Expr::Input(id) => Expr::Input(self.cell(id)?),
-            Expr::PairElement { input, index } => Expr::PairElement {
-                input: self.cell(input)?,
-                index,
-            },
             Expr::Apply { function, receiver } => Expr::Apply {
                 function: self.cell(function)?,
                 receiver: self.cell(receiver)?,

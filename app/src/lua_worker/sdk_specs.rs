@@ -14,7 +14,7 @@ const MODELS: [&str; 9] = [
     "examples.dimensions.main",
     "examples.dimensions.builtins",
     "examples.reverse_sources",
-    "spec.cube_support",
+    "spec.readings_fixture",
 ];
 
 #[test]

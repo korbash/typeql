@@ -13,8 +13,11 @@ local Reading=require('demo.buckets')
 tq.use('readings',{only={'value'}})
 tq.use('reading_buckets')
 local ns=tq.file_namespace('output');tq.set_default_namespace(ns)
-local total=Reading.value:sum{by={bucket=Reading.bucket}}
-local out=total:defined():with_namespace(ns)
+local total=Reading.value:sum{by=Reading.bucket}
+local population=total:defined()
+local key=Reading.bucket:image{'bucket'}
+local out=population:with_namespace(ns)
+out.bucket=key.bucket
 out.value=total
 require('demo.row_keys')
 require('demo.cube')
@@ -49,8 +52,11 @@ const TOP_GROUPED_INPUT: &str = r#"
 local tq=require('typeql')
 local Reading=require('demo.readings')
 local ns=tq.file_namespace('output');tq.set_default_namespace(ns)
-local score=Reading.value:sum{by={category=Reading.sensor}}
-local out=score:defined():with_namespace(ns)
+local score=Reading.value:sum{by=Reading.sensor}
+local population=score:defined()
+local key=Reading.sensor:image{'category'}
+local out=population:with_namespace(ns)
+out.category=key.category
 out.score=score
 out.bucket=out.category:top{by=out.score,limit=1,other='Other'}
 return out
@@ -63,14 +69,15 @@ local Reading=require('demo.buckets')
 tq.use('readings',{only={'value'}})
 tq.use('reading_buckets')
 local ns=tq.file_namespace('output')
-local by={bucket=Reading.bucket:cube()}
-local Rows=tq.cube{namespace=ns,by=by,metrics={value=Reading.value:sum{by=by}}}
-return Rows:with_namespace(ns)
+local factory=require('spec.grouped_report')
+return factory(Reading,nil,function(input) return {bucket=input.bucket} end,
+  {'bucket'}, {{},{'bucket'}},
+  {value=function(input,key) return input.value:sum{by=key} end})
 "#;
 
 #[test]
 fn saved_top_ranks_summed_categories_and_labels_every_original_row() {
-    let no_bucket = TOP_CUBE.replace("Reading.bucket", "Reading.leading_only");
+    let no_bucket = TOP_CUBE.replace("input.bucket", "input.leading_only");
     let model = Model::new(&[
         ("demo/model.lua", TOP_GROUPS),
         ("demo/readings.lua", WINDOW_READINGS),
@@ -105,17 +112,11 @@ fn saved_top_ranks_summed_categories_and_labels_every_original_row() {
         ranking.contains("ORDER BY SUM(") && ranking.contains("DESC NULLS LAST,"),
         "{ranking}"
     );
-    assert!(
-        cube["sql"].as_str().unwrap().contains("GROUPING("),
-        "{cube}"
-    );
     let group = |bucket: &str, value: u32| json!({"bucket":bucket,"value":value});
     let rollup = |bucket: Option<&str>, value: u32| {
         json!({
-            "bucket":bucket,"value":value,
-            "__typeql_axis_1":bucket.map(|key| json!(key).to_string()),
-            "__typeql_grouping_1":usize::from(bucket.is_none()),
-            "level":if bucket.is_some() { "[\"bucket\"]" } else { "[]" }
+            "bucket":bucket.unwrap_or("all"),"value":value,
+            "level":if bucket.is_some() { "bucket" } else { "" }
         })
     };
     let query = |name: &str, compiled: &Value, expected: Value| json!({"name":name,"sql":compiled["sql"],"parameters":compiled["parameters"],"expected":expected});

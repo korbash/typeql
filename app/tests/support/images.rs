@@ -315,14 +315,16 @@ return Days
 fn scalar_image_sql_drops_null_and_keeps_empty_string() {
     let source = r#"
 local Deal = require('demo.deals')
-return Deal.buyer:image{'address'}
+local People = Deal.buyer:image{'address'}
+People.is_a = People.address:eq('A')
+return People
 "#;
     let model = Model::new(&[("demo/model.lua", source), ("demo/deals.lua", DEALS)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     assert_eq!(
         column_names(&display(&model, "demo/model.lua")),
-        ["address"]
+        ["address", "is_a"]
     );
     let query = aggregate_sql(&model, "demo/model.lua");
     let fixture = json!({
@@ -330,7 +332,7 @@ return Deal.buyer:image{'address'}
             {"id":1,"buyer":"A"}, {"id":2,"buyer":"A"}, {"id":3,"buyer":""}, {"id":4}
         ]))],
         "queries":[{"name":"scalar image","sql":query["sql"],"parameters":query["parameters"],
-            "expected":[{"address":"A"},{"address":""}]}]
+            "expected":[{"address":"A","is_a":true},{"address":"","is_a":false}]}]
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
@@ -550,4 +552,93 @@ return Days
         column_names(&display(&model, "demo/model.lua")),
         ["buyer", "customer", "day"]
     );
+}
+
+#[test]
+fn sales_counts_original_facts_when_all_amounts_are_null() {
+    let source = r#"
+local tq = require('typeql')
+local Deal = require('demo.deals')
+local key = tq.tuple(Deal.buyer, Deal.country)
+local Sales = key:image{'buyer', 'country'}
+Sales.orders = Deal:count{by = key}
+Sales.total = Deal.amount:sum{by = key}
+return Sales
+"#;
+    let model = Model::new(&[("demo/model.lua", source), ("demo/deals.lua", DEALS)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({
+        "tables":[deal_table(json!([
+            {"id":1,"buyer":"B","country":"FR"},
+            {"id":2,"buyer":"B","country":"FR"},
+            {"id":3,"buyer":"B"}
+        ]))],
+        "queries":[{"name":"Sales","sql":query["sql"],"parameters":query["parameters"],
+            "expected":[
+                {"buyer":"B","country":"FR","orders":2,"total":null},
+                {"buyer":"B","country":null,"orders":1,"total":null}
+            ]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn factory_preserves_actual_all_and_unit_keys_at_each_level() {
+    let source = r#"
+local tq = require('typeql')
+local Deal = require('demo.deals')
+local report = require('spec.grouped_report')
+local Rows = report(Deal, tq.namespace('metric_sql'), function(input)
+  return {buyer=input:case{{input.id:eq(3),tq.unit},default=input.buyer}}
+end, {'buyer'}, {{},{'buyer'}}, {
+  orders=function(input,key) return input:count{by=key} end,
+  mean=function(input,key) return input.amount:avg{by=key} end,
+  distinct=function(input,key) return input.amount:uniq{by=key} end,
+})
+Rows.is_text=Rows.buyer:eq('all')
+return Rows
+"#;
+    let model = Model::new(&[("demo/model.lua", source), ("demo/deals.lua", DEALS)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({
+        "tables":[deal_table(json!([
+            {"id":1,"buyer":"all","amount":8},
+            {"id":2,"buyer":"all","amount":8},
+            {"id":3,"amount":2},
+            {"id":4,"amount":100}
+        ]))],
+        "queries":[{"name":"typed levels","sql":query["sql"],"parameters":query["parameters"],
+            "expected":[
+                {"buyer":"all","level":"buyer","orders":2,"mean":8,"distinct":1,"is_text":true},
+                {"buyer":"all","level":"buyer","orders":1,"mean":2,"distinct":1,"is_text":false},
+                {"buyer":"all","level":"","orders":3,"mean":6,"distinct":2,"is_text":false}
+            ]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn scalar_image_without_fields_displays_the_scalar_once() {
+    let model = Model::new(&[
+        (
+            "demo/model.lua",
+            "local Deal=require('demo.deals'); return Deal.buyer:image()",
+        ),
+        ("demo/deals.lua", DEALS),
+    ]);
+    assert_eq!(model.rebuild()["errors"], json!([]));
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["_value"]);
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({
+        "tables":[deal_table(json!([
+            {"id":1,"buyer":"A"}, {"id":2,"buyer":"A"}, {"id":3,"buyer":""}, {"id":4}
+        ]))],
+        "queries":[{"name":"unlabelled scalar image","sql":query["sql"],"parameters":query["parameters"],
+            "expected":[{"_value":"A"},{"_value":""}]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 1);
 }

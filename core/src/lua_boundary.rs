@@ -167,7 +167,6 @@ pub(crate) struct CallConstruction {
     pub(crate) callee: DimensionInput,
     pub(crate) arguments: Vec<LuaArgument>,
     pub(crate) method: Option<String>,
-    pub(crate) access_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -272,19 +271,10 @@ pub(crate) enum SdkOperator {
     OneOf {
         alternatives: Vec<DimensionInput>,
     },
-    Pair {
-        values: Vec<ProductComponent>,
-        #[serde(default)]
-        named: bool,
-    },
     Tuple {
         values: Vec<ProductComponent>,
         #[serde(default)]
         named: bool,
-    },
-    CubePopulation {
-        by: LuaArgument,
-        namespace: String,
     },
     Defined {
         value: DimensionInput,
@@ -349,9 +339,7 @@ impl SdkOperator {
             Self::Literal { .. } => "literal",
             Self::Duration { .. } => "duration",
             Self::OneOf { .. } => "one_of",
-            Self::Pair { .. } => "pair",
             Self::Tuple { .. } => "tuple",
-            Self::CubePopulation { .. } => "cube_population",
             Self::Defined { .. } => "defined",
             Self::Image { .. } => "image",
             Self::UnpublishedDimension => "unpublished_dimension",
@@ -522,8 +510,6 @@ pub(crate) struct FormulaPublication {
     pub(crate) returns: Option<DimensionInput>,
     #[serde(default)]
     pub(crate) unique: bool,
-    #[serde(default)]
-    pub(crate) cube_measure: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -941,8 +927,8 @@ mod declaration_tests {
     fn consumed_declaration_packets_reject_unknown_fields() {
         let packet = json!({
             "records": [{
-                "kind": "sdk", "ref": "@typeql:pair",
-                "location": {"path": "example.lua", "line": 1}, "name": "pair",
+                "kind": "sdk", "ref": "@typeql:tuple",
+                "location": {"path": "example.lua", "line": 1}, "name": "tuple",
                 "values": [{"value": {"value": 0}}],
             }]
         });

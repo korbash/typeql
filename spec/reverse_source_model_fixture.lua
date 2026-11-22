@@ -1,14 +1,10 @@
 -- Explicit source selection and decoder formulas. The label gives every factory
 -- invocation its own namespace keys; no declaration depends on call order.
 local tq=require('typeql')
-local group_keys=tq.file_namespace('group_keys')
-tq.set_default_namespace(group_keys)
 local Identity=tq.product{source=tq.String,native_id=tq.String}
 return function(label,mode,copies)
   assert(type(label)=='string' and label~='','decoder factory requires a namespace name')
   local schema=tq.namespace(label)
-  local current_role='current_'..label:gsub('[^%w_]','_')
-  local old_role='old_'..label:gsub('[^%w_]','_')
   local Event=tq.dimension()
   schema.Event=Event
   local event=Event:with_namespace(schema)
@@ -41,9 +37,7 @@ return function(label,mode,copies)
       old_rows=old_rows:filter(a.units:gte(100))
       current_rows=current_rows:filter(c.units:lte(5))
     elseif mode=='archive' then
-      -- A metric as a dimension means its input population. Grouping explicitly
-      -- makes current native IDs the facts used by this membership check.
-      local current_keys=(reads.current:count{by={[current_role]=c.event_uuid}}):defined()
+      local current_keys=c.event_uuid:image()
       old_rows=old_rows:filter(a.legacy_id:is(current_keys):not_())
     end
     local old_values={id=a.legacy_id,time=a.recorded_at,amount=a.units/100,comment=a.note,enabled=a.enabled}
@@ -51,13 +45,15 @@ return function(label,mode,copies)
       local raw=old_rows:with_namespace(Old.columns)
       local key=raw.legacy_id
       local function optional(value)
-        return value:count{by={[old_role]=key}}:gt(0):choose(value:min{by={[old_role]=key}},nil)
+        return value:count{by=key}:gt(0):choose(value:min{by=key},nil)
       end
-      old_rows=(old_rows:count{by={[old_role]=key}}):defined()
-      old_values={time=raw.recorded_at:min{by={[old_role]=key}},amount=(raw.units/100):min{by={[old_role]=key}},comment=optional(raw.note),enabled=optional(raw.enabled)}
+      local image=key:image{'grouped_native_id'}
+      old_decoded:with_fields_in(old_decoded).OldRows=image
+      old_rows=old_decoded.OldRows
+      old_values={time=raw.recorded_at:min{by=key},amount=(raw.units/100):min{by=key},comment=optional(raw.note),enabled=optional(raw.enabled)}
     end
     local old=old_rows:with_namespace(old_decoded)
-    if copies then old_values.id=old_rows:with_namespace(group_keys)[old_role] end
+    if copies then old_values.id=old_rows:with_namespace(old_decoded).grouped_native_id end
     old.id=tq.tuple{source='old',native_id=old_values.id}
     old.source='old';old.native_id=old_values.id;old.time=old_values.time
     old.amount=old_values.amount;old.comment=old_values.comment;old.enabled=old_values.enabled
@@ -66,13 +62,13 @@ return function(label,mode,copies)
     current.source='current';current.native_id=c.event_uuid;current.time=c.created_at
     current.amount=c.units;current.comment=c.note;current.enabled=c.enabled
     local all=tq.one_of{old_rows,current_rows}
-    local out=all:with_namespace(decoded)
     -- one_of combines facts. Each common metric is an explicit case, rather
     -- than an implicit same-name dispatch between decoder branches.
     for _,name in ipairs{'id','source','native_id','time','amount','comment','enabled'} do
-      out[name]=all:case{{old_rows,old[name]},{current_rows,current[name]}}
+      all[name]=all:case{{old_rows,old[name]},{current_rows,current[name]}}
     end
-    return out
+    decoded:with_fields_in(decoded).Rows=all
+    return decoded.Rows:with_namespace(decoded)
   end,{identity='id'})
   local output=tq.namespace(label..'.output')
   local query=Event:with_namespace(output)

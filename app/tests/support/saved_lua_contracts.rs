@@ -65,8 +65,8 @@ return shown
             &json!({"tables":[],"queries":[{
                 "name":"symbolic unit support",
                 "sql":result["sql"], "parameters":result["parameters"],
-                "expected":[{"any_support":"unit","explicit":"unit","key":1,"null_support":null,"support":"unit","total":"unit"},
-                            {"any_support":null,"explicit":null,"key":2,"null_support":null,"support":null,"total":"unit"}]
+                "expected":[{"any_support":"all","explicit":"all","key":1,"null_support":null,"support":"all","total":"all"},
+                            {"any_support":null,"explicit":null,"key":2,"null_support":null,"support":null,"total":"all"}]
             }]}),
             false
         ),
@@ -148,10 +148,8 @@ Item:from(stored,function(read)
   out.id=raw.id;out.account=raw.account
   return out
 end,{identity='id'})
-local shown=tq.file_namespace('shown');tq.set_default_namespace(shown)
-local keys=Item:count{by={key=Item}}:defined()
-local out=keys:with_namespace(shown)
-return out
+local key=Item.id:inverse(Item.id)
+return key:image{'key'}
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let read_key = |expected| {

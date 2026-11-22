@@ -21,7 +21,7 @@ pub(crate) fn projection_path(
 }
 
 /// Typed projection over one parent expression. The caller supplies a direct
-/// Cell reference (or its ordered PairElement view), never independent fields.
+/// Cell reference, never independent fields.
 pub(crate) fn project(
     mut expression: Expr,
     dtype: &Type,
@@ -37,10 +37,11 @@ pub(crate) fn project(
             .component(side, true, null)?
             .ok_or("not a product component")?;
         let kind = dtype.storage_kind()?;
+        let keyed = if dtype.needs_fact_key() { "keyed_" } else { "" };
         expression = Expr::Node(Box::new(Expression {
             meta: Metadata::default(),
             kind: ExpressionKind::Call {
-                name: format!("tuple_{side}_{kind}"),
+                name: format!("tuple_{side}_{keyed}{kind}"),
                 arguments: vec![expression],
             },
         }));
@@ -49,12 +50,11 @@ pub(crate) fn project(
 }
 
 pub(crate) fn apply(
-    pair: bool,
     names: Option<&[String]>,
     values: Vec<Operand>,
 ) -> Result<BinaryValue> {
     if values.len() < 2 {
-        return Err("product expects at least two fields".into());
+        return Err("tq.tuple expects at least two values".into());
     }
     if names.is_some_and(|names| names.len() != values.len()) {
         return Err("product field count differs from its values".into());
@@ -87,33 +87,25 @@ pub(crate) fn apply(
         .iter()
         .map(|value| value.expression.clone())
         .collect::<Vec<_>>();
-    let expression = if pair {
-        Expr::Node(Box::new(Expression {
-            meta: Metadata::default(),
-            kind: ExpressionKind::Pair { values: leaves },
-        }))
-    } else {
-        let mut parts = leaves.iter();
-        let mut result = parts.next().unwrap().clone();
-        for right in parts {
-            result = Expr::call("tuple", vec![result, right.clone()]);
-        }
-        if let (Some(names), Expr::Node(node)) = (names, &mut result) {
-            node.meta_mut().named_fields = Some(
-                names
-                    .iter()
-                    .zip(leaves)
-                    .map(|(name, value)| NamedField {
-                        name: name.clone(),
-                        value,
-                    })
-                    .collect(),
-            );
-        }
-        result
-    };
+    let mut parts = leaves.iter();
+    let mut result = parts.next().unwrap().clone();
+    for right in parts {
+        result = Expr::call("tuple", vec![result, right.clone()]);
+    }
+    if let (Some(names), Expr::Node(node)) = (names, &mut result) {
+        node.meta_mut().named_fields = Some(
+            names
+                .iter()
+                .zip(leaves)
+                .map(|(name, value)| NamedField {
+                    name: name.clone(),
+                    value,
+                })
+                .collect(),
+        );
+    }
     Ok(BinaryValue {
-        expression,
+        expression: result,
         source: anchor.source.clone(),
         returns,
         nullable: false,

@@ -87,12 +87,7 @@ impl Evaluator {
             kind: ExpressionKind::Case {
                 branches: vec![crate::formula::Branch {
                     when: present,
-                    then_value: Expr::Node(Box::new(Expression {
-                        meta: Default::default(),
-                        kind: ExpressionKind::Literal {
-                            value: "unit".into(),
-                        },
-                    })),
+                    then_value: Expr::unit(),
                 }],
                 default: Expr::Node(Box::new(Expression {
                     meta: Default::default(),

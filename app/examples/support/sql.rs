@@ -79,137 +79,6 @@ impl Visitor for Validate {
         ControlFlow::Continue(())
     }
 }
-fn expand_cube(body: &mut SetExpr) {
-    match body {
-        SetExpr::SetOperation { left, right, .. } => {
-            expand_cube(left);
-            expand_cube(right);
-        }
-        SetExpr::Select(select) => {
-            let GroupByExpr::Expressions(groups, modifiers) = &select.group_by else {
-                return;
-            };
-            assert!(modifiers.is_empty());
-            let mut fixed = vec![];
-            let mut cube = vec![];
-            for e in groups {
-                if let Expr::Cube(sets) = e {
-                    for set in sets {
-                        assert_eq!(set.len(), 1, "compound cube unsupported");
-                        cube.push(set[0].clone());
-                    }
-                } else {
-                    fixed.push(e.clone());
-                }
-            }
-            if cube.is_empty() {
-                return;
-            }
-            assert!(cube.len() < 8);
-            let mut branches = vec![];
-            for mask in 0..(1 << cube.len()) {
-                let mut branch = select.clone();
-                let selected: Vec<_> = fixed
-                    .iter()
-                    .cloned()
-                    .chain(
-                        cube.iter()
-                            .enumerate()
-                            .filter(|(i, _)| mask & (1 << i) != 0)
-                            .map(|(_, e)| e.clone()),
-                    )
-                    .collect();
-                branch.group_by = GroupByExpr::Expressions(selected, vec![]);
-                // GROUPING must be replaced before nulling rolled-up keys.
-                let _ = visit_expressions_mut(&mut branch.projection, |e| {
-                    if let Expr::Function(f) = e {
-                        if f.name.to_string().eq_ignore_ascii_case("GROUPING") {
-                            let mut bits = 0;
-                            for key in args(f) {
-                                let i = cube
-                                    .iter()
-                                    .position(|e| same_expr(e, &key))
-                                    .unwrap_or_else(|| {
-                                        panic!(
-                                            "GROUPING key {key} outside cube: {}",
-                                            cube.iter()
-                                                .map(ToString::to_string)
-                                                .collect::<Vec<_>>()
-                                                .join(", ")
-                                        )
-                                    });
-                                bits = bits * 2 + usize::from(mask & (1 << i) == 0);
-                            }
-                            *e = expr(&bits.to_string());
-                        }
-                    }
-                    ControlFlow::<()>::Continue(())
-                });
-                // Only projected keys/window partitions are rolled up; aggregate inputs retain rows.
-                struct Rollup<'a> {
-                    cube: &'a [Expr],
-                    mask: usize,
-                    aggregate_depth: usize,
-                }
-                impl VisitorMut for Rollup<'_> {
-                    type Break = ();
-                    fn pre_visit_expr(&mut self, e: &mut Expr) -> ControlFlow<()> {
-                        if let Expr::Function(f) = e {
-                            if ["SUM", "COUNT", "COUNT_IF", "AVG", "MIN", "MAX"]
-                                .contains(&f.name.to_string().to_uppercase().as_str())
-                            {
-                                if self.aggregate_depth == 0 {
-                                    let _ = VisitMut::visit(&mut f.over, self);
-                                }
-                                self.aggregate_depth += 1;
-                            }
-                        }
-                        if self.aggregate_depth == 0
-                            && self
-                                .cube
-                                .iter()
-                                .enumerate()
-                                .any(|(i, k)| self.mask & (1 << i) == 0 && same_expr(k, e))
-                        {
-                            *e = expr("NULL");
-                        }
-                        ControlFlow::Continue(())
-                    }
-                    fn post_visit_expr(&mut self, e: &mut Expr) -> ControlFlow<()> {
-                        if let Expr::Function(f) = e {
-                            if ["SUM", "COUNT", "COUNT_IF", "AVG", "MIN", "MAX"]
-                                .contains(&f.name.to_string().to_uppercase().as_str())
-                            {
-                                self.aggregate_depth -= 1;
-                            }
-                        }
-                        ControlFlow::Continue(())
-                    }
-                }
-                let _ = VisitMut::visit(
-                    &mut branch.projection,
-                    &mut Rollup {
-                        cube: &cube,
-                        mask,
-                        aggregate_depth: 0,
-                    },
-                );
-                branches.push(SetExpr::Select(branch));
-            }
-            let mut combined = branches.remove(0);
-            for right in branches {
-                combined = SetExpr::SetOperation {
-                    left: Box::new(combined),
-                    op: SetOperator::Union,
-                    set_quantifier: SetQuantifier::All,
-                    right: Box::new(right),
-                };
-            }
-            *body = combined;
-        }
-        _ => {}
-    }
-}
 struct Translate;
 impl VisitorMut for Translate {
     type Break = ();
@@ -256,10 +125,6 @@ impl VisitorMut for Translate {
                 *table = replacement;
             }
         }
-        ControlFlow::Continue(())
-    }
-    fn post_visit_query(&mut self, q: &mut Query) -> ControlFlow<()> {
-        expand_cube(&mut q.body);
         ControlFlow::Continue(())
     }
     fn post_visit_expr(&mut self, e: &mut Expr) -> ControlFlow<()> {
@@ -364,8 +229,7 @@ fn stamp(d: DateTime<FixedOffset>) -> Json {
     json!(d.to_rfc3339_opts(SecondsFormat::AutoSi, true))
 }
 fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
-    if !matches!(name, "ARRAY_CONSTRUCT" | "ARRAY_CONSTRUCT_COMPACT") && a.iter().any(Json::is_null)
-    {
+    if name != "ARRAY_CONSTRUCT" && a.iter().any(Json::is_null) {
         return Ok(Json::Null);
     }
     let text = |i: usize| {
@@ -375,9 +239,6 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
     let date = |i: usize| parse(text(i)?);
     let result = match name {
         "ARRAY_CONSTRUCT" => Json::Array(a.to_vec()),
-        "ARRAY_CONSTRUCT_COMPACT" => {
-            Json::Array(a.iter().filter(|v| !v.is_null()).cloned().collect())
-        }
         "GET" => a[0]
             .as_array()
             .ok_or("GET expects array")?
@@ -497,7 +358,6 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
 fn register(db: &Connection) {
     for (name, arity) in [
         ("ARRAY_CONSTRUCT", -1),
-        ("ARRAY_CONSTRUCT_COMPACT", -1),
         ("GET", 2),
         ("FLOOR", 1),
         ("TO_VARIANT", 1),
@@ -701,19 +561,6 @@ pub fn check(group: &Json, dates: bool) -> usize {
         let compiled = q["sql"].as_str().expect("missing fixture SQL");
         if q["shape"].is_object() {
             check_shape(q, compiled);
-            if let Some(other) = q["shape"]["different_cube_schema"].as_str() {
-                let other = queries
-                    .iter()
-                    .find(|query| query["name"] == other)
-                    .expect("missing comparison cube");
-                let first = q["grouping"]["cube"]["schema"]
-                    .as_str()
-                    .expect("missing cube schema");
-                let second = other["grouping"]["cube"]["schema"]
-                    .as_str()
-                    .expect("missing comparison cube schema");
-                assert_ne!(first, second);
-            }
             if q.get("expected").is_none() && q.get("expected_error").is_none() {
                 continue;
             }
@@ -785,36 +632,10 @@ fn list(value: &Json) -> &[Json] {
         &[]
     }
 }
-fn same_expr(left: &Expr, right: &Expr) -> bool {
-    fn canonical(value: &Expr) -> Expr {
-        let mut value = value.clone();
-        let _ = visit_expressions_mut(&mut value, |e| {
-            if let Expr::Nested(inner) = e {
-                *e = *inner.clone();
-            }
-            ControlFlow::<()>::Continue(())
-        });
-        value
-    }
-    canonical(left) == canonical(right)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn cube_preserves_null_groups_totals_and_window_partitions() {
-        let group = json!({"tables":[{"database":"fixture","name":"sales",
-            "fields":[{"name":"day","kind":"number"},{"name":"country","kind":"string"},{"name":"amount","kind":"number"}],
-            "rows":[{"day":1,"country":"A","amount":1},{"day":1,"country":null,"amount":2},
-                    {"day":2,"country":"A","amount":3},{"day":2,"country":null,"amount":4}]}],
-            "queries":[{"name":"cube_windows","parameters":[],"sql":
-                "SELECT day, country, SUM(amount), GROUPING((country)), SUM(amount) - LAG(SUM(amount)) OVER (PARTITION BY country, GROUPING(country) ORDER BY day) FROM fixture.sales GROUP BY day, CUBE(country)",
-                "expected":[[1,"A",1,0,null],[1,null,2,0,null],[2,"A",3,0,2],[2,null,4,0,2],
-                            [1,null,3,1,null],[2,null,7,1,4]]}]});
-        assert_eq!(check(&group, false), 1);
-    }
     #[test]
     fn parameter_values_keep_sql_null_and_quote_semantics() {
         let group = json!({"tables":[],"bindings":{"threshold":10,"selected":["x","y"]},"queries":[{"name":"bindings","parameters":[{"name":"threshold","value_type":"Number","role":"value"},{"name":"selected","encoding":"json_array","role":"set"}],

@@ -86,7 +86,7 @@ import { LiteralVariants, variantsOf } from './literal-variants';
               <div class="metric-entry-heading">
                 <a class="metric-name" [title]="namespaceHint(entry)" [href]="metricUrl(entry)" (click)="follow($event, metricUrl(entry))">{{ entry.displayName || entry.name }}</a>
                 <span class="metric-type"><ng-container *ngTemplateOutlet="typeLinks; context: { $implicit: entry }" /></span>
-                <span class="metric-description">{{ entry.description }} @if (entry.origin) { <small>{{ entry.applicability }} · {{ entry.groupKey ? 'ключ группировки' : entry.origin }} @if (entry.projection?.length) { · .{{ entry.projection.join(".") }} }</small> } @if (entry.error) { <small role="alert">{{ entry.error }}</small> }</span>
+                <span class="metric-description">{{ entry.description }} @if (entry.origin) { <small>{{ entry.applicability }} · {{ entry.origin }} @if (entry.projection?.length) { · .{{ entry.projection.join(".") }} }</small> } @if (entry.error) { <small role="alert">{{ entry.error }}</small> }</span>
               </div>
               <ng-container *ngTemplateOutlet="formula; context: { $implicit: entry }" />
             </div>

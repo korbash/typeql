@@ -51,34 +51,34 @@ require('demo.trading')
 local schema=tq.namespace('trading')
 tq.use(schema)
 local Deal=schema.Deal:with_namespace(schema)
-local keys={by={buyer=Deal.buyer:cube(),seller=Deal.seller:cube()}}
-local paid=require('demo.paid')(Deal,schema)
-local ns=tq.file_namespace('output')
-local Rows=tq.cube{by=keys.by, namespace=ns, metrics={
-  a_paid=paid,total=Deal.amount:sum(keys),mean=Deal.amount:avg(keys),
-  distinct=Deal.amount:uniq(keys)}}
-local out=Rows:with_namespace(ns)
-out.buyer_label=out.buyer.label
-return out
+local factory=require('spec.grouped_report')
+local function axes(input) return {buyer=input.buyer,seller=input.seller} end
+local paid=require('demo.paid')
+local Rows=factory(Deal,schema,axes,{'buyer','seller'},
+  {{},{'buyer'},{'seller'},{'buyer','seller'}},{
+    a_paid=paid,
+    total=function(input,key) return input.amount:sum{by=key} end,
+    mean=function(input,key) return input.amount:avg{by=key} end,
+    distinct=function(input,key) return input.amount:uniq{by=key} end,
+  })
+Rows.buyer_label=Rows.buyer.label
+return Rows
 "#;
     let paid = r#"
 local tq=require('typeql')
-tq.set_default_namespace(tq.file_namespace('paid_keys'))
-return function(Deal,schema)
-  local Paid=Deal:filter(Deal.id:lt(12)):with_namespace(schema)
-  return Paid.amount:sum{by={buyer=Paid.buyer:cube(),seller=Paid.seller:cube()}}
+return function(input,key,key_at)
+  local Paid=input:filter(input.id:lt(12)):with_namespace(tq.namespace('trading'))
+  return Paid.amount:sum{by=key and key_at(Paid)}
 end
 "#;
-    let model = Model::new(&[("demo/trading.lua", CUBE_SOURCE), ("demo/model.lua", query), ("demo/paid.lua", paid)]);
+    let model = Model::new(&[
+        ("demo/trading.lua", CUBE_SOURCE),
+        ("demo/model.lua", query),
+        ("demo/paid.lua", paid),
+    ]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]));
     let show = display(&model, "demo/model.lua");
-    assert!(
-        show["dimension"]["type"]["name"]
-            .as_str()
-            .unwrap()
-            .contains("CubeRow")
-    );
     let compiled = aggregate_sql(&model, "demo/model.lua");
     for role in ["buyer", "seller"] {
         let axis = show["columns"]
@@ -88,7 +88,7 @@ end
             .find(|column| column["name"] == role)
             .unwrap();
         assert!(axis["type"]["name"].as_str().unwrap().contains("User"));
-        assert_eq!(axis["nullable"], true);
+        assert!(axis["type"]["name"].as_str().unwrap().contains("Unit"));
         assert_eq!(axis["value"]["kind"], "reference");
     }
     let level = show["columns"]
@@ -97,12 +97,7 @@ end
         .iter()
         .find(|column| column["name"] == "level")
         .unwrap();
-    assert_eq!(level["type"]["name"], "CubeLevel");
     assert_eq!(level["nullable"], false);
-    assert!(
-        compiled["sql"].as_str().unwrap().contains("GROUPING("),
-        "{compiled}"
-    );
     let expected = [
         (Some("1.0"), Some("1.0"), 10, 10.0, 1, Some(10)),
         (Some("1.0"), Some("2.0"), 40, 20.0, 2, Some(10)),
@@ -112,16 +107,19 @@ end
         (None, Some("1.0"), 60, 30.0, 2, Some(10)),
         (None, Some("2.0"), 40, 20.0, 2, Some(10)),
         (None, None, 100, 25.0, 3, Some(20)),
-    ].map(|(buyer, seller, total, mean, distinct, paid)| {
-        let roles = [("buyer", buyer), ("seller", seller)].into_iter()
-            .filter_map(|(role, value)| value.map(|_| role)).collect::<Vec<_>>();
-        let key = |value: Option<&str>| value.map(|v| v.parse::<f64>().unwrap());
+    ]
+    .map(|(buyer, seller, total, mean, distinct, paid)| {
+        let roles = [("buyer", buyer), ("seller", seller)]
+            .into_iter()
+            .filter_map(|(role, value)| value.map(|_| role))
+            .collect::<Vec<_>>();
+        let key = |value: Option<&str>| {
+            value.map_or_else(|| json!("all"), |v| json!(v.parse::<f64>().unwrap()))
+        };
         json!({
-            "__typeql_axis_1":buyer,"__typeql_axis_2":seller,
-            "__typeql_grouping_1":usize::from(buyer.is_none()),"__typeql_grouping_2":usize::from(seller.is_none()),
             "buyer":key(buyer),"seller":key(seller),
             "buyer_label":buyer.map(|v| if v=="1.0" {"Ivan"}else{"Peter"}),
-            "level":json!(roles).to_string(),
+            "level":roles.join(","),
             "total":total,"mean":mean,"distinct":distinct,"a_paid":paid
         })
     });
@@ -129,8 +127,8 @@ end
         "sql":compiled["sql"],"parameters":compiled["parameters"],"expected":expected}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
     let reordered = query.replace(
-        "buyer=Deal.buyer:cube(),seller=Deal.seller:cube()",
-        "seller=Deal.seller:cube(),buyer=Deal.buyer:cube()",
+        "buyer=input.buyer,seller=input.seller",
+        "seller=input.seller,buyer=input.buyer",
     );
     assert_eq!(
         model.save("demo/model.lua", &reordered)["errors"],
@@ -141,7 +139,6 @@ end
         show["dimension"]
     );
     let reordered = aggregate_sql(&model, "demo/model.lua");
-    assert_eq!(reordered["grouping"], compiled["grouping"]);
     assert_eq!(reordered["sql"], compiled["sql"]);
     assert!(model.command(&["owner", "stop"]).status.success());
     assert_eq!(
@@ -149,17 +146,8 @@ end
         show["dimension"]
     );
     let reopened = aggregate_sql(&model, "demo/model.lua");
-    assert_eq!(reopened["grouping"], compiled["grouping"]);
     assert_eq!(reopened["sql"], compiled["sql"]);
-    let exported = query
-        .replace(
-            "local ns=tq.file_namespace('output')",
-            "local ns=tq.namespace('cube_output')\ntq.use(ns)",
-        )
-        .replace(
-            "local out=Rows:with_namespace(ns)",
-            "ns.Rows=Rows\nlocal out=Rows:with_namespace(ns)",
-        );
+    let exported = query.replace("return Rows", "local ns=tq.use('cube_output')\nns:with_fields_in(ns).Rows=Rows\nreturn ns.Rows:with_namespace(ns)");
     let report = model.save("demo/model.lua", &exported);
     assert_eq!(report["errors"], json!([]));
     let named = report["names"]
@@ -180,21 +168,15 @@ end
     let seller = metrics.iter().find(|m| m["name"] == "seller").unwrap();
     assert_ne!(buyer["semanticId"], seller["semanticId"]);
     assert_eq!(buyer["typeLabel"], seller["typeLabel"]);
-    assert!(
-        metrics
-            .iter()
-            .any(|m| m["name"] == "level" && m["typeLabel"] == "CubeLevel")
-    );
-    let empty = query.replace("local keys=", "Deal=Deal:filter(Deal.id:lt(0)):with_namespace(schema)\nlocal keys=")
-        .replace("distinct=Deal.amount:uniq(keys)", "distinct=Deal.amount:uniq(keys), observations=Deal.amount:count(keys),\n  low=Deal.amount:min(keys), high=Deal.amount:max(keys)");
+    assert!(metrics.iter().any(|m| m["name"] == "level"));
+    let empty = query.replace("local function axes", "Deal=Deal:filter(Deal.id:lt(0)):with_namespace(schema)\nlocal function axes")
+        .replace("a_paid=paid,", "a_paid=paid,\n  observations=function(input,key) return input.amount:count{by=key} end,\n  low=function(input,key) return input.amount:min{by=key} end,\n  high=function(input,key) return input.amount:max{by=key} end,");
     assert_eq!(model.save("demo/model.lua", &empty)["errors"], json!([]));
     let empty = aggregate_sql(&model, "demo/model.lua");
-    assert_eq!(empty["grouping"], compiled["grouping"]);
     let fixture = json!({"tables":cube_tables(),"queries":[{"name":"empty cube population",
     "sql":empty["sql"],"parameters":empty["parameters"],"expected":[{
-        "buyer":null,"seller":null,"buyer_label":null,"level":"[]","total":null,"mean":null,
-            "distinct":null,"observations":null,"low":null,"high":null,"a_paid":null,
-        "__typeql_axis_1":null,"__typeql_axis_2":null,"__typeql_grouping_1":1,"__typeql_grouping_2":1
+        "buyer":"all","seller":"all","buyer_label":null,"level":"","total":null,"mean":null,
+            "distinct":null,"observations":null,"low":null,"high":null,"a_paid":null
     }]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
@@ -207,22 +189,19 @@ tq.set_default_namespace(tq.file_namespace('group_keys'))
 require('demo.trading')
 local schema=tq.namespace('trading')
 local Deal=schema.Deal:with_namespace(schema)
-local by={buyer=Deal.buyer,seller=Deal.seller:cube()}
+local factory=require('spec.grouped_report')
 local output=tq.file_namespace('partial')
-local Rows=tq.cube{by=by,namespace=output,metrics={total=Deal.amount:sum{by=by}}}
+local Rows=factory(Deal,schema,
+  function(input) return {buyer=input.buyer,seller=input.seller} end,
+  {'buyer','seller'}, {{'buyer'},{'buyer','seller'}},
+  {total=function(input,key) return input.amount:sum{by=key} end})
+output:with_fields_in(output).Rows=Rows
+Rows=output.Rows
 return Rows:with_namespace(output)
 "#;
     let model = Model::new(&[("demo/trading.lua", CUBE_SOURCE), ("demo/model.lua", query)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let ordinary = display(&model, "demo/model.lua");
-    let compiled = aggregate_sql(&model, "demo/model.lua");
-    assert_eq!(
-        compiled["grouping"]["cube"]["axes"],
-        json!([
-            {"role":"buyer","key":"__typeql_axis_1","grouping":null},
-            {"role":"seller","key":"__typeql_axis_2","grouping":"__typeql_grouping_2"},
-        ])
-    );
     let renamed_query = query.replace(
         "return Rows:with_namespace(output)",
         "return Rows:with_namespace(output:rename{buyer='customer',total='turnover'})",
@@ -234,15 +213,12 @@ return Rows:with_namespace(output)
     let renamed = display(&model, "demo/model.lua");
     assert_eq!(renamed["dimension"], ordinary["dimension"]);
     assert_eq!(renamed["columns"][0]["name"], "customer");
-    assert!(
-        renamed["columns"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c["name"] == "turnover")
-    );
+    assert!(renamed["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "turnover"));
     let renamed = aggregate_sql(&model, "demo/model.lua");
-    assert_eq!(renamed["grouping"], compiled["grouping"]);
     let expected = [
         ("1.0", Some("1.0"), 10),
         ("1.0", Some("2.0"), 40),
@@ -252,10 +228,9 @@ return Rows:with_namespace(output)
     ]
     .map(|(buyer, seller, turnover)| {
         json!({
-            "__typeql_axis_1":buyer,"__typeql_axis_2":seller,
-            "customer":buyer.parse::<f64>().unwrap(),"seller":seller.map(|v|v.parse::<f64>().unwrap()),
-            "level":if seller.is_some() {r#"["buyer","seller"]"#} else {r#"["buyer"]"#},
-            "__typeql_grouping_2":usize::from(seller.is_none()),"turnover":turnover
+            "customer":buyer.parse::<f64>().unwrap(),"seller":seller.map_or_else(|| json!("all"), |v| json!(v.parse::<f64>().unwrap())),
+            "level":if seller.is_some() {"buyer,seller"} else {"buyer"},
+            "turnover":turnover
         })
     });
     let fixture = json!({"tables":cube_tables(),"queries":[{"name":"partial cube, renamed projection",
@@ -271,14 +246,19 @@ tq.set_default_namespace(tq.file_namespace('group_keys'))
 require('demo.trading')
 local schema=tq.namespace('trading')
 local Deal=schema.Deal:with_namespace(schema)
-local by={buyer=Deal.buyer:cube(),seller=Deal.seller}
+local factory=require('spec.grouped_report')
 local ns=tq.file_namespace('seller_groups')
-local Rows=tq.cube{namespace=ns,by=by,metrics={readings=Deal:count{by=by}}}
+local Rows=factory(Deal,schema,
+  function(input) return {buyer=input.buyer,seller=input.seller} end,
+  {'buyer','seller'}, {{'seller'},{'buyer','seller'}},
+  {readings=function(input,key) return input:count{by=key} end})
+ns:with_fields_in(ns).Rows=Rows
+Rows=ns.Rows
 local groups=Rows:with_namespace(ns)
 "#;
     let totals = format!(
         r#"{body}
-local selected=Rows:filter(groups.buyer:is()):with_namespace(ns)
+local selected=Rows:filter(groups.level:eq('seller')):with_namespace(ns)
 local out=tq.Unit:with_namespace(tq.file_namespace('output'))
 out.sellers=selected:count()
 out.repeats=selected.readings:gte(2):sum()
@@ -287,15 +267,19 @@ return out
     );
     let details = format!(
         r#"{body}
-local selected=Rows:filter(groups.buyer:is_not()):with_namespace(ns)
+local selected=Rows:filter(groups.level:eq('buyer,seller')):with_namespace(ns)
+local buyer=selected.buyer
 local out=schema.User:with_namespace(tq.file_namespace('output'))
 out.id=schema.User:with_namespace(schema).id
-out.sellers=selected:count{{by={{selected_buyer=selected.buyer}}}}
-out.repeats=selected.readings:gte(2):sum{{by={{selected_buyer=selected.buyer}}}}
+out.sellers=selected:count{{by=buyer}}
+out.repeats=selected.readings:gte(2):sum{{by=buyer}}
 return out
 "#
     );
-    let model = Model::new(&[("demo/trading.lua", CUBE_SOURCE), ("demo/model.lua", &totals)]);
+    let model = Model::new(&[
+        ("demo/trading.lua", CUBE_SOURCE),
+        ("demo/model.lua", &totals),
+    ]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let sql = aggregate_sql(&model, "demo/model.lua");
     let fixture = json!({"tables":cube_tables(),"queries":[{"name":"seller groups at subtotal",
@@ -303,7 +287,10 @@ return out
         "expected":[{"sellers":2,"repeats":2}]
     }]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
-    let model = Model::new(&[("demo/trading.lua", CUBE_SOURCE), ("demo/model.lua", &details)]);
+    let model = Model::new(&[
+        ("demo/trading.lua", CUBE_SOURCE),
+        ("demo/model.lua", &details),
+    ]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let sql = aggregate_sql(&model, "demo/model.lua");
     let fixture = json!({"tables":cube_tables(),"queries":[{"name":"seller groups at detail",
@@ -330,7 +317,7 @@ local out=selected:with_namespace(tq.file_namespace('output'))
 out.id=deal.id
 out.x=D.filter
 out.named_count=deal.buyer.count
-out.group_count=deal.buyer:count{by={seller=deal.seller}}:at(deal.seller)
+out.group_count=deal.buyer:count{by=deal.seller}:at(deal.seller)
 return out
 "#;
     let model = Model::new(&[("demo/trading.lua", CUBE_SOURCE), ("demo/model.lua", query)]);
@@ -356,13 +343,14 @@ tq.use(schema)
 local Deal=schema.Deal:with_namespace(schema)
 local keys=tq.namespace('sales_keys')
 tq.set_default_namespace(keys)
-local total=Deal.amount:sum{by={email=Deal.seller.label:lower(),buyer=Deal.buyer}}
-local sales=total:defined():with_namespace(keys)
-local out=sales:with_namespace(tq.file_namespace('output'))
-out.email=sales.email
-out.buyer_id=sales.buyer.id
-out.amount=total
-return out
+local bought=Deal:filter(Deal.buyer:is_not()):with_namespace(schema)
+local rows=bought:filter(bought.seller.label:lower():is_not()):with_namespace(schema)
+local key=tq.tuple{email=rows.seller.label:lower(),buyer=rows.buyer}
+local sales=key:image()
+sales.buyer_id=sales.buyer.id
+sales.amount=rows.amount:sum{by=key}
+keys:with_fields_in(keys).Sales=sales
+return keys.Sales:with_namespace(keys:hide{'buyer'})
 "#;
     let model = Model::new(&[("demo/trading.lua", CUBE_SOURCE), ("demo/model.lua", query)]);
     let initial = model.rebuild();
@@ -371,13 +359,16 @@ return out
     let reordered = model.save(
         "demo/model.lua",
         &query.replace(
-            "email=Deal.seller.label:lower(),buyer=Deal.buyer",
-            "buyer=Deal.buyer,email=Deal.seller.label:lower()",
+            "email=rows.seller.label:lower(),buyer=rows.buyer",
+            "buyer=rows.buyer,email=rows.seller.label:lower()",
         ),
     );
     assert_eq!(reordered["errors"], json!([]), "{reordered}");
     for name in ["buyer", "email"] {
-        assert_eq!(metric(&initial, "sales_keys", name), metric(&reordered, "sales_keys", name));
+        assert_eq!(
+            metric(&initial, "sales_keys", name),
+            metric(&reordered, "sales_keys", name)
+        );
     }
     let compiled = aggregate_sql(&model, "demo/model.lua");
     assert_eq!(original, compiled);

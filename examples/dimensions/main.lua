@@ -18,11 +18,10 @@ confirmed.id=user.id;confirmed.confirmed=user.confirmed
 local sales_namespace=tq.namespace('dimension_query.sales')
 tq.set_default_namespace(sales_namespace)
 local email=deal.buyer.email:lower()
-local revenue=deal.amount:sum{by={email=email}}
-local Sales=revenue:defined()
-exports.sales=Sales
-local sales=Sales:with_namespace(sales_namespace)
-sales.revenue=revenue;sales.deals=Deal:count{by={email=email}}
+local Sales=email:image{'email'}
+Sales.revenue=deal.amount:sum{by=email}
+Sales.deals=Deal:count{by=email}
+exports:with_fields_in(sales_namespace).sales=Sales
 exports.bots=Bot
 local bot_rows=Bot:with_namespace(tq.namespace('dimension_query.bots'))
 bot_rows.name=Bot:with_namespace(bots).name

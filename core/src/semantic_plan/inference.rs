@@ -70,6 +70,9 @@ impl Analysis<'_> {
                 physical
             });
         }
+        if dtype.is_unit_carrier() {
+            return Ok(self.builtin("Unit")?.clone());
+        }
         match dtype.set_node() {
             Some(Set::Literal { value, .. }) => self.literal(value),
             Some(node @ (Set::Union { parts } | Set::Intersection { parts })) => {
@@ -259,6 +262,10 @@ impl Analysis<'_> {
                 kind: ExpressionKind::Null { .. },
                 ..
             } => Ok(self.null.clone()),
+            E {
+                kind: ExpressionKind::Unit {},
+                ..
+            } => Ok(self.builtin("Unit")?.clone()),
             E {
                 meta,
                 kind: ExpressionKind::NullCheck { value, .. },

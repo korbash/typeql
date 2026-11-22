@@ -215,11 +215,13 @@ function M.declare(domain,name,returns,options,namespace,site)
   spec.namespace=publication_namespace(namespace);spec.access_path=site.scope.path;spec.definition=site.location
   return M.metric(domain,name,returns,spec)
 end
-function M.publish_metric(domain,name,value,namespace,path,cube_measure)
+function M.publish_metric(domain,name,value,namespace,path)
   local D=require('typeql.dimensions.core');assert(D.sets.is(domain),'metric receiver must be a dimension')
   local expression=D.expression(value)
   local ref=token()
-  if prepared[domain] then
+  local fields=prepared[domain]
+  if fields==true or (fields=='union' and not namespace) then
+    prepared[domain]=true
     local input=M.reference(domain)
     append{kind='sdk',name='prepare_field',ref=ref,domain=input,
       value=M.reference(expression),name_field=type(name)=='string' and name or nil,
@@ -228,7 +230,7 @@ function M.publish_metric(domain,name,value,namespace,path,cube_measure)
     local state=D.sets.state(domain);state.name_reference=nil;state.cell_reference=nil
     return
   end
-  append{kind='formula',ref=ref,namespace=publication_namespace(namespace),cube_measure=cube_measure,
+  append{kind='formula',ref=ref,namespace=publication_namespace(namespace),
     access_path=path,domain=M.reference(domain),name=name,formula={reference=M.reference(expression)},location=location()}
 end
 function M.metric(domain,name,returns,options,schema_field)
@@ -299,30 +301,6 @@ local function argument(value)
     return {kind='table',entries=entries}
   end
   error('expected scalar expression')
-end
-function M.build_cube(by,metrics,namespace,path)
-  local function named(value,kind)
-    assert(require('typeql.util').is_plain(value),'cube '..kind..' require a named table')
-    local names={}
-    for name in pairs(value) do
-      assert(type(name)=='string' and name:match('^[%a_][%w_]*$'),'invalid cube '..kind..' name')
-      assert(name~='level','cube reserves the level metric')
-      names[#names+1]=name
-    end
-    table.sort(names)
-    return names
-  end
-  local roles=named(by,'roles')
-  local measures=named(metrics,'metrics')
-  assert(#roles>0,'cube requires named roles')
-  for _,name in ipairs(measures) do
-    assert(by[name]==nil,'cube metric conflicts with role '..name)
-  end
-  local rows=node('sdk',{name='cube_population',by=argument(by),namespace=publication_namespace(namespace),label='CubeRow',dimension_result=true})
-  for _,name in ipairs(measures) do
-    M.publish_metric(rows,name,metrics[name],namespace,path,true)
-  end
-  return rows
 end
 function M.literal(value)
   return node('sdk',{name='literal',value=argument(value)})
@@ -411,10 +389,9 @@ end
 function M.product(name,...)
   local D=require('typeql.dimensions.core')
   local args=table.pack(...)
-  local named=name=='tuple' and args.n==1 and not D.is(args[1])
+  local named=args.n==1 and require('typeql.util').is_plain(args[1])
   local entries=named and D.sets.product_entries(args[1]) or {}
   if not named then
-    assert(args.n>=2,'tq.pair expects at least two dimensions')
     for i=1,args.n do entries[i]={value=args[i]} end
   end
   local values=J.array()
@@ -460,8 +437,12 @@ function M.union(values,options)
     references[i]=M.reference(value)
   end
   options=options or {}
-  return node('sdk',{name='one_of',alternatives=references,
+  local result=node('sdk',{name='one_of',alternatives=references,
     label=options.name or 'Union',dimension_result=true,scope=file_scope_context()})
+  -- An ordinary union can begin preparing fields with its first local
+  -- assignment. Qualified writes to bare derived sets remain publications.
+  prepared[result]='union'
+  return result
 end
 function M.member(receiver,name,namespace)
   assert(type(name)=='string','metric name must be a string')
@@ -504,6 +485,6 @@ function M.builtin(value,site,values)
   for i=1,values.n do arguments[i]=argument(values[i]) end
   local dimension_result=site.name=='filter' and D.sets.is(value)
   return node('call',{callee=M.reference(value),method=site.name,arguments=arguments,
-    access_path=site.scope.path,location=site.location,dimension_result=dimension_result})
+    location=site.location,dimension_result=dimension_result})
 end
 return M

@@ -19,8 +19,6 @@ pub(crate) enum Type {
         parent: Box<Type>,
     },
     Set(std::rc::Rc<Node<Type>>),
-    Cube(CubeSchema),
-    CubeLevel(Option<BTreeMap<String, bool>>),
 }
 
 /// Inspection uses an externally tagged Type with a labeled set document.
@@ -106,25 +104,8 @@ impl Serialize for Type {
                 serializer.serialize_newtype_variant("Type", 3, "Set", &InspectSet(node.as_ref()))
             }
             Self::Set(node) => serializer.serialize_newtype_variant("Type", 3, "Set", node),
-            Self::Cube(schema) => serializer.serialize_newtype_variant("Type", 4, "Cube", schema),
-            Self::CubeLevel(roles) => {
-                serializer.serialize_newtype_variant("Type", 5, "CubeLevel", roles)
-            }
         }
     }
-}
-
-/// Roles identify axes. Rollable roles vary independently, describing the
-/// allowed role sets without their exponential expansion.
-#[derive(Clone, Debug, PartialEq, Hash, Serialize, Deserialize)]
-pub(crate) struct CubeSchema {
-    pub roles: BTreeMap<String, CubeAxis>,
-}
-
-#[derive(Clone, Debug, PartialEq, Hash, Serialize, Deserialize)]
-pub(crate) struct CubeAxis {
-    pub dtype: Type,
-    pub rolled: bool,
 }
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
@@ -135,7 +116,8 @@ impl Type {
         match self {
             Self::Base(BaseIdentity::Declared(_)) => Ok(Kind::Any),
             Self::Base(BaseIdentity::Builtin(kind)) => Ok(match kind {
-                BuiltinKind::String | BuiltinKind::Unit => Kind::String,
+                BuiltinKind::String => Kind::String,
+                BuiltinKind::Unit => Kind::Any,
                 BuiltinKind::Number | BuiltinKind::Duration | BuiltinKind::CalendarDuration => {
                     Kind::Number
                 }
@@ -144,10 +126,8 @@ impl Type {
                 BuiltinKind::Time => Kind::DateTime,
                 BuiltinKind::TimeOfDay => Kind::Time,
                 BuiltinKind::Record => Kind::Record,
-                BuiltinKind::Pair => Kind::Pair,
             }),
             Self::OpaqueSubset { parent, .. } => parent.storage_kind(),
-            Self::Cube(_) | Self::CubeLevel(_) => Ok(Kind::Any),
             Self::Absent => Ok(Kind::String),
             Self::Set(node) => match node.as_ref() {
                 Node::Literal { primitive, .. } => primitive.storage_kind(),
@@ -155,6 +135,9 @@ impl Type {
                 Node::Union { parts } | Node::Intersection { parts } => {
                     let mut kinds = BTreeSet::new();
                     for part in parts {
+                        if part.is_unit_carrier() {
+                            return Ok(Kind::Any);
+                        }
                         let kind = part.storage_kind()?;
                         if !matches!(kind, Kind::Null | Kind::Any) {
                             kinds.insert(kind);
@@ -207,10 +190,8 @@ impl Type {
         match self {
             Self::Absent => "",
             Self::Base(_) => "atom",
-            Self::OpaqueSubset { .. } | Self::CubeLevel(Some(_)) => "refinement",
+            Self::OpaqueSubset { .. } => "refinement",
             Self::Set(node) => node.tag(),
-            Self::Cube(_) => "cube",
-            Self::CubeLevel(None) => "cube-level",
         }
     }
 
@@ -220,6 +201,41 @@ impl Type {
             Self::Base(BaseIdentity::Declared(key)) => Some(&key.name),
             _ => None,
         }
+    }
+
+    pub(super) fn is_unit_carrier(&self) -> bool {
+        let dtype = self.carrier();
+        match dtype {
+            Self::Base(BaseIdentity::Builtin(BuiltinKind::Unit)) => true,
+            Self::Set(node) => match node.as_ref() {
+                Node::Literal { primitive, .. } => primitive.is_unit_carrier(),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    pub(crate) fn needs_fact_key(&self) -> bool {
+        let dtype = self.carrier();
+        if matches!(dtype, Self::Base(BaseIdentity::Declared(_))) {
+            return true;
+        }
+        match dtype.set_node() {
+            Some(Node::Union { parts } | Node::Intersection { parts }) => {
+                parts.iter().any(Self::needs_fact_key)
+            }
+            Some(Node::Product {
+                left,
+                right,
+                fields,
+            }) => !fields.is_empty() || left.needs_fact_key() || right.needs_fact_key(),
+            Some(Node::Literal { primitive, .. }) => primitive.needs_fact_key(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn can_contain_unit(&self) -> Result<bool> {
+        Ok(!self.disjoint(&Self::builtin(BuiltinKind::Unit))?)
     }
 
     pub(crate) fn singleton(&self) -> Option<Datum> {
@@ -240,7 +256,6 @@ impl Type {
                 Node::Refinement { parent, .. } => Some(parent),
                 _ => None,
             },
-            Self::CubeLevel(Some(_)) => Some(&Self::CubeLevel(None)),
             _ => None,
         }
     }
@@ -659,13 +674,6 @@ fn possible(term: Term<'_>) -> Result<bool> {
         }
         if product.is_some() {
             return Ok(false);
-        }
-        if let Type::Cube(schema) = dtype {
-            for axis in schema.roles.values() {
-                if !axis.rolled && axis.dtype.is_empty()? {
-                    return Ok(false);
-                }
-            }
         }
         let carrier = match dtype.set_node() {
             Some(Node::Literal { primitive, value }) => {

@@ -189,11 +189,13 @@ local unit=tq.Unit:with_namespace(tq.namespace('observed'))
 unit.shift=shift+tq.minutes(1)
 local obs=tq.namespace('observed');tq.set_default_namespace(obs)
 local keys=tq.Hour:with_namespace(obs)
-keys.total=Event.duration:sum{by={group_hour=hour}}
-keys.avg=Event.duration:avg{by={group_hour=hour}}
-local count=Event:count{by={group_hour=hour}}
+keys.total=Event.duration:sum{by=hour}
+keys.avg=Event.duration:avg{by=hour}
+local count=Event:count{by=hour}
 local Rows=count:defined()
+local key=hour:image{'group_hour'}
 local grouped=Rows:with_namespace(tq.namespace('observed'))
+grouped.group_hour=key.group_hour
 grouped.group_count=count
 grouped.group_previous=grouped.group_count:lag{order_by={group_hour=hour}}
 grouped.group_delta=grouped.group_count-grouped.group_previous
@@ -303,7 +305,7 @@ out.round_nil=Row.value:round(nil)
 out.equal=Row.value:eq(Row.value)
 out.different=Row.value:ne(Row.value)
 out.null_only=nil
-out.first_nil=tq.pair(nil,Row.value)
+out.first_nil=tq.tuple(nil,Row.value)
 out.last_nil=tq.tuple(Row.value,nil)
 out.record=tq.tuple{absent=nil,zero=Row.value:coalesce(0),flag=false,text=''}
 local side=Row.other:case{{0,'buy'},default='sell'}
@@ -377,7 +379,7 @@ row:declare('value',tq.Number)
 row:declare('optional',tq.Number|nil)
 B:with_namespace(ns):declare('relation',A|nil)
 row.payload=tq.tuple{buyer=row.value,seller=row.value+1,nested=tq.tuple{amount=row.value,flag=false}}
-row.paired=tq.pair(row.value,row.value+2)
+row.paired=tq.tuple(row.value,row.value+2)
 local obs=tq.namespace('observed')
 local named=tq.product{buyer=A,seller=A,details=tq.product{flag=tq.Bool,text=tq.String}}
 ns:with_fields_in(tq.file_namespace("named_roles")).Named=named
@@ -418,7 +420,7 @@ unit.amount=v.amount
 unit.currency=v.currency
 unit.flag=v.flag
 unit.note=v.note
-unit.pair=tq.pair(0,false)
+unit.pair=tq.tuple(0,false)
 local borrowed=tq.tuple
 unit.borrowed=borrowed(0,false)
 unit.singleton=tq.unit
@@ -672,9 +674,9 @@ purchase:declare('user',ns.User|nil)
 local obs=tq.namespace('observed')
 local out=calendar:with_namespace(obs)
 local key=tq.tuple{day=event.day,code=event.key.code}
-local grouped=event.amount:sum{by={event_key=key}}
+local grouped=event.amount:sum{by=key}
 out.day=calendar.day
-out.total=event.amount:sum{by={day=event.day}}:at(calendar.day)
+out.total=event.amount:sum{by=event.day}:at(calendar.day)
 local event_out=event:with_namespace(obs)
 event_out.source=event.key.source
 event_out.code=event.key.code

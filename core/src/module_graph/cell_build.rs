@@ -140,7 +140,6 @@ pub(crate) fn cell_evaluator() -> Result<crate::semantic_plan::evaluation::Evalu
         BuiltinKind::Duration,
         BuiltinKind::CalendarDuration,
         BuiltinKind::Record,
-        BuiltinKind::Pair,
     ]
     .into_iter()
     .map(|kind| {
@@ -201,7 +200,6 @@ pub(super) fn type_cell_for(
             })?;
             SetRecipe::Node(syntax)
         }
-        Type::Cube(_) | Type::CubeLevel(_) => SetRecipe::Structural(dtype.clone()),
         _ => return Err("missing structural set type".into()),
     };
     finish(CellFormula {

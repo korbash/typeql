@@ -552,10 +552,7 @@ fn open_saved(
     if let OwnedValue::Metric(plan) = &completed.value {
         doc.link.nullable = Some(plan.properties.nullable);
         doc.link.invertible = Some(plan.unique);
-    } else if matches!(
-        completed.r#type,
-        StaticType::Set(crate::semantic_plan::Type::Cube(_))
-    ) {
+    } else if matches!(completed.r#type, StaticType::Set(_)) {
         let scope = crate::lua_boundary::DisplayScope {
             path: candidate
                 .metadata

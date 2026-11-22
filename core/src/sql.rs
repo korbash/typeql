@@ -1,6 +1,6 @@
 //! SQL lowering over a closed graph, with plan IDs for sources and semantic targets.
 use crate::formula::{Aggregate, ExpressionKind, Operator, Window};
-use crate::model::{CubeCast, CubeProjection, FactDomain, StorageKind};
+use crate::model::{FactDomain, StorageKind};
 use crate::operations::{ScalarCall, SqlSyntax};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -25,8 +25,6 @@ pub struct Graph {
     pub entries: Vec<Entry>,
     pub source: Source,
     pub row_plan: Option<Id>,
-    pub export_grouping: bool,
-    pub grouping: Option<Grouping>,
 }
 
 pub fn quote(value: &str) -> String {
@@ -35,28 +33,6 @@ pub fn quote(value: &str) -> String {
 pub fn qualified(value: &str) -> String {
     value.split('.').map(quote).collect::<Vec<_>>().join(".")
 }
-fn cube_projection(row: &str, index: usize, projection: CubeProjection) -> String {
-    let role = format!("GET({row}, {})", index + 1);
-    match projection {
-        CubeProjection::RawValue => format!("GET({role}, 1)"),
-        CubeProjection::Key => format!("GET({role}, 2)"),
-        CubeProjection::Grouping => format!("CAST(GET({role}, 0) AS DOUBLE)"),
-        CubeProjection::Value { cast, rolled, .. } => {
-            let carrier = format!("GET({role}, 1)");
-            let carrier = cast
-                .sql()
-                .map_or(carrier.clone(), |cast| format!("CAST({carrier} AS {cast})"));
-            if rolled {
-                format!(
-                    "CASE WHEN (CAST(GET({role}, 0) AS DOUBLE) = 0) THEN {carrier} ELSE NULL END"
-                )
-            } else {
-                carrier
-            }
-        }
-    }
-}
-
 fn label(value: &str) -> String {
     value
         .to_ascii_lowercase()
@@ -109,10 +85,7 @@ struct Renderer {
     join_by_key: HashMap<String, String>,
     semantic: HashMap<String, usize>,
     overrides: HashMap<usize, String>,
-    partition_grouping: HashMap<usize, String>,
-    input_grouping: HashMap<usize, String>,
     input_filters: HashSet<usize>,
-    dimension_filter: bool,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -423,7 +396,10 @@ impl Compiler {
                             KEY => FACT.into(),
                             FACT => {
                                 let population = self.plan(plan)?;
-                                if matches!(population.plan, Plan::Union { .. }) {
+                                if matches!(&population.plan, Plan::Union { .. })
+                                    || matches!(&population.plan, Plan::Image { .. })
+                                        && self.fact_key(id)?.is_some()
+                                {
                                     names.insert(FACT.into());
                                 }
                                 population
@@ -522,6 +498,10 @@ impl Compiler {
                 kind: ExpressionKind::Null { .. },
                 ..
             } => "NULL".into(),
+            Expression {
+                kind: ExpressionKind::Unit {},
+                ..
+            } => "ARRAY_CONSTRUCT()".into(),
             Expression {
                 meta,
                 kind: ExpressionKind::Literal { value, .. },
@@ -678,21 +658,12 @@ impl Compiler {
                 meta,
                 kind: ExpressionKind::NullCheck { value, .. },
             } => {
-                let value_id = *value;
                 let value = self.render(*value, r)?;
                 let check = format!(
                     "({value} IS {}NULL)",
                     if meta.negated { "NOT " } else { "" }
                 );
-                if r.dimension_filter && meta.negated {
-                    if let Some(flag) = r.input_grouping.get(&self.key(value_id)?) {
-                        format!("({flag} = 1 OR {check})")
-                    } else {
-                        check
-                    }
-                } else {
-                    check
-                }
+                check
             }
             Expression {
                 kind:
@@ -769,9 +740,6 @@ impl Compiler {
                     for value in partition_by.clone() {
                         let key = self.fact_key(value)?.unwrap_or(value);
                         values.push(self.render(key, r)?);
-                        if let Some(flag) = r.partition_grouping.get(&self.key(value)?) {
-                            values.push(flag.clone());
-                        }
                     }
                     clauses.push(format!("PARTITION BY {}", values.join(", ")));
                 }
@@ -787,49 +755,6 @@ impl Compiler {
                     args.join(", "),
                     clauses.join(" ")
                 )
-            }
-            Expression {
-                kind: ExpressionKind::GroupingFlag { value, .. },
-                ..
-            } => {
-                if let Some(flag) = r.input_grouping.get(&self.key(*value)?) {
-                    flag.clone()
-                } else {
-                    format!("GROUPING({})", self.render(*value, r)?)
-                }
-            }
-            Expression {
-                kind: ExpressionKind::Cube { value },
-                ..
-            } => self.render(*value, r)?,
-            Expression {
-                kind:
-                    ExpressionKind::CubeAxis {
-                        row,
-                        index,
-                        projection,
-                    },
-                ..
-            } => {
-                let row = self.render(*row, r)?;
-                cube_projection(&row, *index, *projection)
-            }
-            Expression {
-                kind: ExpressionKind::CubeLevel { row, roles },
-                ..
-            } => {
-                let row = self.render(*row, r)?;
-                let mut arguments = Vec::with_capacity(roles.len());
-                for (index, role) in roles.iter().enumerate() {
-                    let value = literal(&role.name.as_str().into())?;
-                    arguments.push(if role.rolled {
-                        let bit = cube_projection(&row, index, CubeProjection::Grouping);
-                        format!("CASE WHEN ({bit} = 0) THEN {value} ELSE NULL END")
-                    } else {
-                        value
-                    });
-                }
-                format!("ARRAY_CONSTRUCT_COMPACT({})", arguments.join(", "))
             }
             Expression {
                 kind: ExpressionKind::Top { .. },
@@ -854,10 +779,6 @@ impl Compiler {
                 ..
             } => self.render(*carrier, r)?,
             Expression {
-                kind: ExpressionKind::Pair { .. },
-                ..
-            }
-            | Expression {
                 kind: ExpressionKind::Group { .. },
                 ..
             } => return Err(format!("unsupported SQL expression tag {}", e.tag()).into()),
@@ -890,7 +811,6 @@ impl Compiler {
                 arg(0),
                 arg(1)
             ),
-            SqlSyntax::CompactTuple => format!("ARRAY_CONSTRUCT_COMPACT({})", args.join(", ")),
             SqlSyntax::UtcDate => format!(
                 "TO_TIMESTAMP_TZ(TO_CHAR({}, 'YYYY-MM-DD') || ' 00:00:00 +00:00')",
                 arg(0)
@@ -914,6 +834,10 @@ impl Compiler {
                 arg(1),
                 arg(0)
             ),
+            _ if name == "display_unit" => {
+                let value = arg(0);
+                format!("CASE WHEN TO_VARIANT({value}) = TO_VARIANT(ARRAY_CONSTRUCT()) THEN 'all' ELSE {value} END")
+            }
             _ if name.starts_with("tuple_left_")
                 || name.starts_with("tuple_right_")
                 || name.starts_with("tuple_element_") =>
@@ -926,8 +850,17 @@ impl Compiler {
                     ("1".into(), name.strip_prefix("tuple_right_").unwrap())
                 };
                 let value = format!("GET({}, {index})", arg(0));
-                let target = crate::storage_kind::StorageKind::from_name(kind)
-                    .and_then(|kind| CubeCast::from_storage(kind).sql());
+                let kind = kind.strip_prefix("keyed_").unwrap_or(kind);
+                let target =
+                    crate::storage_kind::StorageKind::from_name(kind).and_then(|kind| match kind {
+                        StorageKind::String => Some("VARCHAR"),
+                        StorageKind::Number => Some("DOUBLE"),
+                        StorageKind::Boolean => Some("BOOLEAN"),
+                        StorageKind::DateTime => Some("TIMESTAMP_TZ"),
+                        StorageKind::Date => Some("DATE"),
+                        StorageKind::Time => Some("TIME"),
+                        _ => None,
+                    });
                 target
                     .map(|t| format!("CAST({value} AS {t})"))
                     .unwrap_or(value)
@@ -1094,7 +1027,7 @@ impl Compiler {
             let mut sql = if window || aggregates.is_empty() {
                 self.compile_entries(entries, source.clone())?
             } else {
-                self.aggregate_stages(entries, plan, aggregates, false, Some(&source))?
+                self.aggregate_stages(entries, plan, aggregates, Some(source))?
             };
             if asof.is_some() {
                 sql=format!("SELECT \"__key\", \"__value\", LEAD(\"__key\") OVER (ORDER BY \"__key\") AS \"__next\", ROW_NUMBER() OVER (ORDER BY \"__key\") AS \"__position\"\nFROM {}\nWHERE \"__key\" IS NOT NULL AND \"__value\" IS NOT NULL",self.cte(&sql,Some("asof_values")));
@@ -1206,8 +1139,6 @@ fn sql_rejects_cyclic_expression_graphs() {
         }],
         source: Source::Unit,
         row_plan: None,
-        export_grouping: false,
-        grouping: None,
     };
     assert!(compile_graph(graph)
         .unwrap_err()
@@ -1236,31 +1167,55 @@ fn mixed_fact_comparison_does_not_fall_back_to_raw_carriers() {
                     .unwrap()
             };
             let user = add(
-                ExpressionKind::Literal { value: "shared".into() },
-                Some(FactDomain::Nominal(BaseIdentity::Declared(NominalDeclKey {
-                    namespace: "fixture".into(),
-                    name: "User".into(),
-                }))),
+                ExpressionKind::Literal {
+                    value: "shared".into(),
+                },
+                Some(FactDomain::Nominal(BaseIdentity::Declared(
+                    NominalDeclKey {
+                        namespace: "fixture".into(),
+                        name: "User".into(),
+                    },
+                ))),
             );
-            let raw = add(ExpressionKind::Literal { value: "shared".into() }, None);
+            let raw = add(
+                ExpressionKind::Literal {
+                    value: "shared".into(),
+                },
+                None,
+            );
             let yes = add(ExpressionKind::Literal { value: true.into() }, None);
             let mixed = add(
                 ExpressionKind::Case {
-                    branches: vec![Branch { when: yes, then_value: user }],
+                    branches: vec![Branch {
+                        when: yes,
+                        then_value: user,
+                    }],
                     default: raw,
                 },
                 None,
             );
-            let (left, right) = if swap_operands { (raw, mixed) } else { (mixed, raw) };
-            let expression = add(ExpressionKind::Compare { left, right, operator }, None);
+            let (left, right) = if swap_operands {
+                (raw, mixed)
+            } else {
+                (mixed, raw)
+            };
+            let expression = add(
+                ExpressionKind::Compare {
+                    left,
+                    right,
+                    operator,
+                },
+                None,
+            );
             let graph = Graph {
                 expressions,
                 plans: vec![],
-                entries: vec![Entry { name: "result".into(), expression }],
+                entries: vec![Entry {
+                    name: "result".into(),
+                    expression,
+                }],
                 source: Source::Unit,
                 row_plan: None,
-                export_grouping: false,
-                grouping: None,
             };
             assert_eq!(
                 compile_graph(graph).unwrap_err().to_string(),
@@ -1281,8 +1236,6 @@ fn aggregate_stage_diagnostics_distinguish_incompatible_keys_from_missing_planne
         entries: vec![],
         source: Source::Unit,
         row_plan: None,
-        export_grouping: false,
-        grouping: None,
     });
     let mut add = |kind| {
         compiler
@@ -1296,7 +1249,6 @@ fn aggregate_stage_diagnostics_distinguish_incompatible_keys_from_missing_planne
     };
     let key = add(ExpressionKind::Literal { value: 1.into() });
     let other_key = add(ExpressionKind::Literal { value: 2.into() });
-    let cube = add(ExpressionKind::Cube { value: key });
     let mut aggregate = |dimension| {
         add(ExpressionKind::Aggregate {
             name: Aggregate::Count,
@@ -1307,7 +1259,6 @@ fn aggregate_stage_diagnostics_distinguish_incompatible_keys_from_missing_planne
     };
     let first = aggregate(key);
     let other = aggregate(other_key);
-    let rolled = aggregate(cube);
     let population = |dimension| Source::Group {
         input: Box::new(Source::Unit),
         dimensions: vec![dimension],
@@ -1316,7 +1267,7 @@ fn aggregate_stage_diagnostics_distinguish_incompatible_keys_from_missing_planne
     };
     let mut join = |left, right, source: Option<&Source>| {
         compiler
-            .join_aggregate_branches(vec![], 0, vec![vec![left], vec![right]], source, true)
+            .join_aggregate_branches(vec![], 0, vec![vec![left], vec![right]], source)
             .unwrap_err()
     };
     assert_eq!(
@@ -1335,45 +1286,6 @@ fn aggregate_stage_diagnostics_distinguish_incompatible_keys_from_missing_planne
         join(first, first, Some(&population(other_key))),
         CoreError::Invalid("aggregate branches have no proven common group identity".into())
     );
-    assert_eq!(
-        join(rolled, rolled, Some(&population(cube))),
-        CoreError::Invalid("aggregate branches need a common ordinary grouping".into())
-    );
-    let mut renderer = Renderer::default();
-    assert_eq!(
-        compiler
-            .aggregate_columns(&[], &[cube], &mut renderer, true)
-            .unwrap_err(),
-        CoreError::Internal("missing grouping flag".into())
-    );
-    let reserved = Entry {
-        name: "__typeql_grouping_1".into(),
-        expression: key,
-    };
-    assert_eq!(
-        compiler
-            .aggregate_columns(&[reserved], &[cube], &mut renderer, true)
-            .unwrap_err(),
-        CoreError::Invalid("reserved grouping column __typeql_grouping_1".into())
-    );
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Grouping {
-    pub cube: CubeGrouping,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct CubeGrouping {
-    pub schema: String,
-    pub axes: Vec<CubeGroupingAxis>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct CubeGroupingAxis {
-    pub role: String,
-    pub key: String,
-    pub grouping: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -1409,7 +1321,6 @@ pub struct CompiledQuery {
     pub dialect: String,
     pub sql: String,
     pub parameters: Vec<Parameter>,
-    pub grouping: Option<Grouping>,
 }
 
 fn physical_read_label(plan: &Relation) -> Result<String> {
@@ -1436,7 +1347,6 @@ pub(crate) fn compile_graph(graph: Graph) -> Result<CompiledQuery> {
         dialect: "snowflake".into(),
         sql: compiler.finish(sql),
         parameters,
-        grouping: compiler.graph.grouping,
     })
 }
 
@@ -1481,7 +1391,7 @@ impl Compiler {
         }
         let sql = {
             match &p.plan {
-                Plan::Result { result_source } | Plan::Image { result_source } | Plan::Cube { result_source } => {
+                Plan::Result { result_source } | Plan::Image { result_source } => {
                     let entries = selected
                         .iter()
                         .map(|c| {
@@ -1492,11 +1402,7 @@ impl Compiler {
                         })
                         .collect::<Result<Vec<_>>>()?;
                     let source = result_source.clone();
-                    if matches!(p.plan, Plan::Cube { .. }) {
-                        self.compile_cube_rows(entries, source)?
-                    } else {
-                        self.compile_entries(entries, source)?
-                    }
+                    self.compile_entries(entries, source)?
                 }
                 Plan::Cross { left, right } => {
                     let (left, right) = (*left, *right);
@@ -1883,9 +1789,7 @@ impl Compiler {
                             aggregate = true;
                         }
                     }
-                    r.dimension_filter = !aggregate;
                     let sql = self.render(predicate, r)?;
-                    r.dimension_filter = false;
                     if aggregate {
                         having.push(sql);
                     } else {
@@ -1899,22 +1803,8 @@ impl Compiler {
         }
         if !dimensions.is_empty() {
             let mut groups = Vec::new();
-            let mut rolled = Vec::new();
             for id in dimensions {
-                if matches!(self.expr(*id)?.kind, ExpressionKind::Cube { .. }) {
-                    let value = self.render(*id, r)?;
-                    if let Some(flag) = r.input_grouping.get(&self.key(*id)?) {
-                        groups.push(value);
-                        groups.push(flag.clone());
-                    } else {
-                        rolled.push(value);
-                    }
-                } else {
-                    groups.extend(self.grouping_terms(*id, r)?);
-                }
-            }
-            if !rolled.is_empty() {
-                groups.push(format!("CUBE({})", rolled.join(", ")));
+                groups.extend(self.grouping_terms(*id, r)?);
             }
             tail.push(format!("GROUP BY {}", groups.join(", ")));
         }
@@ -1949,9 +1839,6 @@ impl Compiler {
         }
         let mut keys = HashSet::new();
         for dimension in &dimensions {
-            if matches!(self.expr(*dimension)?.kind, ExpressionKind::Cube { .. }) {
-                return Ok(dimensions);
-            }
             keys.insert(self.key(*dimension)?);
         }
         let mut visited = HashSet::new();
@@ -2047,7 +1934,6 @@ impl Compiler {
         plan: Id,
         branches: Vec<Vec<Id>>,
         population: Option<&Source>,
-        export: bool,
     ) -> Result<String> {
         let dimensions = self.dimensions(&branches[0])?;
         let shared_keys = self.group_identity(&dimensions)?;
@@ -2075,9 +1961,6 @@ impl Compiler {
             let alias = quote("__aggregate_rows");
             let mut projections = Vec::new();
             for (index, id) in dimensions.iter().enumerate() {
-                if matches!(self.expr(*id)?.kind, ExpressionKind::Cube { .. }) {
-                    return Err("aggregate branches need a common ordinary grouping".into());
-                }
                 let name = format!("__branch_dimension_{}", index + 1);
                 renderer
                     .overrides
@@ -2132,7 +2015,7 @@ impl Compiler {
                 } => self.source_plan(&source).unwrap_or(plan),
                 _ => plan,
             };
-            let sql = self.aggregate_stages(values, branch_plan, branch, false, None)?;
+            let sql = self.aggregate_stages(values, branch_plan, branch, None)?;
             let cte = self.cte(&sql, Some("aggregate_branch"));
             if from.is_empty() {
                 from.push(format!("FROM {cte} AS {alias}"));
@@ -2153,7 +2036,7 @@ impl Compiler {
                 ));
             }
         }
-        let columns = self.aggregate_columns(&entries, &dimensions, &mut renderer, export)?;
+        let columns = self.aggregate_columns(&entries, &mut renderer)?;
         let mut sql = vec![format!("SELECT\n  {}", columns.join(",\n  "))];
         sql.extend(from);
         sql.extend(self.joins(&renderer)?);
@@ -2165,12 +2048,11 @@ impl Compiler {
         entries: Vec<Entry>,
         plan: Id,
         aggregates: Vec<Id>,
-        export: bool,
         population: Option<&Source>,
     ) -> Result<String> {
         let branches = self.aggregate_branches(&aggregates)?;
         if branches.len() > 1 {
-            return self.join_aggregate_branches(entries, plan, branches, population, export);
+            return self.join_aggregate_branches(entries, plan, branches, population);
         }
         let dimensions = self.dimensions(&aggregates)?;
         for node in self.stage_nodes(entries.iter().map(|entry| entry.expression))? {
@@ -2179,8 +2061,7 @@ impl Compiler {
             {
                 let (input, mut renderer) =
                     self.aggregate_input_stage(plan, aggregates, population)?;
-                let columns =
-                    self.aggregate_columns(&entries, &dimensions, &mut renderer, export)?;
+                let columns = self.aggregate_columns(&entries, &mut renderer)?;
                 return self.select(columns, input, "__aggregate_input", &renderer, Vec::new());
             }
         }
@@ -2204,18 +2085,7 @@ impl Compiler {
                 self.aggregate_input_stage(plan, dependencies, input_population.as_ref())?;
             (input, "__aggregate_input".into(), renderer)
         };
-        for id in &dimensions {
-            if let ExpressionKind::Cube { value } = self.expr(*id)?.kind {
-                let key = self.key(*id)?;
-                let flag = match renderer.input_grouping.get(&key) {
-                    Some(flag) => flag.clone(),
-                    None => format!("GROUPING({})", self.render(value, &mut renderer)?),
-                };
-                renderer.partition_grouping.insert(key, flag.clone());
-                renderer.partition_grouping.insert(self.key(value)?, flag);
-            }
-        }
-        let columns = self.aggregate_columns(&entries, &dimensions, &mut renderer, export)?;
+        let columns = self.aggregate_columns(&entries, &mut renderer)?;
         let dimensions = self.grouped_projections(&entries, dimensions)?;
         let tail = self.tail(&dimensions, &mut renderer, &aggregates)?;
         self.select(columns, input, &alias, &renderer, tail)
@@ -2224,9 +2094,7 @@ impl Compiler {
     fn aggregate_columns(
         &mut self,
         entries: &[Entry],
-        dimensions: &[Id],
         renderer: &mut Renderer,
-        export: bool,
     ) -> Result<Vec<String>> {
         let mut columns = Vec::new();
         for entry in entries {
@@ -2235,26 +2103,6 @@ impl Compiler {
                 self.render(entry.expression, renderer)?,
                 quote(&entry.name)
             ));
-        }
-        if export {
-            for (index, id) in dimensions.iter().enumerate() {
-                if matches!(self.expr(*id)?.kind, ExpressionKind::Cube { .. }) {
-                    let name = format!("__typeql_grouping_{}", index + 1);
-                    if entries.iter().any(|entry| entry.name == name) {
-                        return Err(format!("reserved grouping column {name}").into());
-                    }
-                    columns.push(format!(
-                        "{} AS {}",
-                        renderer
-                            .partition_grouping
-                            .get(&self.key(*id)?)
-                            .ok_or_else(|| {
-                                crate::CoreError::Internal("missing grouping flag".into())
-                            })?,
-                        quote(&name)
-                    ));
-                }
-            }
         }
         if columns.is_empty() {
             columns.push("1 AS \"__row\"".into());
@@ -2292,14 +2140,6 @@ impl Compiler {
                     .overrides
                     .insert(self.key(exact)?, format!("{alias}.{}", quote(&name)));
             }
-            if let ExpressionKind::Cube { value } = self.expr(id)?.kind {
-                let flag = format!(
-                    "{alias}.{}",
-                    quote(&format!("__typeql_grouping_{}", index + 1))
-                );
-                renderer.input_grouping.insert(key, flag.clone());
-                renderer.input_grouping.insert(self.key(value)?, flag);
-            }
         }
         for (index, id) in aggregates.iter().enumerate() {
             if matches!(self.expr(*id)?.kind, ExpressionKind::Aggregate { .. }) {
@@ -2318,8 +2158,7 @@ impl Compiler {
                     .extend(self.filter_terms(filter)?.into_iter().map(|(key, _)| key));
             }
         }
-        renderer.partition_grouping = renderer.input_grouping.clone();
-        let input = self.aggregate_stages(entries, plan, aggregates, true, population)?;
+        let input = self.aggregate_stages(entries, plan, aggregates, population)?;
         Ok((input, renderer))
     }
     fn compile_entries(&mut self, entries: Vec<Entry>, source: Source) -> Result<String> {
@@ -2341,38 +2180,7 @@ impl Compiler {
             })?;
             outer.push(id);
         }
-        self.aggregate_stages(
-            entries,
-            plan,
-            outer,
-            self.graph.export_grouping,
-            Some(&source),
-        )
-    }
-    fn compile_cube_rows(&mut self, mut entries: Vec<Entry>, source: Source) -> Result<String> {
-        // Keep the no-axis group even when the filtered input is empty and
-        // the population has no selected observation metrics.
-        let metric = self.graph.expressions.add(Expression {
-            meta: Default::default(),
-            kind: ExpressionKind::Literal { value: 1.into() },
-        })?;
-        let expression = self.graph.expressions.add(Expression {
-            meta: crate::formula::Metadata {
-                dimension_filter: source.dimension_filter(),
-                ..Default::default()
-            },
-            kind: ExpressionKind::Aggregate {
-                name: Aggregate::Count,
-                metric,
-                dimensions: source.dimensions().to_vec(),
-                metric_source: None,
-            },
-        })?;
-        entries.push(Entry {
-            name: "__typeql_group_exists".into(),
-            expression,
-        });
-        self.compile_entries(entries, source)
+        self.aggregate_stages(entries, plan, outer, Some(&source))
     }
     fn parameters(&mut self) -> Result<Vec<Parameter>> {
         let mut collector = Parameters {
@@ -2531,7 +2339,7 @@ impl Compiler {
         }
         let passthrough = matches!(p.plan, Plan::Filter { .. });
         match p.plan {
-            Plan::Result { result_source } | Plan::Image { result_source } | Plan::Cube { result_source } => {
+            Plan::Result { result_source } | Plan::Image { result_source } => {
                 self.parameter_source(&result_source, expressions, c)?;
             }
             Plan::Filter { input, conditions } | Plan::Project { input, conditions } => {

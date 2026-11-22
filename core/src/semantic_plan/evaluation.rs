@@ -69,7 +69,6 @@ impl Evaluator {
             Image => self.image(formula, &mut fetch),
             PreparedProjection(path) => self.prepare_projection(formula, path, &mut fetch),
             PreparedFields(_) => self.prepared_fields(formula, &mut fetch),
-            GroupKey(role) => self.group_key(formula, role, &mut fetch),
             ImplementationRead(_) | ImplementationColumn(_) => {
                 self.implementation(formula, &mut fetch)
             }
@@ -78,15 +77,11 @@ impl Evaluator {
             Case => self.case(formula, &mut fetch),
             Binary { operator, operands } => self.binary(formula, *operator, operands, &mut fetch),
             Product {
-                pair,
                 named,
                 fields,
-            } => self.product(formula, *pair, *named, fields, &mut fetch),
-            GroupPopulation(by) => self.group_population(formula, by, &mut fetch),
-            CubeLevel => self.cube_level(formula, &mut fetch),
+            } => self.product(formula, *named, fields, &mut fetch),
             Call { method, arguments } => match method.evaluator() {
                 Evaluation::Aggregate => self.aggregate(formula, *method, arguments, &mut fetch),
-                Evaluation::Cube => self.cube_key(formula, arguments, &mut fetch),
                 Evaluation::Membership => {
                     self.membership_call(formula, *method == Method::IsNot, arguments, &mut fetch)
                 }
@@ -486,7 +481,6 @@ mod tests {
             &mut cells,
             CellFormula {
                 operation: Operation::Product {
-                    pair: false,
                     named: false,
                     fields: vec![],
                 },
@@ -497,7 +491,6 @@ mod tests {
         let declaration = CellFormula {
             operation: Operation::Formula {
                 unique: false,
-                cube_measure: false,
             },
             inputs: vec![CellInput::Cell(domain.clone()), CellInput::Cell(body)],
         };
@@ -584,7 +577,6 @@ mod tests {
         let unrelated = constant(&mut cells, &b, &other, &types["Number"], 5);
         let make = |right| CellFormula {
             operation: Operation::Product {
-                pair: false,
                 named: false,
                 fields: vec![
                     Component {
@@ -608,7 +600,6 @@ mod tests {
         let bad = insert(&mut cells, invalid.clone(), rejected.clone());
         let dependent = CellFormula {
             operation: Operation::Product {
-                pair: true,
                 named: false,
                 fields: vec![
                     Component {
@@ -641,15 +632,6 @@ mod tests {
             crate::storage::canonical_key(&item).unwrap()
         );
         result.validate_inputs(&repaired).unwrap();
-        let mut pair = repaired.clone();
-        let Operation::Product { pair: shape, .. } = &mut pair.operation else {
-            panic!("product")
-        };
-        *shape = true;
-        assert_ne!(repaired.id().unwrap(), pair.id().unwrap());
-        assert!(
-            matches!(evaluate(&mut evaluator,&pair,&cells).value,Value::Metric(plan) if matches!(plan.shape, crate::model::MetricShape::Pair { components: 2, .. }))
-        );
         let mut named = repaired.clone();
         let Operation::Product {
             named: is_named,
@@ -673,7 +655,6 @@ mod tests {
         let mut evaluator = Evaluator::new(&types).unwrap();
         let formula = CellFormula {
             operation: Operation::Product {
-                pair: false,
                 named: true,
                 fields: vec![
                     Component {
@@ -1216,7 +1197,6 @@ mod tests {
         let formula = CellFormula {
             operation: Operation::Formula {
                 unique: false,
-                cube_measure: false,
             },
             inputs: vec![CellInput::Cell(CellId::fixture("missing"))],
         };
@@ -1709,7 +1689,6 @@ mod tests {
         let formula = CellFormula {
             operation: Operation::Formula {
                 unique: false,
-                cube_measure: false,
             },
             inputs: vec![CellInput::Cell(any_cell), CellInput::Cell(literal)],
         };
@@ -1763,7 +1742,6 @@ mod tests {
                 let formula = CellFormula {
                     operation: Operation::Formula {
                         unique: false,
-                        cube_measure: false,
                     },
                     inputs: vec![formal.clone(), CellInput::Cell(literal.clone())],
                 };

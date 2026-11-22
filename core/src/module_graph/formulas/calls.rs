@@ -9,7 +9,7 @@ impl Graph {
         let receiver = self.syntax_cell(syntax.callee.clone())?;
         let outcome = self
             .call_recipe(&syntax, receiver)
-            .and_then(|recipe| self.complete_call(&syntax, recipe));
+            .and_then(|recipe| self.complete_expression(&syntax.site, "", recipe));
         match outcome {
             Ok(()) => Ok(()),
             Err(error) if !error.invalidates_command() => {

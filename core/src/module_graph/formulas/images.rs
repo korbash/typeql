@@ -137,7 +137,6 @@ impl Graph {
                 CellFormula {
                     operation: Operation::Formula {
                         unique: false,
-                        cube_measure: false,
                     },
                     inputs: vec![
                         CellInput::Cell(domain.clone()),

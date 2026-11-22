@@ -17,5 +17,5 @@ return function(name)
     for _,field in ipairs{'id','day','country','sensor','amount'} do out[field]=raw[field] end
     return out
   end,{identity='id'})
-  return Reading
+  return Reading, ns
 end

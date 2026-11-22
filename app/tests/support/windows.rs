@@ -66,20 +66,25 @@ return ranked
 const WINDOW_PLAIN_GROUP: &str = r#"
 local tq=require('typeql')
 local Reading=require('demo.readings')
-local output=tq.file_namespace('output');tq.set_default_namespace(output)
-local total=Reading.value:sum{by={day=Reading.day}}
-local out=total:defined():with_namespace(output)
+local all=Reading.value:sum{by=Reading.day}
+local rows=all:defined()
+local day=Reading.day:image{'day'}
 local large=Reading:filter(Reading.value:gte(10)):with_namespace(tq.namespace('readings'))
-out.value=large.value:sum{by={large_day=large.day}}
-return out:with_namespace(output:only{'day','value'})
+local out=rows:with_namespace(tq.file_namespace('output'))
+out.day=day.day
+out.value=large.value:sum{by=large.day}
+return out
 "#;
 
 const WINDOW_GROUP_MODEL: &str = r#"
 local tq=require('typeql')
 local Reading=require('demo.readings')
-local output=tq.file_namespace('output');tq.set_default_namespace(output)
-local total=Reading.value:sum{by={day=Reading.day}}
-local out=total:defined():with_namespace(output)
+local total=Reading.value:sum{by=Reading.day}
+local output=tq.file_namespace('output')
+local population=total:defined()
+local day=Reading.day:image{'day'}
+local out=population:with_namespace(output)
+out.day=day.day
 out.value=total
 out.previous=total:lag{order_by=Reading.day}
 out.scoped_previous=out.value:lag{order_by=out.day}
@@ -89,12 +94,12 @@ return out
 "#;
 const WINDOW_CUBE_MODEL: &str = r#"
 local tq=require('typeql')
-tq.set_default_namespace(tq.file_namespace('group_keys'))
 local Reading=require('demo.readings')
-local axes={day=Reading.day,site=Reading.site:cube()}
-local ns=tq.file_namespace('output')
-local cube=tq.cube{namespace=ns,by=axes,metrics={value=Reading.value:sum{by=axes}}}
-local out=cube:with_namespace(ns)
+local factory=require('spec.grouped_report')
+local out=factory(Reading,tq.namespace('readings'),
+  function(input) return {day=input.day,site=input.site} end,
+  {'day','site'}, {{'day'},{'day','site'}},
+  {value=function(input,key) return input.value:sum{by=key} end})
 out.previous=out.value:lag{partition_by=out.site,order_by=out.day}
 return out
 "#;
@@ -279,20 +284,21 @@ fn saved_group_and_cube_windows_order_population_keys() {
     assert_sql_groups_projected_lookups(plain["sql"].as_str().unwrap());
     let cube = aggregate_sql(&model, "demo/cube.lua");
     let sql = cube["sql"].as_str().unwrap();
-    assert!(sql.contains("GROUPING(") && sql.contains("LAG("), "{sql}");
+    assert!(
+        sql.contains("LAG(") && sql.contains("PARTITION BY"),
+        "{sql}"
+    );
     let cube_rows = [
         ("2026-01-01", Some("north"), 20, None),
         ("2026-01-02", Some("north"), 20, Some(20)),
         ("2026-01-01", Some("south"), 7, None),
         ("2026-01-01", None, 27, None),
         ("2026-01-02", None, 20, Some(27)),
-    ].map(|(day, site, value, previous)| {
-        let roles = if site.is_some() { json!(["day","site"]) } else { json!(["day"]) };
+    ]
+    .map(|(day, site, value, previous)| {
+        let level = if site.is_some() { "day,site" } else { "day" };
         json!({
-            "__typeql_axis_1":json!(day).to_string(),
-            "__typeql_axis_2":site.map(|value| json!(value).to_string()),
-            "__typeql_grouping_2":usize::from(site.is_none()),
-            "day":format!("{day}T00:00:00Z"),"site":site,"value":value,"previous":previous,"level":roles.to_string(),
+            "day":format!("{day}T00:00:00Z"),"site":site.unwrap_or("all"),"value":value,"previous":previous,"level":level,
         })
     });
     let fixture = json!({"tables":window_tables(),"queries":[

@@ -27,7 +27,6 @@ pub enum StorageKind {
     DateTime,
     Time,
     Record,
-    Pair,
 }
 
 impl StorageKind {
@@ -42,7 +41,6 @@ impl StorageKind {
             Self::DateTime,
             Self::Time,
             Self::Record,
-            Self::Pair,
         ]
         .into_iter()
         .find(|kind| kind.as_str() == name)
@@ -61,7 +59,6 @@ impl StorageKind {
             Self::DateTime => "datetime",
             Self::Time => "time",
             Self::Record => "record",
-            Self::Pair => "pair",
         }
     }
 }

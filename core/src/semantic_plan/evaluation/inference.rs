@@ -70,7 +70,7 @@ impl InputGraph {
             }
             // An application already carries its domain-checked declared type.
             // Expanding its function here would erase the receiver restriction.
-            Expr::Apply { .. } | Expr::Lookup { .. } | Expr::PairElement { .. } => {}
+            Expr::Apply { .. } | Expr::Lookup { .. } => {}
             Expr::Node(node) => {
                 let node = node.try_map_refs(
                     &mut |child| self.expression(child, fetch),

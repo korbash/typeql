@@ -142,7 +142,6 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
                 query["parameters"] = json!(compiled.query.parameters);
                 if query["shape"].is_object() {
                     query["inspection"] = compiled.inspection;
-                    query["grouping"] = json!(compiled.query.grouping);
                     query["dialect"] = json!(compiled.query.dialect);
                 }
             }

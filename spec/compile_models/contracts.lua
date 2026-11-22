@@ -54,15 +54,16 @@ end
 
 -- The compiler preserves the level of nested subtotals.
 do
-  local Reading=require('spec.cube_support')('per_sensor')
-  local by={site=Reading.country:cube(),sensor=Reading.sensor}
-  local measures=scope('sensor_counts')
-  local Rows=tq.cube{namespace=measures,by=by,metrics={readings=Reading:count{by=by}}}
-  local groups=Rows:with_namespace(measures)
-  local selected=Rows:filter(groups.site:is()):with_namespace(measures)
+  local Reading, columns = require('spec.readings_fixture')('per_sensor')
+  local report = require('spec.grouped_report')
+  local rows = report(Reading, columns,
+    function(input) return {site=input.country,sensor=input.sensor} end,
+    {'sensor','site'}, {{'sensor'},{'sensor','site'}},
+    {readings=function(input,key) return input:count{by=key} end})
+  local selected=rows:filter(rows.level:eq('sensor'))
   local total=tq.Unit:with_namespace(scope('all_sites'))
   total.sensors=selected:count()
-  total.repeat_sensors=selected.readings:gte(2):sum()
+  total.repeat_sensors=rows.readings:at(selected):gte(2):sum()
   queries.subtotals = tq.Unit
 end
 
@@ -335,7 +336,7 @@ do
   Event:declare('amount',tq.Number)
   saved.bind(Event,{'id','day','category','amount'},'calendar_events')
   local key=tq.tuple{day=Event.day,category=Event.category}
-  local total=Event.amount:sum{by={calendar_key=key}}
+  local total=Event.amount:sum{by=key}
   local out=Event:with_namespace(scope('shifted_amount'))
   local previous=Event.day-tq.days(1)
   local next_day=tq.days(1)+Event.day
@@ -430,7 +431,7 @@ do
   local amount=Item.amount
   local condition=amount:gt(0)
   local classified=condition:choose('positive','other')
-  local total=amount:sum{by={item_id=Item.id}}
+  local total=amount:sum{by=Item.id}
   local out=Item:with_namespace(scope('classification'))
   out.kind=classified
   local built=Item.id:literal('builder')
@@ -539,14 +540,21 @@ do
   queries.conversion = Row
 end
 
--- Fixed and rolled axes retain their roles and grouping flags.
+-- Fixed and rolled axes retain their roles in the library factory.
 do
-  local rows = require('spec.cube_support')('day_country')
-  local function grouped(name, by)
-    return tq.cube{namespace=scope(name),by=by,metrics={amount=rows.amount:sum{by=by}}}
+  local rows, columns = require('spec.readings_fixture')('day_country')
+  local report = require('spec.grouped_report')
+  local function grouped(name, levels)
+    local view = scope(name)
+    local result = report(rows, columns,
+      function(input) return {day=input.day,country=input.country} end,
+      {'country','day'}, levels,
+      {amount=function(input,key) return input.amount:sum{by=key} end})
+    view:with_fields_in(view).Rows = result
+    return view.Rows
   end
-  queries.partial = grouped('partial',{day=rows.day,country=rows.country:cube()})
-  queries.full = grouped('full',{day=rows.day:cube(),country=rows.country:cube()})
+  queries.partial = grouped('partial',{{'day'},{'country','day'}})
+  queries.full = grouped('full',{{},{'country'},{'day'},{'country','day'}})
   local total = tq.Unit:with_namespace(scope('ordinary_total'))
   total.observations = rows.amount:count()
   queries.ordinary_total = tq.Unit

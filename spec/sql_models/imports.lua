@@ -16,12 +16,12 @@ tq.set_default_namespace(decoded)
 A:from(a, function(read)
   local raw = read:with_namespace(a.columns)
   local key = raw.id
-  local grouped = (read:count{by={id=key}}):defined()
-  local out = grouped:with_namespace(decoded)
+  local grouped = key:image{'id'}
   -- Copies have identical values for each declared key.
-  out.amount = raw.amount:min{by={id=key}}
-  out.backend = raw.backend:min{by={id=key}}
-  return out
+  grouped.amount = raw.amount:min{by=key}
+  grouped.backend = raw.backend:min{by=key}
+  decoded:with_fields_in(decoded).Rows = grouped
+  return decoded.Rows:with_namespace(decoded)
 end, {identity='id'})
 
 local B = input.B:with_namespace(input)

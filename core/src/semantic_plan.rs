@@ -17,7 +17,7 @@ pub(crate) mod product;
 mod types;
 pub(crate) mod values;
 use serde::{Deserialize, Serialize};
-pub(crate) use types::{CubeAxis, CubeSchema, Type};
+pub(crate) use types::Type;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Lookup {
     Asof { next: bool },
@@ -35,11 +35,6 @@ pub(crate) enum Expr {
         receiver: CellId,
         lookup: Lookup,
     },
-    /// A product component retains its containing Cell as the formal input.
-    PairElement {
-        input: CellId,
-        index: usize,
-    },
     Node(Box<Expression<Expr, Source, Source>>),
 }
 impl Expr {
@@ -52,6 +47,15 @@ impl Expr {
             },
         }))
     }
+    fn unit() -> Self {
+        // An empty tuple has no public tuple constructor and cannot collide
+        // with scalar strings or any user-constructed tuple.
+        Self::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Unit {},
+        }))
+    }
+
     fn instant(self, calendar_date: bool) -> Self {
         if calendar_date {
             Self::call("utc_date", vec![self])

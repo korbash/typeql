@@ -1163,19 +1163,16 @@ fn assert_saved_provider_type_change(expression: &str, plan_tag: &str) {
 
 #[test]
 fn c2_saved_products_recompute_without_consumer_lua() {
-    for (expression, pair, tag) in [
-        ("tq.tuple(i.a,i.fallback)", false, "call"),
-        ("tq.tuple{amount=i.a,flag=false,note=''}", false, "call"),
-        ("tq.pair(i.a,i.fallback)", true, "pair"),
+    for (expression, named) in [
+        ("tq.tuple(i.a,i.fallback)", false),
+        ("tq.tuple{amount=i.a,flag=false,note=''}", true),
         (
             "(function() local amount=i.a; return tq.tuple(amount,i.fallback) end)()",
             false,
-            "call",
         ),
         (
             "(function() local tuple=tq.tuple; return tuple(i.a,i.fallback) end)()",
             false,
-            "call",
         ),
     ] {
         let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension();local Item=p.Item\nItem:declare('a',tq.Number|nil)\nItem:declare('fallback',tq.Integer)\nreturn {namespace=p,Item=Item}\n";
@@ -1198,10 +1195,10 @@ fn c2_saved_products_recompute_without_consumer_lua() {
             json!({"cell":original["formula"]["inputs"][1]["Cell"]}),
         );
         assert_eq!(body["formula"]["operation"], "product");
-        assert_eq!(body["formula"]["literals"]["pair"], pair);
+        assert_eq!(body["formula"]["literals"]["named"], named);
         assert_eq!(
             body["result"]["value"]["Metric"]["expression"]["Node"]["tag"],
-            tag
+            "call"
         );
         let domain = body["result"]["type"]["Metric"]["domain"].clone();
         lsp.saved(
@@ -1225,10 +1222,10 @@ fn c2_saved_products_recompute_without_consumer_lua() {
         let next = lsp.inspect(273, json!({"cell":changed["formula"]["inputs"][1]["Cell"]}));
         assert_eq!(next["result"]["type"]["Metric"]["domain"], domain);
         assert_eq!(next["formula"]["operation"], "product");
-        assert_eq!(next["formula"]["literals"]["pair"], pair);
+        assert_eq!(next["formula"]["literals"]["named"], named);
         assert_eq!(
             next["result"]["value"]["Metric"]["expression"]["Node"]["tag"],
-            tag
+            "call"
         );
         assert_ne!(
             changed["formula"]["inputs"][1],

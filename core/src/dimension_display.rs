@@ -238,6 +238,35 @@ pub(crate) fn project(
             },
         });
     }
+    if columns.is_empty() && !reference_type(dtype) {
+        if let Some(source) = source {
+            let formula = store.cell_formula(cell)?.ok_or("missing scalar image formula")?;
+            let resolved = crate::semantic_plan::values::resolve_source(source, &formula, |id| {
+                Ok((store.cell_formula(id)?.ok_or("missing scalar image source")?, store.cell_result_required(id)?))
+            })?;
+            if matches!(resolved, Source::Image { .. }) {
+                columns.push(ProjectedColumn {
+                    name: "_value".into(),
+                    cell: *cell,
+                    r#type: presentation.owned(engine, store, dtype)?,
+                    nullable: false,
+                    applicability: Applicability::Full,
+                    binding: BindingView {
+                        cell: cell.to_string(),
+                        namespace: String::new(),
+                        domain: None,
+                        exported_name: "_value".into(),
+                        effective_name: "_value".into(),
+                        imported_in: None,
+                        definition: None,
+                        description: None,
+                    },
+                    expression: Expr::Input(*cell),
+                    value: ColumnType::Scalar(dtype.clone()),
+                });
+            }
+        }
+    }
     Ok(Projection {
         version: 1,
         kind: ProjectionKind::Dimension,
@@ -255,7 +284,7 @@ pub(crate) fn project(
 fn reference_type(dtype: &Type) -> bool {
     use crate::semantic_plan::identity::BaseIdentity;
     match dtype {
-        Type::Base(BaseIdentity::Declared(_)) | Type::OpaqueSubset { .. } | Type::Cube(_) => true,
+        Type::Base(BaseIdentity::Declared(_)) | Type::OpaqueSubset { .. } => true,
         Type::Set(node) => {
             if matches!(node.as_ref(), crate::sets::Node::Product { .. }) {
                 return true;

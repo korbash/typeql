@@ -118,22 +118,6 @@ fn render_uncached(
         return Ok(Form::leaf("false | true".into()));
     }
     use crate::sets::Node;
-    match dtype {
-        Type::CubeLevel(_) => return Ok(Form::leaf("CubeLevel".into())),
-        Type::Cube(schema) => {
-            let mut labels = Vec::new();
-            for (role, axis) in &schema.roles {
-                let part = render(&axis.dtype, aliases, boolean, names, memo, declared_names)?;
-                labels.push(format!(
-                    "{role}: {}{}",
-                    part.name,
-                    if axis.rolled { "?" } else { "" }
-                ));
-            }
-            return Ok(Form::leaf(format!("CubeRow({})", labels.join(", "))));
-        }
-        _ => {}
-    }
     match dtype.set_node() {
         Some(Node::Union { parts }) => {
             let mut choices = Vec::new();

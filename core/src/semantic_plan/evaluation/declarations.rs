@@ -31,7 +31,7 @@ fn is_base_declaration(
                 cell = *selected;
             }
             Operation::Set(SetRecipe::Base(BaseIdentity::Builtin(kind))) => {
-                return Ok(allow_builtin && !matches!(kind, BuiltinKind::Record | BuiltinKind::Pair));
+                return Ok(allow_builtin && !matches!(kind, BuiltinKind::Record));
             }
             Operation::Set(SetRecipe::Node(Node::Refinement { .. })) => return Ok(allow_builtin),
             Operation::Set(SetRecipe::Node(Node::Literal { .. })) if allow_builtin => {
@@ -353,7 +353,9 @@ impl Evaluator {
                 };
                 let (exact, value) =
                     crate::membership::typed_literal(&declared, value, &self.builtins)?;
-                let expression = if matches!(value, cell_operation::Datum::Null) {
+                let expression = if declared.subtype(self.builtins.require("Unit")?)? {
+                    Expr::unit()
+                } else if matches!(value, cell_operation::Datum::Null) {
                     Expr::Node(Box::new(Expression {
                         meta: Metadata::default(),
                         kind: ExpressionKind::Null {},
@@ -431,25 +433,10 @@ impl Evaluator {
                 )
             }
             Formula { .. } | LiftLiteral => {
-                let (unique, cube_measure) = match formula.operation {
-                    Formula {
-                        unique,
-                        cube_measure,
-                    } => (unique, cube_measure),
-                    LiftLiteral => (false, false),
-                    _ => unreachable!(),
-                };
+                let unique = matches!(formula.operation, Formula { unique: true });
                 let (domain_id, domain_input) = input(0)?;
                 let domain = set_type(domain_input)?;
                 let (body_id, body) = input(1)?;
-                if cube_measure {
-                    let StaticType::Metric(dtype) = &body.r#type else {
-                        return Err("cube metric must be an aggregate on the cube schema".into());
-                    };
-                    if !matches!(domain, Type::Cube(_)) || domain.hash()? != dtype.domain.hash()? {
-                        return Err("aggregate uses a different cube schema".into());
-                    }
-                }
                 self.require_public_fact(body_id, body, fetch)?;
                 // A body on its own Group/Filter is evaluated at the declared
                 // argument through the same composition kernel. Unit bodies

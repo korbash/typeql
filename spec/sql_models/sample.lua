@@ -70,8 +70,8 @@ end)
 local measures = tq.namespace('sql.sample.measures')
 tq.use(measures)
 local measured = Sensor:with_namespace(measures)
-measured.total_value = Reading.value:sum{by={sensor=Reading.sensor}}
-measured.mean_value = Reading.value:avg{by={sensor=Reading.sensor}}
+measured.total_value = Reading.value:sum{by=Reading.sensor}
+measured.mean_value = Reading.value:avg{by=Reading.sensor}
 local sensor = Reading.sensor
 local site = sensor.site
 query('join', Reading, {id=Reading.id, sensor=sensor, label=sensor.label, region=site.region, value=Reading.value})
@@ -90,13 +90,15 @@ query('sensors', tq.Unit, {value=Reading:filter(sensor.id:is(tq.String:parameter
 
 local day = Reading.timestamp:to_day()
 local key = sensor.id:coalesce('')
-local total = Reading.value:sum{by={period=tq.tuple{day=day,sensor=key}}}
+local total = Reading.value:sum{by=tq.tuple{day=day,sensor=key}}
 query('previous_calendar_day', Reading, {
   id=Reading.id, previous=total:at(tq.tuple{day=day-tq.days(1),sensor=key}),
 })
 
-local by_site = {site=site.id:cube()}
-local site_view = tq.namespace('sql.sample.by_site')
-local site_rows = tq.cube{namespace=site_view,by=by_site,metrics={value=Reading.value:sum{by=by_site}}}
-local subtotal = site_rows:with_namespace(site_view)
-query('cube', site_rows, {site=subtotal.site, level=subtotal.level, value=subtotal.value})
+local report = require('spec.grouped_report')
+local site_rows = report(Reading, nil,
+  function(input) return {site=input.sensor.site.id} end,
+  {'site'}, {{},{'site'}},
+  {value=function(input,key) return input.value:sum{by=key} end})
+local subtotal = site_rows
+query('cube', site_rows, {site=subtotal.site, level=subtotal.level, value=subtotal.value}, true)

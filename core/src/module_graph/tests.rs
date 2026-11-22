@@ -271,7 +271,7 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
                 {"name":"note","value":{"value":""}},
                 {"name":"flag","value":{"value":false}},
                 {"name":"amount","value":{"value":0}}]},
-            {"kind":"sdk","name":"pair","ref":"@typeql:pair","values":[
+            {"kind":"sdk","name":"tuple","ref":"@typeql:pair","values":[
                 {"value":{"value":0}},{"value":{"value":false}}]}
         ]}),
     )
@@ -326,7 +326,7 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
             cell
         );
         assert!(
-            matches!(store.cell_formula(&cell).unwrap().unwrap().operation, Operation::Product { pair, .. } if pair == (name == "pair"))
+            matches!(store.cell_formula(&cell).unwrap().unwrap().operation, Operation::Product { named, .. } if named == (name == "tuple"))
         );
         let completed = store.cell_result_required(&cell).unwrap();
         let (SavedValue::Metric(plan), StaticType::Metric(dtype)) =
@@ -342,14 +342,12 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
             (
                 "pair",
                 Expression {
-                    kind: ExpressionKind::Pair { values, .. },
+                    kind: ExpressionKind::Call { name, arguments: values },
                     ..
                 },
             ) => {
-                assert!(matches!(
-                    plan.shape,
-                    MetricShape::Pair { components: 2, .. }
-                ));
+                assert_eq!(name, "tuple");
+                assert_eq!(plan.shape, MetricShape::Scalar);
                 assert_eq!(
                     values.iter().map(literal).collect::<Vec<_>>(),
                     [

@@ -142,7 +142,7 @@ fn published_body(model: &Model, publication: Value) -> Value {
     );
     assert_eq!(
         publication["formula"]["literals"],
-        json!({"unique":false,"cube_measure":false}),
+        json!({"unique":false}),
         "{publication}"
     );
     assert_eq!(

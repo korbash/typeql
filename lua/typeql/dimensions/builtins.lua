@@ -44,6 +44,5 @@ function M.define(S)
     parent=S[item[1]]
   end
   S.Record=S.builtin('Record')
-  S.Pair=S.builtin('Pair')
 end
 return M

@@ -30,7 +30,7 @@ describe('Lua nil semantics',function()
       Row.nil_flag:choose(nil,false),Row.nil_flag:choose(false,nil),
       Row.nil_flag:choose(0,nil),Row.nil_flag:choose(nil,''),
     } do expect.truthy(symbolic.is_expr(value)) end
-    for _,pair in ipairs{tq.pair(nil,Row.nil_amount),tq.pair(Row.nil_amount,nil),tq.tuple(nil,Row.nil_amount),tq.tuple(Row.nil_amount,nil)} do
+    for _,pair in ipairs{tq.tuple(nil,Row.nil_amount),tq.tuple(Row.nil_amount,nil)} do
       expect.truthy(symbolic.is_expr(pair))
     end
     expect.raises('two arguments',function() return Row.nil_flag:choose(0) end)

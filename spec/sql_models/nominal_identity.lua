@@ -4,8 +4,6 @@ local schema = tq.namespace('sql.nominal_identity.schema')
 tq.use(schema, {only={'bot_type','comment'}})
 tq.use('sql.nominal_identity.grouped', {only={'total'}})
 local query = fixture.queries('nominal_identity')
-local group_keys=tq.file_namespace('group_keys')
-tq.set_default_namespace(group_keys)
 
 local function catalog(name, id_type, properties, rows)
   return fixture.catalog(schema, 'sql.nominal_identity', name, id_type, properties, rows)
@@ -36,11 +34,10 @@ query('references', Deal, {
   is_bot=reference:is(Bot), has_actor=reference:is_not(),
 })
 
-local total = Deal:count{by={actor=reference}}
-local grouped = total:defined()
-local keys = grouped:with_namespace(group_keys)
-local key = keys.actor
-query('grouped', grouped, {id=key,total=total,kind=key.bot_type})
+local total = Deal:count{by=reference}
+local grouped = reference:image{'actor'}
+local key = grouped.actor
+query('grouped', grouped, {id=key,total=total,kind=key.bot_type}, true)
 query('group_lookup', Deal, {id=deal.id,total=reference.total})
 
 schema.UserAlias = User
@@ -51,19 +48,25 @@ local alias_user = schema.UserAlias:with_namespace(schema)
 local alias_reference = alias_deal.aliased:choose(
   alias_user.id:inverse(alias_deal.actor_id), user.id:inverse(alias_deal.actor_id)
 )
-local alias_count = AliasDeal:count{by={id=alias_reference}}
-local alias_groups = alias_count:defined()
-local alias_keys = alias_groups:with_namespace(group_keys)
-query('alias_group', alias_groups, {id=alias_keys.id,total=alias_count})
+local alias_count = AliasDeal:count{by=alias_reference}
+local alias_groups = alias_reference:image{'id'}
+query('alias_group', alias_groups, {id=alias_groups.id,total=alias_count}, true)
 
-local by = {buyer=reference:cube(),seller=reference:cube()}
-local cube_view = tq.file_namespace('actor_cube')
-local cube = tq.cube{namespace=cube_view,by=by,metrics={total=Deal:count{by=by}}}
-local axes = cube:with_namespace(cube_view)
+local report = require('spec.grouped_report')
+local function roles(input)
+  local actor = input:case{
+    {input.variant:eq('user'), user.id:inverse(input.actor_id)},
+    {input.variant:eq('bot'), bot.id:inverse(input.actor_id)},
+  }
+  return {buyer=actor, seller=actor}
+end
+local cube = report(Deal, schema, roles, {'buyer','seller'},
+  {{},{'buyer'},{'seller'},{'buyer','seller'}},
+  {total=function(input,key) return input:count{by=key} end})
 query('actor_cube', cube, {
-  buyer=axes.buyer, seller=axes.seller, level=axes.level, total=axes.total,
-  buyer_kind=axes.buyer.bot_type, seller_kind=axes.seller.bot_type,
-})
+  buyer=cube.buyer, seller=cube.seller, level=cube.level, total=cube.total,
+  buyer_kind=cube.buyer.bot_type, seller_kind=cube.seller.bot_type,
+}, true)
 local ranked = reference:top{by=deal.id,limit=1}
 query('ranked_actors', Deal, {id=deal.id,actor=ranked,kind=ranked.bot_type})
 local position = deal.id:row_number{partition_by=reference,order_by=deal.id}
@@ -91,3 +94,8 @@ query('lag_references', Visit, {
   id=visit.id, previous=previous, previous_is_bot=previous:is(Bot),
 })
 query('uniq_references', tq.Unit, {value=visitor:uniq()})
+
+local visitors = visitor:image{'actor'}
+query('visitor_counts', visitors, {
+  id=visitors.actor, kind=visitors.actor.bot_type, visits=Visit:count{by=visitor},
+}, true)
