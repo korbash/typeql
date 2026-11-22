@@ -325,6 +325,27 @@ do
   queries.temporal_literal = tq.Unit
 end
 
+-- Membership case tests the manager fact, while both outputs stay on Active.
+do
+  local ns=scope('case_manager_inputs')
+  ns.User=tq.dimension()
+  local User=ns.User:with_namespace(ns)
+  User:declare('id',tq.Number,{inverse=true})
+  User:declare('manager_id',tq.Number)
+  User:declare('name',tq.String)
+  User:declare('active',tq.Bool)
+  saved.bind(User,{'id','manager_id','name','active'},'case_users')
+  local Active=User:filter(User.active)
+  local Admin=User:filter(User.active:is_not(true))
+  local input=Active:with_namespace(scope('case_manager_metrics'))
+  input.manager=User.id:inverse(Active:with_namespace(ns).manager_id)
+  local out=Active:with_namespace(scope('case_manager_rows'))
+  out.status=input.manager:case{{Active,'active'},default='other'}
+  out.is_active=out.status:is('active')
+  out.admin_name=input.manager:case{{Admin,User.name}}
+  queries.manager_case=Active
+end
+
 -- Temporal shifts for a compound lookup preserve date and hour precision.
 do
   local schema=scope('calendar_lookup')

@@ -54,6 +54,9 @@ impl Graph {
         let declaration = publication.declaration;
         let location = declaration.location;
         let publish = || -> Result<CellId> {
+            if let Some(namespace) = &declaration.namespace {
+                crate::storage::NameNamespace::check_publication(namespace)?;
+            }
             let domain = self.syntax_cell(declaration.domain)?;
             let bounds = crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
                 .ok_or("display setting requires a dimension")?;

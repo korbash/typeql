@@ -69,10 +69,10 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_tuple_inp
     let Value::Metric(plan) = &result.value else {
         panic!("metric")
     };
-    let Source::Group { input, dimensions } = &plan.source else {
+    let Source::Group { input, group_key } = &plan.source else {
         panic!("group")
     };
-    assert_eq!(dimensions.len(), 1);
+    assert!(matches!(group_key, Some(Expr::Input(id)) if id == &nullable_key));
     assert!(
         matches!(input.as_ref(),Source::Filter{input,predicate:Expr::Node(node)} if matches!(input.as_ref(),Source::Input(id) if id==&amount) && matches!(node.as_ref(),Expression { meta, kind: ExpressionKind::NullCheck {value:Expr::Input(id)} } if meta.negated && id==&nullable_key))
     );
@@ -113,9 +113,9 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_tuple_inp
     let Value::Metric(plan) = &two_result.value else {
         panic!("{two_result:?}");
     };
-    assert!(matches!(&plan.source, Source::Group { input, dimensions }
+    assert!(matches!(&plan.source, Source::Group { input, group_key }
         if matches!(input.as_ref(), Source::Input(id) if id == &amount)
-            && matches!(dimensions.as_slice(), [Expr::Input(id)] if id == &tuple)));
+            && matches!(group_key, Some(Expr::Input(id)) if id == &tuple)));
     // Different source predicates retain different exact formula/source plans
     // while the aggregate's static key/result types remain identical.
     let filtered = {
@@ -260,7 +260,7 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
                 kind:
                     ExpressionKind::Aggregate {
                         metric,
-                        dimensions,
+                        group_key,
                         name,
                         ..
                     },
@@ -273,7 +273,7 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
                 name,
                 crate::formula::Aggregate::from_method(Method::from_name(method).unwrap()).unwrap()
             );
-            assert!(dimensions.is_empty());
+            assert!(group_key.is_none());
             if receiver == &domain {
                 assert!(
                     matches!(metric,Expr::Node(node) if matches!(node.as_ref(),Expression { kind: ExpressionKind::Literal {value,..}, .. } if value==&1.into()))

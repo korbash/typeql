@@ -17,7 +17,7 @@ pub(crate) struct Key {
 }
 pub(crate) struct Group {
     pub input: Source,
-    pub dimensions: Vec<Expr>,
+    pub group_key: Option<Expr>,
     pub filter: Option<Expr>,
 }
 pub(crate) struct Output {
@@ -80,7 +80,7 @@ pub(crate) fn apply(
                 } else {
                     value
                 },
-                dimensions: group.dimensions.clone(),
+                group_key: group.group_key.clone(),
                 metric_source: Some(group.input.clone()),
             },
         }))
@@ -105,7 +105,7 @@ fn group(
             types.require("Unit")?.clone(),
             Group {
                 input,
-                dimensions: Vec::new(),
+                group_key: None,
                 filter: None,
             },
         ));
@@ -130,7 +130,7 @@ fn group(
         domain,
         Group {
             input,
-            dimensions: vec![key.expression],
+            group_key: Some(key.expression),
             filter,
         },
     ))

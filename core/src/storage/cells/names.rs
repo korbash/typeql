@@ -39,6 +39,9 @@ impl Store {
         key: &NameKey,
         reference: Option<&str>,
     ) -> Result<Option<Name>> {
+        if let Some(namespace) = key.publication_namespace() {
+            NameNamespace::check_publication(namespace)?;
+        }
         let Some(candidate) = self.cell_get_name(key)? else {
             return Ok(None);
         };
@@ -489,6 +492,11 @@ impl Store {
     }
 
     pub(crate) fn cell_put_name(&self, key: &NameKey, value: &Name) -> Result<()> {
+        if !(key.builtin() && matches!(value.metadata.provenance, NameProvenance::Builtin { .. })) {
+            if let Some(namespace) = key.publication_namespace() {
+                NameNamespace::check_publication(namespace)?;
+            }
+        }
         let value = value.clone();
         if value.metadata.owner().is_empty() {
             return Err(crate::CoreError::Internal(

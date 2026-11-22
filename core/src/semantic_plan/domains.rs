@@ -131,7 +131,7 @@ impl Domain {
         if self.upper.disjoint(&receiver.upper)? {
             return Ok(false);
         }
-        covers(&self.source, &receiver.source, &receiver.upper)
+        source_covers(&self.source, &receiver.source, Some(&receiver.upper))
     }
 
     pub(crate) fn equivalent(&self, other: &Self) -> Result<bool> {
@@ -186,26 +186,51 @@ impl Domain {
     }
 }
 
-fn covers(domain: &Source, receiver: &Source, upper: &Type) -> Result<bool> {
-    match (domain, receiver) {
-        (Source::Nominal { domain }, _) => {
-            if upper.subtype(domain)? {
-                return Ok(true);
-            }
-        }
-        _ if domain.covers(receiver)? => return Ok(true),
-        _ => {}
-    }
-    if let Source::Nominal { domain } = receiver {
-        if domain.is_empty()? {
+/// A logical domain supplies a proven bound. Execution-source callers can use
+/// the same population rules without asserting a bound on a physical read.
+pub(super) fn source_covers(
+    domain: &Source,
+    receiver: &Source,
+    upper: Option<&Type>,
+) -> Result<bool> {
+    if let (Source::Nominal { domain }, Some(upper)) = (domain, upper) {
+        if upper.subtype(domain)? {
             return Ok(true);
         }
     }
+    if domain.comparison_key()? == receiver.comparison_key()? {
+        return Ok(true);
+    }
+    if let Source::Nominal { domain } = receiver {
+        if upper.is_some() && domain.is_empty()? {
+            return Ok(true);
+        }
+    }
+    if let Source::Filter { input, predicate } = receiver {
+        if constant(predicate) == Some(false) || source_covers(domain, input, upper)? {
+            return Ok(true);
+        }
+    }
+    if let (Some((input, key)), Some((candidate, other_key))) =
+        (domain.observed_key(), receiver.observed_key())
+    {
+        return Ok(crate::storage::canonical_key(key)?
+            == crate::storage::canonical_key(other_key)?
+            && source_covers(input, candidate, None)?);
+    }
     match (domain, receiver) {
-        (Source::Nominal { domain: a }, Source::Nominal { domain: b }) => b.subtype(a),
+        (Source::Nominal { domain: a }, Source::Nominal { domain: b }) if upper.is_some() => {
+            b.subtype(a)
+        }
+        (
+            Source::Filter { input: a, predicate: ap },
+            Source::Filter { input: b, predicate: bp },
+        ) if crate::storage::canonical_key(ap)? == crate::storage::canonical_key(bp)? => {
+            source_covers(a, b, upper)
+        }
         (_, Source::Union(parts)) => {
             for part in parts {
-                if !covers(domain, part, upper)? {
+                if !source_covers(domain, part, upper)? {
                     return Ok(false);
                 }
             }
@@ -213,26 +238,11 @@ fn covers(domain: &Source, receiver: &Source, upper: &Type) -> Result<bool> {
         }
         (Source::Union(parts), _) => {
             for part in parts {
-                if covers(part, receiver, upper)? {
+                if source_covers(part, receiver, upper)? {
                     return Ok(true);
                 }
             }
             Ok(false)
-        }
-        (
-            Source::Filter {
-                input: a,
-                predicate: ap,
-            },
-            Source::Filter {
-                input: b,
-                predicate: bp,
-            },
-        ) if crate::storage::canonical_key(ap)? == crate::storage::canonical_key(bp)? => {
-            covers(a, b, upper)
-        }
-        (_, Source::Filter { input, predicate }) => {
-            Ok(constant(predicate) == Some(false) || covers(domain, input, upper)?)
         }
         _ => Ok(false),
     }
@@ -374,21 +384,16 @@ pub(super) fn is_group_key(
     while let Source::Filter { input, .. } = source {
         source = input;
     }
-    let Source::Group { dimensions, .. } = source else {
+    let Source::Group { group_key: Some(dimension), .. } = source else {
         return Ok(false);
     };
     let mut keys = PopulationKeys {
         fetch,
         memo: BTreeMap::new(),
     };
-    let key = crate::storage::canonical_key(&keys.expression(key.clone())?)?;
-    for dimension in dimensions {
-        let dimension = keys.expression(dimension.clone())?;
-        if crate::storage::canonical_key(&dimension)? == key {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let key = keys.expression(key.clone())?;
+    let dimension = keys.expression(dimension.clone())?;
+    Ok(crate::storage::canonical_key(&dimension)? == crate::storage::canonical_key(&key)?)
 }
 
 /// Predicate fingerprints refer to the chosen argument and function, without
@@ -504,12 +509,9 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
                 input: Box::new(self.source(*input)?),
                 key: self.expression(key)?,
             },
-            Source::Group { input, dimensions } => Source::Group {
+            Source::Group { input, group_key } => Source::Group {
                 input: Box::new(self.source(*input)?),
-                dimensions: dimensions
-                    .into_iter()
-                    .map(|dim| self.expression(dim))
-                    .collect::<Result<_>>()?,
+                group_key: group_key.map(|key| self.expression(key)).transpose()?,
             },
             source => source,
         })

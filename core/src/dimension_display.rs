@@ -287,17 +287,17 @@ fn reference_type(dtype: &Type) -> bool {
     use crate::semantic_plan::identity::BaseIdentity;
     match dtype {
         Type::Base(BaseIdentity::Declared(_)) | Type::OpaqueSubset { .. } => true,
-        Type::Set(node) => {
-            if matches!(node.as_ref(), crate::sets::Node::Product { .. }) {
-                return true;
+        Type::Set(node) => match node.as_ref() {
+            crate::sets::Node::Product { .. } => true,
+            crate::sets::Node::Union { parts } | crate::sets::Node::Intersection { parts } => {
+                parts.iter().any(reference_type)
             }
-            let mut found = false;
-            let _ = node.as_ref().clone().try_map_refs(|child| {
-                found |= reference_type(&child);
-                Ok::<_, CoreError>(())
-            });
-            found
-        }
+            crate::sets::Node::Refinement { parent, .. } | crate::sets::Node::Negate { parent } => {
+                reference_type(parent)
+            }
+            crate::sets::Node::Literal { primitive, .. } => reference_type(primitive),
+            crate::sets::Node::Empty | crate::sets::Node::Any => false,
+        },
         _ => false,
     }
 }

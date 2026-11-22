@@ -38,6 +38,7 @@ mod window;
 #[cfg(test)]
 pub(crate) use selection::NameConflict;
 pub(crate) use selection::{NameBinding, Selection, SelectionCondition};
+pub(crate) use declarations::is_base_declaration;
 pub(crate) struct Evaluator {
     builtins: crate::temporal::Types,
 }
@@ -111,6 +112,7 @@ impl Evaluator {
             | SetExpression { .. }
             | Dimension { .. }
             | SourceField { .. }
+            | Unit
             | Literal(_)
             | TypedLiteral { .. }
             | Formula { .. }

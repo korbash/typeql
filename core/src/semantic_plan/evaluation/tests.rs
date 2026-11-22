@@ -35,6 +35,23 @@ fn setup() -> (crate::temporal::Types, Type) {
     (types, item)
 }
 type Cells = BTreeMap<CellId, (CellFormula, Completed)>;
+
+#[test]
+fn metric_family_checks_cells_without_a_proven_domain() {
+    let (types, dtype) = setup();
+    let mut evaluator = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let missing = domain(&mut cells, &dtype);
+    let error = evaluator
+        .check_metric_domains(&"demo".into(), "value", [&missing].into_iter(), &mut |id| {
+            Ok(cells[id].clone())
+        })
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "incompatible metric domains demo.value: compatibility is not proved"
+    );
+}
 fn file_selection(
     cells: &mut Cells,
     receiver: &CellId,

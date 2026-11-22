@@ -623,10 +623,7 @@ impl View<'_> {
                     let source = view.source(function, &formula, &plan.source)?;
                     let (key, value, asof, name) = match lookup {
                         Lookup::Asof { next } => (
-                            *source
-                                .dimensions()
-                                .first()
-                                .ok_or("asof lost its grouping key")?,
+                            source.group_key().ok_or("asof lost its grouping key")?,
                             view.cell(function)?,
                             Some(if next {
                                 crate::formula::AsofFallback::Next
@@ -1083,7 +1080,7 @@ impl View<'_> {
                         key: Some(source_key.clone()),
                         dimension_filter: input.dimension_filter(),
                         input: Box::new(input),
-                        dimensions: vec![key],
+                        group_key: Some(key),
                     };
                     let plan = self.plan(
                         model::Plan::Image {
@@ -1097,18 +1094,18 @@ impl View<'_> {
                 };
                 Ok(model::Source::relation(plan))
             }
-            Source::Group { input, dimensions } => {
+            Source::Group { input, group_key } => {
                 let key = self.source_key(source, formula)?;
                 let input = self.source(owner, formula, input)?;
-                let dimensions = dimensions
-                    .iter()
+                let group_key = group_key
+                    .as_ref()
                     .map(|value| self.expression(owner, formula, value.clone()))
-                    .collect::<Result<Vec<_>>>()?;
+                    .transpose()?;
                 Ok(model::Source::Group {
                     key: Some(key),
                     dimension_filter: input.dimension_filter(),
                     input: Box::new(input),
-                    dimensions,
+                    group_key,
                 })
             }
         }

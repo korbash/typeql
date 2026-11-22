@@ -99,9 +99,6 @@ pub(crate) fn accepts(
         }
         return Ok(true);
     }
-    if let Some(singleton) = target.singleton() {
-        return Ok(*value == Datum::from(singleton));
-    }
     if let Some(accepted) = crate::temporal::accepts_literal(target, value, types)? {
         return Ok(accepted);
     }

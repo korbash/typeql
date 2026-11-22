@@ -7,6 +7,17 @@ impl Graph {
         syntax: &crate::lua_boundary::ScalarSyntax,
         singleton: bool,
     ) -> Result<CellId> {
+        if syntax.unit {
+            let dtype = syntax
+                .dtype
+                .clone()
+                .map(|dtype| self.syntax_cell(dtype))
+                .transpose()?;
+            return complete(CellFormula {
+                operation: Operation::Unit,
+                inputs: dtype.into_iter().map(CellInput::Cell).collect(),
+            });
+        }
         let value = syntax.datum();
         if let Some(dtype) = &syntax.dtype {
             let dtype = self.syntax_cell(dtype.clone())?;

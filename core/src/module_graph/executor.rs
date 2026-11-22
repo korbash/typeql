@@ -135,18 +135,9 @@ fn lua_failure_cause<'a>(
     message: &'a str,
     location: &mut crate::lua_boundary::DeclarationLocation,
 ) -> &'a str {
-    let Some((frame, cause)) = message.split_once(": ") else {
+    let Some((source, line, mut cause)) = lua_error_frame(message) else {
         return message;
     };
-    let Some((source, line)) = frame.rsplit_once(':') else {
-        return message;
-    };
-    let Ok(line) = line.parse::<u64>() else {
-        return message;
-    };
-    if line == 0 || !source.ends_with(".lua") || source.contains('\n') {
-        return message;
-    }
     // Lua shortens long source paths by putting an ellipsis before the suffix.
     // Keep the canonical module path when the abbreviated source matches it.
     let suffix = source.strip_prefix("...").unwrap_or(source);
@@ -156,5 +147,16 @@ fn lua_failure_cause<'a>(
     } else if location.path.ends_with(suffix) {
         location.line = line;
     }
+    while let Some((_, _, nested)) = lua_error_frame(cause) {
+        cause = nested;
+    }
     cause
+}
+
+fn lua_error_frame(message: &str) -> Option<(&str, u64, &str)> {
+    let (frame, cause) = message.split_once(": ")?;
+    let (source, line) = frame.rsplit_once(':')?;
+    let line = line.parse().ok()?;
+    (line > 0 && source.ends_with(".lua") && !source.contains('\n'))
+        .then_some((source, line, cause))
 }

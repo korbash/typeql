@@ -133,7 +133,7 @@ fn aggregate_stage_diagnostics_distinguish_incompatible_keys_from_missing_planne
         add(ExpressionKind::Aggregate {
             name: Aggregate::Count,
             metric: key,
-            dimensions: vec![dimension],
+            group_key: Some(dimension),
             metric_source: None,
         })
     };
@@ -141,7 +141,7 @@ fn aggregate_stage_diagnostics_distinguish_incompatible_keys_from_missing_planne
     let other = aggregate(other_key);
     let population = |dimension| Source::Group {
         input: Box::new(Source::Unit),
-        dimensions: vec![dimension],
+        group_key: Some(dimension),
         dimension_filter: None,
         key: None,
     };

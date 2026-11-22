@@ -292,7 +292,9 @@ local function argument(value)
   end
   if D.is_value(value) then
     local state=D.fact_state(value)
-    return {value=state.value==nil and J.null or N.scalar(state.value),dtype=M.reference(state.type,'type')}
+    local unit=state.unit or (rawequal(state.value,D.unit) and true or nil)
+    return {value=state.value==nil and J.null or N.scalar(state.value),
+      unit=unit,dtype=not state.unit and M.reference(state.type,'type') or nil}
   end
   if value==nil then return {value=J.null} end
   local kind=type(value)

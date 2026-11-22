@@ -103,9 +103,6 @@ impl Analysis<'_> {
             }
             Some(Set::Product { .. }) => Ok(Type::any()),
             None if matches!(dtype, Type::Base(_)) => {
-                if let Some(singleton) = dtype.singleton() {
-                    return self.literal(&singleton);
-                }
                 if self.builtins.values().any(|v| v == dtype) {
                     return Ok(dtype.clone());
                 }
@@ -251,9 +248,6 @@ impl Analysis<'_> {
             } => {
                 let declared = self.clean(&fallback)?;
                 if matches!(declared, Type::Base(_)) {
-                    if declared.singleton().as_ref() == Some(value) {
-                        return Ok(declared);
-                    }
                     return declared.literal(value);
                 }
                 self.literal(value)

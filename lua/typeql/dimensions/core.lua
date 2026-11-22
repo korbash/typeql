@@ -42,7 +42,6 @@ local fact_mt={__newindex=function() error('facts are immutable',2) end}
 fact_mt.__tostring=function(x) return rawequal(x,M.unit) and 'unit' or (sets.name(facts[x].type)..'('..tostring(facts[x].value)..')') end
 function M.value(dtype,value)
   assert(sets.is(dtype),'value expects a dimension')
-  if rawequal(dtype,sets.Unit) and value=='unit' then return M.unit end
   if rawequal(dtype,sets.Null) and value==nil then return nil end
   local fact=setmetatable({},fact_mt)
   local syntax={type=dtype,value=value,annotated=true}
@@ -51,14 +50,14 @@ function M.value(dtype,value)
   return fact
 end
 function M.recorded_fact(dtype,value,unit,annotated)
-  if value==nil and not annotated then return nil end
   if unit then return M.unit end
+  if value==nil and not annotated then return nil end
   local fact=setmetatable({},fact_mt)
   facts[fact]={type=dtype,value=value,annotated=annotated}
   return fact
 end
 M.unit=setmetatable({},fact_mt)
-facts[M.unit]={type=sets.Unit,value='unit'}
+facts[M.unit]={type=sets.Unit,unit=true}
 
 local methods={}
 -- Normalize a metric's support, never its truthiness. Bool false is defined.

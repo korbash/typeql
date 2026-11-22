@@ -1,6 +1,8 @@
 //! Exact names and range subscriptions share an index, with disjoint addresses.
 use super::*;
 
+pub(crate) const SDK_NAMESPACE: &str = "@sdk";
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum NameNamespace {
@@ -25,6 +27,17 @@ impl From<&str> for NameNamespace {
 }
 
 impl NameNamespace {
+    pub(crate) fn check_publication(name: &str) -> Result<()> {
+        if name == SDK_NAMESPACE {
+            return Err(crate::error::SemanticError::new(
+                crate::error::SemanticErrorKind::General,
+                format!("namespace {SDK_NAMESPACE} is reserved for the SDK"),
+            )
+            .into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn public(&self) -> Option<&str> {
         match self {
             Self::Public(name) => Some(name),
@@ -144,11 +157,20 @@ impl NameKey {
 
     pub(crate) fn public_export(&self) -> bool {
         matches!(self, Self::Object { namespace: NameNamespace::Public(namespace), .. }
-            | Self::Metric { namespace: NameNamespace::Public(namespace), .. } if namespace != "@sdk")
+            | Self::Metric { namespace: NameNamespace::Public(namespace), .. } if namespace != SDK_NAMESPACE)
     }
 
     pub(crate) fn builtin(&self) -> bool {
-        matches!(self, Self::Object { namespace: NameNamespace::Public(namespace), .. } if namespace == "@sdk")
+        matches!(self, Self::Object { namespace: NameNamespace::Public(namespace), .. } if namespace == SDK_NAMESPACE)
+    }
+
+    pub(super) fn publication_namespace(&self) -> Option<&str> {
+        match self {
+            Self::Object { namespace, .. }
+            | Self::Metric { namespace, .. }
+            | Self::Include { namespace, .. } => namespace.public(),
+            _ => None,
+        }
     }
 
     pub(crate) fn call_output(&self) -> bool {

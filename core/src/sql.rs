@@ -91,7 +91,7 @@ struct Renderer {
 #[derive(PartialEq, Eq, Hash)]
 struct AggregateStageKey {
     input: Option<Box<Source>>,
-    dimensions: Vec<usize>,
+    group_key: Option<usize>,
     filters: BTreeSet<usize>,
 }
 enum Join {
@@ -1467,10 +1467,10 @@ impl Compiler {
         );
         Ok(sql)
     }
-    fn group_dimensions(&self, id: Id) -> Result<Vec<Id>> {
+    fn group_key(&self, id: Id) -> Result<Option<Id>> {
         match self.expr(id)?.kind {
-            ExpressionKind::Aggregate { dimensions, .. } | ExpressionKind::Group { dimensions } => {
-                Ok(dimensions)
+            ExpressionKind::Aggregate { group_key, .. } | ExpressionKind::Group { group_key } => {
+                Ok(group_key)
             }
             _ => Err("expected a grouped expression".into()),
         }
@@ -1522,13 +1522,13 @@ impl Compiler {
         for id in aggregates {
             if let ExpressionKind::Aggregate {
                 metric,
-                dimensions,
+                group_key,
                 metric_source,
                 ..
             } = self.expr(*id)?.kind
             {
                 inputs.push(metric);
-                inputs.extend(dimensions);
+                inputs.extend(group_key);
                 if let Some(source) = metric_source.as_deref() {
                     if source.grouping().is_some() {
                         inputs.extend(source.dimension_filter());
@@ -1577,7 +1577,7 @@ impl Compiler {
                     ..Default::default()
                 },
                 kind: ExpressionKind::Group {
-                    dimensions: group.dimensions().to_vec(),
+                    group_key: group.group_key(),
                 },
             })?;
             aggregates.push(id);
@@ -1587,7 +1587,7 @@ impl Compiler {
     fn dimensions(&mut self, aggregates: &[Id]) -> Result<Vec<Id>> {
         let mut values = Vec::new();
         for id in aggregates {
-            values.extend(self.group_dimensions(*id)?);
+            values.extend(self.group_key(*id)?);
         }
         self.unique(values)
     }
@@ -1723,13 +1723,13 @@ impl Compiler {
             let expr = self.expr(*id)?;
             let ExpressionKind::Aggregate {
                 metric_source,
-                dimensions,
+                group_key,
                 ..
             } = expr.kind
             else {
                 continue;
             };
-            let dimensions = self.dimension_keys(&dimensions)?;
+            let group_key = group_key.map(|id| self.key(id)).transpose()?;
             let mut filters = BTreeSet::new();
             if let Some(predicate) = expr.meta.dimension_filter {
                 filters.extend(
@@ -1740,7 +1740,7 @@ impl Compiler {
             }
             let key = AggregateStageKey {
                 input: metric_source,
-                dimensions,
+                group_key,
                 filters,
             };
             let index = *indexes.entry(key).or_insert_with(|| {
@@ -1750,10 +1750,6 @@ impl Compiler {
             branches[index].push(*id);
         }
         Ok(branches)
-    }
-
-    fn dimension_keys(&mut self, dimensions: &[Id]) -> Result<Vec<usize>> {
-        dimensions.iter().map(|id| self.key(*id)).collect()
     }
 
     fn group_identity(&mut self, dimensions: &[Id]) -> Result<Vec<(usize, Option<usize>)>> {
@@ -2006,14 +2002,14 @@ impl Compiler {
         let mut outer = self.aggregates(entries.iter().map(|entry| entry.expression))?;
         let group = source.grouping();
         if source.dimension_filter().is_some() || (outer.is_empty() && group.is_some()) {
-            let dimensions = group.map_or(source.dimensions(), Source::dimensions);
+            let group_key = group.map_or_else(|| source.group_key(), Source::group_key);
             let id = self.graph.expressions.add(Expression {
                 meta: crate::formula::Metadata {
                     dimension_filter: source.dimension_filter(),
                     ..Default::default()
                 },
                 kind: ExpressionKind::Group {
-                    dimensions: dimensions.to_vec(),
+                    group_key,
                 },
             })?;
             outer.push(id);

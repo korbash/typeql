@@ -128,7 +128,7 @@ impl Type {
                 BuiltinKind::Record => Kind::Record,
             }),
             Self::OpaqueSubset { parent, .. } => parent.storage_kind(),
-            Self::Absent => Ok(Kind::String),
+            Self::Absent => Err("absent type has no storage kind".into()),
             Self::Set(node) => match node.as_ref() {
                 Node::Literal { primitive, .. } => primitive.storage_kind(),
                 Node::Refinement { parent, .. } => parent.storage_kind(),
@@ -281,10 +281,6 @@ impl Type {
         Ok(!self.disjoint(&Self::builtin(BuiltinKind::Unit))?)
     }
 
-    pub(crate) fn singleton(&self) -> Option<Datum> {
-        matches!(self, Self::Base(BaseIdentity::Builtin(BuiltinKind::Unit))).then(|| "unit".into())
-    }
-
     pub(crate) fn predicate(&self) -> Option<Predicate> {
         match self.set_node()? {
             Node::Refinement { predicate, .. } => Some(*predicate),
@@ -333,6 +329,9 @@ impl Type {
     }
 
     pub(crate) fn literal(&self, value: &Datum) -> Result<Self> {
+        if self.is_unit_carrier() {
+            return Err("Unit requires the tq.unit fact".into());
+        }
         let value = match value {
             Datum::Number(v) if !v.is_finite() => {
                 return Err("literal values must be finite".into());
@@ -768,14 +767,7 @@ fn possible(term: Term<'_>) -> Result<bool> {
     if negative.contains(&atom) {
         return Ok(false);
     }
-    let singleton = atom.singleton();
     if let Some((_, value)) = literal {
-        if singleton
-            .as_ref()
-            .is_some_and(|singleton| singleton != value)
-        {
-            return Ok(false);
-        }
         let accepts = |predicate| crate::sets::accepts(predicate, value.as_f64(), value.as_str());
         if positive
             .iter()
@@ -790,10 +782,6 @@ fn possible(term: Term<'_>) -> Result<bool> {
         {
             return Ok(false);
         }
-    } else if let Some(singleton) = singleton {
-        return Ok(!negative.iter().any(|dtype| {
-            matches!(dtype.set_node(), Some(Node::Literal { primitive, value }) if primitive == atom && value == &singleton)
-        }));
     } else if matches!(atom, Type::Base(BaseIdentity::Builtin(BuiltinKind::Bool))) {
         let mut excluded = [false; 2];
         for dtype in negative {

@@ -304,13 +304,20 @@ mod tests {
             cell: cell.clone(),
             metadata: NameMetadata::fixture("model", None, None),
         };
-        for (scope, name) in [
-            ("model", "removed"),
-            ("model", "retained"),
-            ("@sdk", "Integer"),
-        ] {
-            db.cell_bind(scope, name, &binding).unwrap();
+        for name in ["removed", "retained"] {
+            db.cell_bind("model", name, &binding).unwrap();
         }
+        db.cell_put_name(
+            &NameKey::object("@sdk", "Integer"),
+            &Name {
+                metadata: NameMetadata::new(
+                    NameOwner::from_module("@sdk"),
+                    NameProvenance::Builtin { definition: None, description: None },
+                ),
+                ..binding.clone()
+            },
+        )
+        .unwrap();
         db.save_module(&crate::storage::modules::ModuleRecord {
             name: "model".into(),
             path: "/model.lua".into(),

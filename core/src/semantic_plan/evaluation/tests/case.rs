@@ -155,3 +155,100 @@ fn result_type_for_literal(cells: &Cells, id: &CellId) -> Type {
     };
     dtype.clone()
 }
+
+fn subset(cells: &mut Cells, user: CellId, dtype: &Type, predicate: CellId) -> CellId {
+    let source = Source::Filter {
+        input: Box::new(Source::Input(user)),
+        predicate: Expr::Input(predicate),
+    };
+    insert(
+        cells,
+        CellFormula {
+            operation: Operation::fixture("subset".into(), Datum::Null),
+            inputs: vec![CellInput::Cell(user), CellInput::Cell(predicate)],
+        },
+        Completed::new(
+            Value::Set {
+                plan: SetPlan::Static(dtype.clone()),
+                source: Some(source),
+            },
+            StaticType::Set(dtype.clone()),
+        )
+        .unwrap(),
+    )
+}
+
+fn flag(cells: &mut Cells, user: CellId, dtype: &Type, boolean: &Type, name: &str) -> CellId {
+    let flag = scalar(cells, &user, dtype, boolean, json!(name), false);
+    let Value::Metric(metric) = &mut cells.get_mut(&flag).unwrap().1.value else {
+        panic!("expected a metric");
+    };
+    metric.expression = Expr::Node(Box::new(Expression {
+        meta: Metadata::default(),
+        kind: ExpressionKind::Field { plan: Source::Input(user), name: name.into() },
+    }));
+    flag
+}
+
+#[test]
+fn metric_case_checks_the_receiver_value_not_its_input_population() {
+    let (types, user_type) = temporal_types();
+    let mut evaluator = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let user = domain(&mut cells, &user_type);
+    let active_flag = flag(&mut cells, user, &user_type, &types["Bool"], "active");
+    let active = subset(&mut cells, user, &user_type, active_flag);
+    let manager = scalar(&mut cells, &active, &user_type, &user_type, json!("manager"), false);
+    let active_label = literal(&mut evaluator, &mut cells, json!("active"));
+    let other = literal(&mut evaluator, &mut cells, json!("other"));
+    let expected = result_type_for_literal(&cells, &active_label)
+        .union(&result_type_for_literal(&cells, &other))
+        .unwrap();
+    let classification = case(&manager, &[(active, active_label)], &other);
+    let actual = evaluate(&mut evaluator, &classification, &cells);
+    assert_eq!(result_type(&actual), &expected);
+    let classification = insert(&mut cells, classification, actual);
+    let is_active = CellFormula {
+        operation: Operation::Call {
+            method: Method::Is,
+            arguments: vec![Syntax::Scalar("active".into())],
+        },
+        inputs: vec![CellInput::Cell(classification)],
+    };
+    let actual = evaluate(&mut evaluator, &is_active, &cells);
+    assert_eq!(result_type(&actual), &types["Bool"]);
+    let Value::Metric(plan) = actual.value else { panic!("expected a check") };
+    let Expr::Node(expression) = plan.expression else { panic!("expected a comparison") };
+    let ExpressionKind::Coalesce { arguments } = expression.kind else {
+        panic!("expected a total comparison: {expression:?}");
+    };
+    assert!(matches!(arguments.as_slice(), [Expr::Node(comparison), _]
+        if matches!(comparison.kind, ExpressionKind::Compare { operator: Operator::Equal, .. })));
+}
+
+#[test]
+fn case_pulls_back_branch_value_on_a_different_domain_with_the_same_static_type() {
+    let (types, user_type) = temporal_types();
+    let mut evaluator = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let user = domain(&mut cells, &user_type);
+    let active_flag = flag(&mut cells, user, &user_type, &types["Bool"], "active");
+    let admin_flag = flag(&mut cells, user, &user_type, &types["Bool"], "admin");
+    let active = subset(&mut cells, user, &user_type, active_flag);
+    let admin = subset(&mut cells, user, &user_type, admin_flag);
+    let manager = scalar(&mut cells, &active, &user_type, &user_type, json!("manager"), false);
+    let user_name = scalar(&mut cells, &user, &user_type, &types["String"], json!("name"), false);
+    let default = literal(&mut evaluator, &mut cells, Json::Null);
+    let formula = case(&manager, &[(admin, user_name)], &default);
+    let actual = evaluate(&mut evaluator, &formula, &cells);
+    assert_eq!(
+        result_type(&actual),
+        &types["String"].union(&types["Null"]).unwrap()
+    );
+    let Value::Metric(plan) = actual.value else { panic!("expected a case") };
+    let Expr::Node(expression) = plan.expression else { panic!("expected a case expression") };
+    let ExpressionKind::Case { branches, .. } = expression.kind else { panic!("expected case branches") };
+    assert!(matches!(branches[0].then_value, Expr::Apply { receiver, function }
+        if receiver == manager && function == user_name));
+}
+

@@ -48,6 +48,11 @@ return {
       seed('confirmed_users',{'id','confirmed'},{{id=1,confirmed=false},{id=2,confirmed=true},{id=3}}),
       seed('normalized_users',{'user_id','normalized'},{{user_id=1,normalized='alice@example.org'}}),
       seed('users_by_email',{'id','email'},{{id=1,email='alice@example.org'}}),
+      seed('case_users',{'id','manager_id','name','active'},{
+        {id=1,manager_id=2,name='Anna',active=true},
+        {id=2,manager_id=3,name='Boris',active=false},
+        {id=3,manager_id=3,name='Cora',active=true},
+      }),
       seed('deals_by_email',{'deal_id','buyer_email'},{
         {deal_id=1,buyer_email='alice@example.org'},{deal_id=2,buyer_email='unknown@example.org'},{deal_id=3},
       }),
@@ -93,6 +98,88 @@ return {
       query('inverse','buyer_email_output',{{buyer=1},{buyer=null},{buyer=null}},{contains={'LEFT JOIN','"BUYER_EMAIL"','"EMAIL"'}}),
       query('temporal_literal','typed_literals',{{stamp='2026-06-01T00:00:00Z',equal=true}},{
         contains={"TO_TIMESTAMP_TZ('2026-06-01T00:00:00Z')"},
+      }),
+      query('manager_case','case_manager_rows',{
+        {status='other',is_active=false,admin_name='Boris'},
+        {status='active',is_active=true,admin_name=null},
+      },{
+        fields={['/sql']=[=[
+WITH
+"__typeql_1_read_e9e879fb08a5" AS (
+  SELECT
+    "read_e9e879fb08a5"."ACTIVE" AS "active",
+    "read_e9e879fb08a5"."ID" AS "id",
+    "read_e9e879fb08a5"."MANAGER_ID" AS "manager_id",
+    "read_e9e879fb08a5"."NAME" AS "name",
+    ARRAY_CONSTRUCT('read:e9e879fb08a57d714eecd050f865db8c5105f1decee49530ab90fcc238723b2a', ROW_NUMBER() OVER (ORDER BY NULL)) AS "__typeql_read_identity"
+  FROM "fixture"."case_users" AS "read_e9e879fb08a5"
+),
+
+"__typeql_2_bound_dimension" AS (
+  SELECT
+    "q1"."active" AS "metric_9018702b80230b2d8f9154b9c22e450604cd27625f5c79705da45ea6f8e1750f",
+    "q1"."id" AS "metric_0069769496716436210a61d28e3ea0fbd2cf8ae6368278ed95071b53052115b1"
+  FROM "__typeql_1_read_e9e879fb08a5" AS "q1"
+),
+
+"__typeql_3_candidates" AS (
+  SELECT
+    CASE WHEN "q2"."metric_0069769496716436210a61d28e3ea0fbd2cf8ae6368278ed95071b53052115b1" IS NOT NULL THEN ARRAY_CONSTRUCT('base:81a84465636c6172656482a96e616d657370616365d92973716c2e636f6d70696c655f636f6e7472616374732e636173655f6d616e616765725f696e70757473a46e616d65a455736572', "q2"."metric_0069769496716436210a61d28e3ea0fbd2cf8ae6368278ed95071b53052115b1") END AS "__value"
+  FROM "__typeql_2_bound_dimension" AS "q2"
+  WHERE (NOT COALESCE(("q2"."metric_9018702b80230b2d8f9154b9c22e450604cd27625f5c79705da45ea6f8e1750f" = TRUE), FALSE))
+),
+
+"__typeql_4_bound_dimension" AS (
+  SELECT
+    "q1"."id" AS "metric_0069769496716436210a61d28e3ea0fbd2cf8ae6368278ed95071b53052115b1"
+  FROM "__typeql_1_read_e9e879fb08a5" AS "q1"
+),
+
+"__typeql_5_inverse" AS (
+  SELECT
+    "q2"."metric_0069769496716436210a61d28e3ea0fbd2cf8ae6368278ed95071b53052115b1" AS "__key",
+    CASE WHEN "q2"."metric_0069769496716436210a61d28e3ea0fbd2cf8ae6368278ed95071b53052115b1" IS NOT NULL THEN ARRAY_CONSTRUCT('base:81a84465636c6172656482a96e616d657370616365d92973716c2e636f6d70696c655f636f6e7472616374732e636173655f6d616e616765725f696e70757473a46e616d65a455736572', "q2"."metric_0069769496716436210a61d28e3ea0fbd2cf8ae6368278ed95071b53052115b1") END AS "__value"
+  FROM "__typeql_4_bound_dimension" AS "q2"
+),
+
+"__typeql_6_candidates" AS (
+  SELECT
+    CASE WHEN "q2"."metric_0069769496716436210a61d28e3ea0fbd2cf8ae6368278ed95071b53052115b1" IS NOT NULL THEN ARRAY_CONSTRUCT('base:81a84465636c6172656482a96e616d657370616365d92973716c2e636f6d70696c655f636f6e7472616374732e636173655f6d616e616765725f696e70757473a46e616d65a455736572', "q2"."metric_0069769496716436210a61d28e3ea0fbd2cf8ae6368278ed95071b53052115b1") END AS "__value"
+  FROM "__typeql_2_bound_dimension" AS "q2"
+  WHERE "q2"."metric_9018702b80230b2d8f9154b9c22e450604cd27625f5c79705da45ea6f8e1750f"
+),
+
+"__typeql_7_bound_dimension" AS (
+  SELECT
+    "q1"."active" AS "metric_9018702b80230b2d8f9154b9c22e450604cd27625f5c79705da45ea6f8e1750f",
+    "q1"."manager_id" AS "metric_d849523b5ee0fec2f17d203f8684eb745e1f20ad413fc25504e6568b25a8a851"
+  FROM "__typeql_1_read_e9e879fb08a5" AS "q1"
+),
+
+"__typeql_8_bound_dimension" AS (
+  SELECT
+    "q1"."id" AS "metric_0069769496716436210a61d28e3ea0fbd2cf8ae6368278ed95071b53052115b1",
+    "q1"."name" AS "metric_9c605e534e03d3e08d5caf0dfec1b703e1ec3a8156050d97eda5b877513c34ed"
+  FROM "__typeql_1_read_e9e879fb08a5" AS "q1"
+),
+
+"__typeql_9_rows" AS (
+  SELECT
+    "f3"."metric_9c605e534e03d3e08d5caf0dfec1b703e1ec3a8156050d97eda5b877513c34ed" AS "metric_9c605e534e03d3e08d5caf0dfec1b703e1ec3a8156050d97eda5b877513c34ed",
+    ARRAY_CONSTRUCT('base:81a84465636c6172656482a96e616d657370616365d92973716c2e636f6d70696c655f636f6e7472616374732e636173655f6d616e616765725f696e70757473a46e616d65a455736572', "f3"."metric_0069769496716436210a61d28e3ea0fbd2cf8ae6368278ed95071b53052115b1") AS "__typeql_fact_identity"
+  FROM "__typeql_8_bound_dimension" AS "f3"
+)
+
+SELECT
+  CASE WHEN COALESCE(("inverse_1"."__value" IN (SELECT "__value" FROM "__typeql_3_candidates")), FALSE) THEN "bound_dimension_2"."metric_9c605e534e03d3e08d5caf0dfec1b703e1ec3a8156050d97eda5b877513c34ed" ELSE NULL END AS "admin_name",
+  COALESCE((CASE WHEN COALESCE(("inverse_1"."__value" IN (SELECT "__value" FROM "__typeql_6_candidates")), FALSE) THEN 'active' ELSE 'other' END = 'active'), FALSE) AS "is_active",
+  CASE WHEN COALESCE(("inverse_1"."__value" IN (SELECT "__value" FROM "__typeql_6_candidates")), FALSE) THEN 'active' ELSE 'other' END AS "status"
+FROM "__typeql_7_bound_dimension" AS "q2"
+LEFT JOIN "__typeql_5_inverse" AS "inverse_1" ON "q2"."metric_d849523b5ee0fec2f17d203f8684eb745e1f20ad413fc25504e6568b25a8a851" = "inverse_1"."__key"
+LEFT JOIN "__typeql_9_rows" AS "bound_dimension_2" ON "inverse_1"."__value" = "bound_dimension_2"."__typeql_fact_identity"
+WHERE "q2"."metric_9018702b80230b2d8f9154b9c22e450604cd27625f5c79705da45ea6f8e1750f"]=]},
+        column_types={status={type='"active" | "other"',nullable=false},is_active={type='false | true',nullable=false},
+          admin_name={type='Null | String',nullable=true}},
       }),
       query('calendar','shifted_amount',{
         {previous=null,next_day=7,next_month=11},{previous=5,next_day=null,next_month=null},

@@ -381,6 +381,9 @@ macro_rules! map_field {
     (expr, $v:ident, $e:ident, $p:ident, $s:ident) => {
         $e($v)?
     };
+    (optional_expr, $v:ident, $e:ident, $p:ident, $s:ident) => {
+        $v.map(&mut *$e).transpose()?
+    };
     (exprs, $v:ident, $e:ident, $p:ident, $s:ident) => {
         $v.into_iter()
             .map(&mut *$e)
@@ -412,6 +415,11 @@ macro_rules! visit_field {
     };
     (expr, $v:ident, ($e:ident, $p:ident, $s:ident)) => {
         $e($v)?
+    };
+    (optional_expr, $v:ident, ($e:ident, $p:ident, $s:ident)) => {
+        if let Some(value) = $v {
+            $e(value)?;
+        }
     };
     (exprs, $v:ident, ($e:ident, $p:ident, $s:ident)) => {
         for v in $v {
@@ -543,8 +551,8 @@ expression_kinds! {
     "aggregate" => Aggregate {
         name: Aggregate => data,
         metric: E => expr,
-        #[serde(default)]
-        dimensions: Vec<E> => exprs,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_key: Option<E> => optional_expr,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         metric_source: Option<S> => optional_source,
     },
@@ -574,8 +582,8 @@ expression_kinds! {
     },
     "property" => Property { parent: E => expr, name: String => data },
     "group" => Group {
-        #[serde(default)]
-        dimensions: Vec<E> => exprs,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_key: Option<E> => optional_expr,
     },
 }
 
@@ -732,7 +740,7 @@ mod tests {
             .unwrap();
         assert_eq!(links, vec![4, 1, 2, 3]);
         assert_eq!(to_value(&mapped).unwrap()["default"], 13);
-        let node = from_value::<Expression>(json!({"tag":"in_query","value":1,"candidate":2,"candidate_source":{"tag":"group","dimensions":[3],"input":{"tag":"unit"}}})).unwrap();
+        let node = from_value::<Expression>(json!({"tag":"in_query","value":1,"candidate":2,"candidate_source":{"tag":"group","group_key":3,"input":{"tag":"unit"}}})).unwrap();
         let mut links = Vec::new();
         let mut source_links = Vec::new();
         node.visit_refs(

@@ -1,5 +1,21 @@
 use super::dates::{scalar, temporal_types};
 use super::*;
+
+#[test]
+fn typed_unit_rejects_the_string_unit() {
+    let (types, _) = setup();
+    let error = crate::membership::typed_literal(&types["Unit"], &"unit".into(), &types)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "invalid literal for Unit: \"unit\"");
+}
+
+#[test]
+fn absent_type_has_no_storage_kind() {
+    assert_eq!(
+        Type::Absent.storage_kind().unwrap_err().to_string(),
+        "absent type has no storage kind"
+    );
+}
 use crate::formula::ExpressionKind;
 use crate::{membership::Check, semantic_plan::membership as kernel};
 use cell_operation::{Argument as Syntax, TableKey};
@@ -127,7 +143,10 @@ fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_fac
         &fraction
     ));
     let unit = &types["Unit"];
-    assert!(exact(unit, string("unit")).subtype(unit).unwrap());
+    assert_eq!(
+        unit.literal(&string("unit")).unwrap_err().to_string(),
+        "Unit requires the tq.unit fact"
+    );
     for value in [&null, &boolean, &string("unit"), &zero, &empty] {
         assert!(!contains(unit, value));
     }

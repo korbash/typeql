@@ -104,9 +104,9 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 62; // Names, formulas and scalar literals use typed serde addresses.
+const SCHEMA_VERSION: u32 = 63; // Unit facts and grouping keys have dedicated recipes.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 29; // Builtin method descriptors and named product inputs are canonical.
+pub(crate) const SEMANTICS_VERSION: u32 = 30; // Cases compare exact domains and test receiver values.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");

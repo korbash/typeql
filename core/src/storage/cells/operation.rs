@@ -36,6 +36,7 @@ pub(crate) enum Operation {
     },
     DisplayFormula,
     LiftLiteral,
+    Unit,
     Literal(Datum),
     TypedLiteral {
         value: Datum,

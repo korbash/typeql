@@ -119,6 +119,6 @@ fn group_source(group: kernel::Group) -> Source {
     };
     Source::Group {
         input: Box::new(source),
-        dimensions: group.dimensions,
+        group_key: group.group_key,
     }
 }

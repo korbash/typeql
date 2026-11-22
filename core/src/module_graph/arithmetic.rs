@@ -16,9 +16,7 @@ impl Graph {
                         inputs.push(CellInput::Cell(graph.syntax_cell(reference)?));
                         literals.push(None);
                     }
-                    ArithmeticOperand::Scalar(value)
-                        if value.dtype.is_some() || value.duration_unit.is_some() =>
-                    {
+                    ArithmeticOperand::Scalar(value) if value.requires_cell() => {
                         let cell = graph.literal_cell(&value, false)?;
                         inputs.push(CellInput::Cell(cell));
                         literals.push(None);

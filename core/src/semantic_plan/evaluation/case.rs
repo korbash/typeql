@@ -3,6 +3,7 @@
 use super::*;
 use crate::formula::ExpressionKind;
 use crate::formula::{Branch, Metadata};
+use crate::semantic_plan::domains::Domain;
 impl Evaluator {
     fn case_value(
         &mut self,
@@ -21,11 +22,13 @@ impl Evaluator {
                 // Values already computed on the receiver's exact domain are
                 // ordinary scalar operands. A narrower function is pulled back
                 // through the original receiver, using branch-local analysis.
-                let same_domain = match &receiver.value.r#type {
-                    StaticType::Metric(receiver_type) => {
-                        receiver_type.domain.hash()? == dtype.domain.hash()?
-                    }
-                    _ => false,
+                let same_domain = if let (Some(receiver), Some(branch)) = (
+                    Domain::metric(&receiver.formula, &receiver.value, fetch)?,
+                    Domain::metric(&value.formula, &value.value, fetch)?,
+                ) {
+                    receiver.equivalent(&branch)?
+                } else {
+                    false
                 };
                 let resolved = super::super::values::resolve_source(
                     &plan.source,
@@ -104,16 +107,24 @@ impl Evaluator {
         };
         let default = inputs.last().unwrap();
         let (default, default_type) = self.case_value(receiver, default, None, None, fetch)?;
-        let resolved_receiver =
-            super::super::values::resolve_source(&operand.source, formula, &mut *fetch)?;
-        let populations = match resolved_receiver {
-            Source::Union(parts) => parts,
-            source => vec![source],
+        // Dimension receivers test their current fact. A metric receiver tests
+        // its result, which need not belong to its input population.
+        let mut uncovered = if matches!(receiver.value.r#type, StaticType::Set(_)) {
+            let resolved =
+                super::super::values::resolve_source(&operand.source, formula, &mut *fetch)?;
+            let populations = match resolved {
+                Source::Union(parts) => parts,
+                source => vec![source],
+            };
+            Some(
+                populations
+                    .iter()
+                    .map(Source::comparison_key)
+                    .collect::<Result<std::collections::BTreeSet<_>>>()?,
+            )
+        } else {
+            None
         };
-        let mut uncovered = populations
-            .iter()
-            .map(Source::comparison_key)
-            .collect::<Result<std::collections::BTreeSet<_>>>()?;
         let mut returns = Type::empty();
         let mut remaining = operand.value_type.clone();
         let mut branches = Vec::new();
@@ -179,7 +190,9 @@ impl Evaluator {
                             &mut *fetch,
                         )?;
                         let key = source.comparison_key()?;
-                        uncovered.remove(&key);
+                        if let Some(uncovered) = &mut uncovered {
+                            uncovered.remove(&key);
+                        }
                         branch_population = Some(key);
                     }
                     let narrowed = remaining.intersection(&target)?;
@@ -228,7 +241,7 @@ impl Evaluator {
             }
             branches.push(Branch { when, then_value });
         }
-        if !remaining.is_empty()? && !uncovered.is_empty() {
+        if !remaining.is_empty()? && uncovered.is_none_or(|parts| !parts.is_empty()) {
             returns = returns.union(&default_type)?;
         }
         let nullable = !returns.disjoint(self.builtins.require("Null")?)?;

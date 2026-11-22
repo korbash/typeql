@@ -357,6 +357,7 @@ impl Graph {
             }
             _ => return Err("unknown export namespace".into()),
         };
+        crate::storage::NameNamespace::check_publication(&namespace)?;
         let name = declaration
             .name
             .as_deref()

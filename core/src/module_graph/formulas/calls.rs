@@ -70,7 +70,7 @@ impl Graph {
             let literal = if let Some(dtype) = value
                 .dtype
                 .as_ref()
-                .filter(|_| matches!(value.value, LuaDatum::Null))
+                .filter(|_| !value.unit && matches!(value.value, LuaDatum::Null))
             {
                 let dtype = self.nullable_type_input(self.syntax_cell(dtype.clone())?)?;
                 complete(CellFormula {
@@ -122,9 +122,7 @@ impl Graph {
                 inputs.push(self.syntax_cell(value.dimension.clone())?);
                 Argument::Dimension(inputs.len() - 1)
             }
-            LuaArgument::Scalar(value)
-                if value.dtype.is_some() || value.duration_unit.is_some() =>
-            {
+            LuaArgument::Scalar(value) if value.requires_cell() => {
                 inputs.push(self.literal_cell(value, false)?);
                 Argument::Input(inputs.len() - 1)
             }

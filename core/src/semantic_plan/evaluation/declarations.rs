@@ -12,7 +12,7 @@ fn set_type(value: &Completed) -> Result<Type> {
     }
 }
 
-fn is_base_declaration(
+pub(crate) fn is_base_declaration(
     mut cell: CellId,
     allow_builtin: bool,
     fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
@@ -340,6 +340,18 @@ impl Evaluator {
                 };
                 Completed::new(Value::Literal { expression }, StaticType::Literal(dtype))
             }
+            Unit => {
+                let unit = self.builtins.require("Unit")?;
+                if let Some((_, declared)) = inputs.first() {
+                    if !unit.subtype(&set_type(declared)?)? {
+                        return Err("tq.unit does not belong to the declared dimension".into());
+                    }
+                }
+                Completed::new(
+                    Value::Literal { expression: Expr::unit() },
+                    StaticType::Literal(unit.clone()),
+                )
+            }
             TypedLiteral {
                 value,
                 singleton,
@@ -357,9 +369,7 @@ impl Evaluator {
                 };
                 let (exact, value) =
                     crate::membership::typed_literal(&declared, value, &self.builtins)?;
-                let expression = if declared.subtype(self.builtins.require("Unit")?)? {
-                    Expr::unit()
-                } else if matches!(value, cell_operation::Datum::Null) {
+                let expression = if matches!(value, cell_operation::Datum::Null) {
                     Expr::Node(Box::new(Expression {
                         meta: Metadata::default(),
                         kind: ExpressionKind::Null {},

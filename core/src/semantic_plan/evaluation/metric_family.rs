@@ -115,12 +115,21 @@ impl Evaluator {
         cells: impl Iterator<Item = &'a CellId>,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<()> {
+        let incompatible = |reason| {
+            crate::error::SemanticError::new(
+                crate::error::SemanticErrorKind::MetricFamily(name.into()),
+                format!("incompatible metric domains {namespace}.{name}: {reason}"),
+            )
+        };
         let mut domains = Vec::new();
         for cell in cells {
             let (formula, value) = fetch(cell)?;
-            if let Some(domain) = Domain::metric(&formula, &value, fetch)? {
-                domains.push(domain);
-            }
+            let domain = Domain::metric(&formula, &value, fetch)?
+                .ok_or_else(|| match value.value {
+                    Value::Error(cause) => cause,
+                    _ => incompatible("compatibility is not proved"),
+                })?;
+            domains.push(domain);
         }
         for (index, a) in domains.iter().enumerate() {
             for b in &domains[index + 1..] {
@@ -136,11 +145,7 @@ impl Evaluator {
                     Compatibility::Overlap => "overlap without nesting",
                     Compatibility::Unknown => "compatibility is not proved",
                 };
-                return Err(crate::error::SemanticError::new(
-                    crate::error::SemanticErrorKind::MetricFamily(name.into()),
-                    format!("incompatible metric domains {namespace}.{name}: {reason}"),
-                )
-                .into());
+                return Err(incompatible(reason).into());
             }
         }
         Ok(())

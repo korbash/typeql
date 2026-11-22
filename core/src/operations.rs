@@ -154,6 +154,7 @@ pub(crate) struct Methods<'a> {
     pub(crate) shape: crate::model::MetricShape,
     pub(crate) storage: crate::storage_kind::StorageKind,
     pub(crate) dimension: bool,
+    pub(crate) declare: bool,
     pub(crate) temporal: Option<crate::temporal::Kind>,
 }
 
@@ -182,21 +183,14 @@ impl Methods<'_> {
         })
     }
 
-    fn common(&self) -> &'static [Method] {
+    fn common(&self) -> impl Iterator<Item = Method> + '_ {
         use Method::*;
-        if self.dimension {
-            &[
-                Declare,
-                WithNamespace,
-                From,
-                MaterializedAs,
-                Defined,
-                Is,
-                IsNot,
-            ]
+        let methods: &[Method] = if self.dimension {
+            &[WithNamespace, From, MaterializedAs, Defined, Is, IsNot]
         } else {
             &[WithNamespace, Defined, Image, At, Asof, Is, IsNot]
-        }
+        };
+        methods.iter().copied().chain(self.declare.then_some(Declare))
     }
 
     fn temporal(&self) -> &'static [&'static str] {
@@ -289,7 +283,7 @@ impl Methods<'_> {
                 );
             }
         }
-        for &builtin in self.common() {
+        for builtin in self.common() {
             let name = builtin.name();
             descriptors.entry(name).or_insert_with(|| {
                 (
@@ -571,7 +565,6 @@ builtins! {
         CastString => "cast_string", "String", 1, 1, SqlSyntax::Cast("VARCHAR");
         ToVarchar => "to_varchar", "String", 1, 2, SqlSyntax::Function;
         ToNumber => "to_number", "Number", 1, 2, SqlSyntax::Number;
-        Year => "year", "Number", 1, 1, SqlSyntax::Function;
         CastNumber => "cast_number", "Number", 1, 1, SqlSyntax::Cast("NUMBER");
         CastBoolean => "cast_boolean", "Bool", 1, 1, SqlSyntax::Cast("BOOLEAN");
         CastDate => "cast_date", "Date", 1, 1, SqlSyntax::Cast("DATE");
@@ -607,6 +600,7 @@ fn dimension_completions_offer_defined_and_exclude_removed_methods() {
         shape: crate::model::MetricShape::Row,
         storage: crate::storage_kind::StorageKind::Number,
         dimension: true,
+        declare: false,
         temporal: None,
     }
     .describe();

@@ -417,6 +417,8 @@ pub(crate) enum ArithmeticOperand {
 #[serde(deny_unknown_fields)]
 pub struct ScalarSyntax {
     pub(crate) value: LuaDatum,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unit: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) dtype: Option<DimensionInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -424,6 +426,10 @@ pub struct ScalarSyntax {
 }
 
 impl ScalarSyntax {
+    pub(crate) fn requires_cell(&self) -> bool {
+        self.unit || self.dtype.is_some() || self.duration_unit.is_some()
+    }
+
     pub(crate) fn datum(&self) -> Datum {
         if let LuaDatum::Record(fields) = &self.value {
             if fields.len() == 1 && fields.get("nonfinite") == Some(&LuaDatum::Boolean(true)) {
@@ -436,6 +442,7 @@ impl ScalarSyntax {
     pub(crate) fn null() -> Self {
         Self {
             value: LuaDatum::Null,
+            unit: false,
             dtype: None,
             duration_unit: None,
         }

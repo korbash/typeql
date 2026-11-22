@@ -18,7 +18,7 @@ pub enum Source {
     Unit,
     Group {
         input: Box<Source>,
-        dimensions: Vec<Id>,
+        group_key: Option<Id>,
         dimension_filter: Option<Id>,
         key: Option<String>,
     },
@@ -48,8 +48,14 @@ impl Source {
     }
     pub(crate) fn dimensions(&self) -> &[Id] {
         match self {
-            Self::Group { dimensions, .. } => dimensions,
+            Self::Group { group_key, .. } => group_key.as_slice(),
             _ => &[],
+        }
+    }
+    pub(crate) fn group_key(&self) -> Option<Id> {
+        match self {
+            Self::Group { group_key, .. } => *group_key,
+            _ => None,
         }
     }
     pub(crate) fn dimension_filter(&self) -> Option<Id> {

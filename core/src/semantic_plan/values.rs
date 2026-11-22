@@ -33,7 +33,7 @@ pub(crate) enum Source {
     },
     Group {
         input: Box<Source>,
-        dimensions: Vec<Expr>,
+        group_key: Option<Expr>,
     },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -184,50 +184,16 @@ impl Source {
         }
     }
 
-    fn observed_keys(&self) -> Option<(&Self, &Expr)> {
+    pub(super) fn observed_key(&self) -> Option<(&Self, &Expr)> {
         match self {
-            Self::Image { input, key } => Some((input, key)),
-            Self::Group { input, dimensions } => match dimensions.as_slice() {
-                [key] => Some((input, key)),
-                _ => None,
-            },
+            Self::Image { input, key }
+            | Self::Group { input, group_key: Some(key) } => Some((input, key)),
             _ => None,
         }
     }
 
-    /// Exact population inclusion justified by the expression itself. A filter
-    /// only removes facts; a union requires coverage of every input population.
-    /// This never guesses inclusion between two independent physical reads.
     pub(crate) fn covers(&self, receiver: &Source) -> Result<bool> {
-        if self.comparison_key()? == receiver.comparison_key()? {
-            return Ok(true);
-        }
-        if let Source::Filter { input, .. } = receiver {
-            return self.covers(input);
-        }
-        if let (Some((input, key)), Some((candidate, other_key))) =
-            (self.observed_keys(), receiver.observed_keys())
-        {
-            return Ok(crate::storage::canonical_key(key)?
-                == crate::storage::canonical_key(other_key)?
-                && input.covers(candidate)?);
-        }
-        if let Source::Union(parts) = receiver {
-            for part in parts {
-                if !self.covers(part)? {
-                    return Ok(false);
-                }
-            }
-            return Ok(true);
-        }
-        if let Source::Union(parts) = self {
-            for part in parts {
-                if part.covers(receiver)? {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
+        super::domains::source_covers(self, receiver, None)
     }
     /// Terminal read rows have an execution-local separator, not public facts.
     /// Group keys are explicit typed values; internal case/membership checks
@@ -281,10 +247,10 @@ impl Source {
                 input.visit_inputs(visit)?;
                 key.visit_inputs(visit)
             }
-            Source::Group { input, dimensions } => {
+            Source::Group { input, group_key } => {
                 input.visit_inputs(visit)?;
-                for expr in dimensions {
-                    expr.visit_inputs(visit)?;
+                if let Some(key) = group_key {
+                    key.visit_inputs(visit)?;
                 }
                 Ok(())
             }
@@ -399,9 +365,9 @@ pub(crate) fn resolve_source(
                 input: Box::new(walk(input, formula, fetch, active)?),
                 key: key.clone(),
             }),
-            Source::Group { input, dimensions } => Ok(Source::Group {
+            Source::Group { input, group_key } => Ok(Source::Group {
                 input: Box::new(walk(input, formula, fetch, active)?),
-                dimensions: dimensions.clone(),
+                group_key: group_key.clone(),
             }),
         }
     }

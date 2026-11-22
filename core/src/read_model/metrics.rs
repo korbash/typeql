@@ -49,6 +49,15 @@ pub(super) fn cell_packet(
         reference_name
     };
     let selection = engine.with(|| crate::dimension_display::select(store, cell, scope))?;
+    let declare = matches!(completed.value, OwnedValue::Set { .. })
+        && crate::semantic_plan::evaluation::is_base_declaration(*cell, false, &mut |id| {
+            Ok((
+                store
+                    .cell_formula(id)?
+                    .ok_or("missing dimension declaration formula")?,
+                store.cell_result_required(id)?,
+            ))
+        })?;
     metric_view(
         store,
         engine,
@@ -58,6 +67,7 @@ pub(super) fn cell_packet(
         binding,
         &selection,
         scope.path.as_deref(),
+        declare,
     )
 }
 fn metric_view(
@@ -69,6 +79,7 @@ fn metric_view(
     binding: Option<&BindingView>,
     selection: &Selection,
     path: Option<&str>,
+    declare: bool,
 ) -> Result<Option<ExpressionView>, CoreError> {
     if let OwnedValue::Error(cause) = &completed.value {
         return Err(cause.clone().into());
@@ -105,6 +116,7 @@ fn metric_view(
         shape,
         storage,
         dimension,
+        declare,
         temporal: None,
     }
     .describe();
@@ -491,6 +503,10 @@ impl Reader<'_> {
     ) -> Result<ExpressionView, CoreError> {
         let decision = self.select(current.clone(), None, namespace)?;
         let completed = self.fetch(&current)?.1;
+        let declare = matches!(completed.value, OwnedValue::Set { .. })
+            && crate::semantic_plan::evaluation::is_base_declaration(current, false, &mut |id| {
+                self.fetch(id)
+            })?;
         metric_view(
             self.store,
             engine,
@@ -500,6 +516,7 @@ impl Reader<'_> {
             binding.as_ref(),
             &decision,
             Some(self.path),
+            declare,
         )?
         .ok_or_else(|| CoreError::Internal("saved AST has no metric view".into()))
     }

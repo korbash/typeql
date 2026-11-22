@@ -837,6 +837,137 @@ fn dynamic_require_failure_tracks_the_current_cause_while_other_modules_advance(
 }
 
 #[test]
+fn saved_rethrown_lua_error_has_one_cell_after_shifting_both_files() {
+    let run = |shift: usize| {
+        let fixture = Fixture::new();
+        fs::write(
+            fixture.root.join("lua/sample/project.lua"),
+            format!(
+                "{}local ok, cause = pcall(require, 'external')\nif not ok then error(cause) end\n",
+                "\n".repeat(shift)
+            ),
+        )
+        .unwrap();
+        fs::write(
+            fixture.root.join("external.lua"),
+            format!("{}error('nested failure')\n", "\n".repeat(shift * 2)),
+        )
+        .unwrap();
+        let worker = fixture.worker();
+        worker.runtime.as_ref().unwrap().rebuild(|| false).unwrap();
+        let published = worker.read_handle().unwrap().published().unwrap();
+        let Inspection::Names(names) = published
+            .inspect(InspectTarget::Diagnostics { module: "sample.project".into() })
+            .unwrap()
+        else {
+            panic!("expected project diagnostics");
+        };
+        let errors = names.values().flatten().collect::<Vec<_>>();
+        assert_eq!(errors.len(), 1);
+        (
+            errors[0].cell.clone(),
+            errors[0].message.clone(),
+            serde_json::to_value(&errors[0].location).unwrap()["line"].clone(),
+        )
+    };
+    let before = run(0);
+    let after = run(2);
+    assert_eq!(before.0, after.0);
+    assert_eq!(before.1.as_deref(), Some("nested failure"));
+    assert_eq!(after.1, before.1);
+    assert_eq!(before.2, 2);
+    assert_eq!(after.2, 4);
+}
+
+#[test]
+fn user_object_cannot_be_published_into_sdk_namespace() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("lua/sample/project.lua");
+    fs::write(
+        &path,
+        "local tq=require('typeql')\nlocal ns=tq.namespace('@sdk')\nns.User=tq.dimension()\nreturn true\n",
+    )
+    .unwrap();
+    let mut worker = fixture.worker();
+    let errors = diagnostic(&mut worker, &fixture.root, &path);
+    let items = errors["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{errors}");
+    assert_eq!(items[0]["message"], "namespace @sdk is reserved for the SDK");
+}
+
+#[test]
+fn unit_literal_rejects_the_string_unit() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("lua/sample/project.lua");
+    fs::write(
+        &path,
+        "local tq=require('typeql')\nreturn tq.unit:literal('unit',tq.Unit)\n",
+    )
+    .unwrap();
+    let mut worker = fixture.worker();
+    let errors = diagnostic(&mut worker, &fixture.root, &path);
+    let items = errors["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{errors}");
+    assert_eq!(
+        items[0]["message"],
+        "literal does not belong to the declared dimension: invalid literal for Unit: \"unit\""
+    );
+}
+
+#[test]
+fn declare_completion_follows_the_receiver_declaration() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("lua/sample/project.lua");
+    let source = r#"local tq=require('typeql')
+local ns=tq.namespace('fixture')
+ns.User=tq.dimension()
+ns.Subset=tq.dimension(ns.User)
+ns.Alias=ns.User
+ns.Union=ns.User | ns.User
+local base=ns.User
+local alias=ns.Alias:with_namespace(ns)
+local subset=ns.Subset
+local filtered=base:filter(true)
+local union=ns.Union
+local builtin=tq.String
+local a=base:with_namespace(ns)
+local b=alias:with_namespace(ns)
+local c=subset:with_namespace(ns)
+local d=filtered:with_namespace(ns)
+local e=union:with_namespace(ns)
+local f=builtin:with_namespace(ns)
+return base
+"#;
+    fs::write(&path, source).unwrap();
+    let mut worker = fixture.worker();
+    for (receiver, has_declare) in [
+        ("base", true),
+        ("alias", true),
+        ("subset", true),
+        ("filtered", false),
+        ("union", false),
+        ("builtin", false),
+    ] {
+        let at = source.rfind(&format!("{receiver}:with_namespace")).unwrap() + receiver.len() + 1;
+        let prefix = &source[..at];
+        let position = Position {
+            line: prefix.matches('\n').count(),
+            character: prefix.rsplit('\n').next().unwrap().len(),
+        };
+        let syntax = syntax::completion(source, position).unwrap().unwrap();
+        let request = EditorRead::completion(syntax, &path, source, None);
+        let result = worker
+            .evaluate_saved(&fixture.root, SavedRequest::Editor(request))
+            .unwrap()
+            .wire()
+            .unwrap();
+        let methods = result["items"].as_array().unwrap();
+        assert!(methods.iter().any(|item| item["label"] == "with_namespace"), "{receiver}: {result}");
+        assert_eq!(methods.iter().any(|item| item["label"] == "declare"), has_declare, "{receiver}: {result}");
+    }
+}
+
+#[test]
 fn saved_editor_roles_and_derived_provenance_use_declarations() {
     let fixture = Fixture::new();
     let path = fixture.root.join("lua/sample/project.lua");

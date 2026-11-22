@@ -77,7 +77,7 @@ impl Evaluator {
             };
             let source =
                 super::super::values::resolve_source(&plan.source, &function_formula, &mut *fetch)?;
-            if !matches!(source, Source::Group { dimensions, .. } if dimensions.len() == 1) {
+            if !matches!(source, Source::Group { group_key: Some(_), .. }) {
                 return Err("asof requires exactly one grouping key".into());
             }
             let key = &dtype.domain;
@@ -241,7 +241,7 @@ impl Evaluator {
             }
             if !defined
                 && plan.properties.nullable
-                && matches!(&resolved, Source::Group { dimensions, .. } if !dimensions.is_empty())
+                && matches!(&resolved, Source::Group { group_key: Some(_), .. })
             {
                 if let (Some(source), Expr::Node(node)) = (source, &plan.expression) {
                     if let Expression {
@@ -280,7 +280,7 @@ impl Evaluator {
         // A non-null value at the grain of populated groups (such as a row
         // number) can still be absent when applied to a key outside those rows.
         let keyed_group =
-            matches!(&resolved, Source::Group { dimensions, .. } if !dimensions.is_empty());
+            matches!(&resolved, Source::Group { group_key: Some(_), .. });
         let mut dynamic =
             resolved.dynamic_population(false) || keyed_group && !plan.properties.nullable;
         if dynamic && matches!(&receiver.value, Value::Set { .. }) {
