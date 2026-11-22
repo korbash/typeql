@@ -4,6 +4,13 @@ use crate::lua_boundary::{
     DimensionInput, DisplayScope, ExpressionSite, NamedSource, PhysicalInput, TableBinding,
 };
 use crate::storage::{bindings::*, CellInput, CellNameKey, NameNamespace, ProjectName};
+
+pub(super) struct RecoveryDeclaration {
+    recovery: Recovery,
+    origin: NameOwner,
+    location: Option<DeclarationLocation>,
+}
+
 fn binding_key(value: &impl serde::Serialize) -> Result<String> {
     Ok(format!(
         "{:x}",
@@ -274,6 +281,7 @@ impl Graph {
     }
     pub(super) fn binding_from(
         &mut self,
+        site: &ExpressionSite,
         target: DimensionInput,
         target_scope: &DisplayScope,
         decoded: DimensionInput,
@@ -281,10 +289,6 @@ impl Graph {
         sources: Vec<NamedSource>,
         identity: String,
     ) -> Result<()> {
-        let publication_site = target_scope.path.as_ref().map(|path| DeclarationLocation {
-            path: path.clone(),
-            line: 1,
-        });
         let target = self.syntax_cell(target)?;
         let decoded = self.syntax_cell(decoded)?;
         if target_scope.namespace.is_none() {
@@ -299,7 +303,7 @@ impl Graph {
         if sources.is_empty() {
             return Err("from requires at least one explicitly selected source".into());
         }
-        let origin = crate::context::with(|c| c.store.name_owner(publication_site.as_ref()))?;
+        let origin = crate::context::with(|c| c.store.name_owner(site.location.as_ref()))?;
         let key = binding_key(&(
             "recovery",
             &origin.declared_by,
@@ -309,6 +313,13 @@ impl Graph {
         ))?;
         let (target_ref, target_selection_ref, decoded_ref, decoded_selection_ref) =
             crate::context::with(|c| {
+                let binding = CellNameKey::Project(ProjectName::Binding(key.clone()));
+                c.store.cell_check_export(&binding, None)?;
+                if let Some(other) = self.recoveries.get(&key) {
+                    if c.store.cell_get_name(&other.recovery.target.0)?.is_some() {
+                        return Err(format!("duplicate export {binding}").into());
+                    }
+                }
                 Ok::<_, CoreError>((
                     c.store
                         .physical_input(&key, "target", target.clone(), origin.clone())?,
@@ -344,8 +355,108 @@ impl Graph {
                 identity_image: true,
             },
         };
-        self.saved_cell_wave()?;
-        crate::context::with(|c| c.store.physical_validate(&key, &recovery))?;
-        self.physical_publish(&key, &target, Contract::Recovery(recovery), origin)
+        self.recoveries.insert(
+            key,
+            RecoveryDeclaration {
+                recovery,
+                origin,
+                location: site.location.clone(),
+            },
+        );
+        Ok(())
     }
+
+    pub(crate) fn publish_recoveries(&mut self) -> Result<()> {
+        if self.recoveries.is_empty() {
+            return Ok(());
+        }
+        let store = &crate::context::current().store;
+        let mut declarations = BTreeMap::new();
+        let mut candidates = BTreeMap::new();
+        let mut column_failures = Vec::new();
+        for (key, declaration) in std::mem::take(&mut self.recoveries) {
+            // An unsuccessful Lua module has already lost its named inputs.
+            if store.cell_get_name(&declaration.recovery.target.0)?.is_none() {
+                continue;
+            }
+            match store.physical_validate_columns(&declaration.recovery) {
+                Ok(()) => {
+                    candidates.insert(key.clone(), declaration.recovery.clone());
+                    declarations.insert(key, declaration);
+                }
+                Err(error) if error.invalidates_command() => return Err(error),
+                Err(error) => column_failures.push((key, declaration, error)),
+            }
+        }
+        loop {
+            let mut rejected = Vec::new();
+            for (key, recovery) in &candidates {
+                if let Err(error) = store.physical_validate_decoder(key, recovery, &candidates) {
+                    rejected.push((key.clone(), error));
+                }
+            }
+            if rejected.is_empty() {
+                break;
+            }
+            // Reject every failure from this candidate set together. A surviving
+            // decoder must also pass after invalid implementations are removed.
+            for (key, error) in rejected {
+                candidates.remove(&key);
+                let declaration = declarations.remove(&key).expect("recovery declaration");
+                reject_recovery(store, declaration, error)?;
+            }
+        }
+        // Preserve decoder diagnostics for ill-typed declarations without using
+        // those declarations to satisfy another implementation's lookups.
+        for (key, declaration, column_error) in column_failures {
+            let error = store
+                .physical_validate_decoder(&key, &declaration.recovery, &candidates)
+                .err()
+                .unwrap_or(column_error);
+            reject_recovery(store, declaration, error)?;
+        }
+        for (key, declaration) in declarations {
+            let target = declaration.recovery.target.cell(store)?;
+            self.physical_publish(
+                &key,
+                &target,
+                Contract::Recovery(declaration.recovery),
+                declaration.origin,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn reject_recovery(
+    store: &crate::storage::Store,
+    declaration: RecoveryDeclaration,
+    error: CoreError,
+) -> Result<()> {
+    if error.invalidates_command() {
+        return Err(error);
+    }
+    if let Some(location) = declaration.location {
+        let cell = complete(CellFormula {
+            operation: Operation::Error(error.to_string()),
+            inputs: vec![],
+        })?;
+        store.cell_publish_error_at(
+            &cell,
+            DiagnosticSite::from(location),
+            Some(declaration.origin),
+            "",
+            "binding_from",
+        )?;
+    }
+    let recovery = declaration.recovery;
+    for input in [
+        recovery.target,
+        recovery.target_selection,
+        recovery.decoded,
+        recovery.decoded_selection,
+    ] {
+        store.cell_delete_name(&input.0)?;
+    }
+    Ok(())
 }

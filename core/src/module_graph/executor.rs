@@ -15,7 +15,9 @@ pub(crate) fn finish_names(c: &crate::context::CoreContext) -> Result<()> {
     // Nested Lua calls may still bind their anonymous results.
     if outer {
         c.store.cell_names_prepare()?;
-        c.module_graph.borrow_mut().saved_cell_wave()?;
+        let mut graph = c.module_graph.borrow_mut();
+        graph.saved_cell_wave()?;
+        graph.publish_recoveries()?;
     }
     c.store.cell_names_finish()?;
     if outer {

@@ -1652,9 +1652,7 @@ return Item"#
     }
 }
 
-#[test]
-fn h_inverse_reader_uses_the_selected_key_implementation_and_keeps_missing_orders() {
-    let source = r#"
+const INVERSE_READER: &str = r#"
 local tq=require('typeql')
 local ns=tq.namespace('schema')
 ns.Person=tq.dimension();ns.Order=tq.dimension()
@@ -1689,28 +1687,52 @@ Order:from({orders=orders,people=people},function(read)
   out.buyer=Person.uid:inverse(raw.fk)
   return out
 end,{identity='id'})
-return Order:with_namespace(ns:only{'id','buyer'})
+return Order:filter(true):with_namespace(ns:only{'id','buyer'})
 "#;
-    for (sources, expected) in [
-        ("{orders=orders}", "inverse lookup needs an explicitly selected physical implementation"),
-        ("{orders=orders,people=people,archive=archive}", "ambiguous physical implementations for inverse lookup"),
-    ] {
-        let source = source.replace("{orders=orders,people=people}", sources);
-        let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
-        let errors = report["errors"].as_array().unwrap();
-        assert_eq!(errors.len(), 1, "{report}");
-        assert_eq!(errors[0]["message"], expected, "{report}");
+
+fn late_people_recovery() -> String {
+    const RECOVERIES: &str = "decode_people(people,'people')\ndecode_people(archive,'archive')\n";
+    INVERSE_READER.replace(RECOVERIES, "").replace(
+        "return Order:filter(true)",
+        &format!("{RECOVERIES}return Order:filter(true)"),
+    )
+}
+
+#[test]
+fn h_inverse_reader_uses_the_selected_key_implementation_and_keeps_missing_orders() {
+    let late = late_people_recovery();
+    let mut buyers = Vec::new();
+    let mut returns = Vec::new();
+    let mut queries = Vec::new();
+    for (name, source) in [("early decoder", INVERSE_READER), ("late decoder", &late)] {
+        let model = Model::new(&[("demo/model.lua", source)]);
+        let report = model.rebuild();
+        assert_eq!(report["errors"], json!([]), "{name}: {}", report["errors"]);
+        let cells = report["cells"]["demo.model"].as_object().unwrap();
+        let mut decoder_buyers = cells.iter().filter(|(key, _)| {
+            key.split('\0').next() == Some(r#"file-named:["file:demo/model","orders"]::buyer"#)
+        });
+        let (_, buyer) = decoder_buyers.next().expect("buyer decoder cell");
+        assert!(decoder_buyers.next().is_none());
+        buyers.push(buyer.as_str().expect("buyer decoder CellId").to_owned());
+        let published_return = report["names"].as_array().unwrap().iter().find(|row| {
+            row[0] == json!({"kind":"project","value":{"kind":"module_return","value":"demo.model"}})
+        }).expect("saved module return");
+        returns.push(published_return[2]["cell"].as_str().expect("saved module return CellId").to_owned());
+        let query = model.rpc(
+            "typeql/explorer",
+            json!({"args":["--compile",json!({"selector":{"path": model.0.join("demo/model.lua")}}).to_string()]}),
+        );
+        let sql = query["sql"].as_str().expect("lookup SQL");
+        assert!(sql.contains("\"main\".\"people\""), "{sql}");
+        assert!(!sql.contains("archived_people"), "{sql}");
+        queries.push(json!({"name": name,"sql":sql,"parameters":query["parameters"],
+                            "expected":[{"id":1,"buyer":"p1"},{"id":2,"buyer":null}]}));
     }
-    let model = Model::new(&[("demo/model.lua", source)]);
-    let report = model.rebuild();
-    assert_eq!(report["errors"], json!([]), "{report}");
-    let query = model.rpc(
-        "typeql/explorer",
-        json!({"args":["--compile",json!({"selector":{"path": model.0.join("demo/model.lua")}}).to_string()]}),
-    );
-    let sql = query["sql"].as_str().expect("lookup SQL");
-    assert!(sql.contains("\"main\".\"people\""), "{sql}");
-    assert!(!sql.contains("archived_people"), "{sql}");
+    assert_eq!(buyers[0], buyers[1]);
+    assert_eq!(returns[0], returns[1]);
+    assert_eq!(queries[0]["sql"], queries[1]["sql"]);
+    assert_eq!(queries[0]["parameters"], queries[1]["parameters"]);
     assert_eq!(sql_execution::check(&json!({
         "tables": [
             {"database":"main","name":"people","fields":[{"name":"id","kind":"string"},{"name":"uid","kind":"string"}],
@@ -1718,14 +1740,49 @@ return Order:with_namespace(ns:only{'id','buyer'})
             {"database":"main","name":"orders","fields":[{"name":"id","kind":"number"},{"name":"fk","kind":"string"}],
              "rows":[{"id":1,"fk":"p1"},{"id":2,"fk":"missing"}]}
         ],
-        "queries":[{"name":"selected inverse inside decoder","sql":sql,"parameters":query["parameters"],
-                    "expected":[{"id":1,"buyer":"p1"},{"id":2,"buyer":null}]}]
-    }), false), 1);
+        "queries":queries
+    }), false), 2);
+}
+
+fn inverse_reader_error(source: &str, expected: &str, bindings: usize) {
+    let report = Model::new(&[("demo/model.lua", source)]).rebuild();
+    let errors = report["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{}", report["errors"]);
+    assert_eq!(errors[0]["message"], expected);
+    let published = report["names"].as_array().unwrap().iter().filter(|row| {
+        row[0]["kind"] == "project" && row[0]["value"]["kind"] == "binding"
+    }).count();
+    assert_eq!(
+        published,
+        bindings,
+        "invalid recovery must not be published"
+    );
 }
 
 #[test]
-fn h_inverse_reader_can_use_its_own_anchored_key_but_rejects_a_key_cycle() {
-    let source = r#"
+fn h_inverse_reader_rejects_an_unselected_source() {
+    inverse_reader_error(
+        &late_people_recovery().replace("{orders=orders,people=people}", "{orders=orders}"),
+        "inverse lookup needs an explicitly selected physical implementation",
+        5,
+    );
+}
+
+#[test]
+fn h_inverse_reader_rejects_two_implementations_without_selection() {
+    const ARCHIVE: &str = "decode_people(archive,'archive')\n";
+    let source = INVERSE_READER.replace(ARCHIVE, "").replace(
+        "return Order:filter(true)",
+        &format!("{ARCHIVE}return Order:filter(true)"),
+    );
+    inverse_reader_error(
+        &source.replace("{orders=orders,people=people}", "{orders=orders,people=people,archive=archive}"),
+        "ambiguous physical implementations for inverse lookup",
+        5,
+    );
+}
+
+const SELF_INVERSE_READER: &str = r#"
 local tq=require('typeql')
 local ns=tq.namespace('schema')
 ns.Person=tq.dimension()
@@ -1746,19 +1803,23 @@ Person:from(people,function(read)
 end,{identity='id'})
 return Person
 "#;
-    let cyclic = source.replace(
+
+#[test]
+fn h_inverse_reader_rejects_a_key_cycle_without_a_terminal_read() {
+    let cyclic = SELF_INVERSE_READER.replace(
         "out.uid=raw.uid",
         "out.uid=read:case{{Person.uid:inverse(raw.uid):is(),raw.uid:lower()},default=raw.uid}",
     );
-    let report = Model::new(&[("demo/model.lua", &cyclic)]).rebuild();
-    let errors = report["errors"].as_array().unwrap();
-    assert_eq!(errors.len(), 1, "{report}");
-    assert_eq!(
-        errors[0]["message"],
+    inverse_reader_error(
+        &cyclic,
         "cycle in physical implementation without a terminal read",
-        "{report}"
+        1,
     );
-    let model = Model::new(&[("demo/model.lua", source)]);
+}
+
+#[test]
+fn h_inverse_reader_can_use_its_own_anchored_key() {
+    let model = Model::new(&[("demo/model.lua", SELF_INVERSE_READER)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let query = model.rpc(

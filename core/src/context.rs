@@ -49,6 +49,7 @@ impl CoreContext {
                 if !self.command.get() {
                     return Err("no active semantic command".into());
                 }
+                self.module_graph.borrow_mut().publish_recoveries()?;
                 self.store.commit()?;
                 self.command.set(false);
                 self.store.finish_command()?;

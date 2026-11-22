@@ -23,6 +23,7 @@ mod identity_tests;
 pub(crate) struct Graph {
     builtins: std::cell::RefCell<Option<builtins::Metadata>>,
     values: BTreeMap<String, AddressValue>,
+    recoveries: BTreeMap<String, bindings::RecoveryDeclaration>,
 }
 #[derive(Clone)]
 enum AddressValue {

@@ -46,6 +46,7 @@ impl Graph {
                 sources,
                 identity,
             } => self.binding_from(
+                site,
                 target,
                 &target_scope,
                 decoded,
