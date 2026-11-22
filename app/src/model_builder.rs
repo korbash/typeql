@@ -22,10 +22,7 @@ struct Status {
     demanded: u64,
     completed: u64,
     running: Option<(u64, u64)>,
-    active_pending: BTreeMap<String, Option<String>>,
-    completed_generation: u64,
-    error: Option<RequestFailure>,
-    terminal_error: Option<RequestFailure>,
+    rebuild_answers: BTreeMap<u64, Arc<OnceLock<Result<(), RequestFailure>>>>,
     builds: u64,
     report: Value,
     operations: VecDeque<SavedOperation>,
@@ -41,11 +38,63 @@ struct SavedOperation {
 }
 struct Shared {
     status: Mutex<Status>,
+    // Keep the observed hashes and the active build's snapshot in step.
+    // File I/O here must not hold the mutex used by request waiters.
+    pending: Mutex<BTreeMap<String, Option<String>>>,
     wake: Condvar,
     stop: Arc<AtomicBool>,
     #[cfg(test)]
     panic_in_module: Arc<AtomicBool>,
+    #[cfg(test)]
+    panic_before_rebuild: AtomicBool,
 }
+
+impl Shared {
+    fn record_saved(
+        &self,
+        files: &typeql_core::SavedFiles,
+        paths: &[PathBuf],
+    ) -> Result<(), RequestFailure> {
+        let pending = self.pending.lock().unwrap();
+        saved::catch_request_panic("Record saved files", || {
+            files.record_all(
+                paths
+                    .iter()
+                    .map(|path| (path.as_path(), pending.get(path.to_string_lossy().as_ref()))),
+            )
+        })??;
+        self.status.lock().unwrap().generation += 1;
+        self.wake.notify_all();
+        Ok(())
+    }
+
+    fn capture_pending(
+        &self,
+        files: &typeql_core::SavedFiles,
+    ) -> Result<BTreeMap<String, Option<String>>, RequestFailure> {
+        let mut active = self.pending.lock().unwrap();
+        let pending = saved::catch_request_panic("Read pending saves", || files.pending())??;
+        active.clone_from(&pending);
+        Ok(pending)
+    }
+
+    fn finish_pending(&self, files: &typeql_core::SavedFiles, failed: bool) {
+        let mut active = self.pending.lock().unwrap();
+        if failed {
+            if let Err(error) = saved::catch_request_panic("Reconcile saved files", || {
+                files
+                    .clear_redundant_pending()
+                    .map_err(RequestFailure::from)
+            })
+            .and_then(|result| result)
+            {
+                eprintln!("typeql: cannot reconcile rolled-back saves: {error}");
+            }
+        }
+        active.clear();
+    }
+}
+
 pub struct ModelBuilder {
     pub host: Host,
     workspace: Workspace,
@@ -74,10 +123,13 @@ impl ModelBuilder {
             workspace,
             shared: Arc::new(Shared {
                 status: Default::default(),
+                pending: Default::default(),
                 wake: Condvar::new(),
                 stop: Arc::new(AtomicBool::new(false)),
                 #[cfg(test)]
                 panic_in_module: Default::default(),
+                #[cfg(test)]
+                panic_before_rebuild: Default::default(),
             }),
             thread: Mutex::new(None),
             watcher: Mutex::new(None),
@@ -112,10 +164,13 @@ impl ModelBuilder {
                 generation: 1,
                 ..Default::default()
             }),
+            pending: Default::default(),
             wake: Condvar::new(),
             stop: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             panic_in_module: Default::default(),
+            #[cfg(test)]
+            panic_before_rebuild: Default::default(),
         });
         // Startup only compares saved bytes. The semantic scanner runs at a request barrier.
         let files = host.saved_files().ok_or("Missing saved file controller")?;
@@ -140,16 +195,9 @@ impl ModelBuilder {
                         continue;
                     }
                     if model_file(&path) || watch_files.is_tracked(&path).unwrap_or(false) {
-                        let mut status = watch_shared.status.lock().unwrap();
-                        if let Err(error) = watch_files.record(
-                            &path,
-                            status.active_pending.get(path.to_string_lossy().as_ref()),
-                        ) {
+                        if let Err(error) = watch_shared.record_saved(&watch_files, &[path]) {
                             eprintln!("typeql: cannot record saved file: {error}");
-                            continue;
                         }
-                        status.generation += 1;
-                        watch_shared.wake.notify_all();
                     }
                 }
             })
@@ -163,25 +211,7 @@ impl ModelBuilder {
         let inputs = model_inputs.clone();
         let thread = std::thread::Builder::new()
             .name("typeql-model-builder".into())
-            .spawn(move || {
-                if let Err(error) = saved::catch_request_panic("Model builder", || {
-                    manage(project, worker_host, run.clone(), inputs)
-                }) {
-                    let mut status = run.status.lock().unwrap_or_else(|error| error.into_inner());
-                    status.running = None;
-                    status.active_pending.clear();
-                    status.operations.clear();
-                    if let Some(cancel) = status.active_operation.take() {
-                        cancel.store(true, Ordering::Release);
-                    }
-                    status.report =
-                        json!({"status":"failed","error":error.message,"reason":error.reason});
-                    status.terminal_error = Some(error);
-                    run.status.clear_poison();
-                    run.stop.store(true, Ordering::Release);
-                    run.wake.notify_all();
-                }
-            })
+            .spawn(move || manage(project, worker_host, run, inputs))
             .map_err(|e| e.to_string())?;
         Ok(Arc::new(Self {
             host,
@@ -212,25 +242,25 @@ impl ModelBuilder {
         if let Some(remote) = &self.remote {
             return remote.wait(cancel);
         }
+        let pending = self.shared.pending.lock().unwrap();
         let mut status = self.shared.status.lock().unwrap();
         let target = status.generation;
+        drop(pending);
         let ticket = match status.running {
             Some((attempt, generation)) if generation >= target => attempt,
             _ => status.completed + 1 + u64::from(status.running.is_some()),
         };
+        let answer = status.rebuild_answers.entry(ticket).or_default().clone();
         status.demanded = status.demanded.max(ticket);
         self.shared.wake.notify_all();
         loop {
-            if let Some(error) = &status.terminal_error {
-                return Err(error.clone());
-            }
             if saved::catch_request_panic("Owner request", &cancel)?
                 || self.shared.stop.load(Ordering::Acquire)
             {
                 return Err(RequestFailure::cancelled());
             }
-            if status.completed >= ticket {
-                return status.error.clone().map_or(Ok(()), Err);
+            if let Some(result) = answer.get() {
+                return result.clone();
             }
             status = self.shared.wake.wait(status).unwrap();
         }
@@ -253,9 +283,6 @@ impl ModelBuilder {
         let answer = Answer::default();
         let flag = Arc::new(AtomicBool::new(false));
         let mut status = self.shared.status.lock().unwrap();
-        if let Some(error) = &status.terminal_error {
-            return Err(error.clone());
-        }
         if saved::catch_request_panic("Owner request", &cancel)?
             || self.shared.stop.load(Ordering::Acquire)
         {
@@ -270,9 +297,6 @@ impl ModelBuilder {
         loop {
             if let Some(value) = answer.lock().unwrap().take() {
                 return value;
-            }
-            if let Some(error) = &status.terminal_error {
-                return Err(error.clone());
             }
             if saved::catch_request_panic("Owner request", &cancel)?
                 || self.shared.stop.load(Ordering::Acquire)
@@ -307,7 +331,14 @@ impl ModelBuilder {
         if let Some(remote) = &self.remote {
             return remote.call("report", Value::Null);
         }
-        let status = self.shared.status.lock().unwrap();
+        let (building, builds, attempt) = {
+            let status = self.shared.status.lock().unwrap();
+            (
+                status.running.is_some(),
+                status.builds,
+                status.report.clone(),
+            )
+        };
         let files = self.host.saved_files().unwrap();
         let published = self.host.published()?;
         let names = published.names().map_err(|error| error.to_string())?;
@@ -316,7 +347,7 @@ impl ModelBuilder {
             .map(|(namespace, name, binding)| (namespace, name, binding.report()))
             .collect::<Vec<_>>();
         Ok(
-            json!({"revision":files.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":status.running.is_some(),"builds":status.builds,"attempt":status.report,"parse_work":typeql_protocol::lua::parse_work(),"cells":published.cells().map_err(|error|error.to_string())?,"names":names}),
+            json!({"revision":published.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":building,"builds":builds,"attempt":attempt,"parse_work":typeql_protocol::lua::parse_work(),"cells":published.cells().map_err(|error|error.to_string())?,"names":names}),
         )
     }
     pub fn did_save(&self, path: &Path) -> Result<(), RequestFailure> {
@@ -343,20 +374,11 @@ impl ModelBuilder {
             remote.call_until("saved", json!({"paths":paths}), || false)?;
             return Ok(());
         }
-        let mut status = self.shared.status.lock().unwrap();
         let files = self
             .host
             .saved_files()
             .ok_or("missing saved file controller")?;
-        let active = &status.active_pending;
-        files.record_all(
-            paths
-                .iter()
-                .map(|path| (path.as_path(), active.get(path.to_string_lossy().as_ref()))),
-        )?;
-        status.generation += 1;
-        self.shared.wake.notify_all();
-        Ok(())
+        self.shared.record_saved(&files, &paths)
     }
     pub fn shutdown(&self) {
         if self.remote.is_some() {
@@ -448,8 +470,9 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
         worker
     };
     let mut worker = builder();
+    let files = host.saved_files().expect("owned builder has saved files");
     loop {
-        let (attempt, generation) = {
+        let attempt = {
             let mut status = shared.status.lock().unwrap();
             while status.demanded <= status.completed
                 && status.operations.is_empty()
@@ -465,8 +488,8 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                 status.active_operation = Some(task.cancel.clone());
                 drop(status);
                 if !task.cancel.load(Ordering::Acquire) {
-                    worker.set_cancellation(task.cancel.clone());
                     let result = match saved::catch_request_panic("Saved request", || {
+                        worker.set_cancellation(task.cancel.clone());
                         worker.query_saved(&workspace, task.request)
                     }) {
                         Ok(result) => result,
@@ -486,32 +509,22 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
             let attempt = status.completed + 1;
             let generation = status.generation;
             status.running = Some((attempt, generation));
-            (attempt, generation)
+            attempt
         };
-        let files = host.saved_files().unwrap();
-        let pending = files.pending().map_err(|e| e.to_string());
-        if let Ok(pending) = &pending {
-            shared.status.lock().unwrap().active_pending = pending.clone();
-        }
         let parsed = typeql_protocol::lua::parse_work();
+        let mut revision = 0;
         let mut did_build = false;
         let mut attempted_storage = crate::engine_host::RebuildOutcome::default();
         let mut transaction = None;
-        let result = saved::catch_request_panic(
-            "Saved rebuild",
-            || -> Result<Value, RequestFailure> {
-                host.published()?;
-                let pending = pending?;
-                let revision = files.revision().map_err(|e| e.to_string())?;
-                let known: BTreeSet<_> = files
-                    .paths()
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .collect();
-                let observed = workspace
-                    .entrypoint_path()
-                    .is_some_and(|path| known.contains(path.to_string_lossy().as_ref()));
-                if pending.is_empty() && revision > 0 && observed {
+        let result = saved::catch_request_panic("Model builder", || {
+            revision = host.published()?.revision()?;
+            #[cfg(test)]
+            if shared.panic_before_rebuild.swap(false, Ordering::AcqRel) {
+                panic!("injected builder request panic");
+            }
+            let pending = shared.capture_pending(&files)?;
+            saved::catch_request_panic("Saved rebuild", || {
+                if pending.is_empty() {
                     return Ok(
                         json!({"status":"noop","revision":revision,"modules":[],"modules_executed":0,"new_cells":0,"writes":0,"write_tables":{},"deleted_cells":0,"memo_hits":0,"parsed":0}),
                     );
@@ -540,41 +553,34 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                 Ok(
                     json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"parsed":typeql_protocol::lua::parse_work()-parsed,"factory_calls":response.factory_calls,"constructor_calls":response.constructor_calls}),
                 )
-            },
-        );
+            })?
+        }).and_then(|result| result);
         if let Some(pending) = transaction {
             match host.rebuild_finish(false, pending) {
                 Ok(storage) => attempted_storage = storage,
                 Err(error) => eprintln!("typeql: cannot abort interrupted rebuild: {error}"),
             }
         }
-        let result = result.unwrap_or_else(|error| {
-            worker = builder();
-            Err(error)
-        });
-        {
-            let mut status = shared.status.lock().unwrap();
-            if result.is_err() {
-                if let Err(error) = files.clear_redundant_pending() {
-                    eprintln!("typeql: cannot reconcile rolled-back saves: {error}");
-                }
+        shared.finish_pending(&files, result.is_err());
+        let completion = result.as_ref().map(|_| ()).map_err(Clone::clone);
+        let report = match result {
+            Ok(report) => report,
+            Err(error) => {
+                worker = builder();
+                json!({"status":"failed","error":error.message,"reason":error.reason,"revision":revision,"modules":attempted_storage.modules,"modules_executed":attempted_storage.modules.len(),"new_cells":attempted_storage.storage.cells_created,"writes":attempted_storage.storage.writes,"write_tables":attempted_storage.storage.write_tables,"deleted_cells":attempted_storage.storage.cells_deleted,"memo_hits":attempted_storage.memo_hits,"parsed":typeql_protocol::lua::parse_work()-parsed})
             }
-            status.active_pending.clear();
-            status.running = None;
-            status.completed = attempt;
-            status.completed_generation = generation;
-            status.error = result.as_ref().err().cloned();
-            if did_build && result.is_ok() {
-                status.builds += 1;
-            }
-            status.report = match result {
-                Ok(report) => report,
-                Err(error) => {
-                    json!({"status":"failed","error":error.message,"reason":error.reason,"revision":files.revision().unwrap_or(0),"modules":attempted_storage.modules,"modules_executed":attempted_storage.modules.len(),"new_cells":attempted_storage.storage.cells_created,"writes":attempted_storage.storage.writes,"write_tables":attempted_storage.storage.write_tables,"deleted_cells":attempted_storage.storage.cells_deleted,"memo_hits":attempted_storage.memo_hits,"parsed":typeql_protocol::lua::parse_work()-parsed})
-                }
-            };
-            shared.wake.notify_all();
+        };
+        let mut status = shared.status.lock().unwrap();
+        status.running = None;
+        status.completed = attempt;
+        if did_build && completion.is_ok() {
+            status.builds += 1;
         }
+        status.report = report;
+        if let Some(answer) = status.rebuild_answers.remove(&attempt) {
+            let _ = answer.set(completion);
+        }
+        shared.wake.notify_all();
     }
 }
 
@@ -606,6 +612,66 @@ pub(crate) mod tests {
         }
     }
     #[test]
+    fn builder_request_panic_preserves_pending_and_next_request_rebuilds() {
+        let fixture = Fixture::new();
+        let pending = fixture.model.report().unwrap()["pending"].clone();
+        assert!(!pending.as_object().unwrap().is_empty());
+        fixture
+            .model
+            .shared
+            .panic_before_rebuild
+            .store(true, Ordering::Release);
+        let failure = fixture.model.rebuild(|| false).unwrap_err();
+        assert_eq!(failure.reason, saved::FailureReason::Internal);
+        assert_eq!(
+            failure.message,
+            "Model builder panicked: injected builder request panic"
+        );
+        assert_eq!(fixture.model.report().unwrap()["pending"], pending);
+        let recovered = fixture.model.rebuild(|| false).unwrap();
+        assert_eq!(recovered["attempt"]["status"], "success");
+        assert!(recovered["pending"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn missing_entrypoint_does_not_rebuild_when_pending_is_empty() {
+        let fixture = Fixture::new();
+        let path = fixture.root.join("project.lua");
+        std::fs::remove_file(&path).unwrap();
+        fixture.model.did_save(&path).unwrap();
+        assert!(fixture.model.report().unwrap()["pending"]
+            .as_object()
+            .unwrap()
+            .is_empty());
+        for _ in 0..2 {
+            let report = fixture.model.rebuild(|| false).unwrap();
+            assert_eq!(report["attempt"]["status"], "noop");
+            assert_eq!(report["builds"], 0);
+        }
+    }
+
+    #[test]
+    fn untracked_entrypoint_waits_for_a_saved_notification() {
+        let fixture = Fixture::new();
+        fixture.model.watcher.lock().unwrap().take();
+        let path = fixture.root.join("project.lua");
+        let files = fixture.model.host.saved_files().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        fixture.model.did_save(&path).unwrap();
+        std::fs::write(&path, "return true").unwrap();
+        assert!(!files.is_tracked(&path).unwrap());
+        assert_eq!(
+            fixture.model.rebuild(|| false).unwrap()["attempt"]["status"],
+            "noop"
+        );
+        fixture.model.did_save(&path).unwrap();
+        assert_eq!(
+            fixture.model.rebuild(|| false).unwrap()["attempt"]["status"],
+            "success"
+        );
+    }
+
+    #[test]
     fn module_build_panic_rolls_back_and_the_next_request_publishes_the_edit() {
         let fixture = Fixture::new();
         let before = fixture.model.rebuild(|| false).unwrap();
@@ -623,9 +689,10 @@ pub(crate) mod tests {
             .store(true, Ordering::Release);
         let failure = fixture.model.rebuild(|| false).unwrap_err();
         assert_eq!(failure.reason, saved::FailureReason::Internal);
-        assert!(failure
-            .message
-            .contains("injected panic after executing project"));
+        assert_eq!(
+            failure.message,
+            "Saved rebuild panicked: injected panic after executing project"
+        );
         let failed = fixture.model.report().unwrap();
         assert_eq!(failed["revision"], before["revision"]);
         assert_eq!(failed["names"], before["names"]);
@@ -684,9 +751,19 @@ pub(crate) mod tests {
             else {
                 panic!("expected saved module diagnostic names");
             };
-            let [failure]: [_; 1] = names.into_values().flatten().collect::<Vec<_>>().try_into()
-                .unwrap_or_else(|failures: Vec<_>| panic!("expected one diagnostic, got {}", failures.len()));
-            (failure.cell, failure.message, saved::wire(failure.location).unwrap())
+            let [failure]: [_; 1] = names
+                .into_values()
+                .flatten()
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap_or_else(|failures: Vec<_>| {
+                    panic!("expected one diagnostic, got {}", failures.len())
+                });
+            (
+                failure.cell,
+                failure.message,
+                saved::wire(failure.location).unwrap(),
+            )
         };
 
         let (first, first_message, first_location) = error_at(source);

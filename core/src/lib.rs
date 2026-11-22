@@ -194,6 +194,13 @@ impl Engine {
         self.0.store.complete_saved(pending)
     }
 
+    /// Capture the final write counters while the rebuild is still reversible.
+    pub fn commit_saved(&self) -> Result<(PublishedModel, StorageStats), CoreError> {
+        let mut stats = self.with(|| self.0.commit(|| self.0.store.stats()))?;
+        self.0.store.commit_stats(&mut stats);
+        Ok((self.published()?, stats))
+    }
+
     pub fn published(&self) -> Result<PublishedModel, CoreError> {
         self.0.store.published()
     }
@@ -208,7 +215,7 @@ impl Engine {
         };
         Ok(Self(std::rc::Rc::new(context::CoreContext::new(store))))
     }
-    pub fn configure_rebuild(
+    pub fn configure_command(
         &mut self,
         inputs: EngineInputs,
         snapshot: typeql_protocol::inputs::Snapshot,
@@ -265,15 +272,30 @@ impl Engine {
 
     /// Session coordinators serialize these boundaries with semantic operations.
     pub fn command(&mut self, command: Transaction) -> Result<(), CoreError> {
-        if command == Transaction::Begin {
-            self.0.store.reset_request();
-        }
         let result = self.with(|| self.0.command(command));
         if command == Transaction::Abort {
             self.0 = std::rc::Rc::new(context::CoreContext::new(self.0.store.clone()));
         }
         result
     }
+    /// Discard a command whose Rust execution unwound. Start from the durable
+    /// database with fresh semantic state and no command-local references.
+    pub fn recover_command(&mut self) -> Result<(), CoreError> {
+        self.0 = std::rc::Rc::new(context::CoreContext::new(self.0.store.recover()?));
+        self.0.store.begin()
+    }
+
+    /// A script may use the workspace's saved inputs, but its definitions and
+    /// input observations are local to the script.
+    pub fn finish_script(&mut self) -> Result<(), CoreError> {
+        let result = self.with(|| {
+            self.0.prepare_commit()?;
+            self.0.store.validate_command_inputs()
+        });
+        self.command(Transaction::Abort)?;
+        result
+    }
+
     pub fn reset_session(&mut self) {
         self.0 = std::rc::Rc::new(context::CoreContext::new(self.0.store.clone()));
     }

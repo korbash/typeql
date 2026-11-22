@@ -294,15 +294,7 @@ async fn route(
         }
     }
     let input = if post {
-        body(
-            request,
-            if path == "/api/code/lsp" {
-                1200000
-            } else {
-                65536
-            },
-        )
-        .await?
+        body(request, 65536).await?
     } else {
         json!({})
     };

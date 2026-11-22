@@ -11,7 +11,16 @@ impl Client {
         Self::bind(host, true)
     }
     fn bind(host: &Host, builder: bool) -> Self {
-        let endpoint = host.connect().unwrap();
+        let mut client = Self::from_endpoint(host.connect().unwrap());
+        client.engine = host
+            .bind(client.session, builder)
+            .recv()
+            .unwrap()
+            .unwrap()
+            .engine;
+        client
+    }
+    fn from_endpoint(endpoint: Endpoint) -> Self {
         let mut client = Self {
             session: endpoint.session,
             engine: 0,
@@ -21,12 +30,6 @@ impl Client {
         let reply = client
                 .call(json!({"operation":"transport","method":"handshake","version":VERSION,"engine_hash":typeql_core::ENGINE_HASH}));
         assert!(reply.ok);
-        client.engine = host
-            .bind(client.session, builder)
-            .recv()
-            .unwrap()
-            .unwrap()
-            .engine;
         client
     }
     fn call(&mut self, call: Value) -> Reply {
@@ -181,10 +184,14 @@ fn engine_planning_panic_aborts_rebuild_and_keeps_owner_available() {
 
     assert!(host.published().is_ok());
     host.rebuild_begin().unwrap();
+    PANICS
+        .lock()
+        .unwrap()
+        .insert(root.clone(), PanicPoint::Plan);
     let failure = host
         .run_module_plan(
             ModulePath {
-                name: "panic-during-module-plan".into(),
+                name: "project".into(),
                 path: crate::platform::normalized(&path),
             },
             || Ok(()),
@@ -544,5 +551,352 @@ local marker=assert(io.open('probe-written','w'));marker:close();while true do e
     assert_eq!(probe.value["output"]["value"], "previous");
     c.command("abort");
     drop((c, host));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum PanicPoint {
+    Plan,
+    RebuildBegin,
+    Finish(Transaction),
+}
+
+static PANICS: Mutex<BTreeMap<PathBuf, PanicPoint>> = Mutex::new(BTreeMap::new());
+
+pub(super) fn inject(root: &std::path::Path, point: PanicPoint) {
+    let inject = {
+        let mut panics = PANICS.lock().unwrap();
+        if panics.get(root) == Some(&point) {
+            panics.remove(root);
+            true
+        } else {
+            false
+        }
+    };
+    if inject {
+        match point {
+            PanicPoint::Plan => panic!("injected engine module planning panic"),
+            _ => panic!("injected engine request panic"),
+        }
+    }
+}
+
+#[test]
+fn engine_rebuild_begin_panic_rolls_back_and_keeps_next_request_available() {
+    let (root, host) = fixture();
+    PANICS
+        .lock()
+        .unwrap()
+        .insert(root.clone(), PanicPoint::RebuildBegin);
+    assert_eq!(
+        host.rebuild_begin().unwrap_err(),
+        "Semantic engine panicked: injected engine request panic"
+    );
+    assert!(host.stats().is_ok());
+    host.rebuild_begin().unwrap();
+    host.refresh(fixture_workspace(root.clone()))
+        .recv()
+        .unwrap()
+        .unwrap();
+    assert!(
+        host.rebuild_finish(true, BTreeMap::new())
+            .unwrap()
+            .committed
+    );
+    drop(host);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn rebuild_finish_panic(success: bool, command: Transaction) {
+    let (root, host) = fixture();
+    let path = root.join("project.lua");
+    std::fs::write(
+        &path,
+        "local tq=require('typeql');tq.namespace('probe').added=tq.String;return true",
+    )
+    .unwrap();
+    let files = host.saved_files().unwrap();
+    files.record(&path, None).unwrap();
+    let pending = files.pending().unwrap();
+    let workspace = fixture_workspace(root.clone());
+    let mut worker = crate::worker::Worker::builder(host.clone());
+    let revision = files.revision().unwrap();
+    let before = host.published().unwrap().cells().unwrap();
+    let begin = |worker: &mut crate::worker::Worker| {
+        host.rebuild_begin().unwrap();
+        host.refresh(workspace.clone()).recv().unwrap().unwrap();
+        worker.build_model(&workspace).unwrap();
+    };
+    begin(&mut worker);
+    PANICS
+        .lock()
+        .unwrap()
+        .insert(root.clone(), PanicPoint::Finish(command));
+    let failure = host.rebuild_finish(success, pending.clone()).err().unwrap();
+    assert_eq!(
+        failure,
+        "Semantic engine panicked: injected engine request panic"
+    );
+    assert_eq!(files.pending().unwrap(), pending);
+    assert_eq!(files.revision().unwrap(), revision);
+    assert_eq!(host.published().unwrap().cells().unwrap(), before);
+    begin(&mut worker);
+    assert!(host.rebuild_finish(true, pending).unwrap().committed);
+    assert!(files.pending().unwrap().is_empty());
+    assert!(host
+        .published()
+        .unwrap()
+        .names()
+        .unwrap()
+        .iter()
+        .any(|(_, name, _)| name == "added"));
+    drop((worker, host));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn engine_rebuild_commit_panic_rolls_back_and_keeps_next_request_available() {
+    rebuild_finish_panic(true, Transaction::Commit);
+}
+
+#[test]
+fn engine_rebuild_abort_panic_rolls_back_and_keeps_next_request_available() {
+    rebuild_finish_panic(false, Transaction::Abort);
+}
+
+#[test]
+fn engine_rebuild_waits_for_saved_script_without_resetting_its_inputs() {
+    let (root, host) = fixture();
+    let path = root.join("input.txt");
+    std::fs::write(&path, "before").unwrap();
+    let mut script = Client::from_endpoint(host.connect().unwrap());
+    script.engine = host.bind_script(script.session).unwrap();
+    assert_eq!(script.engine, 1);
+    script.command("begin");
+    assert!(
+        script
+            .call(json!({"operation":"storage","method":"file_bytes","path":path}))
+            .ok
+    );
+    let (answer, result) = mpsc::channel();
+    host.sender.send(Message::RebuildBegin(answer)).unwrap();
+    assert!(host.stats().is_ok());
+    assert_eq!(result.try_recv(), Err(mpsc::TryRecvError::Empty));
+    std::fs::write(&path, "after, with a different size").unwrap();
+    let commit = script.call(json!({"operation":"storage","method":"commit"}));
+    assert_eq!(
+        commit.error.unwrap().message,
+        format!(
+            "source changed during a semantic command; restart its owner ({})",
+            path.display()
+        )
+    );
+    drop(script);
+    assert_eq!(result.recv_timeout(Duration::from_secs(3)).unwrap(), Ok(()));
+    host.refresh(fixture_workspace(root.clone()))
+        .recv()
+        .unwrap()
+        .unwrap();
+    assert!(
+        host.rebuild_finish(true, BTreeMap::new())
+            .unwrap()
+            .committed
+    );
+    assert!(host.stats().is_ok());
+    drop(host);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn engine_saved_script_validates_inputs_after_rebuild() {
+    let (root, host) = fixture();
+    host.rebuild_begin().unwrap();
+    host.refresh(fixture_workspace(root.clone()))
+        .recv()
+        .unwrap()
+        .unwrap();
+    assert!(
+        host.rebuild_finish(true, BTreeMap::new())
+            .unwrap()
+            .committed
+    );
+    let path = root.join("input.txt");
+    std::fs::write(&path, "before").unwrap();
+    let mut script = Client::from_endpoint(host.connect().unwrap());
+    script.engine = host.bind_script(script.session).unwrap();
+    assert_eq!(script.engine, 1);
+    script.command("begin");
+    assert!(
+        script
+            .call(json!({"operation":"storage","method":"file_bytes","path":path}))
+            .ok
+    );
+    std::fs::write(&path, "after, with a different size").unwrap();
+    let commit = script.call(json!({"operation":"storage","method":"commit"}));
+    assert_eq!(
+        commit.error.unwrap().message,
+        format!(
+            "source changed during a semantic command; restart its owner ({})",
+            path.display()
+        )
+    );
+    drop(script);
+    assert!(host.stats().is_ok());
+    drop(host);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn nested_semantic_begin_keeps_the_running_commands_input_observations() {
+    let (root, host) = fixture();
+    let path = root.join("input.txt");
+    std::fs::write(&path, "before").unwrap();
+    let mut client = Client::new(&host);
+    client.command("begin");
+    assert!(
+        client
+            .call(json!({"operation":"storage","method":"file_bytes","path":path}))
+            .ok
+    );
+    let nested = client.call(json!({"operation":"storage","method":"begin"}));
+    assert_eq!(nested.error.unwrap().message, "nested semantic command");
+    std::fs::write(&path, "after, with a different size").unwrap();
+    let commit = client.call(json!({"operation":"storage","method":"commit"}));
+    assert_eq!(
+        commit.error.unwrap().message,
+        format!(
+            "source changed during a semantic command; restart its owner ({})",
+            path.display()
+        )
+    );
+    client.command("begin");
+    client.command("commit");
+    drop((client, host));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_script_commit_keeps_its_names_out_of_the_next_publication() {
+    let (root, host) = fixture();
+    let workspace = fixture_workspace(root.clone());
+    let project = root.join("project.lua");
+    let script = root.join("script.lua");
+    let files = host.saved_files().unwrap();
+    let mut worker = crate::worker::Worker::builder(host.clone());
+    let mut rebuild = |name: &str| {
+        std::fs::write(
+            &project,
+            format!(
+                "local tq=require('typeql');tq.namespace('probe').{name}=tq.String;return true"
+            ),
+        )
+        .unwrap();
+        files.record(&project, None).unwrap();
+        host.rebuild_begin().unwrap();
+        host.refresh(workspace.clone()).recv().unwrap().unwrap();
+        worker.build_model(&workspace).unwrap();
+        assert!(
+            host.rebuild_finish(true, files.pending().unwrap())
+                .unwrap()
+                .committed
+        );
+    };
+    let names = |publication: &typeql_core::PublishedModel| {
+        publication
+            .names()
+            .unwrap()
+            .into_iter()
+            .filter(|(namespace, _, _)| {
+                *namespace == typeql_core::read_model::InventoryScope::Namespace("probe".into())
+            })
+            .map(|(_, name, _)| name)
+            .collect::<Vec<_>>()
+    };
+    rebuild("initial");
+    let before = host.published().unwrap();
+    assert_eq!(names(&before), ["initial"]);
+    std::fs::write(
+        &script,
+        "local tq=require('typeql');tq.namespace('probe').script_only=tq.Number",
+    )
+    .unwrap();
+    let mut command = std::process::Command::new(crate::platform::worker_binary().unwrap());
+    workspace.configure(&mut command);
+    command.args(["worker", "--run"]).arg(&script);
+    let status = crate::worker::run_remote_with_host(&host, &mut command).unwrap();
+    assert!(status.success());
+    assert_eq!(names(&host.published().unwrap()), ["initial"]);
+    rebuild("edited");
+    assert_eq!(names(&host.published().unwrap()), ["edited"]);
+    assert_eq!(names(&before), ["initial"]);
+    drop(rebuild);
+    drop((before, worker, host, files));
+
+    let reopened = Host::start_owned(workspace).unwrap();
+    assert_eq!(names(&reopened.published().unwrap()), ["edited"]);
+    drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn private_engine_commit_keeps_the_saved_publication() {
+    let (root, host) = fixture();
+    drop(host);
+    let workspace = fixture_workspace(root.clone());
+    let mut state = State::new(workspace.clone(), None).unwrap();
+    state.start_rebuild().unwrap();
+    let snapshot =
+        crate::inputs::Snapshot::scan(&workspace.root, Some(&workspace.library), &[], None, &[])
+            .unwrap();
+    state.refresh(workspace, snapshot).unwrap();
+    assert!(state.end_rebuild(true, BTreeMap::new()).unwrap().committed);
+
+    let id = 2;
+    let session = 3;
+    state.engines.insert(
+        id,
+        OwnedEngine {
+            engine: Engine::memory().unwrap(),
+            owner: None,
+            retired: true,
+            executor_session: None,
+        },
+    );
+    state.sessions.insert(
+        session,
+        Session {
+            engine: Some(id),
+            builder: false,
+            script: true,
+            handshake: true,
+            aborted: false,
+            cancel: Default::default(),
+        },
+    );
+    for request in [
+        StorageRequest::Begin { script_path: None },
+        StorageRequest::Commit {},
+    ] {
+        state
+            .execute(
+                session,
+                id,
+                Ok(IncomingRequest::Lua(LuaRequest::Storage(request))),
+                false,
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        state
+            .published
+            .read()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .revision()
+            .unwrap(),
+        1
+    );
+    drop(state);
     std::fs::remove_dir_all(root).unwrap();
 }

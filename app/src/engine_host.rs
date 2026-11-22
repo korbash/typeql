@@ -166,7 +166,7 @@ impl Host {
                         }
                         match message {
                             Some(Message::Connect(answer)) => {
-                                let _ = answer.send(state.connect(send.clone()));
+                                let _ = answer.send(guard(|| state.connect(send.clone())).map_err(|error| error.to_string()));
                             }
                             Some(Message::Bind(session, builder, answer)) => {
                                 state
@@ -182,19 +182,23 @@ impl Host {
                                     answer,
                                 })
                             }
-                            Some(Message::Disconnect(session)) => state.disconnect(session),
-                            Some(Message::Quiesce(session,answer)) => {state.disconnect(session);let _=answer.send(Ok(()));}
-                            Some(Message::RebuildBegin(answer)) => {let result=state.rebuild_begin();let _=answer.send(result.map_err(|e|e.to_string()));}
+                            Some(Message::Disconnect(session)) => {
+                                if let Err(error) = state.disconnect(session) {
+                                    eprintln!("typeql: {error}");
+                                }
+                            }
+                            Some(Message::Quiesce(session, answer)) => {
+                                let _ = answer.send(state.disconnect(session));
+                            }
+                            Some(Message::RebuildBegin(answer)) => {
+                                if state.rebuilding {
+                                    let _ = answer.send(Err("rebuild already active".into()));
+                                } else {
+                                    state.rebuilds.push_back(answer);
+                                }
+                            }
                             Some(Message::PlanModules(root, answer)) => {
-                                let result = state.rebuild_step(|engine| {
-                                    #[cfg(test)]
-                                    if root.name == "panic-during-module-plan" {
-                                        engine.with(|| panic!("injected engine module planning panic"));
-                                    }
-                                    let mut plan = engine.plan_modules(Some(root))?;
-                                    let step = engine.advance_modules(&mut plan, false)?;
-                                    Ok((plan, step))
-                                });
+                                let result = state.plan_modules(root);
                                 let _ = answer.send(result.map_err(RequestFailure::from));
                             }
                             Some(Message::ModuleFinished(mut plan, completion, answer)) => {
@@ -212,24 +216,29 @@ impl Host {
                                 });
                                 let _ = answer.send(result.map_err(RequestFailure::from));
                             }
-                            Some(Message::RebuildFinish(success,pending,answer)) => {let result=state.rebuild_finish(success,pending);let _=answer.send(result.map_err(|e|e.to_string()));}
+                            Some(Message::RebuildFinish(success, pending, answer)) => {
+                                let _ = answer.send(state.end_rebuild(success, pending));
+                            }
                             Some(Message::Refresh(workspace, snapshot, answer)) => {
                                 state.refreshes.push_back((workspace, snapshot, answer))
                             }
                             #[cfg(test)]
                             Some(Message::CheckSpecReferences(session, references, answer)) => {
-                                let result = state.sessions.get(&session)
-                                    .and_then(|session| session.engine)
-                                    .and_then(|engine| state.engines.get(&engine))
-                                    .ok_or_else(|| CoreError::Internal("spec engine disconnected".into()))
-                                    .and_then(|engine| engine.engine.check_references(&references));
+                                let result = guard(|| {
+                                    state.sessions.get(&session)
+                                        .and_then(|session| session.engine)
+                                        .and_then(|engine| state.engines.get(&engine))
+                                        .ok_or_else(|| CoreError::Internal("spec engine disconnected".into()))
+                                        .and_then(|engine| engine.engine.check_references(&references))
+                                });
                                 let _ = answer.send(result);
                             }
                             Some(Message::Stats(answer)) => {
-                                let mut stats=state.stats();stats["saved_script_reserved"]=json!(state.sessions.values().any(Session::saved_script));
-                                let _ = answer.send(Ok(stats));
+                                let _ = answer.send(guard(|| Ok(state.stats())).map_err(|error| error.to_string()));
                             }
-                            Some(Message::EnvironmentNames(answer)) => { let mut names=BTreeSet::new();for engine in state.engines.values() { if let Ok(found)=engine.engine.environment_names() { names.extend(found); } } let _=answer.send(Ok(names)); }
+                            Some(Message::EnvironmentNames(answer)) => {
+                                let _ = answer.send(guard(|| state.environment_names()).map_err(|error| error.to_string()));
+                            }
                             Some(Message::Stop) => break,
                             None => {}
                         }
@@ -446,15 +455,17 @@ impl Host {
             .map_err(|e| e.to_string())?;
         receive.recv().map_err(|e| e.to_string())?
     }
-    pub fn disconnect(&self, session: u64) {
+    pub fn disconnect(&self, session: u64) -> Result<(), String> {
         if let Some(remote) = &self.remote {
-            let _ = remote.call("disconnect", json!({"session":session}));
-            return;
+            return remote
+                .call("disconnect", json!({"session":session}))
+                .map(|_| ());
         }
         let (send, receive) = mpsc::channel();
-        if self.sender.send(Message::Quiesce(session, send)).is_ok() {
-            let _ = receive.recv();
-        }
+        self.sender
+            .send(Message::Quiesce(session, send))
+            .map_err(|error| error.to_string())?;
+        receive.recv().map_err(|error| error.to_string())?
     }
     pub(crate) fn disconnect_async(&self, session: u64) {
         if let Some(remote) = &self.remote {
@@ -468,18 +479,22 @@ impl Host {
         let (send, receive) = mpsc::channel();
         let sender = self.sender.clone();
         std::thread::spawn(move || {
-            match crate::inputs::Snapshot::scan(
-                &workspace.root,
-                Some(&workspace.library),
-                &[],
-                None,
-                &[],
-            ) {
+            let snapshot = crate::saved::catch_request_panic("Semantic inputs", || {
+                crate::inputs::Snapshot::scan(
+                    &workspace.root,
+                    Some(&workspace.library),
+                    &[],
+                    None,
+                    &[],
+                )
+            })
+            .and_then(|result| result.map_err(RequestFailure::from));
+            match snapshot {
                 Ok(snapshot) => {
                     let _ = sender.send(Message::Refresh(workspace, snapshot, send));
                 }
                 Err(error) => {
-                    let _ = send.send(Err(error.into()));
+                    let _ = send.send(Err(error));
                 }
             }
         });
@@ -497,6 +512,11 @@ impl Host {
             .recv_timeout(std::time::Duration::from_secs(3))
             .map_err(|e| e.to_string())?
     }
+}
+
+fn guard<T>(request: impl FnOnce() -> Result<T, CoreError>) -> Result<T, CoreError> {
+    crate::saved::catch_request_panic("Semantic engine", request)
+        .map_err(|failure| CoreError::Internal(failure.message))?
 }
 
 struct OwnedEngine {
@@ -651,6 +671,7 @@ struct State {
         Answer<(), RequestFailure>,
     )>,
     scripts: VecDeque<(u64, ScriptEnvironment, Answer<u64>)>,
+    rebuilds: VecDeque<Answer<()>>,
     rebuilding: bool,
     rebuild_failure: Option<CoreError>,
     rebuild_modules: Vec<String>,
@@ -658,7 +679,7 @@ struct State {
     rebuild_memo_hits: u64,
 }
 impl State {
-    fn script(&mut self, session: u64, environment: ScriptEnvironment) -> Result<u64, String> {
+    fn script(&mut self, session: u64, environment: ScriptEnvironment) -> Result<u64, CoreError> {
         if !self.sessions.contains_key(&session) {
             return Err("Client context closed".into());
         }
@@ -672,22 +693,18 @@ impl State {
                 .environment
                 .insert("TYPEQL_ENGINE_ID".into(), "1".into());
             let engine = self.engines.get_mut(&1).unwrap();
-            engine
-                .engine
-                .configure_snapshot(inputs, self.snapshot.clone())
-                .map_err(|e| e.to_string())?;
-            engine.executor_session = Some(session);
-            engine
-                .engine
-                .command(Transaction::Begin)
-                .map_err(|e| e.to_string())?;
             engine.owner = Some(session);
+            engine.executor_session = Some(session);
+            engine.engine.command(Transaction::Begin)?;
+            engine
+                .engine
+                .configure_command(inputs, self.snapshot.clone())?;
             let entry = self.sessions.get_mut(&session).unwrap();
             entry.engine = Some(1);
             entry.script = true;
             return Ok(1);
         }
-        let mut engine = Engine::memory().map_err(|e| e.to_string())?;
+        let mut engine = Engine::memory()?;
         let mut inputs = self.inputs();
         Self::client_environment(&mut inputs, &environment);
         inputs
@@ -696,9 +713,7 @@ impl State {
         inputs
             .environment
             .insert("TYPEQL_ENGINE_ID".into(), (self.sequence + 1).to_string());
-        engine
-            .configure_snapshot(inputs, self.snapshot.clone())
-            .map_err(|e| e.to_string())?;
+        engine.configure_snapshot(inputs, self.snapshot.clone())?;
         self.sequence += 1;
         let id = self.sequence;
         self.engines.insert(
@@ -837,6 +852,7 @@ impl State {
             snapshot,
             refreshes: VecDeque::new(),
             scripts: VecDeque::new(),
+            rebuilds: VecDeque::new(),
             rebuilding: false,
             rebuild_failure: None,
             rebuild_modules: Vec::new(),
@@ -855,31 +871,23 @@ impl State {
         );
         Ok(state)
     }
-    fn connect(&mut self, sender: channel::UnboundedSender<Message>) -> Result<Endpoint, String> {
+    fn connect(
+        &mut self,
+        sender: channel::UnboundedSender<Message>,
+    ) -> Result<Endpoint, CoreError> {
         self.sequence += 1;
         let session = self.sequence;
-        self.sessions.insert(
-            session,
-            Session {
-                engine: None,
-                builder: false,
-                script: false,
-                handshake: false,
-                aborted: false,
-                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            },
-        );
         #[cfg(unix)]
-        {
+        let endpoint = {
             let (server, stream) =
                 std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
             server.set_nonblocking(true).map_err(|e| e.to_string())?;
             let server = tokio::net::UnixStream::from_std(server).map_err(|e| e.to_string())?;
             tokio::task::spawn_local(connection(server, session, sender));
-            Ok(Endpoint { session, stream })
-        }
+            Endpoint { session, stream }
+        };
         #[cfg(windows)]
-        {
+        let endpoint = {
             let pipe = format!(r"\\.\pipe\typeql-engine-{}", uuid::Uuid::new_v4());
             let server = private_pipe(&pipe)?;
             tokio::task::spawn_local(async move {
@@ -892,32 +900,75 @@ impl State {
                     let _ = sender.send(Message::Disconnect(session));
                 }
             });
-            Ok(Endpoint { session, pipe })
-        }
+            Endpoint { session, pipe }
+        };
+        self.sessions.insert(
+            session,
+            Session {
+                engine: None,
+                builder: false,
+                script: false,
+                handshake: false,
+                aborted: false,
+                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            },
+        );
+        Ok(endpoint)
     }
-    fn disconnect(&mut self, session: u64) {
+    fn disconnect(&mut self, session: u64) -> Result<(), String> {
         if let Some(entry) = self.sessions.remove(&session) {
             entry
                 .cancel
                 .store(true, std::sync::atomic::Ordering::Release);
         }
-        for engine in self.engines.values_mut() {
-            if engine.owner == Some(session) {
-                if self.rebuilding {
-                    self.rebuild_failure.get_or_insert_with(|| {
-                        CoreError::Internal("Lua builder disconnected during saved rebuild".into())
-                    });
-                } else {
-                    let _ = engine.engine.command(Transaction::Abort);
-                }
-                engine.owner = None;
-                self.aborts += 1;
-            }
+        let result = guard(|| self.release_command(session));
+        if result.is_err() {
+            self.recover_session(session);
         }
         self.pending.retain(|batch| batch.session != session);
         self.bindings.retain(|binding| binding.0 != session);
         self.scripts.retain(|script| script.0 != session);
         self.collect();
+        result.map_err(|error| error.to_string())
+    }
+
+    fn release_command(&mut self, session: u64) -> Result<(), CoreError> {
+        for (id, engine) in &mut self.engines {
+            if engine.owner == Some(session) {
+                if self.rebuilding && *id == 1 {
+                    self.rebuild_failure.get_or_insert_with(|| {
+                        CoreError::Internal("Lua builder disconnected during saved rebuild".into())
+                    });
+                } else {
+                    engine.engine.command(Transaction::Abort)?;
+                }
+                engine.owner = None;
+                self.aborts += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn recover_session(&mut self, session: u64) {
+        if let Some(entry) = self.sessions.get_mut(&session) {
+            entry.aborted = true;
+        }
+        for engine in self
+            .engines
+            .values_mut()
+            .filter(|engine| engine.owner == Some(session))
+        {
+            Self::recover_engine(engine);
+            self.aborts += 1;
+        }
+    }
+
+    fn recover_engine(engine: &mut OwnedEngine) {
+        engine.owner = None;
+        engine.executor_session = None;
+        if let Err(error) = guard(|| engine.engine.recover_command()) {
+            eprintln!("typeql: cannot recover interrupted engine command: {error}");
+        }
     }
     fn collect(&mut self) {
         self.engines.retain(|id, e| {
@@ -927,23 +978,28 @@ impl State {
                 || self.sessions.values().any(|s| s.engine == Some(*id))
         });
     }
-    fn bind_engine(&mut self, session: u64, builder: bool, answer: Answer<EngineBinding>) {
-        let result = (|| {
-            if !self.sessions.contains_key(&session) {
-                return Err("engine session disconnected".into());
-            }
-            let entry = self.sessions.get_mut(&session).unwrap();
-            entry.engine = Some(1);
-            entry.builder = builder;
-            let saved = self.engines.get_mut(&1).unwrap();
-            let reset = saved.executor_session != Some(session);
-            if reset {
-                saved.executor_session = Some(session);
-            }
-            Ok(EngineBinding { engine: 1, reset })
-        })();
-        let _ = answer.send(result);
+    fn bind_engine(&mut self, session: u64, builder: bool) -> Result<EngineBinding, CoreError> {
+        let entry = self
+            .sessions
+            .get_mut(&session)
+            .ok_or("engine session disconnected")?;
+        let saved = self.engines.get_mut(&1).unwrap();
+        let reset = saved.executor_session != Some(session);
+        saved.executor_session = Some(session);
+        entry.engine = Some(1);
+        entry.builder = builder;
+        Ok(EngineBinding { engine: 1, reset })
     }
+
+    fn start_rebuild(&mut self) -> Result<(), String> {
+        let result = guard(|| self.rebuild_begin());
+        if result.is_err() {
+            self.reset_rebuild();
+            Self::recover_engine(self.engines.get_mut(&1).unwrap());
+        }
+        result.map_err(|error| error.to_string())
+    }
+
     fn rebuild_begin(&mut self) -> Result<(), CoreError> {
         if self.rebuilding {
             return Err("rebuild already active".into());
@@ -953,19 +1009,32 @@ impl State {
             .unwrap()
             .engine
             .command(Transaction::Begin)?;
-        self.engines.get(&1).unwrap().engine.saved_rebuild(true);
-        self.name_scopes.clear();
+        #[cfg(all(test, unix))]
+        tests::inject(&self.workspace.root, tests::PanicPoint::RebuildBegin);
+        self.engines[&1].engine.saved_rebuild(true);
         self.rebuilding = true;
-        self.rebuild_failure = None;
-        self.rebuild_modules.clear();
-        self.rebuild_memo_hits = 0;
         Ok(())
+    }
+
+    fn plan_modules(&mut self, root: ModulePath) -> Result<(ModulePlan, ModuleStep), CoreError> {
+        #[cfg(all(test, unix))]
+        let path = self.workspace.root.clone();
+        self.rebuild_step(|engine| {
+            #[cfg(all(test, unix))]
+            tests::inject(&path, tests::PanicPoint::Plan);
+            let mut plan = engine.plan_modules(Some(root))?;
+            let step = engine.advance_modules(&mut plan, false)?;
+            Ok((plan, step))
+        })
     }
 
     fn rebuild_step<T>(
         &mut self,
         step: impl FnOnce(&Engine) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
+        if !self.rebuilding {
+            return Err("no saved rebuild active".into());
+        }
         if let Some(error) = &self.rebuild_failure {
             return Err(error.clone());
         }
@@ -977,6 +1046,33 @@ impl State {
             })
     }
 
+    fn reset_rebuild(&mut self) {
+        self.rebuilding = false;
+        self.name_scopes.clear();
+        self.rebuild_failure = None;
+        self.rebuild_modules.clear();
+        self.rebuild_memo_hits = 0;
+        let saved = self.engines.get_mut(&1).unwrap();
+        saved.owner = None;
+        saved.engine.saved_rebuild(false);
+    }
+
+    fn end_rebuild(
+        &mut self,
+        success: bool,
+        pending: BTreeMap<String, Option<String>>,
+    ) -> Result<RebuildOutcome, String> {
+        if !self.rebuilding {
+            return Err("no saved rebuild active".into());
+        }
+        let result = guard(|| self.rebuild_finish(success, pending));
+        self.reset_rebuild();
+        if result.is_err() {
+            Self::recover_engine(self.engines.get_mut(&1).unwrap());
+        }
+        result.map_err(|error| error.to_string())
+    }
+
     fn rebuild_finish(
         &mut self,
         success: bool,
@@ -984,42 +1080,30 @@ impl State {
     ) -> Result<RebuildOutcome, CoreError> {
         let saved = self.engines.get_mut(&1).unwrap();
         let finish_error = self.rebuild_failure.take().or_else(|| {
-            if success {
-                crate::saved::catch_request_panic("Semantic engine", || {
+            success
+                .then(|| {
                     saved.engine.saved_names_finish()?;
                     saved.engine.complete_saved(&pending).map(|_| ())
                 })
-                .unwrap_or_else(|failure| Err(CoreError::Internal(failure.message)))
-                .err()
-            } else {
-                None
-            }
+                .and_then(Result::err)
         });
         saved.engine.saved_names_end();
-        self.name_scopes.clear();
-        let attempted = saved.engine.storage_stats();
-        let committed = success && finish_error.is_none() && attempted.is_ok();
+        let committed = success && finish_error.is_none();
         let command = if committed {
             Transaction::Commit
         } else {
             Transaction::Abort
         };
-        let result = saved.engine.command(command);
-        self.rebuilding = false;
-        saved.owner = None;
-        saved.engine.saved_rebuild(true);
-        if !committed || result.is_err() {
-            saved.executor_session = None;
-        }
-        if result.is_err() {
-            let _ = saved.engine.command(Transaction::Abort);
-        }
-        let attempted = attempted?;
-        result?;
+        #[cfg(all(test, unix))]
+        tests::inject(&self.workspace.root, tests::PanicPoint::Finish(command));
         let storage = if committed {
-            *self.published.write().unwrap() = Some(saved.engine.published()?);
-            saved.engine.storage_stats()?
+            let (publication, storage) = saved.engine.commit_saved()?;
+            *self.published.write().unwrap() = Some(publication);
+            storage
         } else {
+            let attempted = saved.engine.storage_stats()?;
+            saved.engine.command(command)?;
+            saved.executor_session = None;
             attempted
         };
         Ok(RebuildOutcome {
@@ -1052,7 +1136,7 @@ impl State {
                 .get_mut(&1)
                 .unwrap()
                 .engine
-                .configure_rebuild(inputs, snapshot)?;
+                .configure_command(inputs, snapshot)?;
             self.name_scopes = vec![(self.workspace.entrypoint.clone(), true)];
         } else {
             self.engines
@@ -1061,14 +1145,11 @@ impl State {
                 .engine
                 .configure_snapshot(inputs, snapshot)?;
         }
-        if !self.rebuilding {
-            *self.published.write().unwrap() = Some(self.engines[&1].engine.published()?);
-        }
         Ok(())
     }
     fn runnable(&self) -> bool {
         self.saved_available() && (!self.refreshes.is_empty() || !self.bindings.is_empty())
-            || self.script_available() && !self.scripts.is_empty()
+            || self.script_available() && (!self.scripts.is_empty() || !self.rebuilds.is_empty())
             || self.pending.iter().any(|batch| {
                 batch.answer.is_closed()
                     || batch.calls.front().is_some_and(|call| {
@@ -1095,6 +1176,8 @@ impl State {
                         let error = CoreError::Internal(failure.message);
                         if self.rebuilding {
                             self.rebuild_failure = Some(error.clone());
+                        } else {
+                            Self::recover_engine(self.engines.get_mut(&1).unwrap());
                         }
                         Err(error)
                     });
@@ -1103,9 +1186,20 @@ impl State {
                 }
             }
             if self.script_available() {
-                if let Some((session, environment, answer)) = self.scripts.pop_front() {
-                    let result = self.script(session, environment);
-                    let _ = answer.send(result);
+                if let Some(answer) = self.rebuilds.pop_front() {
+                    let _ = answer.send(self.start_rebuild());
+                    if self.rebuilding {
+                        for answer in self.rebuilds.drain(..) {
+                            let _ = answer.send(Err("rebuild already active".into()));
+                        }
+                    }
+                    progress = true;
+                } else if let Some((session, environment, answer)) = self.scripts.pop_front() {
+                    let result = guard(|| self.script(session, environment));
+                    if result.is_err() {
+                        self.recover_session(session);
+                    }
+                    let _ = answer.send(result.map_err(|error| error.to_string()));
                     progress = true;
                 }
             }
@@ -1118,7 +1212,8 @@ impl State {
                     self.bindings.push_back((session, builder, answer));
                     continue;
                 }
-                self.bind_engine(session, builder, answer);
+                let result = guard(|| self.bind_engine(session, builder));
+                let _ = answer.send(result.map_err(|error| error.to_string()));
                 progress = true;
             }
             for _ in 0..self.pending.len() {
@@ -1127,7 +1222,9 @@ impl State {
                 }
                 let mut batch = self.pending.pop_front().unwrap();
                 if batch.answer.is_closed() {
-                    self.disconnect(batch.session);
+                    if let Err(error) = self.disconnect(batch.session) {
+                        eprintln!("typeql: {error}");
+                    }
                     continue;
                 }
                 let mut quantum = 16;
@@ -1187,13 +1284,8 @@ impl State {
                 let error = CoreError::Internal(failure.message);
                 if self.rebuilding && engine == 1 {
                     self.rebuild_failure = Some(error.clone());
-                } else if let Some(engine) = self.engines.get_mut(&engine) {
-                    if engine.owner == Some(session) {
-                        let _ = engine.engine.command(Transaction::Abort);
-                        engine.owner = None;
-                        engine.executor_session = None;
-                        self.aborts += 1;
-                    }
+                } else {
+                    self.recover_session(session);
                 }
                 Err(error)
             })
@@ -1328,18 +1420,32 @@ impl State {
                 entry.aborted = true;
                 return Ok(Value::Bool(true));
             }
-            let result = engine.engine.command(command).and_then(|()| {
+            let starting = command == Transaction::Begin && engine.owner.is_none();
+            if starting {
+                engine.owner = Some(session);
+            }
+            let finish_saved_script =
+                command == Transaction::Commit && engine_id == 1 && entry.script;
+            let result = if finish_saved_script {
+                engine.engine.finish_script()
+            } else {
+                engine.engine.command(command)
+            }
+            .and_then(|()| {
                 if let Some(path) = script {
                     engine.engine.script_module_begin(path)?;
                 }
                 Ok(())
             });
             if command == Transaction::Begin {
-                if result.is_ok() {
-                    engine.owner = Some(session);
+                if starting && result.is_err() {
+                    let _ = engine.engine.command(Transaction::Abort);
+                    engine.owner = None;
+                    engine.executor_session = None;
+                    entry.aborted = true;
                 }
             } else {
-                if result.is_err() {
+                if result.is_err() && !finish_saved_script {
                     let _ = engine.engine.command(Transaction::Abort);
                 }
                 engine.owner = None;
@@ -1347,7 +1453,6 @@ impl State {
                 engine.engine.saved_names_end();
                 if command == Transaction::Commit && result.is_ok() {
                     self.commits += 1;
-                    *self.published.write().unwrap() = Some(engine.engine.published()?);
                 } else {
                     self.aborts += 1;
                 }
@@ -1462,13 +1567,25 @@ impl State {
     }
 
     fn stats(&self) -> Value {
-        json!({"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"methods":self.methods})
+        json!({"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"methods":self.methods,"saved_script_reserved":self.sessions.values().any(Session::saved_script)})
+    }
+
+    fn environment_names(&self) -> Result<BTreeSet<String>, CoreError> {
+        let mut names = BTreeSet::new();
+        for engine in self.engines.values() {
+            if let Ok(found) = engine.engine.environment_names() {
+                names.extend(found);
+            }
+        }
+        Ok(names)
     }
     fn shutdown(&mut self) {
         self.published.write().unwrap().take();
         let sessions: Vec<_> = self.sessions.keys().copied().collect();
         for session in sessions {
-            self.disconnect(session);
+            if let Err(error) = self.disconnect(session) {
+                eprintln!("typeql: {error}");
+            }
         }
         self.engines.clear();
     }

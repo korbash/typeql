@@ -121,7 +121,7 @@ impl Drop for Process {
         if self.asynchronous_close {
             self.host.disconnect_async(self.session);
         } else {
-            self.host.disconnect(self.session);
+            let _ = self.host.disconnect(self.session);
         }
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
@@ -317,9 +317,8 @@ pub(crate) fn run_remote_with_host(
     })();
     #[cfg(not(unix))]
     let result = child.wait().map_err(|e| e.to_string());
-    host.disconnect(session);
-    let _ = host.stats();
-    result
+    let disconnected = host.disconnect(session);
+    result.and_then(|status| disconnected.map(|()| status))
 }
 #[derive(Default)]
 pub struct Worker {

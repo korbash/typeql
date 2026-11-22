@@ -406,7 +406,7 @@ impl Drop for ContextGuard {
         let context = self.owners.lock().unwrap().remove(&self.owner);
         if let Some(context) = context {
             for session in context.sessions {
-                self.host.disconnect(session);
+                let _ = self.host.disconnect(session);
             }
         }
     }
@@ -659,7 +659,7 @@ fn handle(
                     return Ok(Value::Null);
                 }
                 "disconnect" => {
-                    model.host.disconnect(session);
+                    model.host.disconnect(session)?;
                     if let Some(context) = owners.lock().unwrap().get_mut(owner) {
                         context.sessions.remove(&session);
                     }

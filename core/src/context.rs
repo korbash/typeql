@@ -37,25 +37,13 @@ impl CoreContext {
                 if self.command.get() {
                     return Err("nested semantic command".into());
                 }
+                self.store.reset_request();
                 self.failure.borrow_mut().take();
                 self.store.start_command()?;
                 self.command.set(true);
                 Ok(())
             }
-            Transaction::Commit => {
-                if let Some(error) = self.failure.borrow().as_ref() {
-                    return Err(error.clone());
-                }
-                if !self.command.get() {
-                    return Err("no active semantic command".into());
-                }
-                self.module_graph.borrow_mut().publish_recoveries()?;
-                self.store.commit()?;
-                self.command.set(false);
-                self.store.finish_command()?;
-                self.store.saved_names_end();
-                Ok(())
-            }
+            Transaction::Commit => self.commit(|| ()),
             Transaction::Abort => {
                 self.poisoned.set(true);
                 self.command.set(false);
@@ -64,6 +52,25 @@ impl CoreContext {
             }
         }
     }
+    pub(crate) fn commit<T>(&self, inspect: impl FnOnce() -> T) -> Result<T, crate::CoreError> {
+        self.prepare_commit()?;
+        self.store.saved_names_end();
+        let inspection = self.store.commit_with(inspect)?;
+        self.command.set(false);
+        self.store.finish_command()?;
+        Ok(inspection)
+    }
+
+    pub(crate) fn prepare_commit(&self) -> Result<(), crate::CoreError> {
+        if let Some(error) = self.failure.borrow().as_ref() {
+            return Err(error.clone());
+        }
+        if !self.command.get() {
+            return Err("no active semantic command".into());
+        }
+        self.module_graph.borrow_mut().publish_recoveries()
+    }
+
     pub(crate) fn fail(&self, error: crate::error::CoreError) {
         if self.command.get() && error.invalidates_command() && self.failure.borrow().is_none() {
             *self.failure.borrow_mut() = Some(error);

@@ -30,7 +30,7 @@ struct Job {
 #[derive(Clone)]
 pub struct Queue {
     state: Arc<(Mutex<State>, Condvar)>,
-    thread: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 struct Subscriber {
     state: Arc<(Mutex<State>, Condvar)>,
@@ -69,60 +69,57 @@ impl Drop for Queue {
     }
 }
 impl Queue {
-    pub fn new(contexts: Contexts) -> Self {
+    pub fn new(mut contexts: Contexts) -> Self {
         let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
-        let contexts = Arc::new(Mutex::new(contexts));
-        let mut threads = Vec::new();
-        for _ in 0..1 {
-            let contexts = contexts.clone();
-            let owner = state.clone();
-            let thread = std::thread::Builder::new()
-                .name("typeql-requests".into())
-                .spawn(move || loop {
-                    let job = {
-                        let mut state = owner.0.lock().unwrap();
-                        let job = loop {
-                            if let Some(job) = state.pending.pop_front() {
-                                break Some(job);
-                            }
-                            if state.closed {
-                                break None;
-                            }
-                            state = owner.1.wait(state).unwrap();
-                        };
-                        let Some(job) = job else {
-                            break;
-                        };
-                        job.work.lock().unwrap().started = true;
-                        job
-                    };
-                    let result = {
-                        let mut contexts = contexts.lock().unwrap();
-                        contexts.set_cancellation(job.work.lock().unwrap().cancel.clone());
-                        (job.action)(&mut contexts)
-                    };
+        let owner = state.clone();
+        let thread = std::thread::Builder::new()
+            .name("typeql-requests".into())
+            .spawn(move || loop {
+                let job = {
                     let mut state = owner.0.lock().unwrap();
-                    owner.1.notify_all();
-                    let mut work = job.work.lock().unwrap();
-                    if work.counted {
-                        state.count -= 1;
-                        work.counted = false;
-                    }
-                    if state
-                        .active
-                        .get(&job.key)
-                        .is_some_and(|w| Arc::ptr_eq(w, &job.work))
-                    {
-                        state.active.remove(&job.key);
-                    }
-                    work.result.send_replace(Some(result));
+                    let job = loop {
+                        if let Some(job) = state.pending.pop_front() {
+                            break Some(job);
+                        }
+                        if state.closed {
+                            break None;
+                        }
+                        state = owner.1.wait(state).unwrap();
+                    };
+                    let Some(job) = job else {
+                        break;
+                    };
+                    job.work.lock().unwrap().started = true;
+                    job
+                };
+                let result = crate::saved::catch_request_panic("Web request", || {
+                    contexts.set_cancellation(job.work.lock().unwrap().cancel.clone());
+                    (job.action)(&mut contexts)
                 })
-                .expect("request actor");
-            threads.push(thread);
-        }
+                .unwrap_or_else(|error| {
+                    contexts.workspace = Default::default();
+                    Err(ApiError::internal(error))
+                });
+                let mut state = owner.0.lock().unwrap();
+                owner.1.notify_all();
+                let mut work = job.work.lock().unwrap();
+                if work.counted {
+                    state.count -= 1;
+                    work.counted = false;
+                }
+                if state
+                    .active
+                    .get(&job.key)
+                    .is_some_and(|w| Arc::ptr_eq(w, &job.work))
+                {
+                    state.active.remove(&job.key);
+                }
+                work.result.send_replace(Some(result));
+            })
+            .expect("request actor");
         Self {
             state,
-            thread: Arc::new(Mutex::new(threads)),
+            thread: Arc::new(Mutex::new(Some(thread))),
         }
     }
     fn stop(&self) {
@@ -148,13 +145,10 @@ impl Queue {
     }
     pub async fn close(&self) {
         self.stop();
-        let threads = std::mem::take(&mut *self.thread.lock().unwrap());
-        let _ = tokio::task::spawn_blocking(move || {
-            for thread in threads {
-                let _ = thread.join();
-            }
-        })
-        .await;
+        let thread = self.thread.lock().unwrap().take();
+        if let Some(thread) = thread {
+            let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+        }
     }
     pub async fn run(
         &self,
@@ -265,6 +259,59 @@ mod tests {
         assert_eq!(next.await.unwrap().unwrap(), 7);
         queue.close().await;
     }
+    #[tokio::test]
+    async fn panicking_job_releases_capacity_and_answers_all_waiters() {
+        let queue = queue();
+        let (began, mut started) = tokio::sync::mpsc::channel(1);
+        let (release, gate) = mpsc::channel();
+        let q = queue.clone();
+        let first = tokio::spawn(async move {
+            q.run("same".into(), move |_| {
+                began.blocking_send(()).unwrap();
+                gate.recv().unwrap();
+                panic!("injected web job panic");
+            })
+            .await
+        });
+        started.recv().await.unwrap();
+        let q = queue.clone();
+        let second = tokio::spawn(async move {
+            q.run("same".into(), |_| panic!("coalesced job ran twice"))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while queue.state.0.lock().unwrap().active["same"]
+                .lock()
+                .unwrap()
+                .users
+                != 2
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        release.send(()).unwrap();
+        for result in [first, second] {
+            let error = tokio::time::timeout(Duration::from_secs(1), result)
+                .await
+                .expect("panicking action left its subscriber waiting")
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(error.status, 500);
+            assert_eq!(error.message, "Не удалось обработать запрос");
+        }
+        assert_eq!(queue.state.0.lock().unwrap().count, 0);
+        assert_eq!(
+            queue
+                .run("same".into(), |_| Ok(serde_json::json!(8)))
+                .await
+                .unwrap(),
+            8
+        );
+        queue.close().await;
+    }
+
     #[tokio::test]
     async fn cancellation_retains_started_work_and_removes_queued_work() {
         let queue = queue();

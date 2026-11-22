@@ -177,7 +177,7 @@ fn specs(w: &Workspace, args: &[String]) -> Result<Value> {
         let mut b = Bridge::new(w)?;
         let names = b.request(json!({"op":"spec_load","module":module}))?;
         for (i, name) in names.as_array().ok_or("test list")?.iter().enumerate() {
-            let name = name.as_str().unwrap();
+            let name = name.as_str().ok_or("Expected a Lua test name to be a string")?;
             if std::env::var("SPEC_FILTER").is_ok_and(|f| !name.contains(&f)) {
                 continue;
             }

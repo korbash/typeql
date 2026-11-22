@@ -51,6 +51,10 @@ pub struct StorageStats {
 }
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
+
+fn storage_error(error: impl std::fmt::Display) -> crate::CoreError {
+    crate::CoreError::Storage(error.to_string())
+}
 // Both transaction kinds expose the same typed table reads. Compile the small
 // read closure for each kind; never open a writer just to read a ready row.
 macro_rules! read {
@@ -82,7 +86,7 @@ impl Store {
             source_hash: file.active_hash,
             syntax: file.syntax,
             model,
-            revision: self.saved_files()?.revision()?,
+            revision: self.saved_revision()?,
         })
     }
 
@@ -283,22 +287,40 @@ impl Store {
         Ok(store)
     }
     pub(crate) fn published(&self) -> Result<crate::PublishedModel> {
-        self.ensure_project()?;
+        let database = self
+            .database
+            .borrow()
+            .as_ref()
+            .ok_or("database closed")?
+            .clone();
+        let snapshot = match self.read_transaction.borrow().as_ref() {
+            Some(ReadTransaction(transaction)) => transaction.clone(),
+            None => std::sync::Arc::new(database.begin_read().map_err(storage_error)?),
+        };
         Ok(crate::PublishedModel {
-            database: self
-                .database
-                .borrow()
-                .as_ref()
-                .ok_or("database closed")?
-                .clone(),
+            database,
+            snapshot,
             configuration: self.configuration.borrow().clone(),
         })
     }
     pub(crate) fn reader(model: &crate::PublishedModel) -> Result<Rc<Self>> {
         let store = Self::state(model.database.clone(), true);
         *store.configuration.borrow_mut() = model.configuration.clone();
-        store.begin()?;
+        *store.read_transaction.borrow_mut() = Some(ReadTransaction(model.snapshot.clone()));
         store.ensure_project()?;
+        Ok(store)
+    }
+    pub(crate) fn recover(&self) -> Result<Rc<Self>> {
+        let database = self
+            .database
+            .borrow()
+            .as_ref()
+            .ok_or("database closed")?
+            .clone();
+        let store = Self::state(database, false);
+        *store.configuration.borrow_mut() = self.configuration.borrow().clone();
+        *store.explicit_inputs.borrow_mut() = self.explicit_inputs.borrow().clone();
+        *store.input_snapshot.borrow_mut() = self.input_snapshot.borrow().clone();
         Ok(store)
     }
     fn state(database: std::sync::Arc<Database>, read_only: bool) -> Rc<Self> {
@@ -464,14 +486,14 @@ impl Store {
         if self.transaction.borrow().is_some() || self.read_transaction.borrow().is_some() {
             return Err("storage command already active".into());
         }
-        *self.read_transaction.borrow_mut() = Some(ReadTransaction(
+        *self.read_transaction.borrow_mut() = Some(ReadTransaction(std::sync::Arc::new(
             self.database
                 .borrow()
                 .as_ref()
                 .ok_or("semantic database is closed")?
                 .begin_read()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
-        ));
+                .map_err(storage_error)?,
+        )));
         Ok(())
     }
     fn promote_write(&self) -> Result<()> {
@@ -576,33 +598,28 @@ impl Store {
     }
 
     pub(crate) fn commit(&self) -> Result<()> {
-        let result = self.commit_unit();
+        self.commit_with(|| ())
+    }
+
+    pub(crate) fn commit_with<T>(&self, inspect: impl FnOnce() -> T) -> Result<T> {
+        let result = self.commit_unit(inspect);
         if result.is_err() {
             self.abort()?;
         }
         result
     }
-    fn commit_unit(&self) -> Result<()> {
-        if !self.saved_rebuild.get() {
-            self.validate_inputs()?;
-        }
-        if self.input_conflict.get() {
-            return Err(crate::CoreError::InputConflict(format!(
-                "source changed during a semantic command; restart its owner ({})",
-                self.conflict_reason
-                    .borrow()
-                    .as_deref()
-                    .unwrap_or("inputs changed")
-            )));
-        }
+
+    fn commit_unit<T>(&self, inspect: impl FnOnce() -> T) -> Result<T> {
+        self.validate_command_inputs()?;
         if !self.changed.get() {
+            let inspection = inspect();
             if let Some(tx) = self.transaction.borrow_mut().take() {
                 tx.abort()
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             }
             self.read_transaction.borrow_mut().take();
             self.project.borrow_mut().take();
-            return Ok(());
+            return Ok(inspection);
         }
         if let Some(project) = self.project.borrow_mut().as_mut() {
             project.storage_revision += 1;
@@ -633,6 +650,7 @@ impl Store {
             .unwrap_or_default();
         self.committed_writes.set(writes);
         self.cell_deletions.set(deletions);
+        let inspection = inspect();
         let begin = std::time::Instant::now();
         self.transaction
             .borrow_mut()
@@ -645,7 +663,12 @@ impl Store {
         self.commits.set(self.commits.get() + 1);
         self.commit_ns
             .set(self.commit_ns.get() + begin.elapsed().as_nanos() as u64);
-        Ok(())
+        Ok(inspection)
+    }
+
+    pub(crate) fn commit_stats(&self, stats: &mut StorageStats) {
+        stats.commits = self.commits.get();
+        stats.durable_commit_ns = self.commit_ns.get();
     }
     pub(crate) fn abort_unit_names(&self) {
         let mut current = self.name_draft.borrow_mut();
@@ -658,6 +681,7 @@ impl Store {
     pub(crate) fn abort(&self) -> Result<()> {
         self.saved_name_owner.borrow_mut().take();
         self.name_draft.borrow_mut().take();
+        self.completed_pending.borrow_mut().clear();
         self.cell_garbage.borrow_mut().clear();
         self.call_frames.borrow_mut().clear();
         self.input_conflict.set(false);
@@ -837,6 +861,22 @@ impl Store {
         }
         Ok(file)
     }
+    pub(crate) fn validate_command_inputs(&self) -> Result<()> {
+        if !self.saved_rebuild.get() {
+            self.validate_inputs()?;
+        }
+        if self.input_conflict.get() {
+            return Err(crate::CoreError::InputConflict(format!(
+                "source changed during a semantic command; restart its owner ({})",
+                self.conflict_reason
+                    .borrow()
+                    .as_deref()
+                    .unwrap_or("inputs changed")
+            )));
+        }
+        Ok(())
+    }
+
     fn validate_inputs(&self) -> Result<()> {
         self.ensure_project()?;
         let mut file_changed = false;
@@ -1563,15 +1603,27 @@ impl SavedFiles {
         let table = tx
             .open_table(META)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        table
-            .get("saved_revision")
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .map(|v| decode(v.value()))
-            .transpose()
-            .map(|r| r.unwrap_or(0))
+        let value = table.get("saved_revision").map_err(storage_error)?;
+        decode_saved_revision(value.as_ref().map(|value| value.value()))
     }
 }
+
+fn decode_saved_revision(value: Option<&[u8]>) -> Result<u64> {
+    value
+        .map(decode)
+        .transpose()
+        .map(|revision| revision.unwrap_or(0))
+}
+
 impl Store {
+    pub(crate) fn saved_revision(&self) -> Result<u64> {
+        read!(self, tx, {
+            let table = tx.open_table(META).map_err(storage_error)?;
+            let value = table.get("saved_revision").map_err(storage_error)?;
+            decode_saved_revision(value.as_ref().map(|value| value.value()))
+        })
+    }
+
     pub(crate) fn saved_files(&self) -> Result<SavedFiles> {
         Ok(SavedFiles {
             database: self

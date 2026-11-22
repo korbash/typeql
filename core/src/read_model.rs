@@ -15,19 +15,17 @@ use crate::{
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::json;
-use std::{
-    collections::BTreeMap,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 mod description;
 pub use description::*;
 mod metrics;
-pub(crate) use metrics::{metric_ambiguity, selection_binding};
 use metrics::metric_packet;
+pub(crate) use metrics::{metric_ambiguity, selection_binding};
 
 #[derive(Clone)]
 pub struct PublishedModel {
     pub(crate) database: Arc<redb::Database>,
+    pub(crate) snapshot: Arc<redb::ReadTransaction>,
     pub(crate) configuration: Option<(String, String)>,
 }
 mod request;
@@ -119,6 +117,10 @@ pub(crate) fn saved_name_key(
 }
 
 impl PublishedModel {
+    pub fn revision(&self) -> Result<u64, CoreError> {
+        Store::reader(self)?.saved_revision()
+    }
+
     pub fn explorer(&self, request: ExplorerRequest) -> Result<ExplorerOutput, CoreError> {
         self.with_reader(|store, engine| match request {
             ExplorerRequest::Open(request) => open_saved(store, engine, request)
@@ -648,7 +650,9 @@ fn resolve_modules(store: &Store, reference: &mut Reference) -> Result<bool, Cor
             }
             Ok(true)
         }
-        Reference::Literal(_) | Reference::LuaGlobal(_) | Reference::LocalDimension { .. } => Ok(true),
+        Reference::Literal(_) | Reference::LuaGlobal(_) | Reference::LocalDimension { .. } => {
+            Ok(true)
+        }
     }
 }
 

@@ -175,7 +175,7 @@ impl Memory {
 pub(super) fn disk(inner: redb::WriteTransaction) -> WriteTransaction {
     WriteTransaction::Disk(inner)
 }
-pub(super) struct ReadTransaction(pub(super) redb::ReadTransaction);
+pub(super) struct ReadTransaction(pub(super) Arc<redb::ReadTransaction>);
 pub(super) enum WriteTransaction {
     Disk(redb::WriteTransaction),
     Memory {
@@ -917,7 +917,7 @@ mod tests {
                     .unwrap();
             }
             first.commit().unwrap();
-            let reader = ReadTransaction(database.begin_read().unwrap());
+            let reader = ReadTransaction(Arc::new(database.begin_read().unwrap()));
             let next = WriteTransaction::staged(database.clone()).unwrap();
             next.open_table(definition)
                 .unwrap()
@@ -935,7 +935,7 @@ mod tests {
                     .value(),
                 7u64.to_be_bytes().as_slice()
             );
-            let current = ReadTransaction(database.begin_read().unwrap());
+            let current = ReadTransaction(Arc::new(database.begin_read().unwrap()));
             assert_eq!(
                 current
                     .open_table(definition)
