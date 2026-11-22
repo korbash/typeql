@@ -57,7 +57,7 @@ impl View<'_> {
         name: String,
         cell: &CellId,
         expression: Option<usize>,
-        table: Option<&str>,
+        stored: bool,
     ) -> Result<model::Column> {
         let (_, value) = self.load(cell)?;
         let (Value::Metric(plan), crate::semantic_plan::values::StaticType::Metric(dtype)) =
@@ -71,20 +71,10 @@ impl View<'_> {
             kind,
             nullable: plan.properties.nullable,
             unique: plan.unique,
-            physical: table.map(|table| model::Physical {
-                table: table.into(),
-                column: name.to_uppercase(),
-                source_name: None,
-                unique: Some(plan.unique),
-                nullable: Some(plan.properties.nullable),
-            }),
+            physical: stored.then(|| name.to_uppercase()),
             expression,
-            formula: expression,
-
             unused: false,
-            value_type: None,
             type_key: nominal_domain(&dtype.result)?,
-            description: None,
         })
     }
     pub(super) fn physical_read(&mut self, key: &str) -> Result<model::Source> {
@@ -106,7 +96,7 @@ impl View<'_> {
             .map(|(database, table)| format!("{database}.{table}"));
         let mut schema = members
             .iter()
-            .map(|(name, cell)| self.physical_column(name.clone(), cell, None, table.as_deref()))
+            .map(|(name, cell)| self.physical_column(name.clone(), cell, None, table.is_some()))
             .collect::<Result<Vec<_>>>()?;
         let identity = Some(crate::model::READ_IDENTITY.into());
         schema.push(model::Column {
@@ -116,11 +106,8 @@ impl View<'_> {
             unique: true,
             physical: None,
             expression: None,
-            formula: None,
             unused: true,
-            value_type: None,
             type_key: None,
-            description: None,
         });
         let rows = match source.storage {
             Storage::Finite { rows } => rows,
@@ -206,8 +193,8 @@ impl View<'_> {
                 let key = view.cell(&selected.metric.decoded)?;
                 let identity = view.cell(&selected.identity.decoded)?;
                 Ok((result_source, vec![
-                    view.physical_column(KEY.into(), &selected.metric.declared, Some(key), None)?,
-                    view.physical_column(IDENTITY.into(), &selected.identity.declared, Some(identity), None)?,
+                    view.physical_column(KEY.into(), &selected.metric.declared, Some(key), false)?,
+                    view.physical_column(IDENTITY.into(), &selected.identity.declared, Some(identity), false)?,
                 ]))
             })?;
             let id = self.plans.len() + 1;
@@ -287,7 +274,7 @@ impl View<'_> {
                 if name == recovery.identity {
                     identity = Some(column.clone());
                 }
-                schema.push(view.physical_column(column.clone(), &cell, Some(result), None)?);
+                schema.push(view.physical_column(column.clone(), &cell, Some(result), false)?);
                 projections.push((cell, column));
             }
             Ok((source, schema, projections, identity))

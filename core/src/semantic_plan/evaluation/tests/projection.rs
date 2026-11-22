@@ -123,7 +123,7 @@ fn public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells(
         );
         // Presentation resolves the nested tuple through the preceding projection.
         let nested = insert(&mut cells, f, nested);
-        let graph = sql_fixture::dimension(&cells, &nested, "projected",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap()).unwrap();
+        let graph = sql_fixture::dimension(&cells, &nested, "projected",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":"id"}]})).unwrap()).unwrap();
         let sql = crate::sql::compile_graph(graph).unwrap().sql;
         assert!(sql.contains("22"), "{sql}");
     }
@@ -179,7 +179,7 @@ fn selected_nullable_tuple_projection_preserves_whole_parent_guard_original_erro
     let left = insert(&mut cells, f, left);
     let (f, scalar) = projection(&mut e, &mut cells, &left, "right");
     let scalar = insert(&mut cells, f.clone(), scalar);
-    let graph = sql_fixture::dimension(&cells, &scalar, "item",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap()).unwrap();
+    let graph = sql_fixture::dimension(&cells, &scalar, "item",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":"id"}]})).unwrap()).unwrap();
     let sql = crate::sql::compile_graph(graph).unwrap().sql;
     assert!(
         sql.contains("GET(CASE WHEN")

@@ -109,26 +109,30 @@ impl Evaluator {
             } => {
                 use crate::lua_boundary::SetOperator;
                 let dtype = |index| set_type(&input(index)?.1);
-                let left = dtype(0)?;
                 let (key, source) = match operator {
-                    SetOperator::Negate => (left.negate(), None),
+                    SetOperator::Negate => (dtype(0)?.negate(), None),
                     SetOperator::NamedProduct => {
                         let fields = names
                             .iter()
                             .enumerate()
-                            .map(|(index, name)| Ok((name.clone(), dtype(index + 1)?)))
+                            .map(|(index, name)| Ok((name.clone(), dtype(index)?)))
                             .collect::<Result<Vec<_>>>()?;
-                        let source = matches!(
-                            input(0)?.1.value,
-                            Value::Set {
-                                source: Some(_),
-                                ..
-                            }
-                        )
-                        .then(|| Source::Input(inputs[0].0.clone()));
-                        (left.named_product(&fields)?, source)
+                        let product = fields
+                            .iter()
+                            .map(|(_, dtype)| dtype.clone())
+                            .reduce(|left, right| left.product(&right))
+                            .ok_or("named product expects at least two fields")?;
+                        let source = inputs
+                            .iter()
+                            .map(|(cell, _)| Source::Input(*cell))
+                            .reduce(|left, right| Source::Product {
+                                left: Box::new(left),
+                                right: Box::new(right),
+                            });
+                        (product.named_product(&fields)?, source)
                     }
                     SetOperator::Union | SetOperator::PublicUnion => {
+                        let left = dtype(0)?;
                         let right = dtype(1)?;
                         let union = if matches!(operator, SetOperator::PublicUnion) {
                             left.public_union(&right, self.builtins.require("Null")?)?
@@ -145,7 +149,7 @@ impl Evaluator {
                     }
                     SetOperator::Intersection => {
                         let right = dtype(1)?;
-                        (left.intersection(&right)?, None)
+                        (dtype(0)?.intersection(&right)?, None)
                     }
                     SetOperator::Product => {
                         let right = dtype(1)?;
@@ -153,7 +157,7 @@ impl Evaluator {
                             left: Box::new(Source::Input(inputs[0].0.clone())),
                             right: Box::new(Source::Input(inputs[1].0.clone())),
                         };
-                        (left.product(&right), Some(source))
+                        (dtype(0)?.product(&right), Some(source))
                     }
                 };
                 static_set(key, source)

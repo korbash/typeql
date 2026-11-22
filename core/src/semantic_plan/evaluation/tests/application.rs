@@ -154,7 +154,7 @@ fn graph(cells: &Cells, cell: &CellId) -> crate::sql::Graph {
     sql_fixture::dimension(&cells, cell, "value",|_,dtype| {
         let name=match dtype {Type::Base(BaseIdentity::Declared(key))=>key.name.clone(),Type::OpaqueSubset {declaration,..}=>declaration.name.clone(),_=>"data".into()};
         let table=format!("fixture.{name}");
-        let schema=["key_alias","user","site","amount","label"].into_iter().map(|column|json!({"name":column,"kind":if column=="label" {"string"}else{"number"},"unique":column=="key_alias","physical":{"table":table,"column":if column=="key_alias" {"id"}else{column}}})).collect::<Vec<_>>();
+        let schema=["key_alias","user","site","amount","label"].into_iter().map(|column|json!({"name":column,"kind":if column=="label" {"string"}else{"number"},"unique":column=="key_alias","physical":if column=="key_alias" {"id"}else{column}})).collect::<Vec<_>>();
         serde_json::from_value(json!({"id":0,"tag":"table","name":name,"table":table,"identity":"key_alias","schema":schema})).unwrap()
     }).unwrap()
 }

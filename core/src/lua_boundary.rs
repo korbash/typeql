@@ -39,7 +39,7 @@ pub enum DimensionInput {
 pub struct SetSyntax {
     #[serde(rename = "$typeql_set")]
     pub(crate) operator: SetOperator,
-    pub(crate) left: DimensionInput,
+    pub(crate) left: Option<DimensionInput>,
     pub(crate) right: Option<DimensionInput>,
     #[serde(default)]
     pub(crate) fields: Vec<SetField>,
@@ -69,7 +69,7 @@ pub struct RefinementSyntax {
 pub(crate) struct SetField {
     pub name: String,
     #[serde(rename = "type")]
-    pub dimension: DimensionInput,
+    pub dimension: Option<DimensionInput>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -276,9 +276,6 @@ pub(crate) enum SdkOperator {
         #[serde(default)]
         named: bool,
     },
-    Defined {
-        value: DimensionInput,
-    },
     Image {
         value: DimensionInput,
         names: Option<LuaArgument>,
@@ -340,7 +337,6 @@ impl SdkOperator {
             Self::Duration { .. } => "duration",
             Self::OneOf { .. } => "one_of",
             Self::Tuple { .. } => "tuple",
-            Self::Defined { .. } => "defined",
             Self::Image { .. } => "image",
             Self::UnpublishedDimension => "unpublished_dimension",
             Self::NamedProduct { .. } => "named_product",

@@ -20,6 +20,7 @@ pub use read_model::PublishedModel;
 pub const SEMANTICS_VERSION: u32 = storage::SEMANTICS_VERSION;
 pub const ENGINE_HASH: &str = concat!(env!("TYPEQL_SEMANTIC_HASH"), ":", env!("CARGO_PKG_VERSION"));
 pub use formula::{Expression, ExpressionKind, Operator};
+pub use operations::builtin_method_construction;
 pub mod datum;
 pub mod lua_boundary;
 use std::collections::BTreeMap;

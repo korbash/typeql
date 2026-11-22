@@ -646,7 +646,7 @@ fn aggregate_presentation_preserves_pre_group_filters_and_fact_counts() {
     let amount = field(&mut cells, "amount", &types["Integer"], false);
     let key = field(&mut cells, "buyer", &nullable, true);
     let compile = |cells: &Cells, id: &CellId| {
-        let graph=sql_fixture::dimension(&cells, id, "total",|_,_|serde_json::from_value::<crate::model::Relation>(json!({"id":0,"tag":"table","name":"facts","table":"db.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"db.facts","column":"id"}},{"name":"amount","kind":"number","physical":{"table":"db.facts","column":"amount"}},{"name":"buyer","kind":"string","nullable":true,"physical":{"table":"db.facts","column":"buyer"}},{"name":"flag","kind":"boolean","physical":{"table":"db.facts","column":"flag"}}]})).unwrap()).unwrap();
+        let graph=sql_fixture::dimension(&cells, id, "total",|_,_|serde_json::from_value::<crate::model::Relation>(json!({"id":0,"tag":"table","name":"facts","table":"db.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":"id"},{"name":"amount","kind":"number","physical":"amount"},{"name":"buyer","kind":"string","nullable":true,"physical":"buyer"},{"name":"flag","kind":"boolean","physical":"flag"}]})).unwrap()).unwrap();
         crate::sql::compile_graph(graph).unwrap().sql
     };
     for (receiver, method, wanted) in [

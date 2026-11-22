@@ -11,7 +11,7 @@ use std::{
 };
 use typeql_core::CoreError;
 
-pub const ABI: u64 = 12;
+pub const ABI: u64 = 13;
 type Channel = Rc<RefCell<Transport>>;
 // A C boundary retains a tail-calling Lua frame while reading its source.
 // No source positions, block identity or local values enter this fact.
@@ -379,6 +379,12 @@ impl Vm {
         };
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
+        module.set(
+            "method_construction",
+            lua.create_function(|_, (name, dimension): (String, bool)| {
+                Ok(typeql_core::builtin_method_construction(&name, dimension))
+            })?,
+        )?;
         observe_code_inputs(&lua, &module, &transport)?;
         module.set(
             "file_use",

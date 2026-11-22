@@ -55,7 +55,7 @@ fn union_preserves_disjoint_nominal_facts_and_deduplicates_type_without_new_base
         panic!("union set")
     };
     let entry = super::dates::scalar(&mut cells, &ab, &dtype, &types["Number"], json!(1), false);
-    let graph=sql_fixture::dimension(&cells, &entry, "value",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap()).unwrap();
+    let graph=sql_fixture::dimension(&cells, &entry, "value",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":"id"}]})).unwrap()).unwrap();
     let sql = crate::sql::compile_graph(graph).unwrap().sql;
     assert!(sql.contains("UNION"), "{sql}");
     assert!(sql.contains("__typeql_fact_identity"), "{sql}");

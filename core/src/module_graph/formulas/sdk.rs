@@ -65,7 +65,6 @@ impl Graph {
             PrepareField { domain, name, value, qualified, construction } => {
                 self.prepare_field(site, domain, name, value, qualified, construction)
             }
-            Defined { value } => self.sdk_source(site, name, Operation::Defined, value),
             Witness { value } => self.sdk_source(site, name, Operation::Witness, value),
         }
     }

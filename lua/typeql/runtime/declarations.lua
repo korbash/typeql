@@ -269,16 +269,15 @@ end
 function M.file_scope(path,imports)
   append{kind='file_scope',path=path,scope={imports=imports}}
 end
-local function node(kind,fields)
+local function node(kind,fields,dimension_label)
   local ref=token()
   fields.kind=kind;fields.ref=ref;fields.location=fields.location or location()
   local value
-  if fields.dimension_result then
+  if dimension_label then
     local D=require('typeql.dimensions.core')
-    value=D.sets.symbol(fields.label or 'Result',fields.location)
+    value=D.sets.symbol(dimension_label,fields.location)
     D.symbol_dimension(value,{type=value})
   else value=require('typeql.dimensions.core').symbol_expression() end
-  fields.label=nil;fields.dimension_result=nil
   remember(value,ref);append(fields)
   return value
 end
@@ -384,7 +383,7 @@ function M.reverse(target,physical,builder,options,site)
     local source=named and physical[name] or physical
     local reference=M.reference(source)
     sources[i]={name=name or 'source',value=reference}
-    input[name or 1]=node('sdk',{name='binding_read',source=reference,dimension_result=true,scope=file_scope_context()})
+    input[name or 1]=node('sdk',{name='binding_read',source=reference,scope=file_scope_context()},'Result')
   end
   local decoded=builder(named and input or input[1])
   assert(D.sets.is(decoded) and D.qualified_namespace(decoded),'from builder must return a dimension qualified with its decoded namespace/view')
@@ -407,11 +406,11 @@ function M.product(name,...)
 end
 function M.named_product(value)
   local product=node("sdk",{name="named_product",value=M.reference(value,"type"),
-    dimension_result=true,location=dimension_location(value)})
+    location=dimension_location(value)},'Result')
   prepared[product]=true
   return product
 end
-function M.image(value,site,...)
+function M.image(value,site,dimension,...)
   local args=table.pack(...)
   local names
   if args.n>0 then
@@ -425,13 +424,12 @@ function M.image(value,site,...)
   end
   local image=node('sdk',{name='image',value=M.reference(value),
     names=names,argument_count=args.n,
-    dimension_result=true,location=site.location})
+    location=site.location},dimension and 'Result')
   prepared[image]=true
   return image
 end
-function M.support(name,value,site)
-  return node('sdk',{name=name,value=M.reference(value),dimension_result=name=='defined',
-    scope=site and site.scope or file_scope_context(),location=site and site.location})
+function M.witness(value)
+  return node('sdk',{name='witness',value=M.reference(value),scope=file_scope_context()})
 end
 function M.union(values,options)
   assert(type(values)=='table' and #values>=2,'tq.one_of expects an array of at least two metrics')
@@ -443,7 +441,7 @@ function M.union(values,options)
   end
   options=options or {}
   local result=node('sdk',{name='one_of',alternatives=references,
-    label=options.name or 'Union',dimension_result=true,scope=file_scope_context()})
+    scope=file_scope_context()},options.name or 'Union')
   -- An ordinary union can begin preparing fields with its first local
   -- assignment. Qualified writes to bare derived sets remain publications.
   prepared[result]='union'
@@ -484,12 +482,10 @@ function M.call(value,...)
   for i=1,args.n do arguments[i]=argument(args[i]) end
   return node('call',{callee=M.reference(value),arguments=arguments})
 end
-function M.builtin(value,site,values)
-  local D=require('typeql.dimensions.core')
+function M.builtin(value,site,values,dimension)
   local arguments=J.array()
   for i=1,values.n do arguments[i]=argument(values[i]) end
-  local dimension_result=site.name=='filter' and D.sets.is(value)
   return node('call',{callee=M.reference(value),method=site.name,arguments=arguments,
-    location=site.location,dimension_result=dimension_result})
+    location=site.location},dimension and 'Result')
 end
 return M

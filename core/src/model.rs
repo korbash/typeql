@@ -73,22 +73,11 @@ pub struct Column {
     pub nullable: bool,
     #[serde(default)]
     pub unique: bool,
-    pub physical: Option<Physical>,
+    pub physical: Option<String>,
     pub expression: Option<Id>,
-    pub formula: Option<Id>,
     #[serde(default)]
     pub unused: bool,
-    pub value_type: Option<String>,
     pub(crate) type_key: Option<crate::semantic_plan::identity::BaseIdentity>,
-    pub description: Option<String>,
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Physical {
-    pub table: String,
-    pub column: String,
-    pub source_name: Option<String>,
-    pub unique: Option<bool>,
-    pub nullable: Option<bool>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "tag", rename_all = "snake_case")]

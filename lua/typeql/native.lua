@@ -3,7 +3,7 @@ assert(_VERSION == 'Lua 5.4', 'TypeQL requires Lua 5.4')
 local json = require('typeql.json')
 local paths = require('typeql.paths')
 local native=require('typeql._host')
-assert(native.abi==12, 'incompatible TypeQL SDK ABI; rebuild the SDK')
+assert(native.abi==13, 'incompatible TypeQL SDK ABI; rebuild the SDK')
 local M={library=paths.normalize(assert(package.searchpath('typeql.native',package.path)))}
 local error_mt={__tostring=function(self) return tostring(self.message) end}
 local function failure(message,code)
@@ -22,6 +22,7 @@ function M.error_value(value)
 end
 M.execute_code=native.execute_code
 M.source_open=native.source_open
+M.method_construction=native.method_construction
 M.node_reference=native.node_reference;M.reference_generation=native.reference_generation
 M.model_factory=native.model_factory
 M.file_use=native.file_use

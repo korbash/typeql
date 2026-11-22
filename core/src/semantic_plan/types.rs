@@ -414,6 +414,7 @@ impl Type {
     }
 
     pub(crate) fn named_product(&self, fields: &[(String, Self)]) -> Result<Self> {
+        let fields = crate::semantics::product_fields(fields)?;
         let (left, right) = match self.set_node() {
             Some(Node::Empty) => return Ok(self.clone()),
             Some(Node::Product { left, right, .. }) => (left.clone(), right.clone()),
@@ -422,7 +423,7 @@ impl Type {
         Ok(Node::Product {
             left,
             right,
-            fields: crate::semantics::product_fields(fields)?,
+            fields,
         }
         .into())
     }

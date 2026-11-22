@@ -843,11 +843,8 @@ impl View<'_> {
                 unique: true,
                 physical: None,
                 expression: Some(identity),
-                formula: Some(identity),
                 unused: false,
-                value_type: None,
                 type_key: None,
-                description: None,
             }],
             fact_domain: None,
         });

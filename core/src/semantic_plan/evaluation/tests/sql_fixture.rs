@@ -247,7 +247,7 @@ fn bind(
         let actual = binding.schema.iter().find(|field| field.name == *name);
         let column = actual
             .and_then(|field| field.physical.as_ref())
-            .map_or(name.as_str(), |physical| physical.column.as_str());
+            .map_or(name.as_str(), String::as_str);
         let value = store.cell_result_required(cell)?;
         let id = decoded_field(store, &format!("{read_key}:{name}"), column, read, &value)?;
         represented.insert(column.to_owned(), id);

@@ -254,7 +254,6 @@ impl EditorRead {
         use syntax::HoverRole;
         let expression = match syntax.role {
             HoverRole::Method => syntax.receiver.as_deref(),
-            HoverRole::MetricField => None,
             HoverRole::Identifier | HoverRole::Member => syntax
                 .runtime_expression
                 .as_deref()

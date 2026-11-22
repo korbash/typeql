@@ -45,7 +45,6 @@ pub enum HoverRole {
     Identifier,
     Member,
     Method,
-    MetricField,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -316,130 +315,6 @@ fn enclosing_value_assignment<'tree>(
             return None;
         }
         expression = parent;
-    }
-    None
-}
-
-fn enclosing_assign_call(source: &str, identifier: Node<'_>) -> Option<String> {
-    let field = identifier.parent().filter(|node| node.kind() == "field")?;
-    if field
-        .child_by_field_name("name")
-        .is_none_or(|name| name.id() != identifier.id())
-    {
-        return None;
-    }
-    let mut current = field;
-    while let Some(parent) = current.parent() {
-        if parent.kind() == "function_call" {
-            let name = parent.child_by_field_name("name")?;
-            if name.kind() == "method_index_expression" {
-                let method = name.child_by_field_name("method")?;
-                if text(source, method) == "assign" {
-                    return Some(text(source, parent));
-                }
-            }
-        }
-        current = parent;
-    }
-    None
-}
-
-fn native_metrics_receiver(source: &str, identifier: Node<'_>) -> Option<String> {
-    let field = identifier.parent().filter(|n| n.kind() == "field")?;
-    if field.child_by_field_name("name")?.id() != identifier.id() {
-        return None;
-    }
-    let table = field.parent().filter(|n| n.kind() == "table_constructor")?;
-    let arguments = table.parent().filter(|n| n.kind() == "arguments")?;
-    let call = arguments.parent().filter(|n| n.kind() == "function_call")?;
-    let method = call
-        .child_by_field_name("name")?
-        .child_by_field_name("method")?;
-    if text(source, method) != "metrics" {
-        return None;
-    }
-    Some(text(source, arguments.named_child(0)?))
-}
-
-fn constructed_metric(source: &str, call: Node<'_>) -> Option<String> {
-    let method = call
-        .child_by_field_name("name")?
-        .child_by_field_name("method")?;
-    let arguments = call.child_by_field_name("arguments")?;
-    let domain = arguments.named_child(0)?;
-    match text(source, method).as_str() {
-        "metric" => {
-            let name = arguments.named_child(1).filter(|n| n.kind() == "string")?;
-            Some(format!("{}[{}]", text(source, domain), text(source, name)))
-        }
-        "metrics" => Some(text(source, domain)),
-        _ => None,
-    }
-}
-
-fn constructor_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSyntax> {
-    let token = ancestor_of_kind(node_at(tree.root_node(), source.len(), offset)?, "string")?;
-    let arguments = token.parent().filter(|n| n.kind() == "arguments")?;
-    let call = arguments.parent().filter(|n| n.kind() == "function_call")?;
-    let method = call
-        .child_by_field_name("name")?
-        .child_by_field_name("method")?;
-    if !matches!(
-        text(source, method).as_str(),
-        "dimension" | "metric" | "values" | "table"
-    ) {
-        return None;
-    }
-    let assignment = enclosing_value_assignment(call);
-    let runtime = assignment
-        .map(|(target, _, _)| text(source, target))
-        .or_else(|| constructed_metric(source, call));
-    Some(HoverSyntax {
-        identifier: Identifier {
-            name: text(source, token).trim_matches(['\'', '"']).to_string(),
-            range: range(source, token),
-        },
-        role: HoverRole::Identifier,
-        expression: runtime.clone(),
-        receiver: None,
-        runtime_expression: runtime,
-        bindings: bindings(source, tree, token, token.start_byte()),
-        probe_offset: statement(call).map(|st| st.end_byte()),
-    })
-}
-
-fn enclosing_schema_field_call(source: &str, identifier: Node<'_>) -> Option<String> {
-    let field = identifier.parent().filter(|node| node.kind() == "field")?;
-    if field
-        .child_by_field_name("name")
-        .is_none_or(|name| name.id() != identifier.id())
-    {
-        return None;
-    }
-    let table = field
-        .parent()
-        .filter(|node| node.kind() == "table_constructor")?;
-    let group = table.parent().filter(|node| node.kind() == "field")?;
-    let group_name = group.child_by_field_name("name")?;
-    if !matches!(text(source, group_name).as_str(), "metrics" | "relations") {
-        return None;
-    }
-    let mut current = group;
-    while let Some(parent) = current.parent() {
-        if parent.kind() == "function_call" {
-            let name = parent.child_by_field_name("name")?;
-            if name.kind() == "method_index_expression" {
-                let method = name.child_by_field_name("method")?;
-                if matches!(
-                    text(source, method).as_str(),
-                    "dimension" | "derive" | "catalog" | "table"
-                ) {
-                    return Some(text(source, parent));
-                }
-            }
-            return None;
-        }
-        current = parent;
     }
     None
 }
@@ -884,47 +759,6 @@ pub(crate) fn saved_namespace_reference(
     walk(source, &tree, expression, &bindings, 0)
 }
 
-fn model_name_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSyntax> {
-    let node = node_at(tree.root_node(), source.len(), offset)?;
-    let token =
-        ancestor_of_kind(node, "string").or_else(|| ancestor_of_kind(node, "identifier"))?;
-    let field = token.parent().filter(|node| node.kind() == "field")?;
-    if text(source, field.child_by_field_name("name")?) != "name" {
-        return None;
-    }
-    let table = field
-        .parent()
-        .filter(|node| node.kind() == "table_constructor")?;
-    let arguments = table.parent().filter(|node| node.kind() == "arguments")?;
-    let call = arguments
-        .parent()
-        .filter(|node| node.kind() == "function_call")?;
-    let method = call
-        .child_by_field_name("name")?
-        .child_by_field_name("method")?;
-    if !matches!(
-        text(source, method).as_str(),
-        "dimension" | "derive" | "catalog" | "table"
-    ) {
-        return None;
-    }
-    let assignment = enclosing_value_assignment(call);
-    Some(HoverSyntax {
-        identifier: Identifier {
-            name: text(source, token).trim_matches(['\'', '"']).to_string(),
-            range: range(source, token),
-        },
-        role: HoverRole::Identifier,
-        expression: Some(text(source, assignment.map_or(call, |(_, value, _)| value))),
-        receiver: None,
-        runtime_expression: assignment.map(|(target, _, _)| text(source, target)),
-        bindings: bindings(source, tree, token, token.start_byte()),
-        probe_offset: assignment
-            .map(|(_, _, statement)| statement.end_byte())
-            .or_else(|| statement(call).map(|node| node.start_byte())),
-    })
-}
-
 pub fn hover(
     source: &str,
     position: Position,
@@ -932,11 +766,6 @@ pub fn hover(
     let offset = byte_offset(source, position)?;
     let tree = parse(source)?;
     let root = tree.root_node();
-    if let Some(context) =
-        constructor_hover(source, &tree, offset).or_else(|| model_name_hover(source, &tree, offset))
-    {
-        return Ok(Some(context));
-    }
     let Some(identifier_node) = identifier_at(root, source.len(), offset) else {
         return Ok(None);
     };
@@ -984,48 +813,22 @@ pub fn hover(
 
                 expression = None;
                 runtime_expression = enclosing_value_assignment(function_call)
-                    .map(|(target, _, _)| text(source, target))
-                    .or_else(|| constructed_metric(source, function_call));
+                    .map(|(target, _, _)| text(source, target));
                 if let Some(st) = statement(function_call).filter(|st| {
                     st.kind() != "return_statement"
                         && (runtime_expression.is_some()
                             || matches!(
                                 name.as_str(),
-                                "from"
-                                    | "export"
-                                    | "namespace"
-                                    | "materialized_as"
-                                    | "import_namespaces"
-                                    | "describe_namespaces"
+                                "from" | "materialized_as"
                             ))
                 }) {
                     probe_offset = Some(st.end_byte());
                 }
             }
-        } else if let Some(domain) = native_metrics_receiver(source, identifier_node) {
-            role = HoverRole::MetricField;
-            receiver = Some(domain.clone());
-            runtime_expression = Some(domain);
-            expression = None;
-            if let Some(st) = statement(identifier_node) {
-                probe_offset = Some(st.end_byte());
-            }
-        } else if enclosing_assign_call(source, identifier_node).is_some()
-            || enclosing_schema_field_call(source, identifier_node).is_some()
-        {
-            role = HoverRole::MetricField;
-            expression = None;
-            if let Some((target, _, statement)) = enclosing_value_assignment(identifier_node) {
-                let target_expression = text(source, target);
-                receiver = Some(target_expression.clone());
-                runtime_expression = Some(target_expression);
-                probe_offset = Some(statement.end_byte());
-            }
         }
     }
 
     // Bare record keys are string literals, not reads of same-named globals.
-    // SDK schema fields above retain their semantic MetricField context.
     if role == HoverRole::Identifier
         && identifier_node.parent().is_some_and(|field| {
             field.kind() == "field"
@@ -1194,86 +997,30 @@ model:named("DealAttempt", "doc")
     }
 
     #[test]
-    fn resolves_declarations_assign_fields_and_visible_bindings() {
+    fn resolves_local_bindings_and_ignores_bare_keys_and_strings() {
         let source = r#"local rows = source.rows
-local union = rows:assign {
-  price = rows.amount + 1,
-}
-local selected = union.price
+local filtered = rows:filter(rows.active)
+local selected = filtered.price
+local options = { label = "Description" }
 "#;
-        let union = hover(source, at(source, "union =", 2)).unwrap().unwrap();
+        let declared = hover(source, at(source, "filtered =", 2)).unwrap().unwrap();
         assert_eq!(
-            union.expression.as_deref(),
-            Some("rows:assign {\n  price = rows.amount + 1,\n}")
+            declared.expression.as_deref(),
+            Some("rows:filter(rows.active)")
         );
-        assert_eq!(union.runtime_expression.as_deref(), Some("union"));
+        assert_eq!(declared.runtime_expression.as_deref(), Some("filtered"));
+        let field = hover(source, at(source, "filtered.price", 10)).unwrap().unwrap();
+        assert_eq!(field.role, HoverRole::Member);
+        assert_eq!(field.bindings.len(), 2);
+        assert_eq!(field.bindings[1].name, "filtered");
 
-        let price = hover(source, at(source, "price =", 2)).unwrap().unwrap();
-        assert_eq!(price.role, HoverRole::MetricField);
-
-        assert_eq!(price.receiver.as_deref(), Some("union"));
-        assert_eq!(price.runtime_expression.as_deref(), Some("union"));
-
-        let selected = hover(source, at(source, "union.price", 8))
-            .unwrap()
-            .unwrap();
-        assert_eq!(selected.bindings.len(), 2);
-        assert_eq!(selected.bindings[1].name, "union");
-    }
-
-    #[test]
-    fn constructor_hovers_read_the_completed_declaration() {
-        let source =
-            "local Item = p:dimension(\"Item\", tq.String)\np:metric(Item, \"label\", tq.String)\n";
-        for token in ["dimension", "\"Item\""] {
-            let syntax = hover(source, at(source, token, 1)).unwrap().unwrap();
-            assert_eq!(syntax.runtime_expression.as_deref(), Some("Item"));
-            assert_eq!(syntax.probe_offset, Some(source.find('\n').unwrap()));
+        for token in ["label", "Description"] {
+            assert!(hover(source, at(source, token, 2)).unwrap().is_none());
         }
-        for token in ["metric", "\"label\""] {
-            let syntax = hover(source, at(source, token, 1)).unwrap().unwrap();
-            assert_eq!(
-                syntax.runtime_expression.as_deref(),
-                Some("Item[\"label\"]")
-            );
-            assert_eq!(syntax.probe_offset, Some(source.len() - 1));
-        }
+
         let source = "local f = function(user)\n  return user.name:upper()\nend\n";
         let syntax = hover(source, at(source, "upper", 1)).unwrap().unwrap();
         assert_eq!(syntax.probe_offset, source.find("return"));
-    }
-
-    #[test]
-    fn resolves_metric_fields_in_model_builders() {
-        let source = r#"local goods = project:derive {
-  metrics = {
-    good_id = good.id,
-  },
-}
-"#;
-        let field = hover(source, at(source, "good_id", 3)).unwrap().unwrap();
-        assert_eq!(field.role, HoverRole::MetricField);
-        assert_eq!(field.receiver.as_deref(), Some("goods"));
-        assert_eq!(field.runtime_expression.as_deref(), Some("goods"));
-    }
-
-    #[test]
-    fn resolves_model_names_but_ignores_ordinary_strings() {
-        let source = "local goods = project:derive {\n  name = \"SampleItems\",\n  doc = \"Description\",\n}\nlocal other = { name = \"Unrelated\" }\n";
-        for token in ["SampleItems", "name ="] {
-            let model = hover(source, at(source, token, 2)).unwrap().unwrap();
-            assert_eq!(model.role, HoverRole::Identifier);
-            assert_eq!(model.runtime_expression.as_deref(), Some("goods"));
-
-            assert!(model
-                .expression
-                .as_deref()
-                .unwrap()
-                .starts_with("project:derive"));
-        }
-        for token in ["Description", "Unrelated"] {
-            assert!(hover(source, at(source, token, 2)).unwrap().is_none());
-        }
     }
 
     #[test]

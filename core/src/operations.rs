@@ -8,7 +8,6 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
         "typeql.symbol",
         false,
         &[
-            "doc",
             Method::Parameter.name(),
             Method::AsType.name(),
             Method::Literal.name(),
@@ -141,22 +140,14 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
         &[Method::Sum.name(), Method::Min.name(), Method::Max.name()],
     ),
     ("typeql.invertible", false, &[Method::Inverse.name()]),
-    (
-        "typeql.dimension",
-        false,
-        &[Method::Top.name()],
-    ),
+    ("typeql.dimension", false, &[Method::Top.name()]),
     (
         "typeql.window",
         false,
         &[Method::Lag.name(), Method::RowNumber.name()],
     ),
     ("typeql.record", false, &[Method::Count.name()]),
-    (
-        "typeql.row_transform",
-        false,
-        &[Method::Filter.name(), "rename"],
-    ),
+    ("typeql.row_transform", false, &[Method::Filter.name()]),
 ];
 pub(crate) struct Methods<'a> {
     pub(crate) groups: &'a [String],
@@ -191,33 +182,21 @@ impl Methods<'_> {
         })
     }
 
-    fn common(&self) -> &'static [&'static str] {
-        let common: &'static [&'static str] = if self.dimension {
-            const {
-                &[
-                    "declare",
-                    "with_namespace",
-                    "from",
-                    "materialized_as",
-                    Method::Is.name(),
-                    Method::IsNot.name(),
-                ]
-            }
+    fn common(&self) -> &'static [Method] {
+        use Method::*;
+        if self.dimension {
+            &[
+                Declare,
+                WithNamespace,
+                From,
+                MaterializedAs,
+                Defined,
+                Is,
+                IsNot,
+            ]
         } else {
-            const {
-                &[
-                    "declare",
-                    "with_namespace",
-                    "defined",
-                    "image",
-                    Method::At.name(),
-                    Method::Asof.name(),
-                    Method::Is.name(),
-                    Method::IsNot.name(),
-                ]
-            }
-        };
-        common
+            &[WithNamespace, Defined, Image, At, Asof, Is, IsNot]
+        }
     }
 
     fn temporal(&self) -> &'static [&'static str] {
@@ -310,7 +289,8 @@ impl Methods<'_> {
                 );
             }
         }
-        for &name in self.common() {
+        for &builtin in self.common() {
+            let name = builtin.name();
             descriptors.entry(name).or_insert_with(|| {
                 (
                     method(name, MethodKind::Function, "typeql.dimensions", false),
@@ -328,25 +308,20 @@ impl Methods<'_> {
         let mut functions = Vec::new();
         let mut common = Vec::new();
         for (name, (mut entry, specific)) in descriptors {
-            let signature = match name {
-                "declare" => Some(("metric", 2, 3)),
-                "with_namespace" => Some(("receiver", 1, 1)),
-                "image" => Some(("dimension", 0, 1)),
-                _ => Method::from_name(name)
-                    .and_then(Method::display_signature)
-                    .map(|(result, min, max)| {
-                        // Method arity excludes the receiver passed to the scalar call.
-                        (
-                            result,
-                            min.saturating_sub(1),
-                            if max == usize::MAX {
-                                max
-                            } else {
-                                max.saturating_sub(1)
-                            },
-                        )
-                    }),
-            };
+            let signature = Method::from_name(name)
+                .and_then(Method::display_signature)
+                .map(|(result, min, max)| {
+                    // Method arity excludes the receiver passed to the scalar call.
+                    (
+                        result,
+                        min.saturating_sub(1),
+                        if max == usize::MAX {
+                            max
+                        } else {
+                            max.saturating_sub(1)
+                        },
+                    )
+                });
             entry.signature = signature.map(|(result, min, max)| MethodSignature {
                 result: result.into(),
                 min_arguments: min,
@@ -372,6 +347,7 @@ pub(crate) enum Evaluation {
     Window,
     Top,
     Case,
+    Construction,
     Basic(BasicMethod),
 }
 pub(crate) enum BasicMethod {
@@ -383,6 +359,55 @@ pub(crate) enum BasicMethod {
 }
 
 type Signature = (&'static str, usize, usize);
+
+#[derive(Clone, Copy)]
+enum ResultKind {
+    Expression,
+    Dimension,
+    Receiver,
+}
+
+#[derive(Clone, Copy)]
+struct Construction {
+    result: ResultKind,
+    adapter: bool,
+}
+
+impl Construction {
+    const EXPRESSION: Self = Self::call(ResultKind::Expression);
+
+    const fn call(result: ResultKind) -> Self {
+        Self {
+            result,
+            adapter: false,
+        }
+    }
+
+    const fn adapter(result: ResultKind) -> Self {
+        Self {
+            result,
+            adapter: true,
+        }
+    }
+}
+
+/// Describe native construction using static SDK capabilities only.
+pub fn builtin_method_construction(
+    name: &str,
+    receiver_is_dimension: bool,
+) -> (Option<&'static str>, bool) {
+    let Some(method) = Method::from_name(name) else {
+        // Unknown names still travel in ordinary call declarations for Rust diagnostics.
+        return (None, false);
+    };
+    let construction = method.construction();
+    let dimension = match construction.result {
+        ResultKind::Expression => false,
+        ResultKind::Dimension => true,
+        ResultKind::Receiver => receiver_is_dimension,
+    };
+    (construction.adapter.then(|| method.name()), dimension)
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum SqlSyntax {
@@ -402,7 +427,7 @@ pub(crate) enum SqlSyntax {
 
 macro_rules! builtins {
     (
-        methods { $($method:ident => $name:literal, $evaluation:expr, $display:expr;)* }
+        methods { $($method:ident => $name:literal, $evaluation:expr, $display:expr $(, $construction:expr)?;)* }
         scalar { $($scalar:ident => $call:expr, $result:literal, $min:expr, $max:expr, $syntax:expr;)* }
     ) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -422,6 +447,11 @@ macro_rules! builtins {
             pub(crate) fn evaluator(self) -> Evaluation {
                 match self {
                     $(Self::$method => $evaluation,)*
+                }
+            }
+            fn construction(self) -> Construction {
+                match self {
+                    $(Self::$method => builtins!(@construction $($construction)?),)*
                 }
             }
             fn display_signature(self) -> Option<Signature> {
@@ -450,6 +480,8 @@ macro_rules! builtins {
             }
         }
     };
+    (@construction) => { Construction::EXPRESSION };
+    (@construction $construction:expr) => { $construction };
 }
 
 use BasicMethod::{Operation as Direct, Special};
@@ -476,7 +508,13 @@ builtins! {
         Case => "case", Evaluation::Case, None;
         Literal => "literal", Basic(Special), None;
         AsType => "as_type", Basic(Special), None;
-        Filter => "filter", Basic(Special), None;
+        Filter => "filter", Basic(Special), Some(("receiver", 2, 2)), Construction::call(ResultKind::Receiver);
+        Defined => "defined", Evaluation::Construction, Some(("dimension", 1, 1)), Construction::call(ResultKind::Dimension);
+        Image => "image", Evaluation::Construction, Some(("dimension", 1, 2)), Construction::adapter(ResultKind::Dimension);
+        Declare => "declare", Evaluation::Construction, Some(("metric", 3, 4)), Construction::adapter(ResultKind::Expression);
+        WithNamespace => "with_namespace", Evaluation::Construction, Some(("receiver", 2, 2)), Construction::adapter(ResultKind::Receiver);
+        From => "from", Evaluation::Construction, Some(("receiver", 4, 4)), Construction::adapter(ResultKind::Receiver);
+        MaterializedAs => "materialized_as", Evaluation::Construction, Some(("source", 2, 2)), Construction::adapter(ResultKind::Expression);
         Contains => "contains", Basic(BasicMethod::Contains), Some(ScalarCall::Contains.arity());
         Coalesce => "coalesce", Basic(Direct(Operation::Coalesce)), None;
         Choose => "choose", Basic(Direct(Operation::Choose)), None;
@@ -558,4 +596,26 @@ impl ScalarCall {
         let (_, carrier, minimum, maximum) = self.signature();
         (carrier, minimum, maximum)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn dimension_completions_offer_defined_and_exclude_removed_methods() {
+    let groups = ["typeql.symbol".into(), "typeql.row_transform".into()];
+    let (specific, common) = Methods {
+        groups: &groups,
+        shape: crate::model::MetricShape::Row,
+        storage: crate::storage_kind::StorageKind::Number,
+        dimension: true,
+        temporal: None,
+    }
+    .describe();
+    let names: Vec<_> = specific
+        .iter()
+        .chain(&common)
+        .map(|method| method.name.as_str())
+        .collect();
+    assert!(names.contains(&"defined"), "missing defined in {names:?}");
+    assert!(!names.contains(&"doc"), "unexpected doc in {names:?}");
+    assert!(!names.contains(&"rename"), "unexpected rename in {names:?}");
 }

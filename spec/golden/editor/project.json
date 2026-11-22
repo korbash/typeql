@@ -282,12 +282,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "cube",
-            "sortText": "1_cube"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "days",
             "sortText": "1_days"
           },
@@ -332,12 +326,6 @@
             "kind": 3,
             "label": "one_of",
             "sortText": "1_one_of"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "pair",
-            "sortText": "1_pair"
           },
           {
             "detail": "Lua function",
@@ -786,12 +774,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "cube",
-            "sortText": "1_cube"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "days",
             "sortText": "1_days"
           },
@@ -836,12 +818,6 @@
             "kind": 3,
             "label": "one_of",
             "sortText": "1_one_of"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "pair",
-            "sortText": "1_pair"
           },
           {
             "detail": "Lua function",
@@ -1518,12 +1494,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "cube",
-            "sortText": "1_cube"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "days",
             "sortText": "1_days"
           },
@@ -1568,12 +1538,6 @@
             "kind": 3,
             "label": "one_of",
             "sortText": "1_one_of"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "pair",
-            "sortText": "1_pair"
           },
           {
             "detail": "Lua function",
@@ -1709,17 +1673,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
-        },
-        "range": {
-          "end": {
-            "character": 7,
-            "line": 4
-          },
-          "start": {
-            "character": 0,
-            "line": 4
-          }
+          "value": "**namespace:** `example`"
         }
       }
     ],
@@ -1731,7 +1685,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -1850,7 +1804,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`dimension`](file://$SDK_ROOT/lua/typeql/init.lua#function:dimension)\n\n```lua\ndimension(representation, options)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`dimension`](file://$SDK_ROOT/lua/typeql/init.lua#function:dimension)\n\n```lua\ndimension(...)\n```"
         },
         "range": {
           "end": {
@@ -2061,12 +2015,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "cube",
-            "sortText": "1_cube"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "days",
             "sortText": "1_days"
           },
@@ -2111,12 +2059,6 @@
             "kind": 3,
             "label": "one_of",
             "sortText": "1_one_of"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "pair",
-            "sortText": "1_pair"
           },
           {
             "detail": "Lua function",
@@ -2343,148 +2285,12 @@
     [
       "examples/project.lua",
       "hover",
-      4,
-      28,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**namespace:** `typeql`"
-        }
-      }
-    ],
-    [
-      "examples/project.lua",
-      "hover",
-      4,
-      31,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
-        },
-        "range": {
-          "end": {
-            "character": 37,
-            "line": 4
-          },
-          "start": {
-            "character": 31,
-            "line": 4
-          }
-        }
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      4,
-      32,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Number",
-            "kind": 7,
-            "label": "Number",
-            "sortText": "1_Number"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      4,
-      33,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Number",
-            "kind": 7,
-            "label": "Number",
-            "sortText": "1_Number"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      4,
-      34,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Number",
-            "kind": 7,
-            "label": "Number",
-            "sortText": "1_Number"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      4,
-      35,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Number",
-            "kind": 7,
-            "label": "Number",
-            "sortText": "1_Number"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      4,
-      36,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Number",
-            "kind": 7,
-            "label": "Number",
-            "sortText": "1_Number"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "completion",
-      4,
-      37,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Number",
-            "kind": 7,
-            "label": "Number",
-            "sortText": "1_Number"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/project.lua",
-      "hover",
       5,
       6,
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -2518,7 +2324,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -2625,7 +2431,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -2670,76 +2476,10 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "abs",
-            "sortText": "2_abs"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "ceil",
-            "sortText": "2_ceil"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "floor",
-            "sortText": "2_floor"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "round",
-            "sortText": "2_round"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "to_datetime",
-            "sortText": "2_to_datetime"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "to_string",
-            "sortText": "2_to_string"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "*",
-            "sortText": "3_*"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "+",
-            "sortText": "3_+"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "-",
-            "sortText": "3_-"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "/",
-            "sortText": "3_/"
-          },
-          {
             "detail": "Common function · Symbol",
             "kind": 2,
             "label": "as_type",
             "sortText": "3_as_type"
-          },
-          {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "avg",
-            "sortText": "3_avg"
           },
           {
             "detail": "Common function · Symbol",
@@ -2760,22 +2500,16 @@
             "sortText": "3_count"
           },
           {
-            "detail": "Common function · Dimension",
-            "kind": 2,
-            "label": "cube",
-            "sortText": "3_cube"
-          },
-          {
             "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "declare",
             "sortText": "3_declare"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
-            "label": "doc",
-            "sortText": "3_doc"
+            "label": "defined",
+            "sortText": "3_defined"
           },
           {
             "detail": "Common function · Comparable",
@@ -2788,18 +2522,6 @@
             "kind": 2,
             "label": "from",
             "sortText": "3_from"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "gt",
-            "sortText": "3_gt"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "gte",
-            "sortText": "3_gte"
           },
           {
             "detail": "Common function · Symbol",
@@ -2826,34 +2548,10 @@
             "sortText": "3_literal"
           },
           {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "lt",
-            "sortText": "3_lt"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "lte",
-            "sortText": "3_lte"
-          },
-          {
             "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "materialized_as",
             "sortText": "3_materialized_as"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "max",
-            "sortText": "3_max"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "min",
-            "sortText": "3_min"
           },
           {
             "detail": "Common function · Comparable",
@@ -2874,22 +2572,10 @@
             "sortText": "3_row_number"
           },
           {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "sum",
-            "sortText": "3_sum"
-          },
-          {
             "detail": "Common function · Dimension",
             "kind": 2,
             "label": "top",
             "sortText": "3_top"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "unary -",
-            "sortText": "3_unary -"
           },
           {
             "detail": "Common function · AggregateAny",
@@ -2921,10 +2607,10 @@
             "sortText": "3_declare"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
-            "label": "doc",
-            "sortText": "3_doc"
+            "label": "defined",
+            "sortText": "3_defined"
           }
         ]
       }
@@ -2942,6 +2628,12 @@
             "kind": 2,
             "label": "declare",
             "sortText": "3_declare"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "defined",
+            "sortText": "3_defined"
           }
         ]
       }
@@ -3051,7 +2743,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3262,12 +2954,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "cube",
-            "sortText": "1_cube"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "days",
             "sortText": "1_days"
           },
@@ -3312,12 +2998,6 @@
             "kind": 3,
             "label": "one_of",
             "sortText": "1_one_of"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "pair",
-            "sortText": "1_pair"
           },
           {
             "detail": "Lua function",
@@ -3492,7 +3172,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3537,76 +3217,10 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "abs",
-            "sortText": "2_abs"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "ceil",
-            "sortText": "2_ceil"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "floor",
-            "sortText": "2_floor"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "round",
-            "sortText": "2_round"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "to_datetime",
-            "sortText": "2_to_datetime"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "to_string",
-            "sortText": "2_to_string"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "*",
-            "sortText": "3_*"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "+",
-            "sortText": "3_+"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "-",
-            "sortText": "3_-"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "/",
-            "sortText": "3_/"
-          },
-          {
             "detail": "Common function · Symbol",
             "kind": 2,
             "label": "as_type",
             "sortText": "3_as_type"
-          },
-          {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "avg",
-            "sortText": "3_avg"
           },
           {
             "detail": "Common function · Symbol",
@@ -3627,22 +3241,16 @@
             "sortText": "3_count"
           },
           {
-            "detail": "Common function · Dimension",
-            "kind": 2,
-            "label": "cube",
-            "sortText": "3_cube"
-          },
-          {
             "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "declare",
             "sortText": "3_declare"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
-            "label": "doc",
-            "sortText": "3_doc"
+            "label": "defined",
+            "sortText": "3_defined"
           },
           {
             "detail": "Common function · Comparable",
@@ -3655,18 +3263,6 @@
             "kind": 2,
             "label": "from",
             "sortText": "3_from"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "gt",
-            "sortText": "3_gt"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "gte",
-            "sortText": "3_gte"
           },
           {
             "detail": "Common function · Symbol",
@@ -3693,34 +3289,10 @@
             "sortText": "3_literal"
           },
           {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "lt",
-            "sortText": "3_lt"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "lte",
-            "sortText": "3_lte"
-          },
-          {
             "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "materialized_as",
             "sortText": "3_materialized_as"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "max",
-            "sortText": "3_max"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "min",
-            "sortText": "3_min"
           },
           {
             "detail": "Common function · Comparable",
@@ -3741,22 +3313,10 @@
             "sortText": "3_row_number"
           },
           {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "sum",
-            "sortText": "3_sum"
-          },
-          {
             "detail": "Common function · Dimension",
             "kind": 2,
             "label": "top",
             "sortText": "3_top"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "unary -",
-            "sortText": "3_unary -"
           },
           {
             "detail": "Common function · AggregateAny",
@@ -3788,10 +3348,10 @@
             "sortText": "3_declare"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
-            "label": "doc",
-            "sortText": "3_doc"
+            "label": "defined",
+            "sortText": "3_defined"
           }
         ]
       }
@@ -3809,6 +3369,12 @@
             "kind": 2,
             "label": "declare",
             "sortText": "3_declare"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "defined",
+            "sortText": "3_defined"
           }
         ]
       }
@@ -3918,7 +3484,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4129,12 +3695,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "cube",
-            "sortText": "1_cube"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "days",
             "sortText": "1_days"
           },
@@ -4179,12 +3739,6 @@
             "kind": 3,
             "label": "one_of",
             "sortText": "1_one_of"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "pair",
-            "sortText": "1_pair"
           },
           {
             "detail": "Lua function",
@@ -4359,7 +3913,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4404,76 +3958,10 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "abs",
-            "sortText": "2_abs"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "ceil",
-            "sortText": "2_ceil"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "floor",
-            "sortText": "2_floor"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "round",
-            "sortText": "2_round"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "to_datetime",
-            "sortText": "2_to_datetime"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "to_string",
-            "sortText": "2_to_string"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "*",
-            "sortText": "3_*"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "+",
-            "sortText": "3_+"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "-",
-            "sortText": "3_-"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "/",
-            "sortText": "3_/"
-          },
-          {
             "detail": "Common function · Symbol",
             "kind": 2,
             "label": "as_type",
             "sortText": "3_as_type"
-          },
-          {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "avg",
-            "sortText": "3_avg"
           },
           {
             "detail": "Common function · Symbol",
@@ -4494,22 +3982,16 @@
             "sortText": "3_count"
           },
           {
-            "detail": "Common function · Dimension",
-            "kind": 2,
-            "label": "cube",
-            "sortText": "3_cube"
-          },
-          {
             "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "declare",
             "sortText": "3_declare"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
-            "label": "doc",
-            "sortText": "3_doc"
+            "label": "defined",
+            "sortText": "3_defined"
           },
           {
             "detail": "Common function · Comparable",
@@ -4522,18 +4004,6 @@
             "kind": 2,
             "label": "from",
             "sortText": "3_from"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "gt",
-            "sortText": "3_gt"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "gte",
-            "sortText": "3_gte"
           },
           {
             "detail": "Common function · Symbol",
@@ -4560,34 +4030,10 @@
             "sortText": "3_literal"
           },
           {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "lt",
-            "sortText": "3_lt"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "lte",
-            "sortText": "3_lte"
-          },
-          {
             "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "materialized_as",
             "sortText": "3_materialized_as"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "max",
-            "sortText": "3_max"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "min",
-            "sortText": "3_min"
           },
           {
             "detail": "Common function · Comparable",
@@ -4608,22 +4054,10 @@
             "sortText": "3_row_number"
           },
           {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "sum",
-            "sortText": "3_sum"
-          },
-          {
             "detail": "Common function · Dimension",
             "kind": 2,
             "label": "top",
             "sortText": "3_top"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "unary -",
-            "sortText": "3_unary -"
           },
           {
             "detail": "Common function · AggregateAny",
@@ -4655,10 +4089,10 @@
             "sortText": "3_declare"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
-            "label": "doc",
-            "sortText": "3_doc"
+            "label": "defined",
+            "sortText": "3_defined"
           }
         ]
       }
@@ -4676,6 +4110,12 @@
             "kind": 2,
             "label": "declare",
             "sortText": "3_declare"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "defined",
+            "sortText": "3_defined"
           }
         ]
       }
@@ -4785,7 +4225,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4996,12 +4436,6 @@
           {
             "detail": "Lua function",
             "kind": 3,
-            "label": "cube",
-            "sortText": "1_cube"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
             "label": "days",
             "sortText": "1_days"
           },
@@ -5046,12 +4480,6 @@
             "kind": 3,
             "label": "one_of",
             "sortText": "1_one_of"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "pair",
-            "sortText": "1_pair"
           },
           {
             "detail": "Lua function",
@@ -5238,7 +4666,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**Binding:** [`example.next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5260,7 +4688,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**Binding:** [`example.next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**Binding:** [`example.next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5331,240 +4759,6 @@
             "kind": 5,
             "label": "next_amount",
             "sortText": "1_next_amount"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "abs",
-            "sortText": "2_abs"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "ceil",
-            "sortText": "2_ceil"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "floor",
-            "sortText": "2_floor"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "round",
-            "sortText": "2_round"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "to_datetime",
-            "sortText": "2_to_datetime"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "to_string",
-            "sortText": "2_to_string"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "*",
-            "sortText": "3_*"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "+",
-            "sortText": "3_+"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "-",
-            "sortText": "3_-"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "/",
-            "sortText": "3_/"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "as_type",
-            "sortText": "3_as_type"
-          },
-          {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "avg",
-            "sortText": "3_avg"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "case",
-            "sortText": "3_case"
-          },
-          {
-            "detail": "Common function · Nullable",
-            "kind": 2,
-            "label": "coalesce",
-            "sortText": "3_coalesce"
-          },
-          {
-            "detail": "Common function · AggregateAny",
-            "kind": 2,
-            "label": "count",
-            "sortText": "3_count"
-          },
-          {
-            "detail": "Common function · Dimension",
-            "kind": 2,
-            "label": "cube",
-            "sortText": "3_cube"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "doc",
-            "sortText": "3_doc"
-          },
-          {
-            "detail": "Common function · Comparable",
-            "kind": 2,
-            "label": "eq",
-            "sortText": "3_eq"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "from",
-            "sortText": "3_from"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "gt",
-            "sortText": "3_gt"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "gte",
-            "sortText": "3_gte"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "is",
-            "sortText": "3_is"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "is_not",
-            "sortText": "3_is_not"
-          },
-          {
-            "detail": "Common function · Window",
-            "kind": 2,
-            "label": "lag",
-            "sortText": "3_lag"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "literal",
-            "sortText": "3_literal"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "lt",
-            "sortText": "3_lt"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "lte",
-            "sortText": "3_lte"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "materialized_as",
-            "sortText": "3_materialized_as"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "max",
-            "sortText": "3_max"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "min",
-            "sortText": "3_min"
-          },
-          {
-            "detail": "Common function · Comparable",
-            "kind": 2,
-            "label": "ne",
-            "sortText": "3_ne"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "parameter",
-            "sortText": "3_parameter"
-          },
-          {
-            "detail": "Common function · Window",
-            "kind": 2,
-            "label": "row_number",
-            "sortText": "3_row_number"
-          },
-          {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "sum",
-            "sortText": "3_sum"
-          },
-          {
-            "detail": "Common function · Dimension",
-            "kind": 2,
-            "label": "top",
-            "sortText": "3_top"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "unary -",
-            "sortText": "3_unary -"
-          },
-          {
-            "detail": "Common function · AggregateAny",
-            "kind": 2,
-            "label": "uniq",
-            "sortText": "3_uniq"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "with_namespace",
-            "sortText": "3_with_namespace"
           }
         ]
       }
@@ -5586,12 +4780,6 @@
             "kind": 5,
             "label": "next_amount",
             "sortText": "1_next_amount"
-          },
-          {
-            "detail": "Common function · Comparable",
-            "kind": 2,
-            "label": "ne",
-            "sortText": "3_ne"
           }
         ]
       }
@@ -5613,12 +4801,6 @@
             "kind": 5,
             "label": "next_amount",
             "sortText": "1_next_amount"
-          },
-          {
-            "detail": "Common function · Comparable",
-            "kind": 2,
-            "label": "ne",
-            "sortText": "3_ne"
           }
         ]
       }
@@ -5820,7 +5002,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5842,7 +5024,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5883,24 +5065,6 @@
             "kind": 5,
             "label": "amount",
             "sortText": "1_amount"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "abs",
-            "sortText": "2_abs"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "as_type",
-            "sortText": "3_as_type"
-          },
-          {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "avg",
-            "sortText": "3_avg"
           }
         ]
       }
@@ -6018,7 +5182,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -6040,7 +5204,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -6062,7 +5226,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -6133,240 +5297,6 @@
             "kind": 5,
             "label": "next_amount",
             "sortText": "1_next_amount"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "abs",
-            "sortText": "2_abs"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "ceil",
-            "sortText": "2_ceil"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "floor",
-            "sortText": "2_floor"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "round",
-            "sortText": "2_round"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "to_datetime",
-            "sortText": "2_to_datetime"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "to_string",
-            "sortText": "2_to_string"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "*",
-            "sortText": "3_*"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "+",
-            "sortText": "3_+"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "-",
-            "sortText": "3_-"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "/",
-            "sortText": "3_/"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "as_type",
-            "sortText": "3_as_type"
-          },
-          {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "avg",
-            "sortText": "3_avg"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "case",
-            "sortText": "3_case"
-          },
-          {
-            "detail": "Common function · Nullable",
-            "kind": 2,
-            "label": "coalesce",
-            "sortText": "3_coalesce"
-          },
-          {
-            "detail": "Common function · AggregateAny",
-            "kind": 2,
-            "label": "count",
-            "sortText": "3_count"
-          },
-          {
-            "detail": "Common function · Dimension",
-            "kind": 2,
-            "label": "cube",
-            "sortText": "3_cube"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "doc",
-            "sortText": "3_doc"
-          },
-          {
-            "detail": "Common function · Comparable",
-            "kind": 2,
-            "label": "eq",
-            "sortText": "3_eq"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "from",
-            "sortText": "3_from"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "gt",
-            "sortText": "3_gt"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "gte",
-            "sortText": "3_gte"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "is",
-            "sortText": "3_is"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "is_not",
-            "sortText": "3_is_not"
-          },
-          {
-            "detail": "Common function · Window",
-            "kind": 2,
-            "label": "lag",
-            "sortText": "3_lag"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "literal",
-            "sortText": "3_literal"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "lt",
-            "sortText": "3_lt"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "lte",
-            "sortText": "3_lte"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "materialized_as",
-            "sortText": "3_materialized_as"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "max",
-            "sortText": "3_max"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "min",
-            "sortText": "3_min"
-          },
-          {
-            "detail": "Common function · Comparable",
-            "kind": 2,
-            "label": "ne",
-            "sortText": "3_ne"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "parameter",
-            "sortText": "3_parameter"
-          },
-          {
-            "detail": "Common function · Window",
-            "kind": 2,
-            "label": "row_number",
-            "sortText": "3_row_number"
-          },
-          {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "sum",
-            "sortText": "3_sum"
-          },
-          {
-            "detail": "Common function · Dimension",
-            "kind": 2,
-            "label": "top",
-            "sortText": "3_top"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "unary -",
-            "sortText": "3_unary -"
-          },
-          {
-            "detail": "Common function · AggregateAny",
-            "kind": 2,
-            "label": "uniq",
-            "sortText": "3_uniq"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "with_namespace",
-            "sortText": "3_with_namespace"
           }
         ]
       }
@@ -6398,24 +5328,6 @@
             "kind": 5,
             "label": "amount",
             "sortText": "1_amount"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "abs",
-            "sortText": "2_abs"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "as_type",
-            "sortText": "3_as_type"
-          },
-          {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "avg",
-            "sortText": "3_avg"
           }
         ]
       }
@@ -6533,7 +5445,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Binding:** [`example.adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -6555,7 +5467,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Binding:** [`example.adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Binding:** [`example.adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -6626,240 +5538,6 @@
             "kind": 5,
             "label": "next_amount",
             "sortText": "1_next_amount"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "abs",
-            "sortText": "2_abs"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "ceil",
-            "sortText": "2_ceil"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "floor",
-            "sortText": "2_floor"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "round",
-            "sortText": "2_round"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "to_datetime",
-            "sortText": "2_to_datetime"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "to_string",
-            "sortText": "2_to_string"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "*",
-            "sortText": "3_*"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "+",
-            "sortText": "3_+"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "-",
-            "sortText": "3_-"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "/",
-            "sortText": "3_/"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "as_type",
-            "sortText": "3_as_type"
-          },
-          {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "avg",
-            "sortText": "3_avg"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "case",
-            "sortText": "3_case"
-          },
-          {
-            "detail": "Common function · Nullable",
-            "kind": 2,
-            "label": "coalesce",
-            "sortText": "3_coalesce"
-          },
-          {
-            "detail": "Common function · AggregateAny",
-            "kind": 2,
-            "label": "count",
-            "sortText": "3_count"
-          },
-          {
-            "detail": "Common function · Dimension",
-            "kind": 2,
-            "label": "cube",
-            "sortText": "3_cube"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "doc",
-            "sortText": "3_doc"
-          },
-          {
-            "detail": "Common function · Comparable",
-            "kind": 2,
-            "label": "eq",
-            "sortText": "3_eq"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "from",
-            "sortText": "3_from"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "gt",
-            "sortText": "3_gt"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "gte",
-            "sortText": "3_gte"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "is",
-            "sortText": "3_is"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "is_not",
-            "sortText": "3_is_not"
-          },
-          {
-            "detail": "Common function · Window",
-            "kind": 2,
-            "label": "lag",
-            "sortText": "3_lag"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "literal",
-            "sortText": "3_literal"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "lt",
-            "sortText": "3_lt"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "lte",
-            "sortText": "3_lte"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "materialized_as",
-            "sortText": "3_materialized_as"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "max",
-            "sortText": "3_max"
-          },
-          {
-            "detail": "Common function · Ordered",
-            "kind": 2,
-            "label": "min",
-            "sortText": "3_min"
-          },
-          {
-            "detail": "Common function · Comparable",
-            "kind": 2,
-            "label": "ne",
-            "sortText": "3_ne"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "parameter",
-            "sortText": "3_parameter"
-          },
-          {
-            "detail": "Common function · Window",
-            "kind": 2,
-            "label": "row_number",
-            "sortText": "3_row_number"
-          },
-          {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "sum",
-            "sortText": "3_sum"
-          },
-          {
-            "detail": "Common function · Dimension",
-            "kind": 2,
-            "label": "top",
-            "sortText": "3_top"
-          },
-          {
-            "detail": "Common function · Operator",
-            "kind": 24,
-            "label": "unary -",
-            "sortText": "3_unary -"
-          },
-          {
-            "detail": "Common function · AggregateAny",
-            "kind": 2,
-            "label": "uniq",
-            "sortText": "3_uniq"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "with_namespace",
-            "sortText": "3_with_namespace"
           }
         ]
       }
@@ -6891,24 +5569,6 @@
             "kind": 5,
             "label": "amount",
             "sortText": "1_amount"
-          },
-          {
-            "detail": "TypeQL function · Number",
-            "kind": 2,
-            "label": "abs",
-            "sortText": "2_abs"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "as_type",
-            "sortText": "3_as_type"
-          },
-          {
-            "detail": "Common function · AggregateNumber",
-            "kind": 2,
-            "label": "avg",
-            "sortText": "3_avg"
           }
         ]
       }
@@ -7068,7 +5728,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `defined()`, `doc()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -7112,7 +5772,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `cube()`, `declare()`, `doc()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {

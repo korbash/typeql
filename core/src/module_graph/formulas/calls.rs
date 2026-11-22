@@ -37,6 +37,23 @@ impl Graph {
         let method = Method::from_name(name)
             .ok_or_else(|| CoreError::Invalid(format!("no method {name} for receiver")))?;
         let arguments = syntax.arguments.iter().collect::<Vec<_>>();
+        if method == Method::Defined {
+            if !arguments.is_empty() {
+                return Err("defined expects no arguments".into());
+            }
+            return Ok(CellFormula {
+                operation: Operation::Defined,
+                inputs: vec![CellInput::Cell(receiver)],
+            });
+        }
+        if matches!(
+            method.evaluator(),
+            crate::operations::Evaluation::Construction
+        ) {
+            return Err(CoreError::Invalid(format!(
+                "{name} requires a builder declaration"
+            )));
+        }
         if method == Method::Case {
             return self.case_formula(receiver, &arguments);
         }
