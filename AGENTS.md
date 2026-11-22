@@ -66,6 +66,7 @@ Key rules:
 - Return a dimension for display: its facts are rows, visible applicable metric
   names are columns. There is no tq.result or separate select-column entity.
   Show direct metrics; related facts are references, not recursively expanded fields.
+- `D._value = expr` accepts any well-typed TypeQL formula on D that SQL can return as one scalar per fact with a statically known column type. The cell may be NULL. Apply display only in the output projection. Reading `_value` inside a formula is invalid. Keep typed keys for grouping, images and inverse lookup. See semantics §7.8.
 - Physical tables are bindings representing dimensions and selected expressions;
   logical cells and types never depend on them. SQL = plan + bindings.
   Prototype recovery uses mandatory explicit from builders, selected namespace
