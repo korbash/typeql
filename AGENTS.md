@@ -20,7 +20,7 @@ Key rules:
   Only declared bases (including base descendants) admit `:declare`; derived dimensions admit formulas. A relation may return a derived union.
   Anonymous base properties are absent; computed expressions may be anonymous.
   For a published receiver, `Receiver.name = expression` publishes a metric on that exact domain, using
-  `tq.set_default_namespace(ns)` or `Receiver.with_namespace(ns)`.
+  `tq.set_default_namespace(ns)` or `Receiver:with_namespace(ns)`.
 - Object keys are `(namespace, name)`; metric keys include the exact declaration domain.
   A static type hash cannot identify that domain; different formula hashes do not
   prove unequal sets. Report a duplicate only for proven equal domains, and
@@ -40,8 +40,8 @@ Key rules:
   (`Deal.buyer`). There are no reverse collections such as `User.deals`;
   aggregate with `by` and publish the result as an ordinary metric.
 - `by = key` uses a scalar metric or a tuple-valued metric. Aggregates introduce no names. `key:image()` enumerates distinct non-null output facts; `:defined()` selects input facts. Named tuples supply roles; `key:image{"buyer", "day"}` names positional projections and `email:image{"address"}` names the scalar identity projection. A tuple with a null component is still a fact.
-- Prepare image fields and measures locally. Assigning the dimension to a namespace publishes the object and all prepared fields atomically, in the default metric namespace or the explicit `Days.with_namespace(reports)` destination. A published alias adds only an object key.
-- The public API has one spelling per operation. Absent: `tq.ns`, `tq.intersect_types`,
+- Prepare image fields and measures locally. Assigning the dimension to a namespace publishes the object and all prepared fields atomically, in the default metric namespace or in `reports` with `shop:with_fields_in(reports).Days = Days`. A published alias adds only an object key. Returning a local image displays its prepared fields and applicable visible metrics using the ordinary candidate selection. A qualified receiver view reads only published metrics from that view.
+- The public API has one spelling per operation. Absent: `tq.cube`, `:cube()`, `:keys`, `tq.pair`, `tq.ns`, `tq.intersect_types`,
   the function forms `tq.defined`, `tq.as_type`, `tq.literal`, `tq.second`…`tq.year`,
   `tq.is_dimension`, `tq.is_metric`, and the methods `nest`, `assign`, `drop`,
   `describe`, `alias`. Use `tq.namespace` and the methods `x:defined()`,

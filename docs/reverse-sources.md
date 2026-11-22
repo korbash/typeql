@@ -27,11 +27,11 @@
 -- storage/money.lua; Money уже объявлен в базовой схеме.
 local Money = tq.namespace("domain").Money
 local schema = tq.namespace("money_schema")
-local logical = Money.with_namespace(schema)
+local logical = Money:with_namespace(schema)
 local storage = tq.file_namespace("storage")
 tq.use(storage)
 
-local out = Money.with_namespace(storage)
+local out = Money:with_namespace(storage)
 out.operation_id = logical.id
 out.amount_cents = logical.amount * 100
 out.created_at = logical.created_at
@@ -45,7 +45,7 @@ return Money:materialized_as {
 Это утверждение о существующей таблице, не создание таблицы и не ETL.
 Обычный `materialized_as` берёт метрики из области файла. Для явного ограничения
 допустим тот же квалифицированный получатель:
-`Money.with_namespace(storage):materialized_as { ... }`.
+`Money:with_namespace(storage):materialized_as { ... }`.
 Он не меняет Money и не создаёт result/model.
 
 Колонки фиксируются относительно namespace/view автора представления.
@@ -64,7 +64,7 @@ return Money:materialized_as {
 схема объявляется обычными dimension/declare и не выводится из строк каталога:
 
 ```lua
-local kind = Kind.with_namespace(schema)
+local kind = Kind:with_namespace(schema)
 kind:declare("id", tq.String, { inverse = true })
 kind:declare("title", tq.String)
 kind:declare("enabled", tq.Bool | nil)
@@ -77,8 +77,8 @@ local source = tq.catalog {
 }
 local decoded = tq.file_namespace("catalog_decoder")
 kind:from(source, function(read)
-    local raw = read.with_namespace(source.columns)
-    local out = read.with_namespace(decoded)
+    local raw = read:with_namespace(source.columns)
+    local out = read:with_namespace(decoded)
     out.id = raw.id; out.title = raw.title; out.enabled = raw.enabled
     return out
 end, { identity = "id" })
@@ -101,7 +101,7 @@ schema/view в одном модуле; это локальный ключ пр�
 ## Явное восстановление: полная форма
 
 ```lua
-Target.with_namespace(target_view):from(source, builder, {
+Target:with_namespace(target_view):from(source, builder, {
     identity = "id",
 })
 ```
@@ -131,7 +131,7 @@ Target.with_namespace(target_view):from(source, builder, {
 ```lua
 local Money = tq.namespace("domain").Money
 local schema = tq.namespace("money_schema")
-local money = Money.with_namespace(schema)
+local money = Money:with_namespace(schema)
 money:declare("id", tq.String, { inverse = true })
 money:declare("amount", tq.Number)
 money:declare("created_at", tq.Time)
@@ -148,16 +148,16 @@ local target = schema:only { "id", "amount", "created_at" }
 local decoded = tq.file_namespace("decoded")
 local Operations = require("storage.operations")
 
-Money.with_namespace(target):from(Operations, function(read)
-    local raw = read.with_namespace(Operations.columns)
+Money:with_namespace(target):from(Operations, function(read)
+    local raw = read:with_namespace(Operations.columns)
     local money = raw:filter(raw.kind:eq("money"))
-    local out = money.with_namespace(decoded)
+    local out = money:with_namespace(decoded)
 
     out.id = raw.operation_id
     out.amount = raw.amount_cents / 100
     out.created_at = raw.created_at
 
-    return money.with_namespace(decoded)
+    return money:with_namespace(decoded)
 end, { identity = "id" })
 ```
 

@@ -1,50 +1,38 @@
 # Lua values and constant expressions
 
-Where the Lua API expects a value or expression, a Lua number, string or boolean
-is a constant expression. Its type is the exact singleton: `0` has type `{0}`,
-`"usd"` has type `{"usd"}`, and `false` has type `{false}`. Zero, false and an
-empty string are values, not missing arguments. Lua `nil` is the null fact in
-expressions, arguments, branches and results. Calls preserve explicit nil operands,
-including trailing ones. `T | nil` describes a nullable type, and `ns.x = nil`
-exports an always-null metric. In named options, nil means the option is omitted;
-a nil record field is absent. Reading an undeclared module global is an error.
+Where TypeQL expects an expression, a Lua number, string or boolean denotes a
+constant of its singleton type. Zero, the empty string and false are values.
+An explicit `nil` operand denotes the null fact, including a trailing argument
+in a positional call. `T | nil` is a nullable type. In a Lua options table a
+field set to nil is absent, so `m:sum{by = nil}` computes a grand total.
+Reading an undeclared module global is an error.
 
 ```lua
-local function usd(amount)
-  return tq.tuple { amount = amount, currency = "usd" }
-end
-local report = project:derive {
-  name = "Report",
-  metrics = { id = Rows.id, price = usd(Rows.amount), fee = usd(0), active = false },
-}
+local tq = require("typeql")
+local shop = tq.use("shop")
+tq.set_default_namespace(shop)
+shop.Order = tq.dimension()
+local Order = shop.Order
+Order:declare("amount", tq.Number | nil)
+
+Order.price = tq.tuple{amount = Order.amount, currency = "usd"}
+Order.fixed_fee = 0
+Order.active = false
+Order.discount = nil
+return Order
 ```
 
-`tq.tuple` accepts named fields or two positional components, with constants,
-expressions, or a mixture. A tuple of constants is a value without a row source.
-`tq.pair`, result fields, assignments, conditional expressions and metric formulas
-use the same value conversion. `tq.product` describes dimensions, so its inputs
-remain dimensions.
+The receiver supplies the domain for a constant formula. Here every order has
+a zero fixed fee and a null discount, including orders whose amount is null.
+`shop.discount = nil` is an error because a namespace assignment requires an
+object. Returning `Order` shows its facts even when a metric returns null.
 
-In a computed declaration, constants become constant functions on the input
-dimension. The input is inferred from the other metrics. If none provides rows,
-specify it on the declaration:
+Use `tq.tuple(a, b)` for a positional pair and `tq.tuple{x = a, y = b}` for
+named components. Both accept expressions and constants. A null result of a
+component expression leaves the other components intact. A tuple of constants
+needs no row source. Assigning it to a receiver gives the resulting metric its
+domain. `tq.product` takes dimensions and constructs their Cartesian product.
 
-```lua
-local fixed = project:derive {
-  name = "Fixed",
-  source = Rows,
-  metrics = { price = usd(0), active = false },
-}
-project:metric(Rows, "fixed_fee", function() return 0 end)
-```
-
-Without a source, an all-constant `derive` reports that it needs a source
-dimension. Constants do not select a physical table, generate rows, join sources,
-or filter existing facts. A nullable source field does not make a constant null
-or remove the row. A mixed tuple retains null in the affected component only.
-A source on a declaration must agree with the source of its metric expressions.
-
-`metric:literal(value[, dimension])` remains supported; the function form
-`tq.literal` is absent. Use the method when an
-explicit anchor or a semantic type is required. A bare Lua string stays a string;
-constant conversion does not parse dates or assign nominal entity types.
+Use `metric:literal(value[, dimension])` for an explicit anchor or semantic
+type. A bare string stays a string. See the [language semantics](semantics.md)
+for null propagation, publication and report columns.
