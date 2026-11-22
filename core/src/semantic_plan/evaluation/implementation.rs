@@ -8,6 +8,19 @@ impl Evaluator {
         formula: &CellFormula,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
+        if matches!(&formula.operation, Operation::ImplementationRecovery { .. }) {
+            let constraints = formula.inputs.iter().filter_map(|input| match input {
+                CellInput::Cell(cell) => Some(*cell),
+                CellInput::Name(_) => None,
+            });
+            return Completed::new(
+                Value::Composition {
+                    members: vec![],
+                    constraints: constraints.collect(),
+                },
+                StaticType::Composition(vec![]),
+            );
+        }
         let input = |index: usize,
                      fetch: &mut dyn FnMut(&CellId) -> Result<(CellFormula, Completed)>|
          -> Result<(CellId, Completed)> {

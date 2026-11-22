@@ -2,8 +2,7 @@ use super::*;
 use crate::semantic_plan::{identity::BuiltinKind, presentation};
 use crate::storage::{
     bindings::{
-        BindingCell, Contract, DeclaredConstraints, PhysicalBinding, Recovery, Representation,
-        Storage,
+        BindingCell, Contract, PhysicalBinding, Recovery, Representation, Storage,
     },
     CellName, NameMetadata, NameOwner, NameProvenance, Store,
 };
@@ -321,12 +320,6 @@ fn bind(
                 decoded_selection: named(store, &key, "decoded_selection", decoded_selection)?,
                 decoded_view: scope,
                 sources: [("rows".into(), read_key)].into(),
-                constraints: DeclaredConstraints {
-                    complete: true,
-                    unique: true,
-                    nonnull: true,
-                    identity_image: true,
-                },
             }),
         },
     )

@@ -78,6 +78,10 @@ pub(crate) enum Operation {
     Witness,
     ImplementationRead(String),
     ImplementationColumn(String),
+    ImplementationRecovery {
+        binding: String,
+        recovery: Box<crate::storage::bindings::Recovery>,
+    },
     Error(String),
     #[cfg(test)]
     Fixture(crate::storage::test_support::FixtureOperation),

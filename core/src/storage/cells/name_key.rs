@@ -58,6 +58,8 @@ pub enum ProjectName {
     DefaultNamespace(String),
     Binding(String),
     BindingInput { binding: String, slot: String },
+    Recovery { source: String, binding: String },
+    RecoverySource(String),
     ModuleReturn(String),
     CallOutput { call: String, name: String },
     LocalDimension { path: String, reference: String },
@@ -172,6 +174,10 @@ impl NameKey {
                 }),
                 None,
             ),
+            Self::Project(ProjectName::Recovery { source, .. }) => (
+                Some(Self::Project(ProjectName::RecoverySource(source.clone()))),
+                None,
+            ),
             _ => (None, None),
         };
         members.into_iter().chain(family)
@@ -204,6 +210,12 @@ impl NameKey {
 
     pub(super) const DISPLAY_PREFIX: &'static [u8] = &[6];
 
+    pub(super) fn recovery_prefix(source: &str) -> Vec<u8> {
+        let mut key = vec![7];
+        push_segment(&mut key, source);
+        key
+    }
+
     pub(super) fn call_output_prefix(call: &str) -> Vec<u8> {
         let mut key = vec![3];
         push_segment(&mut key, call);
@@ -226,6 +238,7 @@ impl NameKey {
             Self::Project(ProjectName::CallOutput { call, .. }) => Self::call_output_prefix(call),
             Self::Project(ProjectName::LocalDimension { path, .. }) => Self::local_dimension_prefix(path),
             Self::Project(ProjectName::DisplayValue(_)) => Self::DISPLAY_PREFIX.to_vec(),
+            Self::Project(ProjectName::Recovery { source, .. }) => Self::recovery_prefix(source),
             _ => vec![4],
         }
     }
@@ -262,7 +275,9 @@ impl std::fmt::Display for NameKey {
         match self.member() {
             Some((namespace, name)) => write!(f, "{namespace}.{name}"),
             None => match self {
-                Self::Project(ProjectName::Binding(name)) => write!(f, "binding {name}"),
+                Self::Project(
+                    ProjectName::Binding(name) | ProjectName::Recovery { binding: name, .. },
+                ) => write!(f, "binding {name}"),
                 _ => write!(f, "{self:?}"),
             },
         }

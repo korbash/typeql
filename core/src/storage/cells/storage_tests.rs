@@ -251,7 +251,7 @@ fn namespace_and_metric_ranges_separate_prefixes_domains_and_unicode() {
 
 #[test]
 fn schema_or_engine_mismatch_drops_old_key_types_without_decoding_rows() {
-    for mismatch in ["older", "newer", "engine"] {
+    for mismatch in ["older", "newer", "codec", "engine"] {
         let path = path();
         {
             let db = Store::open(&path).unwrap();
@@ -266,6 +266,7 @@ fn schema_or_engine_mismatch_drops_old_key_types_without_decoding_rows() {
                 match mismatch {
                     "older" => project.schema_version = SCHEMA_VERSION - 1,
                     "newer" => project.schema_version = SCHEMA_VERSION + 1,
+                    "codec" => project.codec_hash = "other-storage-codec".into(),
                     _ => project.engine_hash = "other-engine".into(),
                 }
                 meta.insert("project", encode(&project).unwrap().as_slice())

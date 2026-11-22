@@ -10,7 +10,7 @@ use crate::{
 #[cfg(test)]
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, CoreError>;
 mod arithmetic;
 mod bindings;
@@ -23,7 +23,7 @@ mod identity_tests;
 pub(crate) struct Graph {
     builtins: std::cell::RefCell<Option<builtins::Metadata>>,
     values: BTreeMap<String, AddressValue>,
-    recoveries: BTreeMap<String, bindings::RecoveryDeclaration>,
+    affected_recoveries: BTreeSet<crate::storage::CellNameKey>,
 }
 #[derive(Clone)]
 enum AddressValue {

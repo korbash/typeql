@@ -3,13 +3,9 @@ use super::*;
 use crate::lua_boundary::{
     DimensionInput, DisplayScope, ExpressionSite, NamedSource, PhysicalInput, TableBinding,
 };
-use crate::storage::{bindings::*, CellInput, CellNameKey, NameNamespace, ProjectName};
-
-pub(super) struct RecoveryDeclaration {
-    recovery: Recovery,
-    origin: NameOwner,
-    location: Option<DeclarationLocation>,
-}
+use crate::storage::{
+    bindings::*, CellInput, CellNameKey, CellUser, DiagnosticSubject, NameNamespace, ProjectName,
+};
 
 fn binding_key(value: &impl serde::Serialize) -> Result<String> {
     Ok(format!(
@@ -127,6 +123,8 @@ impl Graph {
             &database,
             &table,
         ))?;
+        let members = crate::context::with(|c| columns(&c.store, &selection))?;
+        let fields = self.prepare_binding_columns(&key, domain, selection, &members)?;
         let (domain_ref, selection_ref) = crate::context::with(|c| {
             Ok::<_, CoreError>((
                 c.store
@@ -144,9 +142,9 @@ impl Graph {
                 scope,
                 storage: Storage::Table { database, table },
             }),
-            origin,
+            origin.clone(),
         )?;
-        self.binding_read_columns(&key)?;
+        self.publish_binding_columns(fields, origin)?;
         self.values
             .insert(site.reference.clone(), AddressValue::Physical(key));
         Ok(())
@@ -163,12 +161,12 @@ impl Graph {
         let (selection, scope) = self.physical_selection(&domain, scope)?;
         let members = crate::context::with(|c| columns(&c.store, &selection))?;
         let mut types = BTreeMap::new();
-        for (name, cell) in members {
-            let result = crate::context::with(|c| c.store.cell_result_required(&cell))?;
+        for (name, cell) in &members {
+            let result = crate::context::with(|c| c.store.cell_result_required(cell))?;
             let crate::semantic_plan::values::StaticType::Metric(dtype) = result.r#type else {
                 return Err("catalog columns must be metrics".into());
             };
-            types.insert(name, dtype.result);
+            types.insert(name.clone(), dtype.result);
         }
         for row in &rows {
             for name in row.keys() {
@@ -192,6 +190,7 @@ impl Graph {
         let origin = crate::context::with(|c| c.store.name_owner(site.location.as_ref()))?;
         // Row literals are physical data. They never participate in cell identity.
         let key = binding_key(&("catalog", &origin.declared_by, &domain, &scope, &label))?;
+        let fields = self.prepare_binding_columns(&key, domain, selection, &members)?;
         let (domain_ref, selection_ref) = crate::context::with(|c| {
             Ok::<_, CoreError>((
                 c.store
@@ -209,38 +208,54 @@ impl Graph {
                 scope,
                 storage: Storage::Finite { rows },
             }),
-            origin,
+            origin.clone(),
         )?;
-        self.binding_read_columns(&key)?;
+        self.publish_binding_columns(fields, origin)?;
         self.values
             .insert(site.reference.clone(), AddressValue::Physical(key));
         Ok(())
     }
-    fn binding_read_columns(&self, key: &str) -> Result<()> {
-        let binding = crate::context::with(|c| c.store.physical_binding(key))?
-            .ok_or("physical source is missing")?;
-        let Contract::Representation(source) = binding.contract else {
-            return Err("physical read requires a representation".into());
-        };
-        let domain = crate::context::with(|c| source.domain.cell(&c.store))?;
-        let cell = complete(CellFormula {
+    fn prepare_binding_columns(
+        &self,
+        key: &str,
+        domain: CellId,
+        selection: CellId,
+        columns: &[(String, CellId)],
+    ) -> Result<Vec<(CellNameKey, CellId)>> {
+        if let Some(error) = self.error_message(&domain)? {
+            return Err(error.into());
+        }
+        let read = complete(CellFormula {
             operation: Operation::ImplementationRead(key.to_owned()),
             inputs: vec![CellInput::Cell(domain)],
         })?;
-        let columns =
-            crate::context::with(|c| columns(&c.store, &source.selection.cell(&c.store)?))?;
+        if let Some(error) = self.error_message(&read)? {
+            return Err(error.into());
+        }
         let namespace = NameNamespace::Columns {
             binding: key.into(),
         };
-        for (name, _) in columns {
-            let field = complete(CellFormula {
-                operation: Operation::ImplementationColumn(name.clone()),
-                inputs: vec![
-                    CellInput::Cell(cell.clone()),
-                    CellInput::Cell(crate::context::with(|c| source.selection.cell(&c.store))?),
-                ],
-            })?;
-            let key = CellNameKey::metric(namespace.clone(), name, cell);
+        columns
+            .iter()
+            .map(|(name, _)| {
+                let field = complete(CellFormula {
+                    operation: Operation::ImplementationColumn(name.clone()),
+                    inputs: vec![CellInput::Cell(read), CellInput::Cell(selection)],
+                })?;
+                if let Some(error) = self.error_message(&field)? {
+                    return Err(error.into());
+                }
+                Ok((CellNameKey::metric(namespace.clone(), name, read), field))
+            })
+            .collect()
+    }
+
+    fn publish_binding_columns(
+        &self,
+        columns: Vec<(CellNameKey, CellId)>,
+        origin: NameOwner,
+    ) -> Result<()> {
+        for (key, field) in columns {
             crate::context::with(|c| {
                 c.store.cell_put_name(
                     &key,
@@ -248,7 +263,7 @@ impl Graph {
                         source: None,
                         cell: field,
                         metadata: NameMetadata::new(
-                            NameOwner::new(binding.owner.clone(), binding.factory),
+                            origin.clone(),
                             NameProvenance::ImplementationColumn,
                         ),
                     },
@@ -311,152 +326,328 @@ impl Graph {
             &target_view,
             &sources,
         ))?;
-        let (target_ref, target_selection_ref, decoded_ref, decoded_selection_ref) =
-            crate::context::with(|c| {
-                let binding = CellNameKey::Project(ProjectName::Binding(key.clone()));
-                c.store.cell_check_export(&binding, None)?;
-                if let Some(other) = self.recoveries.get(&key) {
-                    if c.store.cell_get_name(&other.recovery.target.0)?.is_some() {
-                        return Err(format!("duplicate export {binding}").into());
-                    }
-                }
-                Ok::<_, CoreError>((
-                    c.store
-                        .physical_input(&key, "target", target.clone(), origin.clone())?,
-                    c.store.physical_input(
-                        &key,
-                        "target_selection",
-                        target_selection,
-                        origin.clone(),
-                    )?,
-                    c.store
-                        .physical_input(&key, "decoded", decoded, origin.clone())?,
-                    c.store.physical_input(
-                        &key,
-                        "decoded_selection",
-                        decoded_selection,
-                        origin.clone(),
-                    )?,
-                ))
-            })?;
-        let recovery = Recovery {
-            target: target_ref,
-            target_selection: target_selection_ref,
+        let declaration = Recovery {
+            target: BindingCell::named(&key, "target"),
+            target_selection: BindingCell::named(&key, "target_selection"),
             target_view,
             identity,
-            decoded: decoded_ref,
-            decoded_selection: decoded_selection_ref,
+            decoded: BindingCell::named(&key, "decoded"),
+            decoded_selection: BindingCell::named(&key, "decoded_selection"),
             decoded_view,
             sources,
-            constraints: DeclaredConstraints {
-                complete: true,
-                unique: true,
-                nonnull: true,
-                identity_image: true,
-            },
         };
-        self.recoveries.insert(
-            key,
-            RecoveryDeclaration {
-                recovery,
-                origin,
-                location: site.location.clone(),
+        let name = declaration.name(&key);
+        let store = &crate::context::current().store;
+        store.cell_check_export(&name, None)?;
+        let slots = [
+            (&declaration.target, target),
+            (&declaration.target_selection, target_selection),
+            (&declaration.decoded, decoded),
+            (&declaration.decoded_selection, decoded_selection),
+        ];
+        let mut inputs = Vec::new();
+        for (slot, cell) in slots {
+            store.cell_put_name(
+                &slot.0,
+                &CellName {
+                    source: None,
+                    cell,
+                    metadata: NameMetadata::new(origin.clone(), NameProvenance::ImplementationInput),
+                },
+            )?;
+            inputs.push(CellInput::Cell(cell));
+        }
+        let sources = declaration.sources.values().collect::<BTreeSet<_>>();
+        for source in sources {
+            inputs.push(CellInput::Name(CellNameKey::Project(ProjectName::Binding(
+                source.clone(),
+            ))));
+            inputs.push(CellInput::Name(Recovery::source_name(source)));
+        }
+        let cell = complete(CellFormula {
+            operation: Operation::ImplementationRecovery {
+                binding: key,
+                recovery: Box::new(declaration),
             },
-        );
+            inputs,
+        })?;
+        store.cell_put_name(
+            &name,
+            &CellName {
+                source: None,
+                cell,
+                metadata: NameMetadata::new(
+                    origin,
+                    NameProvenance::RecoveryDeclaration(site.location.clone()),
+                ),
+            },
+        )?;
+        self.affected_recoveries.insert(name);
         Ok(())
     }
 
     pub(crate) fn publish_recoveries(&mut self) -> Result<()> {
-        if self.recoveries.is_empty() {
+        let mut pending = std::mem::take(&mut self.affected_recoveries);
+        if pending.is_empty() {
             return Ok(());
         }
         let store = &crate::context::current().store;
         let mut declarations = BTreeMap::new();
-        let mut candidates = BTreeMap::new();
-        let mut column_failures = Vec::new();
-        for (key, declaration) in std::mem::take(&mut self.recoveries) {
-            // An unsuccessful Lua module has already lost its named inputs.
-            if store.cell_get_name(&declaration.recovery.target.0)?.is_none() {
+        while let Some(name) = pending.pop_first() {
+            let CellNameKey::Project(ProjectName::Recovery { source, binding }) = &name else {
+                unreachable!("only recovery declarations can be scheduled");
+            };
+            if declarations.contains_key(binding) {
                 continue;
             }
-            match store.physical_validate_columns(&declaration.recovery) {
-                Ok(()) => {
-                    candidates.insert(key.clone(), declaration.recovery.clone());
-                    declarations.insert(key, declaration);
+            let Some(root) = store.cell_get_name(&name)? else {
+                continue;
+            };
+            let recovery = store.recovery_recipe(&root.cell)?;
+            declarations.insert(binding.clone(), (name.clone(), root, recovery));
+            // A changed validity can affect anyone who has selected the
+            // source, even if its candidate declaration still looks the same.
+            for user in store.name_users(&Recovery::source_name(source))? {
+                if let CellUser::Cell(cell) = user {
+                    let formula = store.cell_formula(&cell)?.ok_or("missing recovery user")?;
+                    if let Operation::ImplementationRecovery { binding, recovery } = formula.operation {
+                        pending.insert(recovery.name(&binding));
+                    }
                 }
-                Err(error) if error.invalidates_command() => return Err(error),
-                Err(error) => column_failures.push((key, declaration, error)),
             }
         }
-        loop {
-            let mut rejected = Vec::new();
-            for (key, recovery) in &candidates {
-                if let Err(error) = store.physical_validate_decoder(key, recovery, &candidates) {
-                    rejected.push((key.clone(), error));
-                }
-            }
-            if rejected.is_empty() {
-                break;
-            }
-            // Reject every failure from this candidate set together. A surviving
-            // decoder must also pass after invalid implementations are removed.
-            for (key, error) in rejected {
-                candidates.remove(&key);
-                let declaration = declarations.remove(&key).expect("recovery declaration");
-                reject_recovery(store, declaration, error)?;
+
+        let mut candidates = declarations.keys().cloned().collect::<BTreeSet<_>>();
+        let mut rejected = BTreeMap::new();
+        // Reject invalid inputs and decoder formulas independently of lookup
+        // selection, before they can make another recovery ambiguous.
+        for (key, (_, _, recovery)) in &declarations {
+            if let Err(error) = store.physical_validate_decoder_inputs(recovery) {
+                candidates.remove(key);
+                rejected.insert(key.clone(), error);
             }
         }
-        // Preserve decoder diagnostics for ill-typed declarations without using
-        // those declarations to satisfy another implementation's lookups.
-        for (key, declaration, column_error) in column_failures {
+        let mut column_failures = BTreeMap::new();
+        for key in &candidates {
+            if let Err(error) = store.physical_validate_columns(&declarations[key].2) {
+                column_failures.insert(key.clone(), error);
+            }
+        }
+        candidates.retain(|key| !column_failures.contains_key(key));
+        let dependencies = loop {
+            let available = |key: &str| {
+                if declarations.contains_key(key) {
+                    Ok(candidates.contains(key))
+                } else {
+                    store.physical_is_published(key)
+                }
+            };
+            let mut failures = BTreeMap::new();
+            let mut dependencies = BTreeMap::new();
+            for key in &candidates {
+                match store.physical_validate_decoder(key, &declarations[key].2, available) {
+                    Ok(selected) => {
+                        dependencies.insert(key.clone(), selected);
+                    }
+                    Err(error) if error.invalidates_command() => return Err(error),
+                    Err(error) => {
+                        failures.insert(key.clone(), error);
+                    }
+                }
+            }
+            if failures.is_empty() {
+                break dependencies;
+            }
+            // Missing or cyclic lookup dependencies may eliminate an apparent
+            // ambiguity. Even when all failures are ambiguous, exclude those
+            // whose ambiguity relies on valid candidates before their users.
+            let hard_failure = failures.values().any(|error| inverse_ambiguity(error).is_none());
+            let rejected_now = failures
+                .iter()
+                .filter_map(|(key, error)| match inverse_ambiguity(error) {
+                    None => Some(key.clone()),
+                    Some((binding, candidates))
+                        if !hard_failure
+                            && binding == key
+                            && candidates
+                                .iter()
+                                .filter(|candidate| {
+                                    *candidate == key || !failures.contains_key(*candidate)
+                                })
+                                .count()
+                                >= 2 =>
+                    {
+                        Some(key.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>();
+            // Mutually ambiguous selections have no unique provider.
+            for (key, error) in failures {
+                if rejected_now.is_empty() || rejected_now.contains(&key) {
+                    candidates.remove(&key);
+                    rejected.insert(key, error);
+                }
+            }
+        };
+        for (key, column_error) in column_failures {
+            let available = |key: &str| {
+                if declarations.contains_key(key) {
+                    Ok(candidates.contains(key))
+                } else {
+                    store.physical_is_published(key)
+                }
+            };
             let error = store
-                .physical_validate_decoder(&key, &declaration.recovery, &candidates)
+                .physical_validate_decoder(&key, &declarations[&key].2, available)
                 .err()
                 .unwrap_or(column_error);
-            reject_recovery(store, declaration, error)?;
+            rejected.insert(key, error);
         }
-        for (key, declaration) in declarations {
-            let target = declaration.recovery.target.cell(store)?;
-            self.physical_publish(
-                &key,
-                &target,
-                Contract::Recovery(declaration.recovery),
-                declaration.origin,
-            )?;
+        for (key, (name, mut root, recovery)) in declarations {
+            let binding = CellNameKey::Project(ProjectName::Binding(key.clone()));
+            let diagnostic = CellNameKey::Diagnostic {
+                module: root.metadata.owner().to_owned(),
+                name: format!("binding_from:{key}"),
+            };
+            let selected = dependencies.get(&key).into_iter().flatten();
+            save_recovery_dependencies(store, &name, &mut root, &recovery, selected)?;
+            if let Some(error) = rejected.remove(&key) {
+                store.cell_delete_name(&binding)?;
+                reject_recovery(store, name, root.metadata, &diagnostic, error)?;
+            } else {
+                store.cell_delete_name(&diagnostic)?;
+                if !store.physical_is_published(&key)? {
+                    self.physical_publish(
+                        &key,
+                        &recovery.target.cell(store)?,
+                        Contract::Recovery(recovery),
+                        root.metadata.owner_origin(),
+                    )?;
+                }
+            }
         }
         Ok(())
     }
 }
 
+fn save_recovery_dependencies<'a>(
+    store: &crate::storage::Store,
+    name: &CellNameKey,
+    root: &mut CellName,
+    recovery: &Recovery,
+    selected: impl Iterator<Item = &'a String>,
+) -> Result<()> {
+    let mut formula = store
+        .cell_formula(&root.cell)?
+        .ok_or("missing recovery dependency formula")?;
+    formula.inputs.retain(|input| match input {
+        CellInput::Name(CellNameKey::Project(ProjectName::Binding(key))) => {
+            recovery.sources.values().any(|source| source == key)
+        }
+        _ => true,
+    });
+    formula.inputs.extend(selected.map(|binding| {
+        CellInput::Name(CellNameKey::Project(ProjectName::Binding(binding.clone())))
+    }));
+    let cell = complete(formula)?;
+    if cell != root.cell {
+        root.cell = cell;
+        store.cell_put_name(name, root)?;
+    }
+    Ok(())
+}
+
 fn reject_recovery(
     store: &crate::storage::Store,
-    declaration: RecoveryDeclaration,
+    name: CellNameKey,
+    metadata: NameMetadata,
+    diagnostic: &CellNameKey,
     error: CoreError,
 ) -> Result<()> {
     if error.invalidates_command() {
         return Err(error);
     }
-    if let Some(location) = declaration.location {
+    if let Some(location) = metadata.definition() {
         let cell = complete(CellFormula {
             operation: Operation::Error(error.to_string()),
             inputs: vec![],
         })?;
-        store.cell_publish_error_at(
-            &cell,
-            DiagnosticSite::from(location),
-            Some(declaration.origin),
-            "",
-            "binding_from",
+        store.cell_put_name(
+            diagnostic,
+            &CellName {
+                source: None,
+                cell,
+                metadata: NameMetadata::diagnostic_name(
+                    metadata.owner_origin(),
+                    DiagnosticSite::from(location.clone()),
+                    DiagnosticSubject::Name(name),
+                ),
+            },
         )?;
     }
-    let recovery = declaration.recovery;
-    for input in [
-        recovery.target,
-        recovery.target_selection,
-        recovery.decoded,
-        recovery.decoded_selection,
-    ] {
-        store.cell_delete_name(&input.0)?;
-    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_recovery_is_a_user_of_the_exact_binding_name() {
+        let mut engine = crate::Engine::memory().unwrap();
+        engine.command(crate::Transaction::Begin).unwrap();
+        engine.saved_names_begin("model").unwrap();
+        super::super::identity_tests::append_fixture(
+            &engine,
+            super::super::identity_tests::proven_fixture(json!({"records":[
+                {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0}
+            ]})),
+        )
+        .unwrap();
+        engine
+            .with(|| {
+                crate::context::with(|context| {
+                    let named = DisplayScope {
+                        namespace: Some("fixture".into()),
+                        ..Default::default()
+                    };
+                    let site = ExpressionSite {
+                        reference: "@typeql:from".into(),
+                        location: Some(DeclarationLocation {
+                            path: "/model.lua".into(),
+                            line: 3,
+                        }),
+                    };
+                    let dimension = || DimensionInput::Address("@typeql:d".into());
+                    let mut graph = context.module_graph.borrow_mut();
+                    graph.binding_from(
+                        &site,
+                        dimension(),
+                        &named,
+                        dimension(),
+                        &named,
+                        vec![NamedSource {
+                            name: "rows".into(),
+                            value: PhysicalInput::Key { key: "source".into() },
+                        }],
+                        "id".into(),
+                    )?;
+                    let store = &context.store;
+                    let name = graph.affected_recoveries.first().expect("recovery").clone();
+                    let mut root = store.cell_get_name(&name)?.expect("recovery root");
+                    let recovery = store.recovery_recipe(&root.cell)?;
+                    let key = "selected".to_owned();
+                    let binding = CellNameKey::Project(ProjectName::Binding(key.clone()));
+                    let family = Recovery::source_name("source");
+                    save_recovery_dependencies(store, &name, &mut root, &recovery, [&key].into_iter())?;
+                    store.cell_sync_draft_roots()?;
+                    assert_eq!(store.name_users(&binding)?, [CellUser::Cell(root.cell)]);
+                    assert!(store.name_users(&family)?.contains(&CellUser::Cell(root.cell)));
+                    Ok::<_, CoreError>(())
+                })
+            })
+            .unwrap();
+        engine.command(crate::Transaction::Abort).unwrap();
+    }
 }

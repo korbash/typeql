@@ -394,7 +394,7 @@ struct SchemaField {
     doc: Option<String>,
 }
 
-fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreError> {
+pub(crate) fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreError> {
     use crate::{
         semantic_plan::{
             identity::BuiltinKind,

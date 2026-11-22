@@ -210,6 +210,7 @@ pub(crate) enum NameProvenance {
     Composition,
     DisplayValue(DeclarationLocation),
     PhysicalBinding,
+    RecoveryDeclaration(Option<DeclarationLocation>),
     ImplementationColumn,
     ImplementationInput,
     Builtin {
@@ -505,7 +506,9 @@ impl NameProvenance {
             | Self::DisplayValue(definition)
             | Self::MetricValidation(definition)
             | Self::ModuleReturn(definition) => Some(definition),
-            Self::Builtin { definition, .. } => definition.as_ref(),
+            Self::Builtin { definition, .. } | Self::RecoveryDeclaration(definition) => {
+                definition.as_ref()
+            }
             Self::CallResult { declaration } => declaration.as_deref().and_then(Self::definition),
             #[cfg(test)]
             Self::Fixture(fixture) => fixture.definition.as_ref(),
@@ -611,7 +614,8 @@ impl NameProvenance {
             | Self::Include(location)
             | Self::MetricValidation(location)
             | Self::ModuleReturn(location) => visit(location)?,
-            Self::Builtin {
+            Self::RecoveryDeclaration(Some(location))
+            | Self::Builtin {
                 definition: Some(location),
                 ..
             } => visit(location)?,

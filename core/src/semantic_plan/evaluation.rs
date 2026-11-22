@@ -73,7 +73,7 @@ impl Evaluator {
             Image => self.image(formula, &mut fetch),
             PreparedProjection(path) => self.prepare_projection(formula, path, &mut fetch),
             PreparedFields(_) => self.prepared_fields(formula, &mut fetch),
-            ImplementationRead(_) | ImplementationColumn(_) => {
+            ImplementationRead(_) | ImplementationColumn(_) | ImplementationRecovery { .. } => {
                 self.implementation(formula, &mut fetch)
             }
             Error(cause) => Completed::new(Value::Error(cause.clone().into()), StaticType::Error),

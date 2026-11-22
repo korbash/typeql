@@ -10,7 +10,7 @@ use crate::semantic_plan::{
 use cell_operation::{Method, Operation};
 use std::collections::BTreeMap;
 pub(super) const BINDINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("bindings");
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct BindingCell(pub CellNameKey);
 
 #[cfg(test)]
@@ -284,7 +284,7 @@ pub(crate) struct Representation {
     pub scope: crate::scope::FileScope,
     pub storage: Storage,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Recovery {
     pub target: BindingCell,
     pub target_selection: BindingCell,
@@ -294,8 +294,22 @@ pub(crate) struct Recovery {
     pub decoded_selection: BindingCell,
     pub decoded_view: crate::scope::FileScope,
     pub sources: BTreeMap<String, String>,
-    /// These are asserted by `from`, not queries against the database.
-    pub constraints: DeclaredConstraints,
+}
+
+impl Recovery {
+    pub(crate) fn name(&self, binding: &str) -> CellNameKey {
+        // Every usable recovery has all of its inputs selected. Indexing by
+        // just one of them therefore finds it without duplicating declarations.
+        let source = self.sources.values().min().expect("nonempty recovery sources");
+        CellNameKey::Project(ProjectName::Recovery {
+            source: source.clone(),
+            binding: binding.into(),
+        })
+    }
+
+    pub(crate) fn source_name(source: &str) -> CellNameKey {
+        CellNameKey::Project(ProjectName::RecoverySource(source.into()))
+    }
 }
 
 pub(crate) struct InverseBinding {
@@ -309,12 +323,16 @@ pub(crate) struct InverseField {
     pub declared: CellId,
     pub decoded: CellId,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct DeclaredConstraints {
-    pub complete: bool,
-    pub unique: bool,
-    pub nonnull: bool,
-    pub identity_image: bool,
+
+pub(crate) fn inverse_ambiguity(error: &crate::CoreError) -> Option<(&str, &BTreeSet<String>)> {
+    use crate::error::SemanticErrorKind::AmbiguousPhysicalImplementation;
+    match error {
+        crate::CoreError::Semantic(error) => match &error.kind {
+            AmbiguousPhysicalImplementation { binding, candidates } => Some((binding, candidates)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Contract {
@@ -344,6 +362,23 @@ pub(crate) fn columns(store: &Store, selection: &CellId) -> Result<Vec<(String, 
 }
 
 impl Store {
+    pub(crate) fn recovery_recipe(&self, cell: &CellId) -> Result<Recovery> {
+        let Some(CellFormula {
+            operation: Operation::ImplementationRecovery { recovery, .. },
+            ..
+        }) = self.cell_formula(cell)? else {
+            return Err(crate::CoreError::Internal("missing recovery declaration".into()));
+        };
+        Ok(*recovery)
+    }
+
+    pub(crate) fn physical_is_published(&self, binding: &str) -> Result<bool> {
+        let key = CellNameKey::Project(ProjectName::Binding(binding.into()));
+        Ok(self.cell_get_name(&key)?.is_some_and(|candidate| {
+            !self.cell_declaration_retiring(candidate.metadata.owner(), &key)
+        }))
+    }
+
     pub(crate) fn physical_binding(&self, key: &str) -> Result<Option<PhysicalBinding>> {
         read!(self, tx, {
             let table = tx
@@ -414,7 +449,7 @@ impl Store {
         scope: &Recovery,
         function: &CellId,
     ) -> Result<InverseBinding> {
-        self.physical_inverse_among(binding, scope, function, &BTreeMap::new())
+        self.physical_inverse_among(binding, scope, function, |key| self.physical_is_published(key))
     }
 
     fn physical_inverse_among(
@@ -422,7 +457,7 @@ impl Store {
         binding: &str,
         scope: &Recovery,
         function: &CellId,
-        staged: &BTreeMap<String, Recovery>,
+        available: impl Fn(&str) -> Result<bool>,
     ) -> Result<InverseBinding> {
         let mut fetch = |id: &CellId| {
             Ok((
@@ -451,32 +486,24 @@ impl Store {
             }
         }
 
-        let mut selected = None;
-        let published = self
-            .physical_bindings()?
-            .into_iter()
-            .filter_map(|(key, candidate)| {
-                if key == binding
-                    || staged.contains_key(&key)
-                    || self.cell_declaration_retiring(
-                        &candidate.owner,
-                        &CellNameKey::Project(ProjectName::Binding(key.clone())),
-                    )
+        let sources = scope.sources.values().collect::<BTreeSet<_>>();
+        let mut candidates = vec![(binding.into(), scope.clone())];
+        for source in sources {
+            for (name, entry) in self.recovery_names(source)? {
+                let CellNameKey::Project(ProjectName::Recovery { binding: candidate, .. }) = &name
+                else {
+                    continue;
+                };
+                if candidate != binding
+                    && !self.cell_declaration_retiring(entry.metadata.owner(), &name)
+                    && available(candidate)?
                 {
-                    return None;
+                    candidates.push((candidate.clone(), self.recovery_recipe(&entry.cell)?));
                 }
-                match candidate.contract {
-                    Contract::Recovery(recovery) => Some((key, recovery)),
-                    Contract::Representation(_) => None,
-                }
-            })
-            .collect::<Vec<_>>();
-        let prepared = staged
-            .iter()
-            .filter(|(key, _)| key.as_str() != binding)
-            .map(|(key, recovery)| (key.as_str(), recovery));
-        let published = published.iter().map(|(key, recovery)| (key.as_str(), recovery));
-        for (key, recovery) in std::iter::once((binding, scope)).chain(prepared).chain(published) {
+            }
+        }
+        let mut selected = Vec::new();
+        for (key, recovery) in candidates {
             if !recovery
                 .sources
                 .values()
@@ -511,10 +538,7 @@ impl Store {
                 .find(|(name, _)| name == &recovery.identity)
                 .ok_or("decoder lost its selected inverse identity")?;
             for key_field in target.iter().filter(|(_, cell)| cell == &metric) {
-                if selected.is_some() {
-                    return Err("ambiguous physical implementations for inverse lookup".into());
-                }
-                selected = Some(InverseBinding {
+                selected.push(InverseBinding {
                     binding: key.to_owned(),
                     recovery: recovery.clone(),
                     metric: field(key_field)?,
@@ -522,20 +546,26 @@ impl Store {
                 });
             }
         }
-        selected
-            .ok_or_else(|| "inverse lookup needs an explicitly selected physical implementation".into())
+        match selected.len() {
+            0 => Err("inverse lookup needs an explicitly selected physical implementation".into()),
+            1 => Ok(selected.pop().expect("one selected implementation")),
+            _ => Err(crate::error::SemanticError::new(
+                crate::error::SemanticErrorKind::AmbiguousPhysicalImplementation {
+                    binding: binding.into(),
+                    candidates: selected.into_iter().map(|implementation| implementation.binding).collect(),
+                },
+                "ambiguous physical implementations for inverse lookup".into(),
+            ).into()),
+        }
     }
 
-    fn physical_validate_reads(
+    fn physical_decoder_lookups(
         &self,
-        binding: &str,
         scope: &Recovery,
-        staged: &BTreeMap<String, Recovery>,
         mut pending: Vec<CellId>,
-        active_lookups: &mut BTreeSet<(String, CellId)>,
-        validated_lookups: &mut BTreeSet<(String, CellId)>,
-    ) -> Result<()> {
+    ) -> Result<Vec<CellId>> {
         let mut seen = BTreeSet::new();
+        let mut lookups = Vec::new();
         while let Some(cell) = pending.pop() {
             if !seen.insert(cell) {
                 continue;
@@ -570,27 +600,7 @@ impl Store {
                     else {
                         continue;
                     };
-                    let selected = self.physical_inverse_among(binding, scope, &function, staged)?;
-                    let request = (selected.binding.clone(), selected.metric.decoded);
-                    if !validated_lookups.contains(&request) {
-                        if !active_lookups.insert(request.clone()) {
-                            return Err("cycle in physical implementation without a terminal read".into());
-                        }
-                        self.physical_validate_reads(
-                            &selected.binding,
-                            &selected.recovery,
-                            staged,
-                            vec![
-                                selected.recovery.decoded.cell(self)?,
-                                selected.metric.decoded,
-                                selected.identity.decoded,
-                            ],
-                            active_lookups,
-                            validated_lookups,
-                        )?;
-                        active_lookups.remove(&request);
-                        validated_lookups.insert(request);
-                    }
+                    lookups.push(function);
                     pending.push(receiver);
                 }
                 Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_) => {}
@@ -600,25 +610,97 @@ impl Store {
                 })),
             }
         }
-        Ok(())
+        Ok(lookups)
     }
 
-    pub(crate) fn physical_validate(&self, binding: &str, recovery: &Recovery) -> Result<()> {
-        self.physical_validate_decoder(binding, recovery, &BTreeMap::new())?;
-        self.physical_validate_columns(recovery)
+    fn physical_validate_lookups(
+        &self,
+        binding: &str,
+        scope: &Recovery,
+        functions: Vec<CellId>,
+        available: &impl Fn(&str) -> Result<bool>,
+        active: &mut BTreeSet<(String, CellId)>,
+        validated: &mut BTreeSet<(String, CellId)>,
+    ) -> Result<BTreeSet<String>> {
+        let mut ambiguity = None;
+        let mut dependencies = BTreeSet::new();
+        for function in functions {
+            let selected = match self.physical_inverse_among(binding, scope, &function, available) {
+                Err(error) if inverse_ambiguity(&error).is_some() => {
+                    ambiguity = Some(error);
+                    continue;
+                }
+                result => result?,
+            };
+            if selected.binding != binding {
+                dependencies.insert(selected.binding.clone());
+            }
+            let request = (selected.binding.clone(), selected.metric.decoded);
+            if validated.contains(&request) {
+                continue;
+            }
+            if !active.insert(request.clone()) {
+                return Err("cycle in physical implementation without a terminal read".into());
+            }
+            let functions = self.physical_decoder_lookups(
+                &selected.recovery,
+                vec![
+                    selected.recovery.decoded.cell(self)?,
+                    selected.metric.decoded,
+                    selected.identity.decoded,
+                ],
+            )?;
+            let result = self.physical_validate_lookups(
+                &selected.binding,
+                &selected.recovery,
+                functions,
+                available,
+                active,
+                validated,
+            );
+            active.remove(&request);
+            match result {
+                Err(error) if inverse_ambiguity(&error).is_some() => {
+                    if ambiguity.is_none() {
+                        ambiguity = Some(error);
+                    }
+                }
+                result => {
+                    result?;
+                    validated.insert(request);
+                }
+            }
+        }
+        ambiguity.map_or(Ok(dependencies), Err)
+    }
+
+    fn recovery_decoder_cells(&self, recovery: &Recovery) -> Result<Vec<CellId>> {
+        Ok(vec![recovery.decoded.cell(self)?, recovery.decoded_selection.cell(self)?])
+    }
+
+    pub(crate) fn physical_validate_decoder_inputs(&self, recovery: &Recovery) -> Result<()> {
+        for source in recovery.sources.values() {
+            if !self.physical_is_published(source)? {
+                return Err("selected physical source no longer exists".into());
+            }
+        }
+        self.physical_decoder_lookups(recovery, self.recovery_decoder_cells(recovery)?)?;
+        Ok(())
     }
 
     pub(crate) fn physical_validate_decoder(
         &self,
         binding: &str,
         recovery: &Recovery,
-        staged: &BTreeMap<String, Recovery>,
-    ) -> Result<()> {
-        self.physical_validate_reads(
+        available: impl Fn(&str) -> Result<bool>,
+    ) -> Result<BTreeSet<String>> {
+        let functions =
+            self.physical_decoder_lookups(recovery, self.recovery_decoder_cells(recovery)?)?;
+        self.physical_validate_lookups(
             binding,
             recovery,
-            staged,
-            vec![recovery.decoded.cell(self)?, recovery.decoded_selection.cell(self)?],
+            functions,
+            &available,
             &mut BTreeSet::new(),
             &mut BTreeSet::new(),
         )

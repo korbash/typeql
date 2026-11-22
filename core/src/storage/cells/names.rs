@@ -305,7 +305,12 @@ impl Store {
             if matches!(key, NameKey::Diagnostic { .. }) {
                 continue;
             }
-            if key.call_output() || matches!(key, NameKey::Project(ProjectName::Binding(_))) {
+            if key.call_output()
+                || matches!(
+                    key,
+                    NameKey::Project(ProjectName::Binding(_) | ProjectName::Recovery { .. })
+                )
+            {
                 self.remove_owned_name(&key, module, None)?;
             } else if let Some(mut candidate) = self.cell_get_name(&key)? {
                 if owner(&candidate) == module
@@ -1087,6 +1092,10 @@ impl Store {
         namespace: &NameNamespace,
     ) -> Result<Vec<(NameKey, Name)>> {
         self.cell_name_prefix(&NameKey::namespace_prefix(namespace))
+    }
+
+    pub(crate) fn recovery_names(&self, source: &str) -> Result<Vec<(NameKey, Name)>> {
+        self.cell_name_prefix(&NameKey::recovery_prefix(source))
     }
 
     fn cell_name_prefix(&self, prefix: &[u8]) -> Result<Vec<(NameKey, Name)>> {

@@ -136,6 +136,10 @@ pub(crate) enum SemanticErrorKind {
     MetricFamily(String),
     InvalidLiteral,
     InvalidBaseDimension,
+    AmbiguousPhysicalImplementation {
+        binding: String,
+        candidates: std::collections::BTreeSet<String>,
+    },
 }
 impl SemanticError {
     pub(crate) fn new(kind: SemanticErrorKind, message: String) -> Self {

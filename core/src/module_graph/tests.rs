@@ -1,6 +1,66 @@
 use super::identity_tests::{append_fixture, reference};
 use super::*;
 use crate::formula::ExpressionKind;
+
+#[test]
+fn invalid_materialized_columns_leave_the_saved_schema_readable() {
+    use crate::lua_boundary::{DimensionInput, DisplayScope, ExpressionSite, TableBinding};
+
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command(crate::Transaction::Begin).unwrap();
+    engine.saved_names_begin("model").unwrap();
+    append_fixture(
+        &engine,
+        super::identity_tests::proven_fixture(json!({"records":[
+            {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0}
+        ]})),
+    )
+    .unwrap();
+    engine
+        .with(|| {
+            crate::context::with(|context| {
+                let site = DeclarationLocation {
+                    path: "/model.lua".into(),
+                    line: 7,
+                };
+                let mut graph = context.module_graph.borrow_mut();
+                let source = |graph: &mut Graph, input: &str, table: &str| {
+                    graph.binding_source(
+                        &ExpressionSite {
+                            reference: format!("@typeql:{table}"),
+                            location: Some(site.clone()),
+                        },
+                        DimensionInput::Address(input.into()),
+                        TableBinding {
+                            database: "main".into(),
+                            table: table.into(),
+                        },
+                        &DisplayScope::default(),
+                    )
+                };
+                source(&mut graph, "@typeql:d", "valid")?;
+                graph.reject_module(
+                    Some("@typeql:bad"),
+                    site.clone(),
+                    None,
+                    None,
+                    "no metric missing",
+                )?;
+                let error = source(&mut graph, "@typeql:bad", "invalid").unwrap_err();
+                drop(graph);
+                let schema = serde_json::to_value(crate::read_model::inspect_schema(&context.store)?).unwrap();
+                assert_eq!(
+                    schema,
+                    json!([{"schema":"main","table":"valid","name":"Row","fields":[]}])
+                );
+                assert_eq!(error.to_string(), "no metric missing");
+                Ok::<_, CoreError>(())
+            })
+        })
+        .unwrap();
+    engine.saved_names_finish().unwrap();
+    engine.command(crate::Transaction::Commit).unwrap();
+}
 #[test]
 fn lua_catalog_registration_is_retired() {
     let error = serde_json::from_value::<crate::lua_boundary::LuaRequest>(json!({

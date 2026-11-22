@@ -256,7 +256,6 @@ impl View<'_> {
         if !self.active_bindings.insert(key.clone()) {
             return Err("cycle in physical implementation without a terminal read".into());
         }
-        store.physical_validate(&key, &recovery)?;
         let target = columns(store, &recovery.target_selection.cell(store)?)?;
         let decoded = columns(store, &recovery.decoded_selection.cell(store)?)?
             .into_iter()

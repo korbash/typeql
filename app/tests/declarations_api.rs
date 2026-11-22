@@ -3,6 +3,8 @@
 mod saved_lua_contracts;
 #[path = "support/saved_types.rs"]
 mod saved_types;
+#[path = "support/recovery_rebuild.rs"]
+mod recovery_rebuild;
 #[path = "../examples/support/sql.rs"]
 mod sql_execution;
 use serde_json::{json, Value};
@@ -1973,6 +1975,8 @@ return Item"#
 
 #[test]
 fn h_execution_local_row_identity_cannot_be_a_user_identity_value() {
+    const NO_SCALAR_IDENTITY: &str =
+        "physical read rows have no public scalar fact identity; use declared columns or grouped keys";
     let source = r#"local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item;local item=Item:with_namespace(ns)
 item:declare('id',Item,{inverse=true});item:declare('amount',tq.Number)
 local source=item:materialized_as{database='main',table='items'};local decoded=tq.file_namespace('decoded')
@@ -1989,19 +1993,35 @@ return item"#;
         )]);
         let report = model.rebuild();
         assert!(
-            report["errors"]
-                .to_string()
-                .contains("no public scalar fact identity"),
+            report["errors"].as_array().unwrap().iter().any(|diagnostic| {
+                diagnostic["message"] == NO_SCALAR_IDENTITY
+            }),
             "{identity}: {}",
             report["errors"]
         );
     }
-    let structural="local tq=require('typeql');local ns=tq.namespace('core');local Pair=tq.product{a=tq.String,b=tq.String};ns:with_fields_in(ns).Pair=Pair;Pair=ns.Pair;Pair:with_namespace(ns):declare('id',tq.String,{inverse=true});local source=Pair:with_namespace(ns):materialized_as{database='main',table='pairs'};local decoded=tq.file_namespace('decoded');Pair:with_namespace(ns):from(source,function(read) local out=read:with_namespace(decoded);out.id=read.a;return out end,{identity='id'});return Pair";
+    let structural = r#"
+local tq=require('typeql')
+local ns=tq.namespace('core')
+local Pair=tq.product{a=tq.String,b=tq.String}
+ns:with_fields_in(ns).Pair=Pair
+local source=ns.Pair:with_namespace(ns):materialized_as{database='main',table='pairs'}
+ns.Item=tq.dimension()
+local item=ns.Item:with_namespace(ns)
+item:declare('id',tq.String,{inverse=true})
+local decoded=tq.file_namespace('decoded')
+item:from(source,function(read)
+  local out=read:with_namespace(decoded)
+  out.id=read.a
+  return out
+end,{identity='id'})
+return item
+"#;
     let report = Model::new(&[("demo/model.lua", structural)]).rebuild();
     assert!(
-        report["errors"]
-            .to_string()
-            .contains("no public scalar fact identity"),
+        report["errors"].as_array().unwrap().iter().any(|diagnostic| {
+            diagnostic["message"] == NO_SCALAR_IDENTITY
+        }),
         "structural row projection: {}",
         report["errors"]
     );
