@@ -815,9 +815,8 @@ mod metric_retarget_tests {
                         name: format!("fixture{value}"),
                         domain: domain_key(&domain),
                     },
-                    kind: operation::FieldKind::Source,
+                    fixture_identity: false,
                     unique: false,
-                    unused: false,
                 },
                 inputs: vec![Input::Cell(declaration)],
             };

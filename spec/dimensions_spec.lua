@@ -44,8 +44,8 @@ describe('Dimension and independent metric core', function()
     local AnyActor=tq.one_of{Actor,Service}
     local nested=AnyActor:with_namespace(metrics).bot_type
     assert.raises('metric email is not applicable',function() return Bot:with_namespace(ns).email end)
-    local out=AnyActor:with_namespace(tq.file_namespace('actor_detail'))
-    out.title=nested.title
+    AnyActor.title=nested.title
+    ns:with_fields_in(tq.file_namespace('actor_detail')).AnyActor=AnyActor
   end)
 
   -- 5.1 disposition: uses explicit literal ids consistently before and after inclusion in a sum.

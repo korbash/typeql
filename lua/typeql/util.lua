@@ -14,11 +14,15 @@ local function copy_map(values)
 end
 
 
-function M.freeze(values, label, traversable)
+function M.freeze(values, label, traversable, missing)
   local data = copy_map(values)
   local proxy = {}
   local metatable = {
-    __index = data,
+    __index = missing and function(_, key)
+      local value=data[key]
+      if value~=nil then return value end
+      return missing(key)
+    end or data,
     __newindex = function()
       error((label or "value") .. " is immutable", 2)
     end,

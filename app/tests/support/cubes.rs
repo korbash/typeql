@@ -50,7 +50,7 @@ tq.set_default_namespace(tq.file_namespace('group_keys'))
 require('demo.trading')
 local schema=tq.namespace('trading')
 local User=schema.User:with_namespace(schema)
-User._value=User.id:to_string()
+schema.User._value=User.id:to_string()
 tq.use(schema)
 local Deal=schema.Deal:with_namespace(schema)
 local factory=require('spec.grouped_report')
@@ -189,7 +189,7 @@ tq.set_default_namespace(tq.file_namespace('group_keys'))
 require('demo.trading')
 local schema=tq.namespace('trading')
 local User=schema.User:with_namespace(schema)
-User._value=User.id:to_string()
+schema.User._value=User.id:to_string()
 local Deal=schema.Deal:with_namespace(schema)
 local factory=require('spec.grouped_report')
 local output=tq.file_namespace('partial')
@@ -314,8 +314,7 @@ local deal=schema.Deal:with_namespace(schema)
 local D=schema.Deal:with_namespace(methods)
 D.filter=7
 schema.User:with_namespace(methods).count=99
-local selected=D:filter(deal.id:lt(12))
-local out=selected:with_namespace(tq.file_namespace('output'))
+local out=D:filter(deal.id:lt(12))
 out.id=deal.id
 out.x=D.filter
 out.named_count=deal.buyer.count
@@ -428,7 +427,7 @@ local tq=require('typeql')
 local schema=require('demo.trading')
 local User=schema.User:with_namespace(schema)
 local Deal=schema.Deal:with_namespace(schema)
-User._value=User.label
+schema.User._value=User.label
 local out=Deal:with_namespace(tq.namespace('out'))
 out.seller=Deal.seller
 out.row=Deal.id
@@ -451,7 +450,7 @@ return out
         "tq.tuple(User.label, User.id)",
         "User:case{{User.id:eq(1), User.label}, default=User.id}",
     ] {
-        let invalid = source.replace("User._value=User.label", &format!("User._value={label}"));
+        let invalid = source.replace("schema.User._value=User.label", &format!("schema.User._value={label}"));
         let report = model.save("demo/model.lua", &invalid);
         let errors = report["errors"].as_array().unwrap();
         assert_eq!(errors.len(), 1, "{errors:?}");
@@ -476,8 +475,8 @@ local schema=require('demo.trading')
 local User=schema.User:with_namespace(schema)
 local Bot=schema.Bot:with_namespace(schema)
 local Deal=schema.Deal:with_namespace(schema)
-User._value=User.label
-Bot._value=Bot.label
+schema.User._value=User.label
+schema.Bot._value=Bot.label
 local ref=Deal:case{{Deal.id:lt(12),Deal.buyer},default=Deal.seller}
 local People=ref:image{'person'}
 People.orders=Deal:count{by=ref}
@@ -486,7 +485,7 @@ return People
     let model = Model::new(&[("demo/model.lua", source), ("demo/trading.lua", &schema)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let query = aggregate_sql(&model, "demo/model.lua");
-    let different_types = source.replace("Bot._value=Bot.label", "Bot._value=Bot.id");
+    let different_types = source.replace("schema.Bot._value=Bot.label", "schema.Bot._value=Bot.id");
     assert_eq!(model.save("demo/model.lua", &different_types)["errors"], json!([]));
     let mixed = aggregate_sql(&model, "demo/model.lua");
     let corrected = different_types.replace("local ref=", "local Actor=schema.User | schema.Bot\nActor._value='same'\nlocal ref=");
@@ -527,7 +526,7 @@ local schema=require('demo.trading')
 local User=schema.User:with_namespace(schema)
 local Deal=schema.Deal:with_namespace(schema)
 local Either=schema.Guest | schema.Member
-User._value=User.label
+schema.User._value=User.label
 schema.Guest._value='guest'
 schema.Member._value='member'
 local out=Deal:with_namespace(tq.namespace('out'))

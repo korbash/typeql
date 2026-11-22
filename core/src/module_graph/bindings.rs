@@ -109,11 +109,9 @@ impl Graph {
     ) -> Result<()> {
         self.saved_cell_wave()?;
         let domain = self.syntax_cell(input)?;
+        self.require_binding_dimension(&domain, "materialized_as expects a dimension")?;
         let (selection, scope) = self.physical_selection(&domain, scope)?;
         let TableBinding { database, table } = storage;
-        if database.is_empty() || table.is_empty() {
-            return Err("materialized_as requires nonempty database and table".into());
-        }
         let origin = crate::context::with(|c| c.store.name_owner(site.location.as_ref()))?;
         let key = binding_key(&(
             "representation",
@@ -159,6 +157,7 @@ impl Graph {
         scope: &DisplayScope,
     ) -> Result<()> {
         let domain = self.syntax_cell(input)?;
+        self.require_binding_dimension(&domain, "catalog requires a dimension schema")?;
         let (selection, scope) = self.physical_selection(&domain, scope)?;
         let members = crate::context::with(|c| columns(&c.store, &selection))?;
         let mut types = BTreeMap::new();
@@ -300,25 +299,38 @@ impl Graph {
         site: &ExpressionSite,
         target: DimensionInput,
         target_scope: &DisplayScope,
-        decoded: DimensionInput,
+        decoded: Option<DimensionInput>,
         decoded_scope: &DisplayScope,
         sources: Vec<NamedSource>,
         identity: String,
     ) -> Result<()> {
         let target = self.syntax_cell(target)?;
-        let decoded = self.syntax_cell(decoded)?;
+        self.require_binding_dimension(&target, "from target must be a dimension")?;
         if target_scope.namespace.is_none() {
             return Err("from requires an explicit target namespace/view".into());
         }
-        let (target_selection, target_view) = self.physical_selection(&target, target_scope)?;
-        let (decoded_selection, decoded_view) = self.physical_selection(&decoded, decoded_scope)?;
         let sources = sources
             .into_iter()
-            .map(|source| Ok((source.name, self.physical_binding_key(source.value)?)))
+            .map(|source| {
+                let name = source.name.filter(|name| !name.is_empty())
+                    .ok_or("from sources require nonempty string names")?;
+                let value = source.value.ok_or_else(|| {
+                    format!("from source {name} must be an explicitly selected source handle or finite catalog")
+                })?;
+                Ok((name, self.physical_binding_key(value)?))
+            })
             .collect::<Result<BTreeMap<_, _>>>()?;
         if sources.is_empty() {
             return Err("from requires at least one explicitly selected source".into());
         }
+        let builder_message = "from builder must return a dimension qualified with its decoded namespace/view";
+        let decoded = self.syntax_cell(decoded.ok_or(builder_message)?)?;
+        self.require_binding_dimension(&decoded, builder_message)?;
+        if decoded_scope.namespace.is_none() && decoded_scope.source.is_none() {
+            return Err(builder_message.into());
+        }
+        let (target_selection, target_view) = self.physical_selection(&target, target_scope)?;
+        let (decoded_selection, decoded_view) = self.physical_selection(&decoded, decoded_scope)?;
         let origin = crate::context::with(|c| c.store.name_owner(site.location.as_ref()))?;
         let key = binding_key(&(
             "recovery",
@@ -385,6 +397,17 @@ impl Graph {
         )?;
         self.affected_recoveries.insert(name);
         Ok(())
+    }
+
+    fn require_binding_dimension(&self, cell: &CellId, message: &str) -> Result<()> {
+        let result = crate::context::with(|c| c.store.cell_result_required(cell))?;
+        if let crate::semantic_plan::values::Value::Error(error) = result.value {
+            return Err(error.into());
+        }
+        if matches!(result.r#type, crate::semantic_plan::values::StaticType::Set(_)) {
+            return Ok(());
+        }
+        Err(message.into())
     }
 
     pub(crate) fn publish_recoveries(&mut self) -> Result<()> {
@@ -626,11 +649,11 @@ mod tests {
                         &site,
                         dimension(),
                         &named,
-                        dimension(),
+                        Some(dimension()),
                         &named,
                         vec![NamedSource {
-                            name: "rows".into(),
-                            value: PhysicalInput::Key { key: "source".into() },
+                            name: Some("rows".into()),
+                            value: Some(PhysicalInput::Key { key: "source".into() }),
                         }],
                         "id".into(),
                     )?;

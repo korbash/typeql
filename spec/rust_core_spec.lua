@@ -104,6 +104,17 @@ describe('Rust core boundary',function()
     expect.truthy(symbolic.is_expr(Input.expanded))
     expect.truthy(symbolic.is_expr(Input.distinct))
   end)
+  it('diagnoses an unqualified builder result without aborting other declarations',function()
+    local ns=tq.namespace('BuilderResultValidation')
+    ns.Row=tq.dimension()
+    local row=ns.Row:with_namespace(ns)
+    row:declare('id',tq.Number,{inverse=true})
+    local source=tq.catalog{schema=row,rows={}}
+    expect.raises_exact('from builder must return a dimension qualified with its decoded namespace/view',function()
+      row:from(source,function(read) return read end,{identity='id'})
+    end)
+    row.after=7
+  end)
   -- 5.1 disposition: looks up catalogue data in Rust and preserves false values.
   -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
   -- p:values or inferred-from-rows constructors are not a second public API.

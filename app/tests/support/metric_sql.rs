@@ -143,10 +143,9 @@ local groups=tq.file_namespace('buyers');tq.set_default_namespace(groups)
 local observations=Deal:filter(Deal.buyer:is_not()):with_namespace(tq.namespace('metric_sql'))
 local key=tq.tuple{country=observations.country,buyer=observations.buyer}
 local total=observations.amount:sum{by=key}
-local population=total:defined()
-local buyers=population:with_namespace(groups)
+local buyers=total:defined()
 buyers.total=total
-local mean=buyers.total:avg{by=population.country}
+local mean=buyers.total:avg{by=buyers.country}
 local out=tq.Unit:with_namespace(tq.file_namespace('out'))
 out.largest=mean:max()
 out.smallest=mean:min()
@@ -265,7 +264,7 @@ local Deal=require('demo.deals')
 local groups=tq.file_namespace('buyers');tq.set_default_namespace(groups)
 local big=Deal:filter(Deal.amount:gte(10)):with_namespace(tq.namespace('metric_sql'))
 local total=big.amount:sum{by=big.buyer}
-local buyers=total:defined():with_namespace(groups)
+local buyers=total:defined()
 buyers.total=total
 buyers.deals=big:count{by=big.buyer}
 local out=tq.Unit:with_namespace(tq.file_namespace('out'))
@@ -332,8 +331,8 @@ return out
     let empty = separate
         .replace("Deal.amount:lt(20)", "Deal.amount:lt(0)")
         .replace(
-            "tq.Unit:with_namespace",
-            "low_total:defined():with_namespace",
+            "tq.Unit:with_namespace(tq.file_namespace('out'))",
+            "low_total:defined()",
         );
     let filtered = separate.replace(
         "return out",
@@ -378,7 +377,8 @@ local tq=require('typeql')
 local Deal=require('demo.deals')
 local ns=tq.namespace('metric_sql')
 local min_amt=tq.Number:parameter('min_amt','Minimum deal amount')
-local large=Deal:filter(Deal.amount:gt(min_amt)):with_namespace(ns)
+local Large=Deal:filter(Deal.amount:gt(min_amt))
+local large=Large:with_namespace(ns)
 local out=tq.file_namespace('output');tq.set_default_namespace(out)
 "#;
     let rows = json!([
@@ -392,7 +392,7 @@ local out=tq.file_namespace('output');tq.set_default_namespace(out)
     for (name, source, expected) in [
         (
             "ordinary",
-            "local rows=large:with_namespace(out); rows.id=large.id; return rows",
+            "Large.id=large.id; return Large",
             json!([{"id":2},{"id":3}]),
         ),
         (

@@ -71,9 +71,8 @@ fn field(
                         name: name.into(),
                         domain: *source,
                     },
-                    kind: cell_operation::FieldKind::Identity,
+                    fixture_identity: true,
                     unique: false,
-                    unused: false,
                 }
             } else {
                 Operation::fixture(

@@ -14,6 +14,12 @@ local function symbol(shape)
   return value
 end
 function M.symbol(name,definition) return symbol{name=name,definition=definition} end
+function M.invalid(value)
+  local adapter={}
+  for key,entry in pairs(mt) do adapter[key]=entry end
+  adapter.__call=function(self) return self end
+  return setmetatable(value,adapter)
+end
 function M.is(value) return type(value)=='table' and states[value]~=nil end
 local function caller_definition()
   local info=debug.getinfo(3,'Sl')

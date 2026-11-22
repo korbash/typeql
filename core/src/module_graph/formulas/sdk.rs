@@ -4,7 +4,7 @@ use crate::lua_boundary::{
     DimensionInput, DisplayScope, ExpressionSite, ProductComponent, ScalarSyntax, SdkConstruction,
     SdkOperator,
 };
-use crate::storage::CellInput;
+use crate::{module_graph::declaration_syntax, storage::CellInput};
 
 impl Graph {
     pub(in crate::module_graph) fn sdk(&mut self, syntax: SdkConstruction) -> Result<()> {
@@ -31,12 +31,13 @@ impl Graph {
     ) -> Result<()> {
         use SdkOperator::*;
         match operation {
-            BindingSource { domain, storage } => self.binding_source(site, domain, storage, scope),
-            BindingCatalog {
-                domain,
-                rows,
-                label,
-            } => self.binding_catalog(site, domain, rows, label, scope),
+            BindingSource { domain, storage } => {
+                self.binding_source(site, domain, declaration_syntax::table_binding(&storage)?, scope)
+            }
+            BindingCatalog { options } => {
+                let (domain, rows, label) = declaration_syntax::catalog(&options)?;
+                self.binding_catalog(site, domain, rows, label, scope)
+            }
             BindingRead { source } => self.binding_read(site, source),
             BindingFrom {
                 target,
@@ -44,18 +45,31 @@ impl Graph {
                 decoded,
                 decoded_scope,
                 sources,
-                identity,
-            } => self.binding_from(
-                site,
-                target,
-                &target_scope,
-                decoded,
-                &decoded_scope,
-                sources,
-                identity,
-            ),
-            Literal { value } | Duration { value } => self.sdk_literal(site, name, value),
-            OneOf { alternatives } => self.logical_union(site, name, alternatives),
+                callable,
+                options,
+            } => {
+                if !callable {
+                    return Err("from requires an explicit builder function".into());
+                }
+                let message = "from requires an explicit inverse identity metric";
+                let options = declaration_syntax::options(&options, message)?;
+                declaration_syntax::option_names(options, &["identity"], "from")?;
+                let identity = declaration_syntax::option(options, "identity").and_then(crate::lua_boundary::LuaArgument::string)
+                    .filter(|name| !name.is_empty()).ok_or(message)?;
+                self.binding_from(site, target, &target_scope, decoded, &decoded_scope, sources, identity.to_owned())
+            }
+            Literal { value } => self.sdk_literal(site, name, value.scalar().ok_or("expected a scalar expression")?.clone()),
+            Duration { value } => self.sdk_literal(site, name, value),
+            OneOf { alternatives } => {
+                let message = "tq.one_of expects an array of at least two dimensions";
+                let alternatives = declaration_syntax::options(&alternatives, message)?;
+                let alternatives = declaration_syntax::dense_list(alternatives, message)?
+                    .into_iter()
+                    .map(|argument| argument.reference().or_else(|| argument.dimension()).cloned()
+                        .ok_or_else(|| CoreError::Invalid("one_of expects dimensions or metrics as Defined(f)".into())))
+                    .collect::<Result<Vec<_>>>()?;
+                self.logical_union(site, name, alternatives)
+            }
             Tuple { values, named } => self.sdk_product(site, name, values, named),
             Image { value, names, argument_count } => {
                 self.image(site, value, names, argument_count)
@@ -63,9 +77,8 @@ impl Graph {
             UnpublishedDimension => Err("local dimension must be exported before its references can be resolved".into()),
             NamedProduct { value } => self.named_product(site, value),
             WithFieldsIn { namespace, fields } => self.field_destination(site, namespace, fields),
-            PrepareField { domain, name, value, qualified, construction } => {
-                self.prepare_field(site, domain, name, value, qualified, construction)
-            }
+            UnknownApi { member } => Err(format!("tq.{member} is not part of the API").into()),
+            Invalid { message } => Err(message.into()),
             Witness { value } => self.sdk_source(site, name, Operation::Witness, value),
         }
     }

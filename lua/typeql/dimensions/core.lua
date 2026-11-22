@@ -42,7 +42,6 @@ local fact_mt={__newindex=function() error('facts are immutable',2) end}
 fact_mt.__tostring=function(x) return rawequal(x,M.unit) and 'unit' or (sets.name(facts[x].type)..'('..tostring(facts[x].value)..')') end
 function M.value(dtype,value)
   assert(sets.is(dtype),'value expects a dimension')
-  if rawequal(dtype,sets.Null) and value==nil then return nil end
   local fact=setmetatable({},fact_mt)
   local syntax={type=dtype,value=value,annotated=true}
   facts[fact]=syntax
@@ -60,10 +59,7 @@ M.unit=setmetatable({},fact_mt)
 facts[M.unit]={type=sets.Unit,unit=true}
 
 local methods={}
--- Normalize a metric's support, never its truthiness. Bool false is defined.
 function M.witness(value)
-  if value==nil then return nil end
-  if not M.is(value) then return M.unit end
   return require('typeql.runtime.declarations').witness(value)
 end
 function methods.image(receiver,site,dimension,...)
@@ -77,16 +73,20 @@ function methods.materialized_as(receiver,site,_,storage)
 end
 local publish=require('typeql.native').file_access(function(path,receiver,name,value)
   local q=qualified[receiver];local domain=q and q.receiver or receiver
-  return require('typeql.runtime.declarations').publish_metric(domain,name,value,q and q.namespace,path)
+  return require('typeql.runtime.declarations').publish_metric(domain,name,value,q and q.namespace,path,q~=nil)
 end)
 function methods.declare(receiver,site,_,name,dtype,options)
   local q=qualified[receiver];local domain=q and q.receiver or receiver
-  return require('typeql.runtime.declarations').declare(domain,name,dtype,options,q and q.namespace,site)
+  return require('typeql.runtime.declarations').declare(domain,name,dtype,options,q and q.namespace,site,q~=nil)
 end
 function methods.with_namespace(receiver,site,dimension,namespace)
   receiver=M.qualified_receiver(receiver) or receiver
-  local NS=require('typeql.namespaces');local ns=assert(NS.state(namespace),'expected a namespace or view')
-  local q=setmetatable({}, {__index=M.member,__newindex=publish,__metatable=false})
+  local NS=require('typeql.namespaces')
+  if not NS.state(namespace) then return require('typeql.runtime.declarations').invalid('expected a namespace or view') end
+  local mt={}
+  for name,value in pairs(getmetatable(receiver)) do mt[name]=value end
+  mt.__metatable=false
+  local q=setmetatable({},mt)
   qualified[q]={receiver=receiver,namespace=namespace}
   if dimension then sets.share_reference(q,receiver);ds[q]=ds[receiver] else es[q]=es[receiver] end
   return q
@@ -106,19 +106,11 @@ end
 sets.lookup=M.member
 fact_mt.__index=M.member
 expr_mt.__index=M.member
-expr_mt.__tostring=function(x)
-  local state=es[x]
-  local dtype=state and rawget(state,'type')
-  return dtype and (sets.name(dtype)..'['..tostring(rawget(state,'source'))..']') or '<symbolic metric>'
-end
-expr_mt.__eq=function(a,b)
-  return rawequal(a,b)
-end
+expr_mt.__tostring=function() return '<symbolic metric>' end
 expr_mt.__newindex=M.publish
 decl_mt.__index=M.member
-decl_mt.__tostring=function(x) return sets.name(es[x].domain)..'.'..es[x].name end
+decl_mt.__tostring=function(x) return tostring(es[x].domain)..'.'..tostring(es[x].name) end
 decl_mt.__newindex=expr_mt.__newindex
-decl_mt.__eq=expr_mt.__eq
 for _,mt in ipairs{expr_mt,decl_mt} do
   for symbol,name in pairs{['+']='__add',['-']='__sub',['*']='__mul',['/']='__div',['..']='__concat'} do
     mt[name]=function(a,b) return require('typeql.runtime.declarations').binary(a,b,symbol) end

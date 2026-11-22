@@ -122,7 +122,6 @@ out.missing_result=literal(0):case{{true}}
 out.unmatched=literal(0):case{{false,1}}
 out.nil_default=literal(0):case{{false,1},default=nil}
 out.false_default=literal(0):case{default=false}
-assert(tq.case==nil)
 return out"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let valid = model.rebuild();
@@ -164,6 +163,12 @@ return out"#;
             "{report}"
         );
     }
+    let report = model.save(
+        "demo/model.lua",
+        &source.replace("return out", "local retired=tq.case;return out"),
+    );
+    assert_eq!(report["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(report["errors"][0]["message"], "tq.case is not part of the API");
 }
 
 #[test]

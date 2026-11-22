@@ -36,8 +36,9 @@ fixture.bind(B, {namespace='sql.imports.b',source=b}, function(out,raw)
 end)
 
 local both = tq.one_of{input.A,input.B}
-local logical = both:with_namespace(tq.namespace('sql.imports.logical_identifiers'))
-logical.id = both:case{{input.A,A.id},{input.B,B.id}}
+both.id = both:case{{input.A,A.id},{input.B,B.id}}
+input:with_fields_in(tq.namespace('sql.imports.logical_identifiers')).Both=both
+both=input.Both
 local id = both:case{{input.A,A.id:to_string()},{input.B,B.id}}
 local amount = both:case{{input.A,A.amount},{input.B,B.amount}}
 local public = query('public', both, {id=id,amount=amount,extra=B.extra})
@@ -47,9 +48,10 @@ query('hidden_identity', both, {label='same'})
 
 local filtered = both:filter(public.amount:gt(1))
 local computed = tq.file_namespace('computed')
-filtered:with_namespace(computed).twice = public.amount * 2
-local renamed = filtered:with_namespace(computed:rename{twice='double_amount'})
-query('filtered', filtered, {amount=public.amount,double_amount=renamed.double_amount})
+filtered.twice = public.amount * 2
+input:with_fields_in(computed).Filtered=filtered
+local renamed = input.Filtered:with_namespace(computed:rename{twice='double_amount'})
+query('filtered', input.Filtered, {amount=public.amount,double_amount=renamed.double_amount})
 
 local Person = input.Person:with_namespace(input)
 Person:declare('id', tq.String, {inverse=true})

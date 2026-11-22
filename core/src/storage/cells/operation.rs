@@ -27,9 +27,10 @@ pub(crate) enum Operation {
     },
     SourceField {
         key: MetricDeclKey,
-        kind: FieldKind,
+        #[cfg(test)]
+        #[serde(default)]
+        fixture_identity: bool,
         unique: bool,
-        unused: bool,
     },
     Formula {
         unique: bool,
@@ -94,13 +95,6 @@ pub(crate) enum SetRecipe {
     Subset(NominalDeclKey),
     Node(crate::sets::Node<usize>),
     Structural(Type),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum FieldKind {
-    Source,
-    Identity,
-    IdentityRepresentation,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

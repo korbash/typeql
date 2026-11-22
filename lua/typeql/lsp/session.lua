@@ -107,7 +107,7 @@ function M.new(read_only)
   end
   function self.environment(values) return sandbox.environment(function(name) return self.require(name) end,values) end
   function self.activate()
-      require('typeql.runtime.definitions').set_environment(self.environment(),self.require,nil,load_module)
+      require('typeql.runtime.definitions').set_module_loader(load_module)
   end
   self.activate()
   return self

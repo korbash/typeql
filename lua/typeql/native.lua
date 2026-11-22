@@ -3,7 +3,7 @@ assert(_VERSION == 'Lua 5.4', 'TypeQL requires Lua 5.4')
 local json = require('typeql.json')
 local paths = require('typeql.paths')
 local native=require('typeql._host')
-assert(native.abi==14, 'incompatible TypeQL SDK ABI; rebuild the SDK')
+assert(native.abi==15, 'incompatible TypeQL SDK ABI; rebuild the SDK')
 local M={library=paths.normalize(assert(package.searchpath('typeql.native',package.path)))}
 local error_mt={__tostring=function(self) return tostring(self.message) end}
 local function failure(message,code)
@@ -26,8 +26,14 @@ M.method_construction=native.method_construction
 M.node_reference=native.node_reference;M.reference_generation=native.reference_generation
 M.model_factory=native.model_factory
 M.file_use=native.file_use
+M.file_default=native.file_default
 M.file_context=native.file_context
 M.file_access=native.file_access
+M.file_location=native.file_location
+M.namespace_options=native.namespace_options
+M.namespace_name=native.namespace_name
+M.witness_present=native.witness_present
+M.saved_callable=native.saved_callable
 M.construction_scope=native.construction_scope
 function M.emit(request)
   local success,message,code=native.emit(request)
@@ -107,7 +113,7 @@ function M.nominal_references(send)
         return complete
       end
       if type(value)=="string" then
-        local dependency=waiting[(value:gsub(":type$",""))]
+        local dependency=waiting[(value:gsub(":type$",""):gsub(":receiver$",""))]
         if dependency then
           if type(dependency)=="table" then dependency.referenced=true end
           return false

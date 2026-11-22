@@ -6,14 +6,13 @@ local S=D.sets
 local NS=require('typeql.namespaces')
 local M={}
 local module_loader
-function M.set_environment(_,_,_,physical_loader) module_loader=physical_loader end
+function M.set_module_loader(loader) module_loader=loader end
 local functions=setmetatable({}, {__mode='k'})
 local module_wrappers={}
 local named_functions=setmetatable({}, {__mode="k"})
 local executing_module
 local loaded_sources={}
 function M.executing_module() return executing_module and executing_module.name end
-function M.loaded_source(path) return loaded_sources[path] end
 
 local uncacheable={}
 local function unsupported(message) error({[uncacheable]=message},0) end
@@ -23,10 +22,6 @@ local function encode_optional(encode,...)
   local failure=result[2]
   if type(failure)=='table' and failure[uncacheable] then return nil,failure[uncacheable] end
   error(failure,0)
-end
-local function traceback(err)
-  if type(err)=='table' then err.message=debug.traceback(tostring(err),2);return err end
-  return debug.traceback(tostring(err),2)
 end
 function M.begin_request()
   module_wrappers={};loaded_sources={}
@@ -39,7 +34,7 @@ function M.end_request()
   D.scope.end_request()
 end
 local function execute_code(fn,...)
-  local result=table.pack(xpcall(N.execute_code,traceback,fn,...))
+  local result=table.pack(N.execute_code(pcall,fn,...))
   if not result[1] then error(result[2],0) end
   return table.unpack(result,2,result.n)
 end
@@ -68,17 +63,21 @@ local function sorted(values)
 end
 local function callable_record(value)
   local info=debug.getinfo(value,'Su')
-  -- Parameter names are code metadata. No runtime stack locals or upvalues are read.
-  local parameters=J.array();for i=1,info.nparams do parameters[i]=debug.getlocal(value,i) end
-  local metadata=require('typeql.function_metadata')
-  local fallbacks=J.object();for _,name in ipairs(parameters) do fallbacks[name]=metadata.has_fallback(value,name) end
-  local spec={path=assert(info.source:match('^@(.+)$'),'native functions cannot be model exports'),
-    line=math.max(1,info.linedefined),last=math.max(1,info.lastlinedefined),parameters=parameters,vararg=info.isvararg,
-    fallbacks=fallbacks,documentation=metadata.get(value)}
+  local path=assert(info.source:match('^@(.+)$'),'native functions cannot be model exports')
+  local line,last=math.max(1,info.linedefined),math.max(1,info.lastlinedefined)
+  local source=loaded_sources[path]
+  local spec=source and N.saved_callable(source,line,last)
+  if not spec then
+    -- Loose scripts can export a function whose source is not in the saved
+    -- module loader. Read its compiled parameter names, never live local values.
+    local parameters=J.array()
+    for i=1,info.nparams do parameters[i]=debug.getlocal(value,i) end
+    spec={parameters=parameters,vararg=info.isvararg,fallbacks=J.object()}
+  end
+  spec.path=path;spec.line=line;spec.last=last
   functions[value]=spec
   return spec
 end
-function M.function_info(value) return functions[value] end
 function M.callable_key(value) return named_functions[value] or functions[value] and functions[value].code end
 function M.load(module,loader)
   return N.model_factory(function() return (loader or require)(module) end)
@@ -97,9 +96,8 @@ local function module_function(key,code,target,source)
     assert(descriptor,'exported Lua function is unavailable')
     local spec={};for name,value in pairs(descriptor) do spec[name]=value end
     spec.kind='Function';spec.code=key;spec.module_callable=true;spec.module_name=key.module
-    spec.restored=true;spec.bound=target;spec.compiled_source=source
+    spec.bound=target;spec.compiled_source=source
     functions[wrapper]=spec
-    if clean(spec.documentation) then require('typeql.function_metadata').describe(wrapper,spec.documentation) end
   end
   return wrapper
 end
@@ -146,7 +144,6 @@ local function logical_output(value,diagnostic)
   local ns=D.qualified_namespace(value)
   local view=ns and NS.state(ns)
   return {input=declarations.output_reference(receiver),shape=S.is(receiver) and "Dimension" or "Metric",
-    local_fields=declarations.is_prepared(receiver) or nil,
     construction=diagnostic and S.is(receiver) and S.state(receiver).definition or nil,
     view=view and {namespace=view.namespace or view.name,views=view.views or J.array()}}
 end
@@ -158,7 +155,7 @@ local function fact_output(value)
 end
 
 local function restore_logical(value)
-  local reference=require("typeql.runtime.declarations").returned_object(value.shape,value.input,value.local_fields==true)
+  local reference=require("typeql.runtime.declarations").returned_object(value.shape,value.input)
   if clean(value.view) then reference=reference:with_namespace(NS.restore_view(value.view)) end
   return reference
 end
@@ -344,17 +341,10 @@ function M.invoke(fn,...)
   end,function(failure) return failure end))
   if not outcome[1] then
     if memo.key then
-      local cancelled,cancel_failure=pcall(N.request,{operation='storage',method='exported_call_cancel',key=memo.key})
-      if not cancelled then
-        local failure=outcome[2]
-        local message=tostring(failure)..'\nUnable to cancel exported call: '..tostring(cancel_failure)
-        if type(failure)=='table' then failure.message=message else failure=message end
-        error(failure,0)
-      end
+      pcall(N.request,{operation='storage',method='exported_call_cancel',key=memo.key})
     end
     error(outcome[2],0)
   end
   return table.unpack(outcome,2,outcome.n)
 end
-function M.call(fn,...) if functions[fn] then return M.invoke(fn,...) end;return fn(...) end
 return M

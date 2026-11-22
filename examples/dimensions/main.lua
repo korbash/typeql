@@ -13,7 +13,7 @@ local profiles=User:with_namespace(tq.namespace('dimension_query.profiles'))
 profiles.id=user.id;profiles.email=user.email;profiles.registered=user.registration_date
 local WithConfirmation=user.confirmed:defined()
 exports.confirmed=WithConfirmation
-local confirmed=WithConfirmation:with_namespace(tq.namespace('dimension_query.confirmed'))
+local confirmed=exports.confirmed:with_namespace(tq.namespace('dimension_query.confirmed'))
 confirmed.id=user.id;confirmed.confirmed=user.confirmed
 local sales_namespace=tq.namespace('dimension_query.sales')
 tq.set_default_namespace(sales_namespace)
@@ -33,6 +33,6 @@ local membership=User:with_namespace(tq.namespace('dimension_query.membership'))
 membership.id=user.id;membership.present=User:is(WithConfirmation);membership.email_is_null=user.email:is()
 local OnlyBots=User:filter(User:is(Bot))
 exports.narrowed=OnlyBots
-local narrowed=OnlyBots:with_namespace(tq.namespace('dimension_query.narrowed'))
+local narrowed=exports.narrowed:with_namespace(tq.namespace('dimension_query.narrowed'))
 narrowed.id=user.id;narrowed.name=Bot:with_namespace(bots).name;narrowed.upper_name=Bot:with_namespace(bots).upper_name
 return profiles

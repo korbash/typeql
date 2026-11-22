@@ -683,6 +683,7 @@ local Item = ns.Item
 Item._value = 'label'
 local Same = Item | Item
 Same:with_namespace(ns)._value = 'other label'
+Same._value = 'another label'
 Item:with_namespace(ns):declare('_value', tq.String)
 Item:with_namespace(ns).shown = Item._value
 return true
@@ -693,6 +694,7 @@ return true
         messages(&report),
         [
             "_value is reserved for fact display",
+            "cannot set _value through a qualified receiver",
             "duplicate _value display setting for dimension",
             "no metric _value",
         ]

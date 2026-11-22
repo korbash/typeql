@@ -40,7 +40,8 @@ fn d9_same_name_metrics_on_disjoint_domains_preserve_bindings_and_nullability() 
         "{DOMAINS}
 A:declare('value',B)
 B:declare('value',A)
-local Outside=A|C
+ns.Outside=A|C
+local Outside=ns.Outside
 local out=tq.namespace('out')
 Outside:with_namespace(out).selected=Outside.value
 return Outside"
@@ -91,7 +92,7 @@ return Outside"
 #[test]
 fn d5_equal_domains_written_differently_repeat_the_exact_key() {
     for domains in [("A|B", "B|A|A"), ("A|B", "A|(B|A)")] {
-        let source=format!("{DOMAINS}local X={};local Y={};X.value=1;Y.value='text';return true",domains.0,domains.1);
+        let source=format!("{DOMAINS}ns.X={};ns.Y={};ns.X.value=1;ns.Y.value='text';return true",domains.0,domains.1);
         let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
         assert!(
             report["errors"].to_string().contains("duplicate"),
@@ -118,7 +119,7 @@ fn d5_equal_domains_written_differently_repeat_the_exact_key() {
 #[test]
 fn d5_crossing_and_unknown_domains_fail_registration_even_when_hidden() {
     for (declarations, reason) in [
-  ("local X=A|B;local Y=B|C;X.value=1;Y.value='text'", "overlap without nesting"),
+  ("ns.X=A|B;ns.Y=B|C;ns.X.value=1;ns.Y.value='text'", "overlap without nesting"),
   ("ns.X=tq.dimension(A);ns.Y=tq.dimension(A);ns.X:declare('value',tq.Number);ns.Y:declare('value',tq.String)", "compatibility is not proved"),
  ] {
  let source=format!("{DOMAINS}{declarations};tq.use(ns,{{hide={{'value'}}}});return true");
@@ -128,7 +129,7 @@ fn d5_crossing_and_unknown_domains_fail_registration_even_when_hidden() {
 }
 #[test]
 fn d5_full_coverage_then_specificity_and_partial_nullable_application() {
-    let source=format!("{DOMAINS}A.value=10;Bot.value='bot';B.value=false;local out=tq.namespace('out');A:with_namespace(out).wide=A.value;Bot:with_namespace(out).narrow=Bot.value;local Union=A|B;Union:with_namespace(out).union=Union.value;return true");
+    let source=format!("{DOMAINS}A.value=10;Bot.value='bot';B.value=false;local out=tq.namespace('out');A:with_namespace(out).wide=A.value;Bot:with_namespace(out).narrow=Bot.value;ns.Union=A|B;ns.Union:with_namespace(out).union=ns.Union.value;return true");
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
     assert!(
@@ -360,8 +361,8 @@ fn d7_hover_completion_definition_and_execution_share_domain_selection() {
 
 #[test]
 fn d6_domain_changes_repeat_registration_and_reselect_without_consumer_lua() {
-    let base=format!("{DOMAINS}local extra=tq.namespace('extra');local X=A|B;X:with_namespace(extra).value=1;return true");
-    let provider="local tq=require('typeql');local core=tq.namespace('core');local X=core.C;X:with_namespace(tq.namespace('extra')).value=2;return true";
+    let base=format!("{DOMAINS}local extra=tq.namespace('extra');ns.Combined=A|B;ns.Combined:with_namespace(extra).value=1;return true");
+    let provider="local tq=require('typeql');local core=tq.namespace('core');core.Subject=core.C;core.Subject:with_namespace(tq.namespace('extra')).value=2;return true";
     let consumer="local tq=require('typeql');local core=tq.namespace('core');tq.use('extra');local f=assert(io.open('executions','ab'));f:write('x');f:close();local out=tq.namespace('out');core.C:with_namespace(out).chosen=core.C.value;return true";
     let model = Model::new(&[
         (
@@ -376,7 +377,7 @@ fn d6_domain_changes_repeat_registration_and_reselect_without_consumer_lua() {
     assert_eq!(first["errors"], json!([]), "{first}");
     let changed = model.save(
         "demo/extra.lua",
-        &provider.replace("local X=core.C", "local X=core.B|core.C"),
+        &provider.replace("core.Subject=core.C", "core.Subject=core.B|core.C"),
     );
     assert!(
         changed["errors"]
@@ -551,8 +552,9 @@ local User = core.User
 User:with_namespace(core):declare('email', tq.String | nil)
 User:with_namespace(core):declare('phone', tq.String | nil)
 tq.use(core)
-local Email = tq.one_of{User.email, User.email}
-local Phone = tq.one_of{User.phone, User.phone}
+core.EmailDomain = tq.one_of{User.email, User.email}
+core.PhoneDomain = tq.one_of{User.phone, User.phone}
+local Email, Phone = core.EmailDomain, core.PhoneDomain
 local slots = tq.namespace('slots')
 "#;
 
@@ -659,7 +661,8 @@ fn d5_opaque_predicate_on_same_receiver_is_a_compatible_specialization() {
     let source = format!(
         "{EXACT_DOMAINS}
 User:with_namespace(core):declare('eligible', tq.Bool)
-local Eligible = User:filter(User.eligible)
+core.Eligible = User:filter(User.eligible)
+local Eligible = core.Eligible
 User:with_namespace(slots).value = 1
 Eligible:with_namespace(slots).value = 2
 tq.use(slots)
@@ -741,7 +744,7 @@ fn d5_exact_filters_prove_equal_disjoint_nested_and_crossing_domains() {
             2,
         ),
     ] {
-        let source = format!("{EXACT_DOMAINS}local Left = {left}\nlocal Right = {right}\nLeft:with_namespace(slots).value = 1\nRight:with_namespace(slots).value = 2\nreturn true");
+        let source = format!("{EXACT_DOMAINS}core.Left = {left}\ncore.Right = {right}\ncore.Left:with_namespace(slots).value = 1\ncore.Right:with_namespace(slots).value = 2\nreturn true");
         let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
         assert_eq!(
             metric_cells(&report, "slots", "value").len(),
@@ -1063,8 +1066,10 @@ local A=ns.A:with_namespace(ns)
 local B=ns.B:with_namespace(ns)
 A:declare('id',tq.Number)
 B:declare('id',tq.Number)
-A:filter(A.id:is(tq.Bool)):with_namespace(ns).value=1
-B:filter(B.id:is(tq.String)):with_namespace(ns).value=2
+ns.EmptyA=A:filter(A.id:is(tq.Bool))
+ns.EmptyB=B:filter(B.id:is(tq.String))
+ns.EmptyA:with_namespace(ns).value=1
+ns.EmptyB:with_namespace(ns).value=2
 return true
 "#;
     let report = Model::new(&[("demo/model.lua", source)]).rebuild();

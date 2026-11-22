@@ -8,5 +8,6 @@ describe('Unit', function()
       expect.equal(tq.witness(value), tq.unit)
     end
     expect.equal(tq.witness(nil), nil)
+    expect.equal(tq.witness(tq.value(tq.String | nil,nil)), nil)
   end)
 end)

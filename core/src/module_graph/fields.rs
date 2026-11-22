@@ -1,30 +1,56 @@
 //! Exact-domain metric publications lower scoped declarations to immutable cells.
 use super::*;
-use crate::lua_boundary::{FieldPublication, FormulaPublication, MetricPublication};
+use super::declaration_syntax;
+use crate::lua_boundary::{FieldPublication, FormulaPublication, LuaDatum, MetricPublication};
 use crate::semantic_plan::identity::MetricDeclKey;
 use crate::storage::{CellInput, CellNameKey};
 
 impl Graph {
     pub(super) fn publish_field(&mut self, field: FieldPublication) -> Result<()> {
-        self.publish_metric(field.declaration, true, field.domain_location, |graph, key, domain| {
-            let mut result = graph.syntax_cell(field.returns)?;
-            if field.nullable {
-                result = graph.nullable_type_input(result)?;
+        let FieldPublication { mut declaration, returns, domain_location, options } = field;
+        let site = crate::lua_boundary::ExpressionSite {
+            reference: declaration.reference.clone(),
+            location: Some(declaration.location.clone()),
+        };
+        let options = (|| -> Result<_> {
+            let result = self.syntax_cell(returns.ok_or("source metric requires a declared result dimension")?)?;
+            let mut inverse = false;
+            let mut doc = None;
+            if let Some(options) = options.as_ref().filter(|options| !options.is_null()) {
+                let options = declaration_syntax::options(options, "declare options must be a table")?;
+                declaration_syntax::option_names(options, &["inverse", "doc"], "declare")?;
+                if let Some(option) = declaration_syntax::option(options, "inverse") {
+                    inverse = match option.scalar().map(|value| &value.value) {
+                        Some(LuaDatum::Boolean(value)) => *value,
+                        _ => return Err("declare option inverse must be a boolean".into()),
+                    };
+                }
+                if let Some(option) = declaration_syntax::option(options, "doc") {
+                    doc = Some(option.string().ok_or("declare option doc must be a string")?.to_owned());
+                }
             }
-            use cell_operation::FieldKind;
-            let kind = if field.identity {
-                FieldKind::Identity
-            } else if field.inverse_alias {
-                FieldKind::IdentityRepresentation
-            } else {
-                FieldKind::Source
-            };
+            Ok((result, inverse, doc))
+        })();
+        let (result, inverse, doc) = match options {
+            Ok(valid) => valid,
+            Err(error) if !error.invalidates_command() => {
+                return self.constructor_error(&site, &declaration.name, error.to_string());
+            }
+            Err(error) => return Err(error),
+        };
+        if self.error_message(&result)?.is_some() {
+            // The invalid result expression already owns its diagnostic.
+            self.values.insert(declaration.reference, AddressValue::Cell(result));
+            return Ok(());
+        }
+        declaration.doc = doc;
+        self.publish_metric(declaration, true, domain_location, |_, key, domain| {
             Ok(CellFormula {
                 operation: Operation::SourceField {
                     key: key.clone(),
-                    kind,
-                    unique: field.unique,
-                    unused: field.unused,
+                    #[cfg(test)]
+                    fixture_identity: false,
+                    unique: inverse,
                 },
                 inputs: vec![CellInput::Cell(domain), CellInput::Cell(result)],
             })
@@ -32,22 +58,45 @@ impl Graph {
     }
 
     pub(super) fn publish_formula(&mut self, formula: FormulaPublication) -> Result<()> {
-        if formula.declaration.name == "_value" {
-            return self.publish_display_value(formula);
+        use crate::storage::CellInput;
+        let declaration = &formula.declaration;
+        let reference = declaration.reference.clone();
+        let next = format!("{reference}:receiver");
+        let receiver = self.returned_reference(declaration.domain.clone())?;
+        let domain = self.syntax_cell(declaration.domain.clone())?;
+        let site = crate::lua_boundary::ExpressionSite {
+            reference: reference.clone(),
+            location: Some(declaration.location.clone()),
+        };
+        let preserve = match receiver {
+            CellInput::Name(key) => AddressValue::Published { key, cell: domain },
+            CellInput::Cell(cell) => AddressValue::Cell(cell),
+        };
+        if matches!(crate::context::with(|c| c.store.cell_formula(&domain))?.map(|formula| formula.operation), Some(Operation::Error(_))) {
+            self.values.insert(reference, preserve.clone());
+            self.values.insert(next, preserve);
+            return Ok(());
         }
-        self.publish_metric(formula.declaration, false, None, |graph, _, domain| {
-            let body = graph.syntax_cell(formula.formula.reference)?;
-            let mut inputs = vec![CellInput::Cell(domain), CellInput::Cell(body)];
-            if let Some(returns) = formula.returns {
-                inputs.push(CellInput::Cell(graph.syntax_cell(returns)?));
+        if declaration.name != "_value" && self.local_dimension(domain, declaration.qualified)? {
+            return self.prepare_field(&site, next, domain, formula);
+        }
+        if declaration.name == "_value" {
+            if declaration.qualified {
+                self.constructor_error(&site, "_value", "cannot set _value through a qualified receiver".into())?;
+            } else {
+                self.publish_display_value(formula)?;
             }
-            Ok(CellFormula {
-                operation: Operation::Formula {
-                    unique: formula.unique,
-                },
-                inputs,
-            })
-        })
+        } else {
+            self.publish_metric(formula.declaration, false, None, |graph, _, domain| {
+                let body = graph.syntax_cell(formula.formula.reference)?;
+                Ok(CellFormula {
+                    operation: Operation::Formula { unique: false },
+                    inputs: vec![CellInput::Cell(domain), CellInput::Cell(body)],
+                })
+            })?;
+        }
+        self.values.insert(next, preserve);
+        Ok(())
     }
 
     fn publish_display_value(&mut self, publication: FormulaPublication) -> Result<()> {
@@ -128,29 +177,31 @@ impl Graph {
             doc,
             location,
             access_path,
+            qualified,
         } = declaration;
         let mut related = Vec::new();
         let publish = || -> Result<_> {
             if name == "_value" {
                 return Err("_value is reserved for fact display".into());
             }
-            if field && !name.as_bytes().split_first().is_some_and(|(first, rest)| {
-                (first.is_ascii_alphabetic() || *first == b'_')
-                    && rest.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-            }) {
+            if !super::formulas::identifier(&name) {
                 return Err("invalid metric name".into());
             }
+            if qualified && namespace.is_none() {
+                return Err("cannot publish through a namespace view".into());
+            }
+            let domain = self.syntax_cell(domain)?;
+            let domain_key = match crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
+            {
+                Some(owner) => owner.key()?,
+                None if field => return Err("metric domain must be a dimension".into()),
+                None => return Err("metric receiver must be a dimension".into()),
+            };
             let namespace = match namespace {
                 Some(namespace) => namespace,
                 None => {
                     self.default_metric_namespace(access_path.as_deref().unwrap_or(&location.path))?
                 }
-            };
-            let domain = self.syntax_cell(domain)?;
-            let domain_key = match crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
-            {
-                Some(owner) => owner.key()?,
-                None => return Err("metric domain must be a dimension".into()),
             };
             let key = MetricDeclKey {
                 namespace,

@@ -335,15 +335,19 @@ fn a_helper_uses_its_definition_file_scope_including_tail_returns() {
 }
 #[test]
 fn dot_only_api_rejects_named_local_signature_brackets_and_metric_calls() {
-    let source=format!("{BASE}tq.use('demo');local ok=pcall(function() return Item[Item.a] end);assert(not ok);ok=pcall(function() return tq.metric(Item,'named',tq.Number) end);assert(not ok);local bad=Item.a(1);local missing=Item:a();assert(tq.project==nil);return true");
+    let source=format!("{BASE}tq.use('demo');local bad_key=Item[Item.a];local bad_declare=tq.metric(Item,'named',tq.Number);local bad=Item.a(1);local missing=Item:a();local retired=tq.project;return true");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
     assert_eq!(report["attempt"]["status"], "success", "{report}");
-    assert!(
-        report["errors"].as_array().unwrap().iter().any(|error| {
-            error["message"] == "metric call has been removed; apply metrics through receiver.name"
-        }),
-        "{report}"
-    );
+    let errors = report["errors"].as_array().unwrap();
+    for message in [
+        "metric name must be a string",
+        "tq.metric is not part of the API",
+        "metric call has been removed; apply metrics through receiver.name",
+        "no method a for receiver",
+        "tq.project is not part of the API",
+    ] {
+        assert!(errors.iter().any(|error| error["message"] == message), "{report}");
+    }
 }
 
 #[test]
@@ -1272,7 +1276,10 @@ fn saved_builtin_inspection_is_read_only_and_callable_aliases_keep_code_metadata
     use typeql_core::Engine;
     let provider = r#"local tq=require('typeql')
 local ns=tq.namespace('CallableInspection')
-local function add(left,right) return left+right end
+local function add(left,right)
+  right = right or 3
+  return left+right
+end
 ns.add=add
 ns.also_add=add
 return true
@@ -1326,6 +1333,7 @@ error('inspection must never execute this file')
     };
     let original = read_code("add");
     assert_eq!(original["parameters"], json!(["left", "right"]));
+    assert_eq!(original["fallbacks"], json!({"right":true}));
     assert_eq!(original, read_code("also_add"));
 }
 
@@ -1518,11 +1526,12 @@ local ns=tq.namespace('raw')
 ns.Items=tq.dimension();ns.Archive=tq.dimension();ns.Other=tq.dimension()
 local Items,Archive=ns.Items:with_namespace(ns),ns.Archive:with_namespace(ns)
 Items:declare('raw_amount',tq.Number);Archive:declare('raw_amount',tq.Number)
-local Combined=ns.Items|ns.Archive
+ns.Combined=ns.Items|ns.Archive
+local Combined=ns.Combined
 Combined:with_namespace(ns).amount=Combined:case{{Items,Items.raw_amount},{Archive,Archive.raw_amount}}
 return true
 "#;
-    let consumer="local tq=require('typeql');tq.use('raw');local Items=tq.namespace('raw').Items;local Archive=tq.namespace('raw').Archive;local Other=tq.namespace('raw').Other;local out=tq.namespace('out');Items:with_namespace(out).items=Items.amount*2;Archive:with_namespace(out).archive=Archive.amount*2;(Items|Archive|Other):with_namespace(out).wide=(Items|Archive|Other).amount;return true";
+    let consumer="local tq=require('typeql');tq.use('raw');local Items=tq.namespace('raw').Items;local Archive=tq.namespace('raw').Archive;local Other=tq.namespace('raw').Other;local out=tq.namespace('out');Items:with_namespace(out).items=Items.amount*2;Archive:with_namespace(out).archive=Archive.amount*2;out.Wide=Items|Archive|Other;out.Wide:with_namespace(out).wide=out.Wide.amount;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",

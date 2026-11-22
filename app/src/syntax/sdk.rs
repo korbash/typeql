@@ -2,7 +2,7 @@
 //! Only explicit exports and literal require aliases are followed. Dynamic
 //! exports and calls remain unknown; this does not introduce metric visibility.
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 fn string(source: &str, node: Node<'_>) -> Option<String> {
@@ -38,13 +38,50 @@ fn module_path(library: &Path, module: &str) -> Option<PathBuf> {
         .into_iter()
         .find(|path| path.is_file())
 }
-fn callable(source: &str, node: Node<'_>, path: &Path, name: &str) -> Option<SdkCallable> {
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct CallableSyntax {
+    parameters: Vec<String>,
+    vararg: bool,
+    fallbacks: BTreeMap<String, bool>,
+    #[serde(skip)]
+    description: Option<String>,
+}
+
+fn fallback(source: &str, statement: Node<'_>) -> Option<String> {
+    if statement.kind() != "assignment_statement" {
+        return None;
+    }
+    let (variables, values) = assignment_parts(statement)?;
+    if variables.named_child_count() != 1 || values.named_child_count() != 1 {
+        return None;
+    }
+    let name = variables.named_child(0)?;
+    let value = values.named_child(0)?;
+    let or = |value: Node<'_>| {
+        value.kind() == "binary_expression"
+            && value.child_by_field_name("operator").is_some_and(|op| op.kind() == "or")
+    };
+    if name.kind() != "identifier" || !or(value) {
+        return None;
+    }
+    let mut previous = value.child_by_field_name("left")?;
+    while or(previous) {
+        previous = previous.child_by_field_name("left")?;
+    }
+    (previous.kind() == "identifier" && text(source, name) == text(source, previous))
+        .then(|| text(source, name))
+}
+
+fn callable_syntax(source: &str, node: Node<'_>) -> Option<CallableSyntax> {
     let params = node.child_by_field_name("parameters")?;
-    let parameters = named_children(params)
+    let mut parameters = named_children(params)
         .into_iter()
         .filter(|n| n.kind() == "identifier")
         .map(|n| text(source, n))
         .collect::<Vec<_>>();
+    if node.child_by_field_name("name").is_some_and(|name| name.kind() == "method_index_expression") {
+        parameters.insert(0, "self".into());
+    }
     let variadic = named_children(params)
         .iter()
         .any(|n| n.kind() == "vararg_expression");
@@ -57,13 +94,50 @@ fn callable(source: &str, node: Node<'_>, path: &Path, name: &str) -> Option<Sdk
         .map(|line| line.trim_start().trim_start_matches('-').trim_start())
         .collect::<Vec<_>>();
     docs.reverse();
+    let fallbacks = node.child_by_field_name("body").into_iter().flat_map(named_children)
+        .filter_map(|statement| fallback(source, statement))
+        .filter(|name| parameters.contains(name))
+        .map(|name| (name, true))
+        .collect();
+    Some(CallableSyntax {
+        parameters,
+        vararg: variadic,
+        fallbacks,
+        description: (!docs.is_empty()).then(|| docs.join("\n")),
+    })
+}
+
+pub(crate) fn saved_callable(source: &str, line: usize, last: usize) -> Option<CallableSyntax> {
+    fn collect<'tree>(node: Node<'tree>, line: usize, last: usize, matches: &mut Vec<Node<'tree>>) {
+        let start = node.start_position().row + 1;
+        let end = node.end_position().row + 1;
+        if start > line || end < last {
+            return;
+        }
+        if start == line && end == last && matches!(node.kind(), "function_declaration" | "function_definition") {
+            matches.push(node);
+        }
+        for child in named_children(node) {
+            collect(child, line, last, matches);
+        }
+    }
+    let tree = parse(source).ok()?;
+    let mut candidates = Vec::new();
+    collect(tree.root_node(), line, last, &mut candidates);
+    let mut signatures = candidates.into_iter().filter_map(|node| callable_syntax(source, node));
+    let first = signatures.next()?;
+    signatures.all(|other| other == first).then_some(first)
+}
+
+fn callable(source: &str, node: Node<'_>, path: &Path, name: &str) -> Option<SdkCallable> {
+    let signature = callable_syntax(source, node)?;
     Some(SdkCallable {
         name: name.into(),
-        parameters,
-        variadic,
+        parameters: signature.parameters,
+        variadic: signature.vararg,
         path: crate::platform::normalized(path),
         line: node.start_position().row + 1,
-        description: (!docs.is_empty()).then(|| docs.join("\n")),
+        description: signature.description,
     })
 }
 fn resolve(library: &Path, module: &str, name: &str, depth: usize) -> Option<SdkCallable> {
@@ -130,10 +204,12 @@ fn resolve(library: &Path, module: &str, name: &str, depth: usize) -> Option<Sdk
     }
     if value.kind() == "function_call" {
         let factory = value.child_by_field_name("name")?;
+        let native = factory.child_by_field_name("table").and_then(|receiver| {
+            required(&source, receiver).or_else(|| imports.get(&text(&source, receiver)).cloned())
+        });
         if factory.kind() == "dot_index_expression"
-            && required(&source, factory.child_by_field_name("table")?).as_deref()
-                == Some("typeql.native")
-            && ["file_use", "file_context", "file_access"]
+            && native.as_deref() == Some("typeql.native")
+            && ["file_use", "file_default", "file_context", "file_access"]
                 .contains(&text(&source, factory.child_by_field_name("field")?).as_str())
         {
             let args = value.child_by_field_name("arguments")?;
@@ -141,10 +217,15 @@ fn resolve(library: &Path, module: &str, name: &str, depth: usize) -> Option<Sdk
                 let mut descriptor = callable(&source, args.named_child(0)?, &path, name)?;
                 // Native file access wrappers inject the path; it is not a
                 // public argument and does not require inspecting a closure.
-                if descriptor.parameters.first().map(String::as_str) != Some("path") {
+                let injected: &[&str] = if text(&source, factory.child_by_field_name("field")?) == "file_default" {
+                    &["path", "top_level"]
+                } else {
+                    &["path"]
+                };
+                if !descriptor.parameters.iter().map(String::as_str).take(injected.len()).eq(injected.iter().copied()) {
                     return None;
                 }
-                descriptor.parameters.remove(0);
+                descriptor.parameters.drain(..injected.len());
                 return Some(descriptor);
             }
         }
@@ -164,6 +245,20 @@ fn resolve(library: &Path, module: &str, name: &str, depth: usize) -> Option<Sdk
     let mut result = resolve(library, &module, &field, depth + 1)?;
     result.name = name.into();
     Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callable_defaults_come_from_top_level_assignments_only() {
+        let source = "-- callback\nreturn function(actual, nested, mentioned, shadowed, ...)\n  actual = actual or compute()\n  if true then nested = nested or 3 end\n  local prose = 'mentioned = mentioned or 4'\n  local shadowed = shadowed or 5\n  return prose\nend";
+        let signature = saved_callable(source, 2, 8).unwrap();
+        assert_eq!(signature.parameters, ["actual", "nested", "mentioned", "shadowed"]);
+        assert_eq!(signature.fallbacks, BTreeMap::from([("actual".into(), true)]));
+        assert!(signature.vararg);
+    }
 }
 pub(super) fn entries(library: &Path) -> (Vec<SdkCallable>, Vec<String>) {
     let Some(path) = module_path(library, "typeql") else {

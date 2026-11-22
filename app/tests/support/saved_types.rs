@@ -192,9 +192,9 @@ local keys=tq.Hour:with_namespace(obs)
 keys.total=Event.duration:sum{by=hour}
 keys.avg=Event.duration:avg{by=hour}
 local count=Event:count{by=hour}
-local Rows=count:defined()
+obs.Rows=count:defined()
 local key=hour:image{'group_hour'}
-local grouped=Rows:with_namespace(tq.namespace('observed'))
+local grouped=obs.Rows:with_namespace(obs)
 grouped.group_hour=key.group_hour
 grouped.group_count=count
 grouped.group_previous=grouped.group_count:lag{order_by={group_hour=hour}}
@@ -388,15 +388,19 @@ roles.buyer_role=named.buyer
 roles.seller_role=named.seller
 roles.flag_role=named.details.flag
 roles.negated=named.details.flag:not_()
-local same=A*A
+ns.Same=A*A
+local same=ns.Same
 local pair=same:with_namespace(obs)
 pair.left_role=same.left
 pair.right_role=same.right
-local nested=(A*B)*A
+ns.Nested=(A*B)*A
+local nested=ns.Nested
 nested:with_namespace(obs).nested_role=nested.left.right
-local tagged=A*tq.Number
+ns.Tagged=A*tq.Number
+local tagged=ns.Tagged
 tagged:with_namespace(obs).tagged=tagged.left.is_null
-local builtin=tq.Number*tq.String
+ns.Builtin=tq.Number*tq.String
+local builtin=ns.Builtin
 builtin:with_namespace(obs).floored=builtin.left:floor()
 local static=tq.product{flag=tq.Bool,missing=(tq.Empty|nil)}
 ns:with_fields_in(tq.file_namespace("static_roles")).Static=static
@@ -517,9 +521,11 @@ local computed=User:with_namespace(renamed)
 computed.price=user.price:to_string()
 computed.extra=user.price*2
 local imported=User:with_namespace(renamed:only{'price','extra'}:rename{extra='double_price'})
-local mixed=tq.one_of{User,base.Other}
+out.Mixed=tq.one_of{User,base.Other}
+local mixed=out.Mixed
 local mixed_view=mixed:with_namespace(renamed:rename{extra='double_price'})
-local filtered=User:filter(user.id:eq(1)):with_namespace(renamed)
+out.Filtered=User:filter(user.id:eq(1))
+local filtered=out.Filtered:with_namespace(renamed)
 local user_out=User:with_namespace(out)
 user_out.base=user.price
 user_out.value=User.value
@@ -538,16 +544,19 @@ Bot:with_namespace(out).missing=Bot.missing
 mixed:with_namespace(out).partial_price=mixed_view.price
 mixed:with_namespace(out).partial_double=mixed_view.double_price
 filtered:with_namespace(out).filtered_price=filtered.price
-local flags=tq.one_of{User,base.Other}
+out.Flags=tq.one_of{User,base.Other}
+local flags=out.Flags
 flags:with_namespace(renamed).is_bot=flags:is(Bot)
 user_out.renamed_flag=User:with_namespace(renamed:only{'is_bot'}).is_bot
-local family=(User|base.Other):with_namespace(alternate)
+out.Family=User|base.Other
+local family=out.Family:with_namespace(alternate)
 family.family=7
 user_out.family=User:with_namespace(alternate).family
 user_out.family_scaled=User:with_namespace(alternate).family*2
 base.Other:with_namespace(out).family_other=base.Other:with_namespace(alternate).family
 mixed:with_namespace(out).family_all=family.family
-local all=User|base.Other|base.Outsider
+out.All=User|base.Other|base.Outsider
+local all=out.All
 all:with_namespace(out).family_partial=all:with_namespace(alternate).family
 return user_out
 "#,

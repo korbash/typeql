@@ -10,7 +10,7 @@ use crate::{
     formula::Expressions,
     model,
     storage::{
-        cell_operation::{FieldKind, Member, Operation},
+        cell_operation::{Member, Operation},
         CellFormula, CellId, CellInput,
     },
 };
@@ -113,11 +113,12 @@ pub(crate) fn dimension(
         source,
     })
 }
-fn identity_operation(operation: &Operation) -> bool {
+#[cfg(test)]
+fn fixture_identity(operation: &Operation) -> bool {
     matches!(
         operation,
         Operation::SourceField {
-            kind: FieldKind::Identity | FieldKind::IdentityRepresentation,
+            fixture_identity: true,
             ..
         }
     )
@@ -182,7 +183,8 @@ impl View<'_> {
                         &dtype.domain,
                         plan,
                         name,
-                        identity_operation(&formula.operation),
+                        #[cfg(test)]
+                        fixture_identity(&formula.operation),
                     );
                 }
                 if let Some(column) = declared_field {
@@ -354,7 +356,8 @@ impl View<'_> {
                             }
                             return Ok(parent);
                         }
-                        if identity_operation(&formula.operation) {
+                        #[cfg(test)]
+                        if fixture_identity(&formula.operation) {
                             return Ok(parent);
                         }
                         let value = if row {
@@ -768,7 +771,8 @@ impl View<'_> {
                     domain,
                     plan,
                     name,
-                    identity_operation(&function_formula.operation),
+                    #[cfg(test)]
+                    fixture_identity(&function_formula.operation),
                 );
             }
         }

@@ -3,7 +3,7 @@ use super::*;
 fn provider(value: &str, key: &str) -> String {
     format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension()\ncore.Deal=tq.dimension()\ncore.Deal:with_namespace(core):declare('base',tq.Integer)\ncore.Key={key}\ncore.Deal:with_namespace(core):declare('key',core.Key|nil)\ncore.Deal:with_namespace(core):declare('flag',tq.Bool)\ntq.use('core')\ncore.Deal:with_namespace(core).value={value}\nreturn true\n")
 }
-const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\nlocal Key=tq.namespace('core').Key\nlocal Pair=Key*tq.Bool\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\ntq.set_default_namespace(tq.file_namespace('group_keys'))\nKey:with_namespace(out).total=Deal.value:sum{by=Deal.key}\nPair:with_namespace(out).paired=Deal.value:sum{by=tq.tuple(Deal.key,Deal.flag)}\ntq.Unit:with_namespace(out).all=Deal:count()\nKey:with_namespace(out).values=Deal.value:count{by=Deal.key}\nKey:with_namespace(out).distinct=Deal.value:uniq{by=Deal.key}\nKey:with_namespace(out).minimum=Deal.value:min{by=Deal.key}\nKey:with_namespace(out).maximum=Deal.value:max{by=Deal.key}\nKey:with_namespace(out).average=Deal.value:avg{by=Deal.key}\nKey:with_namespace(out).flags=Deal.flag:sum{by=Deal.key}\nKey:with_namespace(out).dependent=Key.total+1\ntq.use('out',{only={'total'}})\nlocal observed_total=Key.total\nreturn true\n";
+const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\nlocal Key=tq.namespace('core').Key\nlocal core=tq.namespace('core');core.Pair=Key*tq.Bool\nlocal Pair=core.Pair\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\ntq.set_default_namespace(tq.file_namespace('group_keys'))\nKey:with_namespace(out).total=Deal.value:sum{by=Deal.key}\nPair:with_namespace(out).paired=Deal.value:sum{by=tq.tuple(Deal.key,Deal.flag)}\ntq.Unit:with_namespace(out).all=Deal:count()\nKey:with_namespace(out).values=Deal.value:count{by=Deal.key}\nKey:with_namespace(out).distinct=Deal.value:uniq{by=Deal.key}\nKey:with_namespace(out).minimum=Deal.value:min{by=Deal.key}\nKey:with_namespace(out).maximum=Deal.value:max{by=Deal.key}\nKey:with_namespace(out).average=Deal.value:avg{by=Deal.key}\nKey:with_namespace(out).flags=Deal.flag:sum{by=Deal.key}\nKey:with_namespace(out).dependent=Key.total+1\ntq.use('out',{only={'total'}})\nlocal observed_total=Key.total\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     published_body(
         model,
@@ -131,17 +131,19 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     );
     // Changing the key type revises the shared group recipe without executing the consumer.
     // The aggregates introduce no declarations for group keys.
-    counters(&first, 3, 89, 641, 0);
-    counters(&changed, 1, 29, 381, 29);
-    counters(&changed_key, 1, 35, 501, 35);
+    // Pair is explicitly exported, so its name participates in domain rekeying.
+    // The cold build loads one fewer SDK module after removing dimensions/schema.
+    counters(&first, 3, 91, 649, 0);
+    counters(&changed, 1, 30, 381, 29);
+    counters(&changed_key, 1, 40, 514, 36);
     counters(&failed, 1, 30, 416, 30);
     counters(&repaired, 1, 31, 416, 30);
     assert_eq!(
         first["attempt"]["write_tables"],
         json!({
-            "cells.formulas":89,"cells.refcount":89,"cells.results":89,"cells.users":176,
-            "files":35,"meta":2,"modules":3,"names":70,"names.users":51,
-            "regions":17,"regions.by_file":17,"scopes":3
+            "cells.formulas":90,"cells.refcount":90,"cells.results":90,"cells.users":178,
+            "files":34,"meta":2,"modules":3,"names":71,"names.users":52,
+            "regions":18,"regions.by_file":18,"scopes":3
         })
     );
     assert_eq!(
@@ -154,8 +156,8 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     assert_eq!(
         changed_key["attempt"]["write_tables"],
         json!({
-            "cells.formulas":70,"cells.refcount":72,"cells.results":70,"cells.users":162,
-            "files":1,"meta":2,"modules":2,"names":35,"names.users":51,"regions":18,"regions.by_file":18
+            "cells.formulas":72,"cells.refcount":74,"cells.results":72,"cells.users":166,
+            "files":1,"meta":2,"modules":2,"names":36,"names.users":53,"regions":18,"regions.by_file":18
         })
     );
     let repair_tables = json!({

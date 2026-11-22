@@ -152,7 +152,7 @@ fn bind(
         matches!(
             cells[id].0.operation,
             Operation::SourceField {
-                kind: FieldKind::Identity,
+                fixture_identity: true,
                 ..
             }
         )

@@ -80,10 +80,28 @@ impl Graph {
             NameFact::Formula(formula) => self.publish_formula(formula),
             NameFact::FileScope { path, scope } => self.file_scope(path, scope),
             NameFact::DefaultNamespace {
+                reference,
                 path,
+                top_level,
                 namespace,
                 location,
             } => {
+                if !top_level {
+                    return self.constructor_error(
+                        &crate::lua_boundary::ExpressionSite { reference, location: Some(location) },
+                        "set_default_namespace",
+                        "tq.set_default_namespace must be called at file top level".into(),
+                    );
+                }
+                let Some(AddressValue::Namespace(namespace)) = namespace.as_deref()
+                    .and_then(|namespace| self.values.get(namespace))
+                else {
+                    return self.constructor_error(
+                        &crate::lua_boundary::ExpressionSite { reference, location: Some(location) },
+                        "set_default_namespace",
+                        "default requires an original namespace".into(),
+                    );
+                };
                 let path = crate::context::with(|c| c.store.canonical_file_path(&path));
                 crate::context::with(|c| {
                     let key = Key::Project(ProjectName::DefaultNamespace(path));
@@ -433,16 +451,14 @@ impl Graph {
                 )
             });
         }
-        let input = self.returned_reference(
-            declaration
-                .value
-                .ok_or("namespace object has no logical declaration")?,
-        )?;
-        if declaration.qualified_local {
+        let value = declaration.value.ok_or("namespace object has no logical declaration")?;
+        let input = self.returned_reference(value.clone())?;
+        let local = self.local_dimension(self.syntax_cell(value)?, false)?;
+        if declaration.qualified && local {
             return Err("cannot export a qualified local dimension".into());
         }
-        let (mut cell, mut source) = match (declaration.source, input) {
-            (Some(source), _) | (None, CellInput::Name(source)) => {
+        let (mut cell, mut source) = match input {
+            CellInput::Name(source) => {
                 let binding = crate::context::with(|c| c.store.cell_get_name(&source))?
                     .ok_or("alias source is absent")?;
                 // A nominal declaration may already bind its own key before the
@@ -450,7 +466,7 @@ impl Graph {
                 let owner = (source != key).then_some(source);
                 (binding.cell, owner)
             }
-            (None, CellInput::Cell(cell)) => (cell, None),
+            CellInput::Cell(cell) => (cell, None),
         };
         if matches!(
             crate::context::with(|c| c.store.cell_result_required(&cell))?.r#type,
@@ -458,13 +474,13 @@ impl Graph {
         ) {
             return Err("publish metrics through Receiver.name".into());
         }
-        if declaration.local_fields && declaration.base_reference.is_none() {
+        if local && declaration.base_reference.is_none() {
             if let Some(message) = self.error_message(&cell)? {
                 return Err(message.into());
             }
         }
         let mut fields = Vec::new();
-        if source.as_ref().is_none_or(|key| key.member().is_none()) {
+        if local {
             let descriptor = crate::context::with(|c| c.store.cell_formula(&cell))?
                 .ok_or("missing object declaration formula")?;
             if let Some((domain, prepared)) = cell_operation::prepared_descriptor(descriptor, |id| {
@@ -476,8 +492,6 @@ impl Graph {
                 fields = self.prepare_export_fields(
                     &cell, prepared.iter().map(|(name, cell)| (name.as_str(), cell)), fields_namespace, location,
                 )?;
-            } else if fields_namespace.is_some() {
-                return Err("with_fields_in requires a local result".into());
             };
         } else if fields_namespace.is_some() {
             return Err("with_fields_in requires a local result".into());

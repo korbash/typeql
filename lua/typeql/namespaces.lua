@@ -3,6 +3,7 @@
 local M={}
 local J=require('typeql.json')
 local declarations=require('typeql.runtime.declarations')
+local native=require('typeql.native')
 local spaces=setmetatable({}, {__mode='k'})
 local views=setmetatable({}, {__mode='k'})
 local registry={}
@@ -24,7 +25,6 @@ function M.begin_file(path)
   path=require('typeql.paths').absolute(path);file_imports[path]=J.array();declarations.file_scope(path,file_imports[path])
 end
 function M.state(value) return spaces[value] or views[value] end
-function M.is(value) return M.state(value)~=nil end
 local function object_member(ns,key)
   local published=ns.published[key]
   if published~=true then
@@ -42,7 +42,8 @@ local function callable_member(receiver,method,object)
   local function call(...)
     if rawequal((...),receiver) then return method(...) end
     if type(object)=='function' then return object(...) end
-    error('attempt to call a dimension value',2)
+    local where=D().scope.location()
+    error(where.path..':'..where.line..': attempt to call a dimension value',0)
   end
   if type(object)=='function' then return call end
   local mt=copy(getmetatable(object))
@@ -68,7 +69,8 @@ function M.restore(state)
   return value
 end
 local function namespace(name,borrowed)
-  assert(type(name)=='string' and name~='' and not name:find('\0',1,true),'namespace name must be a non-empty string')
+  local err=native.namespace_name(name)
+  if err then return declarations.invalid(err) end
   local value=registry[name]
   if value then
     local state=spaces[value]
@@ -84,62 +86,86 @@ local function namespace(name,borrowed)
 end
 function M.namespace(name) return namespace(name,false) end
 -- The native wrapper combines path and optional name into the address.
-M.file_namespace=require('typeql.native').file_context(function(path,name)
+M.file_namespace=native.file_context(function(path)
   return M.namespace(path)
 end)
-M.set_default_namespace=require('typeql.native').file_use(function(path,ns)
-  assert(spaces[ns],'default requires an original namespace')
-  declarations.default_namespace(path,spaces[ns].name)
+M.set_default_namespace=native.file_default(function(path,top_level,ns)
+  declarations.default_namespace(path,top_level,ns)
 end)
 local function as_view(value)
   if type(value)=='string' then value=M.namespace(value) end
   local ns=spaces[value]
   if ns then return {namespace=ns.name,views=J.array()} end
-  return assert(views[value],'expected a namespace or namespace view')
+  return views[value]
 end
+local view_mt={
+  __index=function(self,name)
+    return declarations.invalid_read(self,methods[name],'cannot read objects through a namespace view')
+  end,
+  __newindex=function() declarations.invalid('namespace views are immutable') end,
+  __metatable=false,
+}
 local function view(value,options)
-  local state=as_view(value);local chain=J.array();for i,v in ipairs(state.views) do chain[i]=v end
+  local state=as_view(value)
+  if not state then return declarations.invalid('expected a namespace or namespace view') end
+  local chain=J.array();for i,v in ipairs(state.views) do chain[i]=v end
   chain[#chain+1]=options
-  local object=setmetatable({}, {__index=methods,__newindex=function() error('namespace views are immutable') end,__metatable=false})
+  local object=setmetatable({}, view_mt)
   views[object]={namespace=state.namespace,source=state.source,views=chain};return object
 end
-local function names(values) local out=J.array();for i,name in ipairs(values) do out[i]=name end;return out end
-for _,key in ipairs{'only','hide'} do methods[key]=function(self,value) return view(self,{[key]=names(value)}) end end
-for _,key in ipairs{'rename','prefix','suffix'} do methods[key]=function(self,value) return view(self,{[key]=value}) end end
+for _,key in ipairs{'only','hide','rename','prefix','suffix'} do
+  methods[key]=function(self,value)
+    local options,err=native.namespace_options(key,value)
+    if err then return declarations.invalid(err) end
+    return view(self,options)
+  end
+end
 function M.restore_view(state)
   local value=namespace(state.namespace,true)
   for _,options in ipairs(state.views or {}) do value=view(value,options) end
   return value
 end
 function M.source_columns(source)
-  local object=setmetatable({}, {__index=methods,__newindex=function() error('source column views are immutable') end,__metatable=false})
+  local object=setmetatable({}, view_mt)
   views[object]={source=source,views=J.array()};return object
 end
 local function normalize(value,options)
   local state=as_view(value)
-  if options then state=as_view(view(value,options)) end
+  if not state or not state.namespace then return nil,'expected a namespace or namespace view' end
+  if options~=nil then
+    local err
+    options,err=native.namespace_options(nil,options)
+    if err then return nil,err end
+    state=as_view(view(value,options))
+  end
   local chain=J.array()
   for i,original in ipairs(state.views) do
     chain[i]=copy(original)
   end
   return {namespace=state.namespace,views=chain}
 end
-M.use=require('typeql.native').file_use(function(path,value,options)
+M.use=native.file_use(function(path,value,options)
   path=require('typeql.paths').absolute(path)
   local imports=file_imports[path] or J.array();file_imports[path]=imports
-  local fact=normalize(value,options);local where=D().scope.location();fact.definition={path=where.path,line=where.line}
+  local fact,err=normalize(value,options)
+  if err then return declarations.invalid(err) end
+  local where=D().scope.location();fact.definition={path=where.path,line=where.line}
   imports[#imports+1]=fact
   declarations.file_scope(path,imports)
-  return M.namespace(as_view(value).namespace)
+  return M.namespace(fact.namespace)
 end)
 function methods:include(value)
-  assert(spaces[self],'include requires a namespace')
-  declarations.namespace_include(self,normalize(value),D().scope.location())
+  if not spaces[self] then return declarations.invalid('include requires a namespace') end
+  local fact,err=normalize(value)
+  if err then return declarations.invalid(err) end
+  declarations.namespace_include(self,fact,D().scope.location())
   return self
 end
 function methods:with_fields_in(fields)
   local destination=declarations.field_destination(self,fields,D().scope.location())
-  return setmetatable({}, {__newindex=function(_,name,value)
+  return setmetatable({}, {__index=function()
+    return declarations.invalid('cannot read objects through with_fields_in')
+  end,__newindex=function(_,name,value)
     declarations.export(self,name,value,D().scope.location(),destination)
   end,__metatable=false})
 end

@@ -11,6 +11,7 @@ mod sdk;
 pub(crate) fn sdk_callables(library: &std::path::Path) -> (Vec<SdkCallable>, Vec<String>) {
     sdk::entries(library)
 }
+pub(crate) use sdk::saved_callable;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Position {

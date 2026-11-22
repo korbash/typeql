@@ -412,7 +412,6 @@ impl Evaluator {
             SourceField {
                 key,
                 unique,
-                unused,
                 ..
             } => {
                 let (domain_id, domain) = input(0)?;
@@ -441,7 +440,7 @@ impl Evaluator {
                         expression,
                         properties: Properties {
                             nullable,
-                            unused: *unused,
+                            unused: false,
                             unused_origins: None,
                         },
                         unique,

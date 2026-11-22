@@ -67,10 +67,9 @@ const WINDOW_PLAIN_GROUP: &str = r#"
 local tq=require('typeql')
 local Reading=require('demo.readings')
 local all=Reading.value:sum{by=Reading.day}
-local rows=all:defined()
+local out=all:defined()
 local day=Reading.day:image{'day'}
 local large=Reading:filter(Reading.value:gte(10)):with_namespace(tq.namespace('readings'))
-local out=rows:with_namespace(tq.file_namespace('output'))
 out.day=day.day
 out.value=large.value:sum{by=large.day}
 return out
@@ -80,10 +79,8 @@ const WINDOW_GROUP_MODEL: &str = r#"
 local tq=require('typeql')
 local Reading=require('demo.readings')
 local total=Reading.value:sum{by=Reading.day}
-local output=tq.file_namespace('output')
-local population=total:defined()
+local out=total:defined()
 local day=Reading.day:image{'day'}
-local out=population:with_namespace(output)
 out.day=day.day
 out.value=total
 out.previous=total:lag{order_by=Reading.day}

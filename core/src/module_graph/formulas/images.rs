@@ -1,7 +1,7 @@
 //! Lower local descriptors to structural cells. Prepared fields use the
 //! ordinary formula evaluator and selector without namespace registrations.
 use super::*;
-use crate::lua_boundary::{DimensionInput, ExpressionSite, LuaArgument};
+use crate::lua_boundary::{DimensionInput, ExpressionSite, FormulaPublication, LuaArgument};
 use crate::semantic_plan::{values::StaticType, Type};
 use crate::storage::{cell_operation::TableKey, CellInput};
 use std::collections::BTreeSet;
@@ -109,23 +109,22 @@ impl Graph {
         self.record_local_dimension(site, site.location.clone())
     }
 
-    pub(super) fn prepare_field(
+    pub(in crate::module_graph) fn prepare_field(
         &mut self,
         site: &ExpressionSite,
-        input: DimensionInput,
-        name: Option<String>,
-        value: DimensionInput,
-        qualified: bool,
-        construction: Option<DeclarationLocation>,
+        next: String,
+        receiver: CellId,
+        formula: FormulaPublication,
     ) -> Result<()> {
-        let receiver = self.syntax_cell(input)?;
+        let FormulaPublication { declaration, formula, construction } = formula;
         let result: Result<()> = (|| {
-            if qualified {
+            if declaration.qualified {
                 return Err("cannot prepare a field through a qualified local dimension".into());
             }
-            let name = name
-                .filter(|name| identifier(name))
-                .ok_or("prepared field name must be an identifier")?;
+            let name = declaration.name;
+            if !identifier(&name) {
+                return Err("prepared field name must be an identifier".into());
+            }
             let definition = crate::context::with(|c| c.store.cell_formula(&receiver))?
                 .ok_or("missing local dimension formula")?;
             let (domain, mut fields) = prepared_descriptor(definition, |id| {
@@ -143,7 +142,7 @@ impl Graph {
                     },
                     inputs: vec![
                         CellInput::Cell(domain.clone()),
-                        CellInput::Cell(self.syntax_cell(value)?),
+                        CellInput::Cell(self.syntax_cell(formula.reference)?),
                     ],
                 },
                 site.location
@@ -153,31 +152,20 @@ impl Graph {
                 &name,
             )?;
             fields.push((name, field));
-            let base = crate::context::with(|c| c.store.cell_formula(&domain))?;
             self.complete_expression(site, "prepared fields", descriptor(domain, fields))?;
-            if base.is_some_and(|formula| {
-                matches!(
-                    formula.operation,
-                    Operation::Image
-                        | Operation::SetExpression {
-                            operator: crate::lua_boundary::SetOperator::NamedProduct,
-                            ..
-                        }
-                )
-            }) {
-                self.record_local_dimension(site, construction)?;
-            }
+            self.record_local_dimension(site, construction)?;
             Ok(())
         })();
-        match result {
+        let descriptor = match result {
+            Ok(()) => self.address_value(&site.reference)?.clone(),
             Err(error) if !error.invalidates_command() => {
                 self.constructor_error(site, "prepared fields", error.to_string())?;
-                self.values
-                    .insert(site.reference.clone(), AddressValue::Cell(receiver));
-                Ok(())
+                AddressValue::Cell(receiver)
             }
-            result => result,
-        }
+            Err(error) => return Err(error),
+        };
+        self.values.insert(next, descriptor);
+        Ok(())
     }
     fn record_local_dimension(
         &self,

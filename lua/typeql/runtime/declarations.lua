@@ -6,8 +6,7 @@ local records=J.array()
 local seed_builtins=true
 local builtins
 local unbound=setmetatable({}, {__mode='k'})
-local prepared=setmetatable({}, {__mode='k'})
-function M.is_prepared(value) return prepared[value]==true end
+local revisions=setmetatable({}, {__mode='k'})
 local symbols=setmetatable({}, {__mode='k'})
 local members=setmetatable({}, {__mode='k'})
 local pending_members={}
@@ -26,7 +25,9 @@ function M.begin_request()
   pending_members={}
   members=setmetatable({}, {__mode='k'})
   local current=N.reference_generation()
-  if current~=generation then generation=current;symbols=setmetatable({}, {__mode='k'}) end
+  if current~=generation then
+    generation=current;symbols=setmetatable({}, {__mode='k'});revisions=setmetatable({}, {__mode='k'})
+  end
 end
 local token=N.node_reference
 local function location(value)
@@ -77,6 +78,8 @@ end
 function M.reference(value,slot)
   if value==nil then return nil end
   value=require("typeql.dimensions.core").qualified_receiver(value) or value
+  local revision=revisions[value]
+  if revision then return revision..(slot and ':'..slot or '') end
   local physical=require('typeql.source').state(value)
   if physical and physical.key then return {['$typeql_binding']=physical.key} end
   local D=require('typeql.dimensions.core')
@@ -103,7 +106,8 @@ function M.reference(value,slot)
     local syntax=S.syntax(value)
     if syntax and (slot=='type' or not require('typeql.dimensions.core').stored_owner(value)) then return syntax end
   end
-  error('expected a symbolic TypeQL reference',2)
+  local where=location()
+  error(where.path..':'..where.line..': expected a symbolic TypeQL reference',0)
 end
 function M.returned_dimension(input)
   local D=require('typeql.dimensions.core')
@@ -117,11 +121,9 @@ function M.returned_dimension(input)
   D.symbol_dimension(value,{type=value})
   return value
 end
-function M.returned_object(shape,input,local_fields)
+function M.returned_object(shape,input)
   if shape=='Dimension' then
-    local value=M.returned_dimension(input)
-    if local_fields then prepared[value]=true end
-    return value
+    return M.returned_dimension(input)
   end
   local D=require('typeql.dimensions.core')
   local value=D.symbol_expression()
@@ -161,15 +163,13 @@ function M.export(namespace,name,value,where,destination)
   local D=require('typeql.dimensions.core')
   local state=valid_name and valid and (D.stored_owner(value) or D.is_expr(value) and D.state(value))
   local doc=state and rawget(state,'doc') or D.sets.is(value) and rawget(D.sets.state(value),'description') or nil
-  local source=state and rawget(state,'name_reference') or D.sets.is(value) and rawget(D.sets.state(value),'name_reference') or nil
-  append{kind='export',source=source,doc=doc,ref=token(),namespace=destination or assert(symbols[namespace]),
+  append{kind='export',doc=doc,ref=token(),namespace=destination or assert(symbols[namespace]),
     name=type(name)=='string' and name or nil,invalid=not valid,
     callable=ns and ns.name and valid_name and type(value)=='function' and require('typeql.runtime.definitions').declare_namespace_function(ns.name,name,value) or nil,
     value=valid_name and valid and type(value)~='function' and M.reference(value) or nil,
     construction=dimension_location(value),location=location(where),
-    qualified_local=M.is_prepared(D.qualified_receiver(value)),base_reference=base,
-    local_fields=M.is_prepared(D.qualified_receiver(value) or value)}
-  if base then prepared[value]=nil;remember(value,base) end
+    qualified=D.qualified_receiver(value)~=nil,base_reference=base}
+  if base then revisions[value]=nil end
   return valid_name and valid
 end
 
@@ -186,7 +186,7 @@ function M.virtual_dimension(...)
       parent=args.n==1 and D.is(parent) and M.reference(parent,'type') or nil,
       parent_location=dimension_location(parent),location=location(export_location)}
   end
-  unbound[value]=declaration;prepared[value]=true
+  unbound[value]=declaration
   nominal_channel().hold(declaration)
   return value
 end
@@ -204,67 +204,14 @@ function M.namespace_include(namespace,view,where)
   local ns=require('typeql.namespaces').state(namespace)
   append{kind='namespace_include',namespace=ns.name,view=view,location=location(where)}
 end
-local function publication_namespace(namespace)
-  if not namespace then return nil end
-  local state=assert(require('typeql.namespaces').state(namespace),'expected a namespace')
-  assert(state.name,'cannot publish through a namespace view')
-  return state.name
-end
-function M.declare(domain,name,returns,options,namespace,site)
-  local spec={};for key,value in pairs(options or {}) do spec[key]=value end
-  spec.namespace=publication_namespace(namespace);spec.access_path=site.scope.path;spec.definition=site.location
-  return M.metric(domain,name,returns,spec)
-end
-function M.publish_metric(domain,name,value,namespace,path)
-  local D=require('typeql.dimensions.core');assert(D.sets.is(domain),'metric receiver must be a dimension')
-  local expression=D.expression(value)
-  local ref=token()
-  if name=='_value' then
-    append{kind='formula',ref=ref,domain=M.reference(domain),name=name,
-      formula={reference=M.reference(expression)},location=location()}
-    return
-  end
-  local fields=prepared[domain]
-  if fields==true or (fields=='union' and not namespace) then
-    prepared[domain]=true
-    local input=M.reference(domain)
-    append{kind='sdk',name='prepare_field',ref=ref,domain=input,
-      value=M.reference(expression),name_field=type(name)=='string' and name or nil,
-      qualified=namespace~=nil,location=location(),construction=dimension_location(domain)}
-    remember(domain,ref)
-    local state=D.sets.state(domain);state.name_reference=nil;state.cell_reference=nil
-    return
-  end
-  append{kind='formula',ref=ref,namespace=publication_namespace(namespace),
-    access_path=path,domain=M.reference(domain),name=name,formula={reference=M.reference(expression)},location=location()}
-end
-function M.metric(domain,name,returns,options,schema_field)
-  local D=require('typeql.dimensions.core')
-  assert(D.sets.is(domain),'metric domain must be a dimension')
-  name=type(name)=='string' and name or ''
-  assert(D.sets.is(returns),'source metric requires a declared result dimension')
-  options=options or {}
-  local value=options.value
-  local ref=value and assert(symbols[value]) or token();local loc=options.definition or D.scope.location()
-  value=value or D.symbol_declaration{declaration=true,domain=domain,type=not options.nullable and returns or nil,
-    declared_type=returns,nullable=options.nullable==true,implementation=options.implementation,
-    source=domain,name=name,definition=loc,doc=options.doc,inverse=options.inverse==true}
-  local state=D.state(value);state.name=name;state.definition=loc;state.doc=options.doc
-  remember(value,ref)
-  append{kind='field',ref=ref,namespace=options.namespace,access_path=options.access_path,domain=M.reference(domain),name=name,
-    returns=M.reference(returns,'type'),domain_location=dimension_location(domain),
-    location=location(loc),doc=options.doc,unique=options.inverse==true or options.unique==true,
-    nullable=options.nullable==true,unused=options.unused==true,identity=schema_field and options.identity==true,
-    inverse_alias=schema_field and name=='id' and options.inverse==true}
-  return value
-end
 local function file_scope_context()
   -- Caller-supplied display/capture metadata never selects a DSL file scope.
   local actual=require('typeql.dimensions.scope').capture()
   return {path=actual.path}
 end
-function M.default_namespace(path,namespace)
-  append{kind="default_namespace",path=path,namespace=namespace,location=location()}
+function M.default_namespace(path,top_level,namespace)
+  append{kind="default_namespace",ref=token(),path=path,top_level=top_level,
+    namespace=symbols[namespace],location=location()}
 end
 function M.file_scope(path,imports)
   append{kind='file_scope',path=path,scope={imports=imports}}
@@ -281,13 +228,11 @@ local function node(kind,fields,dimension_label)
   remember(value,ref);append(fields)
   return value
 end
-local function argument(value)
+local function argument(value,active)
   local D=require('typeql.dimensions.core')
   value=D.qualified_receiver(value) or value
   if D.sets.is(value) then return {reference=D.stored_owner(value) and M.reference(value),dimension=M.reference(value,'type')} end
   if D.is(value) then
-    local state=D.is(value) and D.state(value)
-    if state and rawget(state,'literal_syntax') then return state.literal_syntax end
     return {reference=M.reference(value)}
   end
   if D.is_value(value) then
@@ -296,17 +241,52 @@ local function argument(value)
     return {value=state.value==nil and J.null or N.scalar(state.value),
       unit=unit,dtype=not state.unit and M.reference(state.type,'type') or nil}
   end
-  if value==nil then return {value=J.null} end
+  if value==nil or value==J.null then return {value=J.null} end
   local kind=type(value)
   if kind=='string' or kind=='number' or kind=='boolean' then
     return {value=N.scalar(value)}
   end
   if require('typeql.util').is_plain(value) then
+    active=active or {}
+    if active[value] then return {kind='unsupported'} end
+    active[value]=true
     local entries=J.object()
-    for name,child in pairs(value) do entries[type(name):sub(1,1)..':'..tostring(name)]=argument(child) end
+    for name,child in pairs(value) do entries[type(name):sub(1,1)..':'..tostring(name)]=argument(child,active) end
+    active[value]=nil
     return {kind='table',entries=entries}
   end
-  error('expected scalar expression')
+  return {kind='unsupported'}
+end
+local function publication_namespace(namespace)
+  local state=require('typeql.namespaces').state(namespace)
+  return state and state.name
+end
+function M.declare(domain,name,returns,options,namespace,site,qualified)
+  local D=require('typeql.dimensions.core')
+  local value=D.symbol_declaration{domain=domain,name=name}
+  local ref=token();remember(value,ref)
+  append{kind='field',ref=ref,namespace=publication_namespace(namespace),qualified=qualified,
+    access_path=site.scope.path,domain=M.reference(domain),name=type(name)=='string' and name or '',
+    returns=D.sets.is(returns) and M.reference(returns,'type') or nil,
+    domain_location=dimension_location(domain),location=site.location,options=argument(options)}
+  return value
+end
+function M.publish_metric(domain,name,value,namespace,path,qualified)
+  local D=require('typeql.dimensions.core')
+  local expression=D.expression(value)
+  local ref=token()
+  append{kind='formula',ref=ref,namespace=publication_namespace(namespace),qualified=qualified,
+    access_path=path,domain=M.reference(domain),name=type(name)=='string' and name or '',
+    formula={reference=M.reference(expression)},location=location(),
+    construction=dimension_location(domain)}
+  revisions[domain]=ref..':receiver'
+end
+function M.unknown_api(key)
+  local value=node('sdk',{name='unknown_api',member=type(key)=='string' and key or '<invalid key>'},'Invalid API')
+  return require('typeql.dimensions.set').invalid(value)
+end
+function M.invalid(message)
+  return node('sdk',{name='invalid',message=message})
 end
 function M.literal(value)
   return node('sdk',{name='literal',value=argument(value)})
@@ -328,68 +308,44 @@ local function qualified_scope(value,path)
   return context
 end
 function M.materialized_as(dimension,storage,site)
-  local D=require('typeql.dimensions.core')
-  assert(D.sets.is(dimension),'materialized_as expects a dimension')
-  assert(type(storage)=='table' and type(storage.database)=='string' and storage.database~='' and type(storage.table)=='string' and storage.table~='','materialized_as expects database and table')
-  for name in pairs(storage) do assert(name=='database' or name=='table','materialized_as accepts only database and table') end
   local source=require('typeql.source').new()
   local ref=token();remember(source,ref)
-  append{kind='sdk',name='binding_source',ref=ref,domain=M.reference(dimension),storage=storage,scope=qualified_scope(dimension,site.scope.path),location=site.location}
+  append{kind='sdk',name='binding_source',ref=ref,domain=M.reference(dimension),storage=argument(storage),scope=qualified_scope(dimension,site.scope.path),location=site.location}
   return source
 end
 function M.catalog(options,path)
   local D=require('typeql.dimensions.core')
-  assert(type(options)=='table' and D.sets.is(options.schema),'catalog requires a dimension schema')
-  assert(type(options.rows)=='table','catalog requires an explicit rows list')
-  assert(options.name==nil or type(options.name)=='string' and options.name~='','catalog name must be a nonempty string')
-  for name in pairs(options) do assert(name=='schema' or name=='rows' or name=='name','unknown catalog option '..tostring(name)) end
-  local rows=J.array();local count=0
-  for index in pairs(options.rows) do assert(type(index)=='number' and index>=1 and index%1==0,'catalog rows must be a dense list');count=count+1 end
-  assert(count==#options.rows,'catalog rows must be a dense list')
-  for i,row in ipairs(options.rows) do
-    assert(require('typeql.util').is_plain(row),'catalog rows must contain column records')
-    local copy=J.object()
-    for name,value in pairs(row) do
-      assert(type(name)=='string' and name~='','catalog columns require nonempty string names')
-      local kind=type(value)
-      assert(value==J.null or kind=='string' or kind=='boolean' or kind=='number','catalog values must be scalar literals')
-      assert(kind~='number' or value==value and value~=math.huge and value~=-math.huge,'catalog literals must be finite')
-      copy[name]=value
-    end
-    rows[i]=copy
-  end
-  local schema=options.schema
+  local schema=require('typeql.util').is_plain(options) and options.schema
   local source=require('typeql.source').new();local ref=token();remember(source,ref)
-  append{kind='sdk',name='binding_catalog',ref=ref,domain=M.reference(schema),rows=rows,label=options.name,scope=qualified_scope(schema,path),location=location()}
+  append{kind='sdk',name='binding_catalog',ref=ref,options=argument(options),scope=qualified_scope(schema,path),location=location()}
   return source
 end
 function M.reverse(target,physical,builder,options,site)
   local D=require('typeql.dimensions.core');local Source=require('typeql.source')
-  assert(D.sets.is(target),'from target must be a dimension')
-  assert(type(builder)=='function','from requires an explicit builder function')
-  assert(type(options)=='table' and type(options.identity)=='string' and options.identity~='','from requires an explicit inverse identity metric')
-  for name in pairs(options) do assert(name=='identity','unknown from option '..tostring(name)) end
   local named=require('typeql.util').is_plain(physical)
-  local names,sources,input={},J.array(),{}
-  if named then
-    for name,source in pairs(physical) do
-      assert(type(name)=='string' and name~='','from sources require nonempty string names')
-      assert(Source.state(source),'from source '..name..' must be an explicitly selected source handle or finite catalog')
-      names[#names+1]=name
+  local sources,input=J.array(),{}
+  local ready=true
+  local function read(name,source)
+    local reference=Source.state(source) and M.reference(source) or nil
+    sources[#sources+1]={name=type(name)=='string' and name or nil,value=reference}
+    if reference and type(name)=='string' then
+      input[name]=node('sdk',{name='binding_read',source=reference,scope=file_scope_context()},'Result')
+    else
+      ready=false
     end
-    assert(#names>0,'from expects at least one explicitly selected source');table.sort(names)
+  end
+  if named then
+    for name,source in pairs(physical) do read(name,source) end
   else
-    assert(Source.state(physical),'from expects an explicitly selected source handle or finite catalog');names[1]=false
+    read('source',physical)
   end
-  for i,name in ipairs(names) do
-    local source=named and physical[name] or physical
-    local reference=M.reference(source)
-    sources[i]={name=name or 'source',value=reference}
-    input[name or 1]=node('sdk',{name='binding_read',source=reference,scope=file_scope_context()},'Result')
-  end
-  local decoded=builder(named and input or input[1])
-  assert(D.sets.is(decoded) and D.qualified_namespace(decoded),'from builder must return a dimension qualified with its decoded namespace/view')
-  append{kind='sdk',name='binding_from',ref=token(),target=M.reference(target),target_scope=qualified_scope(target,site.scope.path),sources=sources,decoded=M.reference(decoded),decoded_scope=qualified_scope(decoded,site.scope.path),identity=options.identity,location=site.location}
+  local callable=type(builder)=='function'
+  local decoded=callable and ready and next(input) and builder(named and input or input.source)
+  append{kind='sdk',name='binding_from',ref=token(),target=M.reference(target),
+    target_scope=qualified_scope(target,site.scope.path),sources=sources,
+    decoded=D.sets.is(decoded) and M.reference(decoded) or nil,
+    decoded_scope=qualified_scope(decoded,site.scope.path),callable=callable,
+    options=argument(options),location=site.location}
   return target
 end
 function M.product(name,...)
@@ -409,7 +365,6 @@ end
 function M.named_product(value)
   local product=node("sdk",{name="named_product",value=M.reference(value,"type"),
     location=dimension_location(value)},'Result')
-  prepared[product]=true
   return product
 end
 function M.image(value,site,dimension,...)
@@ -427,43 +382,39 @@ function M.image(value,site,dimension,...)
   local image=node('sdk',{name='image',value=M.reference(value),
     names=names,argument_count=args.n,
     location=site.location},dimension and 'Result')
-  prepared[image]=true
   return image
 end
 function M.witness(value)
-  return node('sdk',{name='witness',value=M.reference(value),scope=file_scope_context()})
-end
-function M.union(values,options)
-  assert(type(values)=='table' and #values>=2,'tq.one_of expects an array of at least two metrics')
   local D=require('typeql.dimensions.core')
-  local references=J.array()
-  for i,value in ipairs(values) do
-    assert(D.is(value),'one_of expects dimensions or metrics as Defined(f)')
-    references[i]=M.reference(value)
-  end
-  options=options or {}
-  local result=node('sdk',{name='one_of',alternatives=references,
-    scope=file_scope_context()},options.name or 'Union')
-  -- An ordinary union can begin preparing fields with its first local
-  -- assignment. Qualified writes to bare derived sets remain publications.
-  prepared[result]='union'
-  return result
+  if D.is(value) then return node('sdk',{name='witness',value=M.reference(value)}) end
+  local fact=D.fact_state(value)
+  if fact and not fact.unit then value=fact.value end
+  if N.witness_present(value) then return D.unit end
 end
-function M.member(receiver,name,namespace)
-  assert(type(name)=='string','metric name must be a string')
-  local D=require('typeql.dimensions.core')
-  local context=file_scope_context()
-  if namespace then context.namespace=namespace.namespace or namespace.name;context.views=namespace.views;context.source=namespace.source and M.reference(namespace.source) end
-  local value=D.symbol_expression()
-  local ref=token()
-  local input=D.is_value(receiver) and D.expression(receiver) or receiver
-  local member={receiver=receiver,record={
-    kind='member',ref=ref,receiver=M.reference(input),name=name,scope=context,location=location()
-  }}
-  remember(value,ref)
+function M.union(values)
+  return node('sdk',{name='one_of',alternatives=argument(values)},'Union')
+end
+local function defer(receiver,record,invoke)
+  record.ref=token()
+  record.location=record.location or location()
+  local value=require('typeql.dimensions.core').symbol_expression()
+  local member={receiver=receiver,record=record,invoke=invoke}
+  remember(value,record.ref)
   members[value]=member
   pending_members[#pending_members+1]=member
   return value
+end
+function M.invalid_read(receiver,method,message)
+  if not method then return M.invalid(message) end
+  return defer(receiver,{kind='sdk',name='invalid',message=message},method)
+end
+function M.member(receiver,name,namespace)
+  if type(name)~='string' then return M.invalid('metric name must be a string') end
+  local D=require('typeql.dimensions.core')
+  local context=file_scope_context()
+  if namespace then context.namespace=namespace.namespace or namespace.name;context.views=namespace.views;context.source=namespace.source and M.reference(namespace.source) end
+  local input=D.is_value(receiver) and D.expression(receiver) or receiver
+  return defer(receiver,{kind='member',receiver=M.reference(input),name=name,scope=context})
 end
 function M.binary(left,right,operator)
   return node('binary',{left=argument(left),right=argument(right),operator=operator})
@@ -477,6 +428,7 @@ function M.call(value,...)
   if member then
     if rawequal(args[1],member.receiver) then
       member.called=true
+      if member.invoke then return member.invoke(table.unpack(args,1,args.n)) end
       return require('typeql.dimensions.core').invoke_method(member.receiver,member.record,table.pack(table.unpack(args,2,args.n)))
     end
   end

@@ -16,6 +16,51 @@ pub(crate) fn check_references(references: &[String]) -> Result<()> {
     })
 }
 impl Graph {
+    pub(super) fn local_dimension(&self, mut cell: CellId, qualified_write: bool) -> Result<bool> {
+        loop {
+            let formula = crate::context::with(|c| c.store.cell_formula(&cell))?
+                .ok_or("missing dimension formula")?;
+            match formula.operation {
+                Operation::NamedValue { key: crate::storage::CellNameKey::Object { .. }, .. } => return Ok(false),
+                Operation::NamedValue { .. } => {
+                    let Some(CellInput::Cell(selected)) = formula.inputs.first() else {
+                        return Ok(false);
+                    };
+                    cell = *selected;
+                }
+                Operation::Dimension { declaration } => {
+                    return crate::context::with(|c| {
+                        let key = crate::storage::CellNameKey::object(declaration.namespace, declaration.name);
+                        Ok(c.store.cell_get_name(&key)?.is_some_and(|binding| !binding.metadata.is_exported()))
+                    });
+                }
+                Operation::Set(_) => return Ok(false),
+                Operation::PreparedFields(_) => return Ok(true),
+                _ => {
+                    use crate::semantic_plan::values::{resolve_source, StaticType, Value};
+                    return crate::context::with(|c| {
+                        let result = c.store.cell_result_required(&cell)?;
+                        let StaticType::Set(_) = result.r#type else { return Ok(false) };
+                        if !qualified_write {
+                            return Ok(true);
+                        }
+                        let Value::Set { source: Some(source), .. } = result.value else {
+                            return Ok(true);
+                        };
+                        let source = resolve_source(&source, &formula, |input| {
+                            Ok((
+                                c.store.cell_formula(input)?.ok_or("missing receiver source formula")?,
+                                c.store.cell_result_required(input)?,
+                            ))
+                        })?;
+                        // An explicit decoder view addresses implementation rows even when filtered.
+                        Ok(!source.execution_local_identity())
+                    });
+                }
+            }
+        }
+    }
+
     pub(crate) fn returned_reference(&self, reference: DimensionInput) -> Result<CellInput> {
         match reference {
             DimensionInput::Name { key } => Ok(CellInput::Name(key)),

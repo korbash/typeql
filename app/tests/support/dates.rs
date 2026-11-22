@@ -146,15 +146,15 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
         first["attempt"]["write_tables"],
         json!({
             "cells.formulas": 89, "cells.refcount": 89, "cells.results": 89, "cells.users": 175,
-            "files": 35, "meta": 2, "modules": 3, "names": 67, "names.users": 57,
+            "files": 34, "meta": 2, "modules": 3, "names": 67, "names.users": 57,
             "regions": 16, "regions.by_file": 16, "scopes": 3
         })
     );
     // A value/type edit replaces value plus day/month/diff/zone/latest (six);
     // a unit/error edit replaces epoch plus epoch_day (two). Exact writes include
     // their Cell/Name ownership edges and current presentation metadata.
-    // Only the supported built-ins are registered in the cold build.
-    counters(&first, 3, 89, 641, 0);
+    // The cold build no longer loads the separate dimensions/schema Lua module.
+    counters(&first, 3, 89, 640, 0);
     counters(&body, 1, 21, 257, 21);
     counters(&unit, 1, 7, 102, 7);
     counters(&failed, 1, 7, 108, 7);

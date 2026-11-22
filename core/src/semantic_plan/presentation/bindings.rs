@@ -19,7 +19,7 @@ impl View<'_> {
         domain: &Type,
         plan: usize,
         name: String,
-        identity: bool,
+        #[cfg(test)] fixture_identity: bool,
     ) -> Result<usize> {
         let key = Source::Nominal {
             domain: domain.clone(),
@@ -32,9 +32,8 @@ impl View<'_> {
             .find(|pullback| pullback.from == key)
             .map(|pullback| (pullback.parent, pullback.row, pullback.source.clone()))
         {
-            // The receiver already denotes this fact. A physical column may
-            // decode its identity for a row scan, but a pullback has that key.
-            if identity && !row && self.plans[plan - 1].identity.as_deref() == Some(name.as_str()) {
+            #[cfg(test)]
+            if fixture_identity && !row && self.plans[plan - 1].identity.as_deref() == Some(name.as_str()) {
                 return Ok(parent);
             }
             if !row || source.plan() != Some(plan) {

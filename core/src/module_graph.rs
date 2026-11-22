@@ -46,6 +46,7 @@ impl AddressValue {
 }
 mod cell_build;
 mod dimensions;
+mod declaration_syntax;
 mod executor;
 mod fields;
 mod project;

@@ -5,6 +5,9 @@ use crate::lua_boundary::MemberConstruction;
 impl Graph {
     pub(in crate::module_graph) fn member(&mut self, record: MemberConstruction) -> Result<()> {
         let result = (|| {
+            if record.name == "_value" {
+                return Err("no metric _value".into());
+            }
             let receiver = self.syntax_cell(record.receiver)?;
             let decision = self.lookup_decision_for(
                 Some(&record.name),

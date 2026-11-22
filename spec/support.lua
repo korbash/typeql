@@ -74,6 +74,10 @@ function M.raises(fragment, callback)
   return assert(_G.typeql_spec_raises, "run the SDK specs through the Rust test runner")(fragment, callback)
 end
 
+function M.raises_exact(message, callback)
+  return assert(_G.typeql_spec_raises, "run the SDK specs through the Rust test runner")(message, callback, true)
+end
+
 function M.transport(expected, callback)
   return assert(_G.typeql_spec_transport, "run the SDK specs through the Rust test runner")(expected, callback)
 end

@@ -14,9 +14,8 @@ tq.use('readings',{only={'value'}})
 tq.use('reading_buckets')
 local ns=tq.file_namespace('output');tq.set_default_namespace(ns)
 local total=Reading.value:sum{by=Reading.bucket}
-local population=total:defined()
+local out=total:defined()
 local key=Reading.bucket:image{'bucket'}
-local out=population:with_namespace(ns)
 out.bucket=key.bucket
 out.value=total
 require('demo.row_keys')
@@ -41,8 +40,8 @@ return out
 const TOP_FILTERED_INPUT: &str = r#"
 local tq=require('typeql')
 local Reading=require('demo.readings')
-local Selected=Reading:filter(Reading.key:gte(13)):with_namespace(tq.namespace('readings'))
-local out=Selected:with_namespace(tq.file_namespace('output'))
+local out=Reading:filter(Reading.key:gte(13))
+local Selected=out:with_namespace(tq.namespace('readings'))
 out.key=Selected.key
 out.bucket=Selected.sensor:top{by=Selected.value,limit=1,other='Other'}
 return out
@@ -53,9 +52,8 @@ local tq=require('typeql')
 local Reading=require('demo.readings')
 local ns=tq.file_namespace('output');tq.set_default_namespace(ns)
 local score=Reading.value:sum{by=Reading.sensor}
-local population=score:defined()
+local out=score:defined()
 local key=Reading.sensor:image{'category'}
-local out=population:with_namespace(ns)
 out.category=key.category
 out.score=score
 out.bucket=out.category:top{by=out.score,limit=1,other='Other'}

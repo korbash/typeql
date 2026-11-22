@@ -65,7 +65,7 @@ tq.set_default_namespace(tq.file_namespace('group_keys'))
 local schema=require('demo.observations')
 local observed=schema.Observation:with_namespace(schema)
 local total=observed.amount:sum{by=observed.group}
-local out=total:defined():with_namespace(tq.file_namespace('populated'))
+local out=total:defined()
 out.id=schema.Group:with_namespace(schema).id
 out.total=total
 return out

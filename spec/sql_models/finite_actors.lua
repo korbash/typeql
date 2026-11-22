@@ -33,7 +33,9 @@ local reference = Deal:case{
   {deal.variant:eq('user'), user.id:inverse(deal.actor_key)},
   {deal.variant:eq('bot'), bot.id:inverse(deal.actor_key)},
 }
-Actor:with_namespace(derived).is_bot = Actor:is(Bot)
+Actor.is_bot = Actor:is(Bot)
+schema:with_fields_in(derived).Actor = Actor
+Actor = schema.Actor
 
 query('bots', Bot, {id=bot.id,kind=computed.bot_type})
 query('actors', Actor, {id=Actor:case{{User,user.id},{Bot,bot.id}},kind=Actor.bot_type})

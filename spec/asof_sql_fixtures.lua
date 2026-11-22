@@ -33,7 +33,7 @@ local function model()
   filled.filled=mapping:asof(Event.day,{fallback='next'})
   filled.exact=mapping:at(Event.day)
   filled.empty=empty_mapping:asof(Event.day,{fallback='next'})
-  local renamed=Event:filter(Event.id:gte(1)):with_namespace(tq.file_namespace('renamed'))
+  local renamed=Event:filter(Event.id:gte(1))
   renamed.id=Event.id
   renamed.rate=filled.filled
   local total=tq.Unit:with_namespace(tq.file_namespace('aggregate'))

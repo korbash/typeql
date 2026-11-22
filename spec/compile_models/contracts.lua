@@ -146,7 +146,8 @@ do
   Bot:declare('id',tq.String,{inverse=true})
   saved.bind(Bot,{'id'},'external_bots')
   local actor=tq.one_of{ns.User,ns.Bot}
-  actor:with_namespace(provider).is_bot=actor:is(ns.Bot)
+  actor.is_bot=actor:is(ns.Bot)
+  ns:with_fields_in(provider).Actor=actor
   queries.renamed = User
 end
 
@@ -161,8 +162,7 @@ do
   local out=User:with_namespace(aliases)
   out.user=User.id:inverse(User.id)
   out.user_id=out.user
-  local filtered=User:filter(out.user:is(out.user_id)):with_namespace(ns:only{'id'})
-  queries.aliases = filtered
+  queries.aliases = User:filter(out.user:is(out.user_id))
 end
 
 -- Disjoint alternatives remain explicit even when one key repeats.
@@ -178,13 +178,12 @@ do
   saved.bind(B,{'id'},'classification_b',{{id=0}})
   local cases=scope('classification_outputs')
   local union=tq.one_of{A,B}
-  local out=union:with_namespace(cases)
-  out.tech=union:case{{A,'cv'},{B,'lite'}}
+  union.tech=union:case{{A,'cv'},{B,'lite'}}
   local nullable=A.id:case{{0,'cv'}}
   local classified=A:with_namespace(scope('classification_fallback'))
   local fallback=nullable:coalesce('lite')
   classified.tech=fallback
-  queries.classification = union
+  queries:with_fields_in(cases).classification = union
   queries.coalesced = A
 end
 
@@ -199,9 +198,9 @@ do
   local selected=Deal:filter(Deal.amount:gt(0))
   local expensive=selected:filter(Deal.amount:gt(10))
   local fields=scope('subset_output')
-  expensive:with_namespace(fields).double=Deal.amount*2
-  local combined=tq.one_of{selected,expensive}:with_namespace(schema:only{'id'})
-  queries.subset = expensive
+  expensive.double=Deal.amount*2
+  local combined=tq.one_of{selected,expensive}
+  queries:with_fields_in(fields).subset = expensive
   queries.selected_union = combined
 end
 
@@ -237,9 +236,8 @@ do
   local Actor=tq.one_of{User,Bot}
   local AnyActor=tq.one_of{Actor,Service}
   local nested=AnyActor:with_namespace(metrics).bot_type
-  local out=AnyActor:with_namespace(scope('actor_detail'))
-  out.title=nested.title
-  queries.navigation = AnyActor
+  AnyActor.title=nested.title
+  queries:with_fields_in(scope('actor_detail')).navigation = AnyActor
 end
 
 -- Finite actor labels remain available under renaming.
@@ -264,8 +262,7 @@ do
   User:declare('id',tq.Number,{inverse=true})
   User:declare('confirmed',tq.Bool|nil)
   saved.bind(User,{'id','confirmed'},'confirmed_users')
-  local present=User.confirmed:defined():with_namespace(ns:only{'id'})
-  queries.present = present
+  queries.present = User.confirmed:defined()
 end
 
 -- The explicit decoder reads stored normalization without recomputing it.
@@ -335,7 +332,8 @@ do
   User:declare('name',tq.String)
   User:declare('active',tq.Bool)
   saved.bind(User,{'id','manager_id','name','active'},'case_users')
-  local Active=User:filter(User.active)
+  ns.Active=User:filter(User.active)
+  local Active=ns.Active
   local Admin=User:filter(User.active:is_not(true))
   local input=Active:with_namespace(scope('case_manager_metrics'))
   input.manager=User.id:inverse(Active:with_namespace(ns).manager_id)
@@ -460,10 +458,10 @@ do
   out.kind=classified
   local built=Item.id:literal('builder')
   out.label=built
-  local grouped=total:defined():with_namespace(scope('grouped_amount'))
+  local grouped=total:defined()
   grouped.total=total
   queries.borrowed = Item
-  queries.grouped = grouped
+  queries:with_fields_in(scope('grouped_amount')).grouped = grouped
 end
 
 -- Ordered cases keep false and nullable branches in the source rows.

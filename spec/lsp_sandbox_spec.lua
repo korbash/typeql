@@ -26,7 +26,7 @@ describe('LSP capabilities',function()
       expect.equal(value.name,'spec.fixtures.module_arguments')
       expect.equal(value.path,path)
     end,debug.traceback)
-    definitions.set_environment(_G,require)
+    definitions.set_module_loader(nil)
     if not ok then error(failure,0) end
   end)
   it('keeps saved module globals isolated and blocks process, native module and write access',function()

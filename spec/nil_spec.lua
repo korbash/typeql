@@ -12,7 +12,8 @@ local function row(name)
 end
 describe('Lua nil semantics',function()
   it('uses nil as the only public null spelling and as a nullable type operand',function()
-    expect.equal(tq.null,nil);expect.equal(tq.Null,nil)
+    expect.raises_exact('tq.null is not part of the API',function() local absent=tq.null end)
+    expect.raises_exact('tq.Null is not part of the API',function() local absent=tq.Null end)
     local nullable=tq.String|nil
     expect.truthy(symbolic.sets.is(nil|tq.String))
     expect.truthy(symbolic.sets.is(nullable))

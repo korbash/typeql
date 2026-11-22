@@ -13,7 +13,7 @@ describe('Logical membership checks',function()
   it('constructs symbolic membership and keeps retired module names absent',function()
     local Input=input('Input')
     Input:with_namespace(ns):declare('flag',tq.Bool| nil)
-    expect.equal(tq.contains,nil)
+    expect.raises_exact('tq.contains is not part of the API',function() local absent=tq.contains end)
     local classification=Input.value:is(tq.Number):choose(Input.flag,false)
     expect.truthy(symbolic.is_expr(classification))
     Input:with_namespace(ns).classification=classification

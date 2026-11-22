@@ -8,7 +8,7 @@ mod projection;
 mod sql_fixture;
 mod union;
 use super::*;
-use crate::storage::cell_operation::{Argument as Syntax, Component, Datum, FieldKind, Member};
+use crate::storage::cell_operation::{Argument as Syntax, Component, Datum, Member};
 use crate::{formula::Metadata, metric_properties::Properties, semantic_plan::values::SetPlan};
 use serde_json::{json, Value as Json};
 fn setup() -> (crate::temporal::Types, Type) {
@@ -1049,9 +1049,8 @@ fn direct_input_saved_chain_compiles_like_the_flat_owned_plan_with_local_inputs(
                         name: name.into(),
                         domain,
                     },
-                    kind: FieldKind::Source,
+                    fixture_identity: false,
                     unique: false,
-                    unused: false,
                 },
                 inputs: vec![CellInput::Cell(domain.clone())],
             },

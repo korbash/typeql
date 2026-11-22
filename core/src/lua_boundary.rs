@@ -126,8 +126,11 @@ pub(crate) enum NameFact {
         scope: ExecutedScope,
     },
     DefaultNamespace {
+        #[serde(rename = "ref")]
+        reference: String,
         path: String,
-        namespace: String,
+        top_level: bool,
+        namespace: Option<String>,
         location: DeclarationLocation,
     },
     NamespaceInclude {
@@ -198,6 +201,7 @@ pub(crate) enum CompoundArgument {
         #[serde(deserialize_with = "argument_entries")]
         entries: std::collections::BTreeMap<TableKey, LuaArgument>,
     },
+    Unsupported,
 }
 
 fn argument_entries<'de, D: serde::Deserializer<'de>>(
@@ -222,6 +226,19 @@ fn argument_entries<'de, D: serde::Deserializer<'de>>(
 }
 
 impl LuaArgument {
+    pub(crate) fn string(&self) -> Option<&str> {
+        match &self.scalar()?.value {
+            LuaDatum::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_null(&self) -> bool {
+        self.scalar().is_some_and(|value| {
+            !value.requires_cell() && matches!(value.value, LuaDatum::Null)
+        })
+    }
+
     pub(crate) fn reference(&self) -> Option<&DimensionInput> {
         match self {
             Self::Reference(value) => Some(&value.reference),
@@ -263,13 +280,13 @@ pub(crate) struct SdkConstruction {
 #[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SdkOperator {
     Literal {
-        value: ScalarSyntax,
+        value: LuaArgument,
     },
     Duration {
         value: ScalarSyntax,
     },
     OneOf {
-        alternatives: Vec<DimensionInput>,
+        alternatives: LuaArgument,
     },
     Tuple {
         values: Vec<ProductComponent>,
@@ -289,26 +306,17 @@ pub(crate) enum SdkOperator {
         namespace: Option<String>,
         fields: Option<String>,
     },
-    PrepareField {
-        domain: DimensionInput,
-        #[serde(rename = "name_field")]
-        name: Option<String>,
-        value: DimensionInput,
-        qualified: bool,
-        construction: Option<DeclarationLocation>,
-    },
+    UnknownApi { member: String },
+    Invalid { message: String },
     Witness {
         value: DimensionInput,
     },
     BindingSource {
         domain: DimensionInput,
-        storage: TableBinding,
+        storage: LuaArgument,
     },
     BindingCatalog {
-        domain: DimensionInput,
-        #[serde(deserialize_with = "physical_rows")]
-        rows: Vec<std::collections::BTreeMap<String, Datum>>,
-        label: Option<String>,
+        options: LuaArgument,
     },
     BindingRead {
         source: PhysicalInput,
@@ -316,10 +324,11 @@ pub(crate) enum SdkOperator {
     BindingFrom {
         target: DimensionInput,
         target_scope: DisplayScope,
-        decoded: DimensionInput,
+        decoded: Option<DimensionInput>,
         decoded_scope: DisplayScope,
         sources: Vec<NamedSource>,
-        identity: String,
+        callable: bool,
+        options: LuaArgument,
     },
 }
 
@@ -341,7 +350,8 @@ impl SdkOperator {
             Self::UnpublishedDimension => "unpublished_dimension",
             Self::NamedProduct { .. } => "named_product",
             Self::WithFieldsIn { .. } => "with_fields_in",
-            Self::PrepareField { .. } => "prepare_field",
+            Self::UnknownApi { .. } => "TypeQL API",
+            Self::Invalid { .. } => "declaration",
             Self::Witness { .. } => "witness",
             Self::BindingSource { .. } => "binding_source",
             Self::BindingCatalog { .. } => "binding_catalog",
@@ -361,24 +371,8 @@ pub(crate) struct TableBinding {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NamedSource {
-    pub(crate) name: String,
-    pub(crate) value: PhysicalInput,
-}
-
-fn physical_rows<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<std::collections::BTreeMap<String, Datum>>, D::Error> {
-    let rows = Vec::<std::collections::BTreeMap<String, Datum>>::deserialize(deserializer)?;
-    if rows
-        .iter()
-        .flat_map(|row| row.values())
-        .any(|value| matches!(value, Datum::List(_) | Datum::Record(_)))
-    {
-        return Err(serde::de::Error::custom(
-            "physical source rows require scalar values",
-        ));
-    }
-    Ok(rows)
+    pub(crate) name: Option<String>,
+    pub(crate) value: Option<PhysicalInput>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -478,6 +472,8 @@ pub(crate) struct MetricPublication {
     #[serde(rename = "ref")]
     pub(crate) reference: String,
     pub(crate) namespace: Option<String>,
+    #[serde(default)]
+    pub(crate) qualified: bool,
     pub(crate) access_path: Option<String>,
     pub(crate) name: String,
     pub(crate) domain: DimensionInput,
@@ -490,18 +486,9 @@ pub(crate) struct MetricPublication {
 pub(crate) struct FieldPublication {
     #[serde(flatten)]
     pub(crate) declaration: MetricPublication,
-    pub(crate) returns: DimensionInput,
+    pub(crate) returns: Option<DimensionInput>,
     pub(crate) domain_location: Option<DeclarationLocation>,
-    #[serde(default)]
-    pub(crate) nullable: bool,
-    #[serde(default)]
-    pub(crate) identity: bool,
-    #[serde(default)]
-    pub(crate) inverse_alias: bool,
-    #[serde(default)]
-    pub(crate) unique: bool,
-    #[serde(default)]
-    pub(crate) unused: bool,
+    pub(crate) options: Option<LuaArgument>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -510,9 +497,7 @@ pub(crate) struct FormulaPublication {
     #[serde(flatten)]
     pub(crate) declaration: MetricPublication,
     pub(crate) formula: BodyReference,
-    pub(crate) returns: Option<DimensionInput>,
-    #[serde(default)]
-    pub(crate) unique: bool,
+    pub(crate) construction: Option<DeclarationLocation>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -539,7 +524,6 @@ pub(crate) struct ExportDeclaration {
     pub(crate) reference: String,
     pub(crate) namespace: String,
     pub(crate) name: Option<String>,
-    pub(crate) source: Option<CellNameKey>,
     pub(crate) value: Option<DimensionInput>,
     pub(crate) callable: Option<CallableDeclaration>,
     pub(crate) doc: Option<String>,
@@ -547,9 +531,7 @@ pub(crate) struct ExportDeclaration {
     pub(crate) construction: Option<DeclarationLocation>,
     pub(crate) base_reference: Option<String>,
     #[serde(default)]
-    pub(crate) local_fields: bool,
-    #[serde(default)]
-    pub(crate) qualified_local: bool,
+    pub(crate) qualified: bool,
     #[serde(default)]
     pub(crate) invalid: bool,
 }
@@ -599,8 +581,6 @@ pub enum LuaValue<Input, Physical = PhysicalInput> {
         input: Input,
         shape: LogicalShape,
         view: Option<NamespaceView>,
-        #[serde(default, skip_serializing_if = "is_false")]
-        local_fields: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         construction: Option<DeclarationLocation>,
     },
@@ -622,10 +602,6 @@ pub enum LuaValue<Input, Physical = PhysicalInput> {
     },
     Alias(Vec<OutputKey>),
     Argument(Vec<ArgumentKey>),
-}
-
-fn is_false(value: &bool) -> bool {
-    !value
 }
 
 pub type ModuleInput = LuaValue<DimensionInput>;
@@ -662,13 +638,11 @@ impl OutputTables {
                 input,
                 shape,
                 view,
-                local_fields,
                 construction,
             } => Symbolic {
                 input: logical(input, path, construction)?,
                 shape,
                 view,
-                local_fields,
                 construction: None,
             },
             Fact {

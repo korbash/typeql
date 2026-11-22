@@ -1,11 +1,10 @@
 local dimensions = require("typeql.dimensions.core")
-local schema = require("typeql.dimensions.schema")
 local M = {
   namespace = require("typeql.namespaces").namespace,
   file_namespace = require("typeql.namespaces").file_namespace,
   tuple = dimensions.tuple,
   product = dimensions.product,
-  one_of = schema.union,
+  one_of = function(values) return require("typeql.runtime.declarations").union(values) end,
   use = require("typeql.namespaces").use,
   set_default_namespace = require("typeql.namespaces").set_default_namespace,
   unit = dimensions.unit,
@@ -28,4 +27,6 @@ M.catalog = require('typeql.native').file_access(function(path,options)
   return require('typeql.runtime.declarations').catalog(options,path)
 end)
 
-return require('typeql.util').freeze(M,'TypeQL API',true)
+return require('typeql.util').freeze(M,'TypeQL API',true,function(key)
+  return require('typeql.runtime.declarations').unknown_api(key)
+end)

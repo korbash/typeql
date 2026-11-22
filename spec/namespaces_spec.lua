@@ -66,8 +66,8 @@ describe('Namespaces',function()
   it('publishes compound-domain metrics independently of a row owner',function()
     local ns=tq.namespace('NamespaceCompound')
     ns.Items=tq.dimension();ns.Archive=tq.dimension();ns.Other=tq.dimension()
-    local domain=(ns.Items | ns.Archive):with_namespace(ns)
-    domain:declare('amount',tq.Number)
+    ns.Domain=ns.Items | ns.Archive
+    ns.Domain:with_namespace(ns).amount=7
     expect.truthy(symbolic.is_expr(ns.Items.compound_amount))
     expect.truthy(symbolic.is_expr(ns.Archive.compound_amount))
     expect.raises('metric compound_amount is not applicable',function() return ns.Other.compound_amount end)

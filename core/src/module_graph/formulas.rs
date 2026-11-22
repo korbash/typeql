@@ -2,6 +2,7 @@
 //! Lua supplies lexical references and never chooses a field or an overload.
 use super::*;
 mod images;
+pub(super) use images::identifier;
 
 mod lexical;
 mod members;

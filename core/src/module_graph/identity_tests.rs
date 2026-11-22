@@ -82,9 +82,9 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
     engine.command(crate::Transaction::Begin).unwrap();
     append_fixture(&engine,proven_fixture(json!({"builtins":[{"input":"number","name":"Number"},{"input":"string","name":"String"},{"input":"null","name":"Null"},{"input":"record","name":"Record"},{"input":boolean,"name":"Bool"}],"records":[
         {"kind":"dimension","ref":"@typeql:row","name":"ConditionalRow","arguments":0},
-        {"kind":"field","ref":"@typeql:amount","domain":"@typeql:row","name":"amount","returns":"number","nullable":true},
-        {"kind":"field","ref":"@typeql:flag","domain":"@typeql:row","name":"flag","returns":boolean,"nullable":true},
-        {"kind":"field","ref":"@typeql:text","domain":"@typeql:row","name":"text","returns":"string","nullable":true},
+        {"kind":"field","ref":"@typeql:amount","domain":"@typeql:row","name":"amount","returns":{"$typeql_set":"public_union","left":"number","right":"null"}},
+        {"kind":"field","ref":"@typeql:flag","domain":"@typeql:row","name":"flag","returns":{"$typeql_set":"public_union","left":boolean,"right":"null"}},
+        {"kind":"field","ref":"@typeql:text","domain":"@typeql:row","name":"text","returns":{"$typeql_set":"public_union","left":"string","right":"null"}},
         {"kind":"field","ref":"@typeql:missing","domain":"@typeql:row","name":"missing","returns":"null"}
     ]}))).unwrap();
     engine.with(||crate::context::with(|c|->Result<()> {

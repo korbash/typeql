@@ -151,7 +151,7 @@ fn install_assertions(
     let transport = vm.transport.clone();
     lua.globals().set(
         "typeql_spec_raises",
-        lua.create_function(move |_, (fragment, body): (Option<String>, Function)| {
+        lua.create_function(move |_, (expected, body, exact): (Option<String>, Function, Option<bool>)| {
             flush.call::<()>(())?;
             scopes.borrow_mut().push(Vec::new());
             let outcome = probe.call::<(bool, LuaValue)>(body);
@@ -177,11 +177,12 @@ fn install_assertions(
             } else {
                 tostring.call::<String>(failure)?
             };
-            if let Some(fragment) = fragment {
-                if !failure.contains(&fragment) {
-                    return Err(external(format!(
-                        "expected error containing {fragment:?}, got {failure}"
-                    )));
+            if let Some(expected) = expected {
+                if exact == Some(true) && failure != expected {
+                    return Err(external(format!("expected error {expected:?}, got {failure}")));
+                }
+                if exact != Some(true) && !failure.contains(&expected) {
+                    return Err(external(format!("expected error containing {expected:?}, got {failure}")));
                 }
             }
             Ok(())
