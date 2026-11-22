@@ -14,11 +14,12 @@ Key rules:
 - `f(null) = null`; `x ∉ A ⇒ f(x) = null`. A metric used as a dimension means
   `Defined(f)`; `false`, `0` and `""` are values. `contains`/`is_null` are checks,
   not metrics. Null grouping keys are dropped before aggregation.
-- Distinct base virtual dimensions are disjoint. Subtyping is semantic:
+- Independently declared roots are disjoint. `tq.dimension()` declares a root; `tq.dimension(T)` declares a subset of an eligible built-in or declared base and preserves fact identity. Subtyping is semantic:
   `A <: B ⇔ Empty(A ∩ ¬B)`. Without a provable narrowing the wider type stays.
 - Base properties are named immediately with `Dimension:declare(name, type)`.
+  Only declared bases (including base descendants) admit `:declare`; derived dimensions admit formulas. A relation may return a derived union.
   Anonymous base properties are absent; computed expressions may be anonymous.
-  `Receiver.name = expression` publishes a metric on that exact domain, using
+  For a published receiver, `Receiver.name = expression` publishes a metric on that exact domain, using
   `tq.set_default_namespace(ns)` or `Receiver.with_namespace(ns)`.
 - Object keys are `(namespace, name)`; metric keys include the exact declaration domain.
   A static type hash cannot identify that domain; different formula hashes do not
@@ -38,22 +39,14 @@ Key rules:
 - Relations are declared only on the many side as single-valued metrics
   (`Deal.buyer`). There are no reverse collections such as `User.deals`;
   aggregate with `by` and publish the result as an ordinary metric.
-- Every `by` key is named: `by = {email = expression}`. An unnamed key is an error;
-  names are never inferred from metrics or Lua variables. The name becomes a metric
-  on the exact grouped set. There is no `:keys` method or positional key access.
+- `by = key` uses a scalar metric or a tuple-valued metric. Aggregates introduce no names. `key:image()` enumerates distinct non-null output facts; `:defined()` selects input facts. Named tuples supply roles; `key:image{"buyer", "day"}` names positional projections and `email:image{"address"}` names the scalar identity projection. A tuple with a null component is still a fact.
+- Prepare image fields and measures locally. Assigning the dimension to a namespace publishes the object and all prepared fields atomically, in the default metric namespace or the explicit `Days.with_namespace(reports)` destination. A published alias adds only an object key.
 - The public API has one spelling per operation. Absent: `tq.ns`, `tq.intersect_types`,
   the function forms `tq.defined`, `tq.as_type`, `tq.literal`, `tq.second`…`tq.year`,
   `tq.is_dimension`, `tq.is_metric`, and the methods `nest`, `assign`, `drop`,
   `describe`, `alias`. Use `tq.namespace` and the methods `x:defined()`,
   `x:as_type(T)`, `a:literal(v, T)`, `x:to_second()`…`x:to_year()`.
-- A cube has its own structural row dimension with named axis and aggregate
-  metrics. An axis is identified by its role. Fact identity includes the schema,
-  the set of present roles and their key facts. Reordering fields preserves
-  schema, level and fact identity. Buyer/seller totals remain distinct even
-  when both keys target `User`. Rolled axes project to null. The `level` metric
-  returns the exact set of present roles, including the empty set. Ordinary group-by
-  retains the key domain; no-key aggregation uses `Unit`. See semantics §6.2
-  and architecture §3.11.
+- A cube is a Lua factory built from grouping, aggregates and `tq.one_of`. Each rolled role has type `T | Unit`. `tq.unit` is the typed ALL marker; the built-in display value is the string `"all"`. Preserve roles, level and typed keys (including the actual string `"all"` and real Unit-valued keys). The full grand-total row survives empty input. Ordinary no-key aggregation uses Unit. See semantics §6 and architecture §3.11.
 - `tq.use(ns, {only, hide, rename, prefix, suffix})` is file-top-level only and
   returns the namespace for explicit access to non-metric objects. Options affect
   only metrics, not object names/access. Separate tq.import and Lua map are absent.
@@ -68,7 +61,7 @@ Key rules:
   Ambiguity is an error; there is no per-fact dispatch, import-order priority or
   fallback on null. The selection is fixed in the expression. Builder methods remain.
 - `x.name` reads a metric and `x:name(...)` calls a builtin method; the two never
-  shadow each other and no metric name is reserved. Reading a name that is only a
+  shadow each other; `_value` is the technical display setting. Reading a name that is only a
   method, or calling a name that is only a metric, is an error.
 - Return a dimension for display: its facts are rows, visible applicable metric
   names are columns. There is no tq.result or separate select-column entity.
@@ -77,6 +70,7 @@ Key rules:
   logical cells and types never depend on them. SQL = plan + bindings.
   Prototype recovery uses mandatory explicit from builders, selected namespace
   views and an explicit inverse identity metric (docs/reverse-sources.md).
+  Decode through the selected total injective metric. Its inverse is defined on its image. Rendered values (including Unit's `"all"`) do not identify facts or recover an arbitrary source row.
   Automatic recovery and codecs are future work, not migration requirements.
   User-declared data constraints are trusted as facts. Formula validation uses
   those facts; reality is not checked now. Generated data-validation tests are
