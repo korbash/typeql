@@ -71,7 +71,7 @@ impl Domain {
     fn declaration_cell(formula: &CellFormula) -> Option<CellId> {
         match (&formula.operation, formula.inputs.first()) {
             (
-                Operation::Formula { .. } | Operation::LiftLiteral | Operation::SourceField { .. },
+                Operation::Formula { .. } | Operation::DisplayFormula | Operation::LiftLiteral | Operation::SourceField { .. },
                 Some(CellInput::Cell(input)),
             ) => Some(*input),
             _ => None,

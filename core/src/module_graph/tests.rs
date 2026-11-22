@@ -272,7 +272,8 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
                 {"name":"flag","value":{"value":false}},
                 {"name":"amount","value":{"value":0}}]},
             {"kind":"sdk","name":"tuple","ref":"@typeql:pair","values":[
-                {"value":{"value":0}},{"value":{"value":false}}]}
+                {"value":{"value":0}},{"value":{"value":false}}]},
+            {"kind":"member","ref":"@typeql:note","receiver":"@typeql:tuple","name":"note"}
         ]}),
     )
     .unwrap();
@@ -315,6 +316,22 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
                         Ok((name, cell))
                     })
                     .collect::<Result<Vec<_>>>()
+            })
+        })
+        .unwrap();
+    engine
+        .with(|| {
+            crate::context::with(|c| {
+                let cell = reference(&c.module_graph.borrow(), &json!("@typeql:note"))?;
+                c.store.cell_bind(
+                    "fixtures",
+                    "note",
+                    &CellName {
+                        source: None,
+                        cell,
+                        metadata: crate::storage::NameMetadata::fixture("fixture", None, None),
+                    },
+                )
             })
         })
         .unwrap();
@@ -419,20 +436,20 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
                     assert_eq!(dtype.result.named_path(name, &null).unwrap().unwrap(), path);
                 }
 
-                let graph = crate::semantic_plan::presentation::dimension(
-                    &store,
-                    &unit,
-                    vec![("tuple".into(), cell)],
-                )
-                .unwrap();
-                let query = crate::sql::compile_graph(graph).unwrap();
-                let sql = query.sql;
-                assert!(
-                    sql.contains("ARRAY_CONSTRUCT(ARRAY_CONSTRUCT(0, FALSE), '')"),
-                    "{sql}"
-                );
             }
             _ => panic!("unexpected saved product expression"),
         }
     }
+    let note = store.cell_name("fixtures", "note").unwrap().unwrap().cell;
+    let graph = crate::semantic_plan::presentation::dimension(
+        &store,
+        &unit,
+        vec![("note".into(), note)],
+    )
+    .unwrap();
+    let sql = crate::sql::compile_graph(graph).unwrap().sql;
+    assert!(
+        sql.contains("ARRAY_CONSTRUCT(ARRAY_CONSTRUCT(0, FALSE), '')"),
+        "{sql}"
+    );
 }

@@ -125,6 +125,51 @@ impl Store {
         crate::semantic_plan::domains::Domain::dimension(&formula, &value, &mut fetch)
     }
 
+    pub(crate) fn cell_display_value(
+        &self,
+        domain: &crate::semantic_plan::domains::Domain,
+    ) -> Result<Option<Name>> {
+        let mut selected = None;
+        for (key, value) in self.cell_name_prefix(NameKey::DISPLAY_PREFIX)? {
+            if self.cell_declaration_retiring(value.metadata.owner(), &key) {
+                continue;
+            }
+            let expected = self.cell_formula(&value.cell)?.ok_or("missing display formula")?;
+            let Some(CellInput::Cell(receiver)) = expected.inputs.first() else {
+                return Err("display formula has no receiver".into());
+            };
+            if let Some(previous) = self.cell_dimension_domain(receiver)? {
+                if domain.equivalent(&previous)? {
+                    if selected.is_some() {
+                        return Err("duplicate _value display setting for dimension".into());
+                    }
+                    selected = Some(value);
+                }
+            }
+        }
+        Ok(selected)
+    }
+
+    pub(crate) fn cell_display_value_for_type(
+        &self,
+        dtype: &crate::semantic_plan::Type,
+    ) -> Result<Option<CellId>> {
+        use crate::{semantic_plan::domains::Domain, sets::Node};
+        let mut dtype = dtype;
+        loop {
+            if let Some(setting) = self.cell_display_value(&Domain::typed(dtype.clone()))? {
+                return Ok(Some(setting.cell));
+            }
+            dtype = match dtype.refinement_parent() {
+                Some(parent) => parent,
+                None => match dtype.set_node() {
+                    Some(Node::Literal { primitive, .. }) => primitive,
+                    _ => return Ok(None),
+                },
+            };
+        }
+    }
+
     pub(crate) fn cell_check_dimension_declaration(
         &self,
         namespace: &str,
@@ -528,14 +573,12 @@ impl Store {
         self.store_name(key, value.as_ref())
     }
 
-    pub(super) fn cell_current_metric_key(&self, key: &NameKey, cell: &CellId) -> Result<NameKey> {
-        let NameKey::Metric {
-            namespace, name, ..
-        } = key
-        else {
-            return Ok(key.clone());
-        };
-        if matches!(namespace, NameNamespace::Columns { .. }) {
+    pub(super) fn cell_current_domain_key(&self, key: &NameKey, cell: &CellId) -> Result<NameKey> {
+        if !matches!(
+            key,
+            NameKey::Metric { namespace: NameNamespace::Public(_), .. }
+                | NameKey::Project(ProjectName::DisplayValue(_))
+        ) {
             return Ok(key.clone());
         }
         let mut fetch = |id: &CellId| {
@@ -546,9 +589,14 @@ impl Store {
         };
         let (formula, value) = fetch(cell)?;
         let domain = crate::semantic_plan::domains::Domain::metric(&formula, &value, &mut fetch)?;
-        match domain {
-            Some(domain) => Ok(NameKey::metric(namespace.clone(), name, domain.key()?)),
-            None => Ok(key.clone()),
+        match (key, domain) {
+            (NameKey::Metric { namespace, name, .. }, Some(domain)) => {
+                Ok(NameKey::metric(namespace.clone(), name, domain.key()?))
+            }
+            (NameKey::Project(ProjectName::DisplayValue(_)), Some(domain)) => {
+                Ok(NameKey::Project(ProjectName::DisplayValue(domain.key()?)))
+            }
+            _ => Ok(key.clone()),
         }
     }
 
@@ -566,7 +614,7 @@ impl Store {
             return Ok(false);
         };
         candidate.cell = *new;
-        let target = self.cell_current_metric_key(key, new)?;
+        let target = self.cell_current_domain_key(key, new)?;
         candidate.metadata.blocked_metric_key = None;
         if target != *key {
             if self.cell_get_name(&target)?.is_none() {

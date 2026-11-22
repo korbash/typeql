@@ -359,13 +359,16 @@ do
   Row:declare('optional',tq.Number|nil)
   saved.bind(Row,{'id','optional'},'constant_table')
   local out=Row:with_namespace(scope('constant_fields'))
-  local first=tq.tuple{amount=Row.optional,currency='usd'}
-  local fixed=tq.tuple{amount=0,currency='usd'}
+  local tuples=Row:with_namespace(scope('constant_tuples'))
+  tuples.price=tq.tuple{amount=Row.optional,currency='usd'}
+  tuples.fixed=tq.tuple{amount=0,currency='usd'}
   out.zero=0
   out.flag=false
   out.note=''
-  out.price=first
-  out.fixed=fixed
+  out.price_amount=tuples.price.amount
+  out.price_currency=tuples.price.currency
+  out.fixed_amount=tuples.fixed.amount
+  out.fixed_currency=tuples.fixed.currency
   queries.constants = Row
 end
 

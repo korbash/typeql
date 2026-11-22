@@ -95,6 +95,9 @@ impl Graph {
         let fields = paths
             .into_iter()
             .map(|(name, path)| {
+                if name == "_value" {
+                    return Err("_value is reserved for fact display".into());
+                }
                 let cell = complete(CellFormula {
                     operation: Operation::PreparedProjection(path),
                     inputs: vec![CellInput::Cell(domain.clone())],

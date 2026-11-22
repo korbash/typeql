@@ -34,6 +34,7 @@ pub(crate) enum Operation {
     Formula {
         unique: bool,
     },
+    DisplayFormula,
     LiftLiteral,
     Literal(Datum),
     TypedLiteral {

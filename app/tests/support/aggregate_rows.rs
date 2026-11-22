@@ -455,6 +455,10 @@ for _,name in ipairs{'to_day','to_date','to_week','to_month','to_quarter','to_ye
   local timestamp=event.timestamp
   out[name]=mapping:asof(timestamp[name](timestamp))
 end
+out.__key=event.id
+out.__value=mapping:asof(event.timestamp:to_day())
+out.__row='row'
+out.__position=mapping:asof(event.timestamp:to_year(),{fallback='next'})
 return out
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
@@ -472,8 +476,10 @@ return out
         {"database":"main","name":"events","fields":[{"name":"id","kind":"number"},{"name":"timestamp","kind":"datetime"}],
          "rows":[{"id":1,"timestamp":"2026-01-08T12:34:56Z"},{"id":2,"timestamp":null}]}
     ],"queries":[{"name":"calendar buckets","sql":sql,"parameters":query["parameters"],"expected":[
-        {"id":1,"hour":"2026-01-08T12:00:00Z","to_day":80,"to_date":80,"to_week":50,"to_month":10,"to_quarter":10,"to_year":10},
-        {"id":2,"hour":null,"to_day":null,"to_date":null,"to_week":null,"to_month":null,"to_quarter":null,"to_year":null}
+        {"id":1,"hour":"2026-01-08T12:00:00Z","to_day":80,"to_date":80,"to_week":50,"to_month":10,"to_quarter":10,"to_year":10,
+         "__key":1,"__value":80,"__row":"row","__position":10},
+        {"id":2,"hour":null,"to_day":null,"to_date":null,"to_week":null,"to_month":null,"to_quarter":null,"to_year":null,
+         "__key":2,"__value":null,"__row":"row","__position":null}
     ]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }

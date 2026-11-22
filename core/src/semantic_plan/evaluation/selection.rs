@@ -497,7 +497,7 @@ impl Evaluator {
         }
         let mut expanded = BTreeSet::new();
         for (key, visible) in visible {
-            if wanted.is_some_and(|wanted| visible != wanted) {
+            if visible == "_value" || wanted.is_some_and(|wanted| visible != wanted) {
                 continue;
             }
             let Some((namespace, name)) = key.member() else {

@@ -2393,7 +2393,7 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
         assert_eq!(report["errors"], json!([]), "{report}");
         (model, report)
     };
-    let compile = |model: &Model, report: &Value, namespace: &str, name: &str| {
+    let select = |model: &Model, report: &Value, namespace: &str, name: &str, logical: bool| {
         let saved = report["names"]
             .as_array()
             .unwrap()
@@ -2401,13 +2401,22 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
             .find(|entry| entry[0] == namespace && entry[1] == name)
             .unwrap();
         let packet = json!({
+            "method":"display",
             "selector":{"saved":{"cell":saved[2]["cell"],"namespace":namespace,"name":name}},
-            "scope":{"path":model.0.join("demo/model.lua"),"namespace":format!("{namespace}.{name}")}
+            "scope":{"path":model.0.join("demo/model.lua"),"namespace":if logical {
+                format!("{namespace}.logical_identifiers")
+            } else {
+                format!("{namespace}.{name}")
+            }}
         });
+        let command = if logical { "--explorer" } else { "--compile" };
         model.rpc(
             "typeql/explorer",
-            json!({"args":["--compile",packet.to_string()]}),
+            json!({"args":[command,packet.to_string()]}),
         )
+    };
+    let compile = |model: &Model, report: &Value, namespace: &str, name: &str| {
+        select(model, report, namespace, name, false)
     };
     let (first, first_report) = build(
         "require('sample'); require('set_union'); require('imports'); require('money'); return true",
@@ -2448,9 +2457,19 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
                 .iter()
                 .find(|column| column["name"] == "id")
                 .unwrap();
-            let types: std::collections::BTreeSet<_> =
-                id["type"]["name"].as_str().unwrap().split(" | ").collect();
-            assert_eq!(types, ["Number", "String"].into_iter().collect(), "{id}");
+            assert_eq!(id["type"]["name"], "String", "{id}");
+            for (model, report) in [(&first, &first_report), (&second, &second_report)] {
+                let inspected = select(model, report, namespace, name, true);
+                let id = inspected["columns"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|column| column["name"] == "id")
+                    .unwrap();
+                let types: std::collections::BTreeSet<_> =
+                    id["type"]["name"].as_str().unwrap().split(" | ").collect();
+                assert_eq!(types, ["Number", "String"].into_iter().collect(), "{id}");
+            }
         }
         if name == "public" {
             assert_eq!(column_names(&a["inspection"]), ["amount", "extra", "id"]);

@@ -238,33 +238,35 @@ pub(crate) fn project(
             },
         });
     }
-    if columns.is_empty() && !reference_type(dtype) {
-        if let Some(source) = source {
-            let formula = store.cell_formula(cell)?.ok_or("missing scalar image formula")?;
-            let resolved = crate::semantic_plan::values::resolve_source(source, &formula, |id| {
-                Ok((store.cell_formula(id)?.ok_or("missing scalar image source")?, store.cell_result_required(id)?))
-            })?;
-            if matches!(resolved, Source::Image { .. }) {
-                columns.push(ProjectedColumn {
-                    name: "_value".into(),
-                    cell: *cell,
-                    r#type: presentation.owned(engine, store, dtype)?,
-                    nullable: false,
-                    applicability: Applicability::Full,
-                    binding: BindingView {
-                        cell: cell.to_string(),
-                        namespace: String::new(),
-                        domain: None,
-                        exported_name: "_value".into(),
-                        effective_name: "_value".into(),
-                        imported_in: None,
-                        definition: None,
-                        description: None,
-                    },
-                    expression: Expr::Input(*cell),
-                    value: ColumnType::Scalar(dtype.clone()),
-                });
-            }
+    if columns.is_empty() {
+        let domain = store.cell_dimension_domain(cell)?.ok_or("missing display domain")?;
+        if (domain.is_image() && !dtype.has_product_type())
+            || store.cell_display_value(&domain)?.is_some()
+            || store.cell_display_value_for_type(dtype)?.is_some()
+        {
+            columns.push(ProjectedColumn {
+                name: "_value".into(),
+                cell: *cell,
+                r#type: presentation.owned(engine, store, dtype)?,
+                nullable: false,
+                applicability: Applicability::Full,
+                binding: BindingView {
+                    cell: cell.to_string(),
+                    namespace: String::new(),
+                    domain: None,
+                    exported_name: "_value".into(),
+                    effective_name: "_value".into(),
+                    imported_in: None,
+                    definition: None,
+                    description: None,
+                },
+                expression: Expr::Input(*cell),
+                value: if reference_type(dtype) {
+                    ColumnType::Reference(dtype.clone())
+                } else {
+                    ColumnType::Scalar(dtype.clone())
+                },
+            });
         }
     }
     Ok(Projection {

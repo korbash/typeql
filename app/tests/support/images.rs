@@ -642,3 +642,91 @@ fn scalar_image_without_fields_displays_the_scalar_once() {
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
+
+#[test]
+fn scalar_image_display_setting_is_terminal_and_keeps_null_labels() {
+    let source = r#"
+local Deal = require('demo.deals')
+local Buyers = Deal.buyer:image{'address'}
+Buyers._value = Buyers:case{{Buyers.address:eq('A'), ''}}
+local tq = require('typeql')
+local shop = tq.namespace('display_shop')
+local printed = tq.namespace('printed')
+shop:with_fields_in(printed).Buyers = Buyers
+return shop.Buyers:with_namespace(tq.namespace('without_fields'))
+"#;
+    let model = Model::new(&[("demo/model.lua", source), ("demo/deals.lua", DEALS)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["_value"]);
+    assert!(!report["names"].as_array().unwrap().iter().any(|row| {
+        row[1].as_str().and_then(|key| key.split('\0').next()) == Some("_value")
+    }));
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({
+        "tables":[deal_table(json!([{"id":1,"buyer":"A"},{"id":2,"buyer":"A"},
+                                   {"id":3,"buyer":"B"},{"id":4}]))],
+        "queries":[{"name":"nullable display label","sql":query["sql"],
+                    "parameters":query["parameters"],
+                    "expected":[{"_value":""},{"_value":null}]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn display_setting_is_reserved_and_unique_on_equivalent_dimensions() {
+    let source = r#"
+local tq = require('typeql')
+local ns = tq.use('shop')
+ns.Item = tq.dimension()
+local Item = ns.Item
+Item._value = 'label'
+local Same = Item | Item
+Same:with_namespace(ns)._value = 'other label'
+Item:with_namespace(ns):declare('_value', tq.String)
+Item:with_namespace(ns).shown = Item._value
+return true
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(
+        messages(&report),
+        [
+            "_value is reserved for fact display",
+            "duplicate _value display setting for dimension",
+            "no metric _value",
+        ]
+    );
+}
+
+#[test]
+fn display_of_a_tuple_requires_an_explicit_scalar_formula() {
+    let source = r#"
+local tq = require('typeql')
+local Deal = require('demo.deals')
+local BuyerCountry = tq.product{buyer=tq.String|nil,country=tq.String|nil}
+local out = Deal:with_namespace(tq.namespace('out'))
+out.pair = tq.tuple{buyer=Deal.buyer,country=Deal.country}
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source), ("demo/deals.lua", DEALS)]);
+    assert_eq!(model.rebuild()["errors"], json!([]));
+    let raw = model.command(&["sql"]);
+    assert!(!raw.status.success());
+    assert_eq!(
+        String::from_utf8(raw.stderr).unwrap().trim(),
+        "typeql-lsp: display column requires a common SQL scalar type"
+    );
+    let configured = source.replace(
+        "return out",
+        "BuyerCountry._value = BuyerCountry.buyer .. ':' .. BuyerCountry.country\nreturn out",
+    );
+    assert_eq!(model.save("demo/model.lua", &configured)["errors"], json!([]));
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({
+        "tables":[deal_table(json!([{"id":1,"buyer":"A","country":"FR"},{"id":2,"buyer":"B"}]))],
+        "queries":[{"name":"scalar label for a tuple","sql":query["sql"],"parameters":query["parameters"],
+                    "expected":[{"pair":"A:FR"},{"pair":null}]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}

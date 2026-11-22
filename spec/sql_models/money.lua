@@ -49,5 +49,7 @@ local all = tq.one_of{input.A,input.B}
 local output = all:with_namespace(tq.file_namespace('union_output'))
 output.price = all:case{{input.A,A.price},{input.B,B.price}}
 query('money_union', all, {amount=output.price.amount,currency=output.price.currency,only_b=B.only_b})
-query('identifiers', all, {id=all:case{{input.A,A.id},{input.B,B.id}}})
+local logical = all:with_namespace(tq.namespace('sql.money.logical_identifiers'))
+logical.id = all:case{{input.A,A.id},{input.B,B.id}}
+query('identifiers', all, {id=all:case{{input.A,A.id:to_string()},{input.B,B.id}}})
 query('hidden_identity', all, {label='same'})

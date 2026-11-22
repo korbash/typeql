@@ -1,0 +1,266 @@
+//! Fact labels are lowered only for the output columns of a display request.
+use super::*;
+use crate::formula::{Branch, Operator};
+use crate::model::StorageKind;
+use crate::semantic_plan::{domains::Domain, identity::BuiltinKind};
+use crate::sets::Node;
+use crate::storage::bindings::{columns, Contract};
+
+const DISPLAY_TYPE_ERROR: &str = "display column requires a common SQL scalar type";
+
+impl View<'_> {
+    pub(super) fn display_value(
+        &mut self,
+        column: &CellId,
+        dtype: &Type,
+        receiver: Option<&CellId>,
+    ) -> Result<usize> {
+        let carrier = self.cell(column)?;
+        if let Some(receiver) = receiver {
+            if let Some(domain) = self.physical.cell_dimension_domain(receiver)? {
+                if let Some(setting) = self.physical.cell_display_value(&domain)? {
+                    return self.display_label(carrier, &setting.cell, Some(receiver));
+                }
+            }
+        }
+        self.display_type(carrier, dtype)
+    }
+
+    fn display_type(&mut self, carrier: usize, dtype: &Type) -> Result<usize> {
+        let dtype = dtype.without_null(&Type::builtin(BuiltinKind::Null))?;
+        if dtype.is_empty()? {
+            return Ok(carrier);
+        }
+        if let Some(setting) = self.physical.cell_display_value_for_type(&dtype)? {
+            return self.display_label(carrier, &setting, None);
+        }
+
+        let unit = Type::builtin(BuiltinKind::Unit);
+        if dtype.subtype(&unit)? {
+            return self.display_unit(carrier, false);
+        }
+        if let Some(day) = &self.day {
+            if dtype.can_contain_unit()? && dtype.subtype(&day.union(&unit)?)? {
+                return self.display_unit(carrier, true);
+            }
+        }
+        match dtype.set_node() {
+            Some(Node::Union { parts }) => self.display_union(carrier, parts, &unit),
+            _ if dtype.display_scalar_kind(self.day.as_ref())?.is_some() => Ok(carrier),
+            _ if bindings::nominal_domain(&dtype)?.is_some() => {
+                self.reference_kind(&dtype)?;
+                Ok(carrier)
+            }
+            _ => Err(DISPLAY_TYPE_ERROR.into()),
+        }
+    }
+
+    fn display_union(&mut self, carrier: usize, parts: &[Type], unit: &Type) -> Result<usize> {
+        // A fact tag locates its nominal root. Several alternatives with that
+        // same root cannot choose among subtype settings at runtime.
+        let mut roots = BTreeMap::new();
+        let mut kind = None;
+        let mut has_unit = false;
+        for part in parts {
+            if let Some(base) = bindings::nominal_domain(part)? {
+                roots
+                    .entry(base.key()?)
+                    .or_insert_with(|| (base, Vec::new()))
+                    .1
+                    .push(part);
+            } else if part.subtype(unit)? {
+                has_unit = true;
+                require_common_kind(&mut kind, StorageKind::String)?;
+            } else {
+                let part_kind = part
+                    .display_scalar_kind(self.day.as_ref())?
+                    .ok_or(DISPLAY_TYPE_ERROR)?;
+                require_common_kind(&mut kind, part_kind)?;
+            }
+        }
+        let mut branches = Vec::new();
+        for (name, (base, parts)) in roots {
+            let root = Type::Base(base);
+            let common = std::iter::successors(parts.first().copied(), |ty| ty.refinement_parent())
+                .find(|ty| parts.iter().all(|part| part.ancestor(ty)))
+                .unwrap_or(&root);
+            let Some(setting) = self.physical.cell_display_value_for_type(common)? else {
+                if let Some(reference_kind) = self.reference_kind(common)? {
+                    require_common_kind(&mut kind, reference_kind)?;
+                }
+                continue;
+            };
+            let (_, label) = self.load(&setting)?;
+            let StaticType::Metric(dtype) = label.r#type else {
+                if let Value::Error(cause) = label.value {
+                    return Err(cause.into());
+                }
+                return Err("invalid _value display formula".into());
+            };
+            let label_kind = dtype
+                .result
+                .display_scalar_kind(self.day.as_ref())?
+                .ok_or(DISPLAY_TYPE_ERROR)?;
+            require_common_kind(&mut kind, label_kind)?;
+            let key = self.exact_key(carrier)?;
+            let domain = self.allocate(Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Call {
+                    name: "tuple_left_string".into(),
+                    arguments: vec![key],
+                },
+            })?;
+            let tag = self.allocate(Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Literal { value: name.into() },
+            })?;
+            let when = self.allocate(Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Compare {
+                    operator: Operator::Equal,
+                    left: domain,
+                    right: tag,
+                },
+            })?;
+            branches.push(Branch {
+                when,
+                then_value: self.display_label(carrier, &setting, None)?,
+            });
+        }
+        let default = if has_unit {
+            self.display_unit(carrier, false)?
+        } else {
+            carrier
+        };
+        if branches.is_empty() {
+            Ok(default)
+        } else {
+            self.allocate(Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Case { branches, default },
+            })
+        }
+    }
+
+    fn reference_kind(&self, mut dtype: &Type) -> Result<Option<StorageKind>> {
+        let contracts = self.physical.physical_bindings()?;
+        loop {
+            let requested = Domain::typed(dtype.clone());
+            let mut kind = None;
+            for (_, binding) in &contracts {
+                let Contract::Recovery(recovery) = &binding.contract else {
+                    continue;
+                };
+                let target = recovery.target.cell(self.physical)?;
+                let Some(domain) = self.physical.cell_dimension_domain(&target)? else {
+                    continue;
+                };
+                if !requested.equivalent(&domain)? {
+                    continue;
+                }
+                let selection = recovery.target_selection.cell(self.physical)?;
+                let (_, identity) = columns(self.physical, &selection)?
+                    .into_iter()
+                    .find(|(name, _)| name == &recovery.identity)
+                    .ok_or("selected binding has no identity metric")?;
+                let value = self.physical.cell_result_required(&identity)?;
+                let StaticType::Metric(identity) = value.r#type else {
+                    return Err("selected identity is not a metric".into());
+                };
+                // A selected identity may itself be a nominal fact. Its
+                // encoded value is already carried by the reference.
+                if bindings::nominal_domain(&identity.result)?.is_some() {
+                    continue;
+                }
+                let scalar = identity
+                    .result
+                    .display_scalar_kind(self.day.as_ref())?
+                    .ok_or(DISPLAY_TYPE_ERROR)?;
+                require_common_kind(&mut kind, scalar)?;
+            }
+            if kind.is_some() {
+                return Ok(kind);
+            }
+            let Some(parent) = dtype.refinement_parent() else {
+                return Ok(None);
+            };
+            dtype = parent;
+        }
+    }
+
+    fn display_unit(&mut self, carrier: usize, rolled_day: bool) -> Result<usize> {
+        let key = self.exact_key(carrier)?;
+        let name = if rolled_day {
+            "display_day_or_unit"
+        } else {
+            "display_unit"
+        };
+        self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Call {
+                name: name.into(),
+                arguments: vec![carrier, key],
+            },
+        })
+    }
+
+    fn display_label(
+        &mut self,
+        carrier: usize,
+        setting: &CellId,
+        receiver: Option<&CellId>,
+    ) -> Result<usize> {
+        let (formula, value) = self.load(setting)?;
+        let metric = match value.value {
+            Value::Metric(metric) => metric,
+            Value::Error(cause) => return Err(cause.into()),
+            _ => return Err("invalid _value display formula".into()),
+        };
+        let label = if let Some(receiver) = receiver {
+            self.apply(setting, receiver)?
+        } else {
+            let source = self.resolve_source(&metric.source, &formula)?;
+            let mut input = &source;
+            while let Source::Filter { input: parent, .. } = input {
+                input = parent;
+            }
+            self.pullbacks.push(Pullback {
+                from: input.comparison_key()?,
+                parent: carrier,
+                source: model::Source::Unit,
+                row: false,
+            });
+            let label = self.cell(setting);
+            self.pullbacks.pop();
+            label?
+        };
+        // A null source value is an absent reference. A null label of an
+        // existing fact stays in the output row as a null presentation.
+        let when = self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::NullCheck { value: carrier },
+        })?;
+        let null = self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Null {},
+        })?;
+        self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Case {
+                branches: vec![Branch {
+                    when,
+                    then_value: null,
+                }],
+                default: label,
+            },
+        })
+    }
+}
+
+fn require_common_kind(current: &mut Option<StorageKind>, other: StorageKind) -> Result<()> {
+    if current.is_some_and(|kind| kind != other) {
+        return Err(DISPLAY_TYPE_ERROR.into());
+    }
+    *current = Some(other);
+    Ok(())
+}

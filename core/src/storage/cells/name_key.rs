@@ -62,6 +62,7 @@ pub enum ProjectName {
     CallOutput { call: String, name: String },
     LocalDimension { path: String, reference: String },
     Composition(CellId),
+    DisplayValue(CellId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -201,6 +202,8 @@ impl NameKey {
         key
     }
 
+    pub(super) const DISPLAY_PREFIX: &'static [u8] = &[6];
+
     pub(super) fn call_output_prefix(call: &str) -> Vec<u8> {
         let mut key = vec![3];
         push_segment(&mut key, call);
@@ -222,6 +225,7 @@ impl NameKey {
             Self::Diagnostic { module, .. } => Self::diagnostic_prefix(Some(module)),
             Self::Project(ProjectName::CallOutput { call, .. }) => Self::call_output_prefix(call),
             Self::Project(ProjectName::LocalDimension { path, .. }) => Self::local_dimension_prefix(path),
+            Self::Project(ProjectName::DisplayValue(_)) => Self::DISPLAY_PREFIX.to_vec(),
             _ => vec![4],
         }
     }

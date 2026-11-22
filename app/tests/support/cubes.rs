@@ -49,6 +49,8 @@ local tq=require('typeql')
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 require('demo.trading')
 local schema=tq.namespace('trading')
+local User=schema.User:with_namespace(schema)
+User._value=User.id:to_string()
 tq.use(schema)
 local Deal=schema.Deal:with_namespace(schema)
 local factory=require('spec.grouped_report')
@@ -113,9 +115,7 @@ end
             .into_iter()
             .filter_map(|(role, value)| value.map(|_| role))
             .collect::<Vec<_>>();
-        let key = |value: Option<&str>| {
-            value.map_or_else(|| json!("all"), |v| json!(v.parse::<f64>().unwrap()))
-        };
+        let key = |value: Option<&str>| json!(value.unwrap_or("all"));
         json!({
             "buyer":key(buyer),"seller":key(seller),
             "buyer_label":buyer.map(|v| if v=="1.0" {"Ivan"}else{"Peter"}),
@@ -188,6 +188,8 @@ local tq=require('typeql')
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 require('demo.trading')
 local schema=tq.namespace('trading')
+local User=schema.User:with_namespace(schema)
+User._value=User.id:to_string()
 local Deal=schema.Deal:with_namespace(schema)
 local factory=require('spec.grouped_report')
 local output=tq.file_namespace('partial')
@@ -228,7 +230,7 @@ return Rows:with_namespace(output)
     ]
     .map(|(buyer, seller, turnover)| {
         json!({
-            "customer":buyer.parse::<f64>().unwrap(),"seller":seller.map_or_else(|| json!("all"), |v| json!(v.parse::<f64>().unwrap())),
+            "customer":buyer,"seller":seller.unwrap_or("all"),
             "level":if seller.is_some() {"buyer,seller"} else {"buyer"},
             "turnover":turnover
         })
@@ -381,4 +383,188 @@ return keys.Sales:with_namespace(keys:hide{'buyer'})
         ]
     }]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn reference_display_uses_a_label_without_changing_nominal_group_keys() {
+    let source = r#"
+local tq = require('typeql')
+local schema = require('demo.trading')
+local User = schema.User
+local Deal = schema.Deal:with_namespace(schema)
+User._value = 'same'
+local People = Deal.buyer:image{'person'}
+People.orders = Deal:count{by=Deal.buyer}
+return People
+"#;
+    let model = Model::new(&[("demo/model.lua", source), ("demo/trading.lua", CUBE_SOURCE)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["orders", "person"]);
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let aggregated = source.replace("'same'", "Deal:count{by=Deal.buyer}");
+    assert_eq!(model.save("demo/model.lua", &aggregated)["errors"], json!([]));
+    let aggregate = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({
+        "tables":cube_tables(),
+        "queries":[{"name":"same label for different people","sql":query["sql"],
+                    "parameters":query["parameters"],
+                    "expected":[{"orders":4,"person":"same"},{"orders":1,"person":"same"}]},
+                   {"name":"aggregate label","sql":aggregate["sql"],
+                    "parameters":aggregate["parameters"],
+                    "expected":[{"orders":4,"person":4},{"orders":1,"person":1}]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 2);
+}
+
+#[test]
+fn reference_display_inherits_a_bound_parent_label_and_rejects_a_nominal_result() {
+    let schema = CUBE_SOURCE.replace(
+        "Deal:declare('seller',schema.User|nil)",
+        "schema.Member=tq.dimension(schema.User)\nDeal:declare('seller',schema.Member|nil)",
+    );
+    let source = r#"
+local tq=require('typeql')
+local schema=require('demo.trading')
+local User=schema.User:with_namespace(schema)
+local Deal=schema.Deal:with_namespace(schema)
+User._value=User.label
+local out=Deal:with_namespace(tq.namespace('out'))
+out.seller=Deal.seller
+out.row=Deal.id
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source), ("demo/trading.lua", &schema)]);
+    assert_eq!(model.rebuild()["errors"], json!([]));
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({
+        "tables":cube_tables(),
+        "queries":[{"name":"inherited bound label","sql":query["sql"],
+                    "parameters":query["parameters"],
+                    "expected":[{"row":10,"seller":"Ivan"},{"row":11,"seller":"Peter"},
+                                {"row":12,"seller":"Peter"},{"row":13,"seller":"Ivan"},
+                                {"row":14,"seller":"Ivan"},{"row":15,"seller":null}]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+    for label in [
+        "User.id:inverse(User.id)",
+        "tq.tuple(User.label, User.id)",
+        "User:case{{User.id:eq(1), User.label}, default=User.id}",
+    ] {
+        let invalid = source.replace("User._value=User.label", &format!("User._value={label}"));
+        let report = model.save("demo/model.lua", &invalid);
+        let errors = report["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0]["message"], "_value requires a formula with one SQL scalar type");
+    }
+}
+
+#[test]
+fn display_label_does_not_merge_independent_roots_with_equal_ids() {
+    let schema = CUBE_SOURCE
+        .replace("schema.Deal=tq.dimension()", "schema.Deal=tq.dimension()\nschema.Bot=tq.dimension()")
+        .replace(
+            "Deal:declare('seller',schema.User|nil)",
+            "local Bot=schema.Bot:with_namespace(schema)\nBot:declare('id',tq.Number,{inverse=true})\nBot:declare('label',tq.String)\nDeal:declare('seller',schema.Bot|nil)",
+        )
+        .replace(
+            "bind(User,'users',{'id','label'})",
+            "bind(User,'users',{'id','label'})\nbind(Bot,'users',{'id','label'})",
+        );
+    let source = r#"
+local schema=require('demo.trading')
+local User=schema.User:with_namespace(schema)
+local Bot=schema.Bot:with_namespace(schema)
+local Deal=schema.Deal:with_namespace(schema)
+User._value=User.label
+Bot._value=Bot.label
+local ref=Deal:case{{Deal.id:lt(12),Deal.buyer},default=Deal.seller}
+local People=ref:image{'person'}
+People.orders=Deal:count{by=ref}
+return People
+"#;
+    let model = Model::new(&[("demo/model.lua", source), ("demo/trading.lua", &schema)]);
+    assert_eq!(model.rebuild()["errors"], json!([]));
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let conflicting = source.replace("Bot._value=Bot.label", "Bot._value=Bot.id");
+    assert_eq!(model.save("demo/model.lua", &conflicting)["errors"], json!([]));
+    let rejected = model.command(&["sql"]);
+    assert!(!rejected.status.success());
+    assert_eq!(
+        String::from_utf8(rejected.stderr).unwrap().trim(),
+        "typeql-lsp: display column requires a common SQL scalar type"
+    );
+    let corrected = conflicting.replace("local ref=", "local Actor=schema.User | schema.Bot\nActor._value='same'\nlocal ref=");
+    assert_eq!(model.save("demo/model.lua", &corrected)["errors"], json!([]));
+    let explicit = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({
+        "tables":cube_tables(),
+        "queries":[{"name":"two bases with the same ID and label","sql":query["sql"],
+                    "parameters":query["parameters"],
+                    "expected":[{"person":"Ivan","orders":2},{"person":"Ivan","orders":2},
+                                {"person":"Peter","orders":1}]},
+                   {"name":"explicit common scalar rule","sql":explicit["sql"],
+                    "parameters":explicit["parameters"],
+                    "expected":[{"person":"same","orders":2},{"person":"same","orders":2},
+                                {"person":"same","orders":1}]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 2);
+}
+
+#[test]
+fn reference_display_uses_exact_union_setting_or_the_common_parent_label() {
+    let schema = CUBE_SOURCE
+        .replace(
+            "Deal:declare('buyer',schema.User|nil)",
+            "schema.Guest=tq.dimension(schema.User)\nDeal:declare('buyer',schema.Guest|nil)",
+        )
+        .replace(
+            "Deal:declare('seller',schema.User|nil)",
+            "schema.Member=tq.dimension(schema.User)\nDeal:declare('seller',schema.Member|nil)",
+        );
+    let source = r#"
+local tq=require('typeql')
+local schema=require('demo.trading')
+local User=schema.User:with_namespace(schema)
+local Deal=schema.Deal:with_namespace(schema)
+local Either=schema.Guest | schema.Member
+User._value=User.label
+schema.Guest._value='guest'
+schema.Member._value='member'
+local out=Deal:with_namespace(tq.namespace('out'))
+out.person=Deal:case{{Deal.id:lt(12),Deal.buyer},default=Deal.seller}
+out.seller=Deal.seller
+out.row=Deal.id
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source), ("demo/trading.lua", &schema)]);
+    assert_eq!(model.rebuild()["errors"], json!([]));
+    let previous = display(&model, "demo/model.lua");
+    let inherited = aggregate_sql(&model, "demo/model.lua");
+    let configured = source.replace("return out", "Either._value='shared'\nreturn out");
+    assert_eq!(model.save("demo/model.lua", &configured)["errors"], json!([]));
+    assert_eq!(display(&model, "demo/model.lua"), previous);
+    let exact = aggregate_sql(&model, "demo/model.lua");
+    let expected = [
+        (10, Some("Ivan"), Some("member")),
+        (11, Some("Ivan"), Some("member")),
+        (12, Some("Peter"), Some("member")),
+        (13, Some("Ivan"), Some("member")),
+        (14, Some("Ivan"), Some("member")),
+        (15, None, None),
+    ];
+    let expected_rows = |explicit| expected.map(|(row, person, seller)| {
+        json!({"row":row,"person":person.map(|name| if explicit {"shared"} else {name}),
+               "seller":seller})
+    });
+    let fixture = json!({
+        "tables":cube_tables(),
+        "queries":[
+            {"name":"label of the common parent","sql":inherited["sql"],
+             "parameters":inherited["parameters"],"expected":expected_rows(false)},
+            {"name":"label of the exact union","sql":exact["sql"],
+             "parameters":exact["parameters"],"expected":expected_rows(true)}
+        ]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 2);
 }

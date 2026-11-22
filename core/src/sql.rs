@@ -834,9 +834,15 @@ impl Compiler {
                 arg(1),
                 arg(0)
             ),
-            _ if name == "display_unit" => {
+            _ if matches!(name, "display_unit" | "display_day_or_unit") => {
                 let value = arg(0);
-                format!("CASE WHEN TO_VARIANT({value}) = TO_VARIANT(ARRAY_CONSTRUCT()) THEN 'all' ELSE {value} END")
+                let key = arg(1);
+                let display = if name == "display_day_or_unit" {
+                    format!("TO_CHAR(CAST({value} AS DATE), 'YYYY-MM-DD')")
+                } else {
+                    value
+                };
+                format!("CASE WHEN TO_VARIANT({key}) = TO_VARIANT(ARRAY_CONSTRUCT()) THEN 'all' ELSE {display} END")
             }
             _ if name.starts_with("tuple_left_")
                 || name.starts_with("tuple_right_")

@@ -151,7 +151,7 @@ impl Store {
                 continue;
             }
             if self.cell_retarget_candidate(key, module, old, new)? {
-                let target = self.cell_current_metric_key(key, new)?;
+                let target = self.cell_current_domain_key(key, new)?;
                 let target = if self.cell_get_name(&target)?.is_some_and(|candidate| {
                     candidate.cell == *new && candidate.metadata.owner() == module
                 }) {

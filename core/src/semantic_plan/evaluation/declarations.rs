@@ -432,7 +432,7 @@ impl Evaluator {
                     }),
                 )
             }
-            Formula { .. } | LiftLiteral => {
+            Formula { .. } | DisplayFormula | LiftLiteral => {
                 let unique = matches!(formula.operation, Formula { unique: true });
                 let (domain_id, domain_input) = input(0)?;
                 let domain = set_type(domain_input)?;
@@ -463,6 +463,12 @@ impl Evaluator {
                     set_type(&body)?
                 };
                 let body_type = set_type(&body)?;
+                if matches!(formula.operation, DisplayFormula)
+                    && (matches!(body.r#type, StaticType::Set(_))
+                        || returns.display_scalar_kind(self.builtins.get("Day"))?.is_none())
+                {
+                    return Err("_value requires a formula with one SQL scalar type".into());
+                }
                 if !body_type.subtype(&returns)? {
                     return Err("metric formula has incompatible result type".into());
                 }

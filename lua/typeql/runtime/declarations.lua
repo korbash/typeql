@@ -219,6 +219,11 @@ function M.publish_metric(domain,name,value,namespace,path)
   local D=require('typeql.dimensions.core');assert(D.sets.is(domain),'metric receiver must be a dimension')
   local expression=D.expression(value)
   local ref=token()
+  if name=='_value' then
+    append{kind='formula',ref=ref,domain=M.reference(domain),name=name,
+      formula={reference=M.reference(expression)},location=location()}
+    return
+  end
   local fields=prepared[domain]
   if fields==true or (fields=='union' and not namespace) then
     prepared[domain]=true

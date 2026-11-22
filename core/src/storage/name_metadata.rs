@@ -208,6 +208,7 @@ pub(crate) enum NameProvenance {
     MetricValidation(DeclarationLocation),
     ModuleReturn(DeclarationLocation),
     Composition,
+    DisplayValue(DeclarationLocation),
     PhysicalBinding,
     ImplementationColumn,
     ImplementationInput,
@@ -501,6 +502,7 @@ impl NameProvenance {
             | Self::Namespace(definition)
             | Self::DefaultNamespace(definition)
             | Self::Include(definition)
+            | Self::DisplayValue(definition)
             | Self::MetricValidation(definition)
             | Self::ModuleReturn(definition) => Some(definition),
             Self::Builtin { definition, .. } => definition.as_ref(),

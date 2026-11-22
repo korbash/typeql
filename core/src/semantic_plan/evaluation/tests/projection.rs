@@ -177,7 +177,9 @@ fn selected_nullable_tuple_projection_preserves_whole_parent_guard_original_erro
     };
     assert!(plan.properties.nullable);
     let left = insert(&mut cells, f, left);
-    let graph = sql_fixture::dimension(&cells, &left, "prefix",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap()).unwrap();
+    let (f, scalar) = projection(&mut e, &mut cells, &left, "right");
+    let scalar = insert(&mut cells, f.clone(), scalar);
+    let graph = sql_fixture::dimension(&cells, &scalar, "item",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap()).unwrap();
     let sql = crate::sql::compile_graph(graph).unwrap().sql;
     assert!(
         sql.contains("GET(CASE WHEN")
@@ -185,7 +187,6 @@ fn selected_nullable_tuple_projection_preserves_whole_parent_guard_original_erro
             && sql.contains("IS NOT NULL"),
         "{sql}"
     );
-    let (f, _) = projection(&mut e, &mut cells, &left, "right");
     let parent_error = insert(
         &mut cells,
         CellFormula {

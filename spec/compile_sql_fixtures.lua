@@ -103,8 +103,8 @@ return {
         {shifted='2026-02-01T01:00:00Z'},{shifted='2026-01-01T01:00:00Z'},
       },{excludes={'AS DATE)'}}),
       query('constants','constant_fields',{
-        {zero=0,flag=false,note='',price='[7,"usd"]',fixed='[0,"usd"]'},
-        {zero=0,flag=false,note='',price='[null,"usd"]',fixed='[0,"usd"]'},
+        {zero=0,flag=false,note='',price_amount=7,price_currency='usd',fixed_amount=0,fixed_currency='usd'},
+        {zero=0,flag=false,note='',price_amount=null,price_currency='usd',fixed_amount=0,fixed_currency='usd'},
       },{contains={'"constant_table"','ARRAY_CONSTRUCT('},excludes={'JOIN','WHERE'}}),
       query('decoder','literal_decoder_type',{{id='first',status='closed'},{id='other',status='open'}},{
         contains={"'closed'","'open'"},excludes={'"STATUS"'},
@@ -139,15 +139,15 @@ return {
         {country='all',day=tomorrow,level='day',amount=9},
       },{column_types={day={nullable=false},level={nullable=false},amount={nullable=true}}}),
       query('full','full',{
-        {country='DE',day=day,level='country,day',amount=5},
-        {country='FR',day=day,level='country,day',amount=7},
-        {country='FR',day=tomorrow,level='country,day',amount=9},
-        {country='all',day=day,level='day',amount=12},
-        {country='all',day=tomorrow,level='day',amount=9},
+        {country='DE',day=day:sub(1,10),level='country,day',amount=5},
+        {country='FR',day=day:sub(1,10),level='country,day',amount=7},
+        {country='FR',day=tomorrow:sub(1,10),level='country,day',amount=9},
+        {country='all',day=day:sub(1,10),level='day',amount=12},
+        {country='all',day=tomorrow:sub(1,10),level='day',amount=9},
         {country='DE',day='all',level='country',amount=5},
         {country='FR',day='all',level='country',amount=16},
         {country='all',day='all',level='',amount=21},
-      },{contains={'UNION','GROUP BY'}}),
+      },{contains={'UNION','GROUP BY','TO_CHAR(','AS DATE)'}}),
       query('ordinary_total','ordinary_total',{{observations=3}},{
         fields={['/inspection/dimension/type/name']='Unit'},
       }),

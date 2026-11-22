@@ -36,7 +36,9 @@ fixture.bind(B, {namespace='sql.imports.b',source=b}, function(out,raw)
 end)
 
 local both = tq.one_of{input.A,input.B}
-local id = both:case{{input.A,A.id},{input.B,B.id}}
+local logical = both:with_namespace(tq.namespace('sql.imports.logical_identifiers'))
+logical.id = both:case{{input.A,A.id},{input.B,B.id}}
+local id = both:case{{input.A,A.id:to_string()},{input.B,B.id}}
 local amount = both:case{{input.A,A.amount},{input.B,B.amount}}
 local public = query('public', both, {id=id,amount=amount,extra=B.extra})
 query('diagnostic', both, {id=id,backend=A.backend})

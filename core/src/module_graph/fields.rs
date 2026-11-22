@@ -32,6 +32,9 @@ impl Graph {
     }
 
     pub(super) fn publish_formula(&mut self, formula: FormulaPublication) -> Result<()> {
+        if formula.declaration.name == "_value" {
+            return self.publish_display_value(formula);
+        }
         self.publish_metric(formula.declaration, false, None, |graph, _, domain| {
             let body = graph.syntax_cell(formula.formula.reference)?;
             let mut inputs = vec![CellInput::Cell(domain), CellInput::Cell(body)];
@@ -45,6 +48,66 @@ impl Graph {
                 inputs,
             })
         })
+    }
+
+    fn publish_display_value(&mut self, publication: FormulaPublication) -> Result<()> {
+        let declaration = publication.declaration;
+        let location = declaration.location;
+        let publish = || -> Result<CellId> {
+            let domain = self.syntax_cell(declaration.domain)?;
+            let bounds = crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
+                .ok_or("display setting requires a dimension")?;
+            let body = self.syntax_cell(publication.formula.reference)?;
+            let cell = complete_at(
+                CellFormula {
+                    operation: Operation::DisplayFormula,
+                    inputs: vec![CellInput::Cell(domain), CellInput::Cell(body)],
+                },
+                &location,
+                Vec::new(),
+                "_value",
+            )?;
+            crate::context::with(|c| {
+                use crate::semantic_plan::values::StaticType;
+                let result = c.store.cell_result_required(&cell)?;
+                let StaticType::Metric(_) = result.r#type else {
+                    // The formula evaluator already recorded the error.
+                    return Ok(cell);
+                };
+                let owner = c.store.name_owner(Some(&location))?;
+                if c.store.cell_display_value(&bounds)?.is_some() {
+                    return Err("duplicate _value display setting for dimension".into());
+                }
+                let key = CellNameKey::Project(crate::storage::ProjectName::DisplayValue(bounds.key()?));
+                c.store.cell_put_name(
+                    &key,
+                    &CellName {
+                        source: None,
+                        cell,
+                        metadata: NameMetadata::new(
+                            owner,
+                            NameProvenance::DisplayValue(location.clone()),
+                        ),
+                    },
+                )?;
+                Ok(cell)
+            })
+        };
+        let cell = match publish() {
+            Ok(cell) => cell,
+            Err(error) if !error.invalidates_command() => complete_at(
+                CellFormula {
+                    operation: Operation::Error(error.to_string()),
+                    inputs: vec![],
+                },
+                &location,
+                Vec::new(),
+                "_value",
+            )?,
+            Err(error) => return Err(error),
+        };
+        self.values.insert(declaration.reference, AddressValue::Cell(cell));
+        Ok(())
     }
 
     fn publish_metric(
@@ -65,6 +128,9 @@ impl Graph {
         } = declaration;
         let mut related = Vec::new();
         let publish = || -> Result<_> {
+            if name == "_value" {
+                return Err("_value is reserved for fact display".into());
+            }
             if field && !name.as_bytes().split_first().is_some_and(|(first, rest)| {
                 (first.is_ascii_alphabetic() || *first == b'_')
                     && rest.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')

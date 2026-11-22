@@ -58,6 +58,10 @@ impl Evaluator {
             builtins: types.clone(),
         })
     }
+    pub(super) fn builtin(&self, name: &str) -> Option<&Type> {
+        self.builtins.get(name)
+    }
+
     pub(crate) fn evaluate(
         &mut self,
         formula: &CellFormula,
@@ -110,6 +114,7 @@ impl Evaluator {
             | Literal(_)
             | TypedLiteral { .. }
             | Formula { .. }
+            | DisplayFormula
             | LiftLiteral
             | Namespace(_)
             | CodeExport(_)

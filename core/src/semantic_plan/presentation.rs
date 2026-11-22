@@ -16,6 +16,7 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 mod bindings;
+mod display;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 /// Display is a projection of the exact population. No projection column is
 /// added to its row identity, and nullable values never become row predicates.
@@ -38,7 +39,7 @@ pub(crate) fn dimension(
             let super::values::StaticType::Set(dtype) = value.r#type else {
                 return Err("scalar image has no display type".into());
             };
-            selected.push((name, metric, dtype.can_contain_unit()?));
+            selected.push((name, metric, dtype, true));
             continue;
         }
         let formula = CellFormula {
@@ -61,7 +62,7 @@ pub(crate) fn dimension(
         let super::values::StaticType::Metric(dtype) = &temporary[&id].1.r#type else {
             return Err("missing display metric type".into());
         };
-        selected.push((name, id, dtype.result.can_contain_unit()?));
+        selected.push((name, id, dtype.result.clone(), false));
     }
     let mut view = View {
         fetch: &mut |id: &CellId| -> Result<(CellFormula, Completed)> {
@@ -74,6 +75,7 @@ pub(crate) fn dimension(
             ))
         },
         physical: store,
+        day: evaluator.builtin("Day").cloned(),
         physical_columns: BTreeMap::new(),
         active_bindings: BTreeSet::new(),
         expressions: Expressions::standalone(),
@@ -98,17 +100,8 @@ pub(crate) fn dimension(
     };
     let entries = selected
         .into_iter()
-        .map(|(name, cell, unit)| {
-            let mut expression = view.cell(&cell)?;
-            if unit {
-                expression = view.allocate(Expression {
-                    meta: Default::default(),
-                    kind: ExpressionKind::Call {
-                        name: "display_unit".into(),
-                        arguments: vec![expression],
-                    },
-                })?;
-            }
+        .map(|(name, column, dtype, implicit)| {
+            let expression = view.display_value(&column, &dtype, implicit.then_some(cell))?;
             Ok(crate::sql::Entry { name, expression })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -138,6 +131,7 @@ struct Pullback {
 }
 struct View<'a> {
     physical: &'a crate::storage::Store,
+    day: Option<Type>,
     physical_columns: BTreeMap<(String, CellId), (usize, String)>,
     active_bindings: BTreeSet<String>,
     pullbacks: Vec<Pullback>,
@@ -688,92 +682,81 @@ impl View<'_> {
         let from = self.resolve_source(&function_source, &function_formula)?;
         let from_key = from.comparison_key()?;
         let receiver_key = self.resolved_source_key(&receiver_source, &receiver_formula)?;
-        if row {
-            let resolved = self.resolve_source(&receiver_source, &receiver_formula)?;
-            let mut base = &resolved;
-            while let Source::Filter { input, .. } = base {
-                base = input;
+        let receiver_population = row
+            .then(|| self.resolve_source(&receiver_source, &receiver_formula))
+            .transpose()?;
+        let receiver_base = receiver_population.as_ref().map(|mut source| {
+            while let Source::Filter { input, .. } = source {
+                source = input;
             }
-            if let Source::Nominal { domain } = base {
-                // An inherited declaration may be implemented on an exact
-                // narrower target. Its binding cannot replace the wider
-                // function globally in another part of this same request.
-                let _ = self.source(receiver, &receiver_formula, &receiver_source)?;
-                let key = self.source_key(&receiver_source, &receiver_formula)?;
-                if let Some((plan, name)) =
-                    self.physical_columns.get(&(key, function.clone())).cloned()
-                {
-                    return self.physical_reference(
-                        domain,
-                        plan,
-                        name,
-                        identity_operation(&function_formula.operation),
-                    );
-                }
+            source
+        });
+        let outer = if let Some(base) = receiver_base {
+            let underlying_key = base.comparison_key()?;
+            self.pullbacks
+                .iter()
+                .rev()
+                .find(|outer| outer.from == receiver_key || outer.from == underlying_key)
+                .map(|outer| (outer.parent, outer.source.clone(), outer.row))
+        } else {
+            None
+        };
+        if let (None, Some(Source::Nominal { domain })) = (&outer, receiver_base) {
+            // A binding for a narrower population can supply an inherited
+            // declaration without replacing the wider function globally.
+            let _ = self.source(receiver, &receiver_formula, &receiver_source)?;
+            let key = self.source_key(&receiver_source, &receiver_formula)?;
+            if let Some((plan, name)) =
+                self.physical_columns.get(&(key, function.clone())).cloned()
+            {
+                return self.physical_reference(
+                    domain,
+                    plan,
+                    name,
+                    identity_operation(&function_formula.operation),
+                );
             }
         }
-        // An identity dimension application retains the function's exact source.
         if row {
             if from_key == receiver_key {
                 return self.cell(function);
             }
-            if matches!(from, Source::Group { .. }) {
-                let population = self.resolve_source(&receiver_source, &receiver_formula)?;
-                let mut input = &population;
-                while let Source::Filter {
-                    input: filtered, ..
-                } = input
-                {
-                    input = filtered;
-                }
-                // A post-group predicate narrows the rows on which the
-                // measure is read. It does not change its grouping inputs.
+            if let Some(input) = receiver_base.filter(|_| matches!(from, Source::Group { .. })) {
+                // Applying a measure to a post-group filter keeps its original
+                // input and grouping keys.
                 if input.comparison_key()? == from_key {
                     return self.cell(function);
                 }
             }
         }
-        // Union/product rows carry fact identities, not a branch's storage
-        // columns. An explicit application into a branch is a key lookup;
-        // flattening it onto the union row would read nonexistent columns.
-        if row {
-            let population = self.resolve_source(&receiver_source, &receiver_formula)?;
-            let mut receiver_base = &population;
-            while let Source::Filter { input, .. } = receiver_base {
-                receiver_base = input;
-            }
+        if let Some(receiver_base) = receiver_base {
+            // A union or product carries logical fact identities. Read
+            // properties of its branches by key in their own populations.
             let mut function_base = &from;
             while let Source::Filter { input, .. } = function_base {
                 function_base = input;
             }
-            let separate_nominal = matches!((function_base,receiver_base),(Source::Nominal{domain:a},Source::Nominal{domain:b}) if a.hash()?!=b.hash()?);
+            let separate_nominal = match (function_base, receiver_base) {
+                (Source::Nominal { domain: a }, Source::Nominal { domain: b }) => a.hash()? != b.hash()?,
+                _ => false,
+            };
             if matches!(receiver_base, Source::Union(_) | Source::Product { .. })
                 || separate_nominal
             {
                 row = false;
             }
         }
-        let mut parent = self.cell(receiver)?;
-        let mut source = self.source(receiver, &receiver_formula, &receiver_source)?;
-        if row {
-            let receiver_population = self.resolve_source(&receiver_source, &receiver_formula)?;
-            let mut underlying_receiver = &receiver_population;
-            while let Source::Filter { input, .. } = underlying_receiver {
-                underlying_receiver = input;
-            }
-            let underlying_receiver_key = underlying_receiver.comparison_key()?;
-            if let Some(outer) =
-                self.pullbacks.iter().rev().find(|outer| {
-                    outer.from == receiver_key || outer.from == underlying_receiver_key
-                })
-            {
-                // The formal dimension may already denote an outer scalar or
-                // rebased row. Continue that substitution instead of restoring it.
-                parent = outer.parent;
-                row = outer.row;
-                source = outer.source.clone();
-            }
-        }
+        let (parent, source) = if let Some((parent, source, outer_row)) = outer {
+            // A previously substituted scalar carries its fact key even if
+            // the formal receiver has no separate population binding.
+            row &= outer_row;
+            (parent, source)
+        } else {
+            (
+                self.cell(receiver)?,
+                self.source(receiver, &receiver_formula, &receiver_source)?,
+            )
+        };
         // Group application is an exact lookup by its existing logical keys.
         // The group input and its pre-group filters remain untouched.
         let mut underlying = &from;

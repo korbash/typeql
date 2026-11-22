@@ -234,6 +234,49 @@ impl Type {
         }
     }
 
+    pub(crate) fn display_scalar_kind(
+        &self,
+        day: Option<&Self>,
+    ) -> Result<Option<crate::model::StorageKind>> {
+        use crate::model::StorageKind as Kind;
+        let dtype = self.without_null(&Self::builtin(BuiltinKind::Null))?;
+        if dtype.is_empty()? {
+            return Ok(None);
+        }
+        if let Some(day) = day {
+            if dtype.subtype(day)? {
+                return Ok(Some(Kind::Date));
+            }
+        }
+        if let Some(Node::Union { parts }) = dtype.set_node() {
+            let mut kind = None;
+            for part in parts {
+                let Some(part_kind) = part.display_scalar_kind(day)? else {
+                    return Ok(None);
+                };
+                if kind.is_some_and(|kind| kind != part_kind) {
+                    return Ok(None);
+                }
+                kind = Some(part_kind);
+            }
+            return Ok(kind);
+        }
+        let kind = dtype.storage_kind()?;
+        Ok(matches!(
+            kind,
+            Kind::String | Kind::Number | Kind::Boolean | Kind::Date | Kind::DateTime | Kind::Time
+        )
+        .then_some(kind))
+    }
+
+    pub(crate) fn has_product_type(&self) -> bool {
+        match self.carrier().set_node() {
+            Some(Node::Product { .. }) => true,
+            Some(Node::Union { parts }) => parts.iter().any(Self::has_product_type),
+            _ => false,
+        }
+    }
+
     pub(crate) fn can_contain_unit(&self) -> Result<bool> {
         Ok(!self.disjoint(&Self::builtin(BuiltinKind::Unit))?)
     }
