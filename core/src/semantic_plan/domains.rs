@@ -479,9 +479,10 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
                     Source::Union(parts.into_iter().map(|(_, part)| part).collect())
                 }
             }
-            Source::Product { left, right } => Source::Product {
+            Source::Product { left, right, roles } => Source::Product {
                 left: Box::new(self.source(*left)?),
                 right: Box::new(self.source(*right)?),
+                roles,
             },
             Source::Filter { input, predicate } => {
                 let predicate = self.filter_predicate(&input, predicate)?;

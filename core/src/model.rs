@@ -13,7 +13,6 @@ type Id = usize;
 pub enum Source {
     Plan {
         id: Id,
-        key: Option<String>,
     },
     Unit,
     Group {
@@ -30,7 +29,7 @@ pub enum Source {
 }
 impl Source {
     pub(crate) fn relation(id: Id) -> Self {
-        Self::Plan { id, key: None }
+        Self::Plan { id }
     }
     pub(crate) fn plan(&self) -> Option<Id> {
         match self {
@@ -81,9 +80,8 @@ pub struct Column {
     pub unique: bool,
     pub physical: Option<String>,
     pub expression: Option<Id>,
-    #[serde(default)]
-    pub unused: bool,
     pub(crate) type_key: Option<crate::semantic_plan::identity::BaseIdentity>,
+    pub(crate) fact_key_column: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "tag", rename_all = "snake_case")]
@@ -97,6 +95,7 @@ pub enum Plan {
     Cross {
         left: Id,
         right: Id,
+        roles: Vec<String>,
     },
     Values {
         #[serde(default)]
@@ -104,11 +103,6 @@ pub enum Plan {
     },
     Table {
         table: String,
-    },
-    Filter {
-        input: Id,
-        #[serde(default)]
-        conditions: Vec<Id>,
     },
     Project {
         input: Id,
@@ -128,7 +122,6 @@ impl Plan {
             Self::Cross { .. } => "cross",
             Self::Values { .. } => "values",
             Self::Table { .. } => "table",
-            Self::Filter { .. } => "filter",
             Self::Project { .. } => "project",
             Self::Union { .. } => "union",
         }
@@ -162,4 +155,3 @@ pub(crate) enum MetricShape {
     Scalar,
     Row,
 }
-

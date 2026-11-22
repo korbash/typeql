@@ -132,7 +132,7 @@ fn bound_plan(graph: &crate::sql::Graph, dtype: &Type) -> usize {
         .unwrap()
         .id
 }
-fn assert_exact_fact_join(sql: &str, dtype: &Type) {
+fn assert_exact_fact_join(sql: &str, dtype: &Type, identity_column: &str) {
     let Type::Base(base) = dtype else {
         panic!("expected one nominal fact carrier")
     };
@@ -147,7 +147,7 @@ fn assert_exact_fact_join(sql: &str, dtype: &Type) {
     );
     assert_eq!(
         target.rsplit_once('.').unwrap().1,
-        format!("\"{}\"", crate::model::FACT_IDENTITY)
+        format!("\"{identity_column}\"")
     );
 }
 fn graph(cells: &Cells, cell: &CellId) -> crate::sql::Graph {
@@ -361,6 +361,7 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
         input: Box::new(Source::Input(deals.clone())),
         predicate,
     };
+    plan.expression = Expr::Input(amount.clone());
     f.inputs.push(CellInput::Cell(amount.clone()));
     let filtered = insert(&mut cells, f, value);
     // Group keys use the exact same filtered source, not just the same type.
@@ -370,7 +371,9 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
         panic!("buyer")
     };
     plan.source = metric_plan(&cells[&filtered].1).source.clone();
+    plan.expression = Expr::Input(buyer.clone());
     f.inputs.push(CellInput::Cell(amount));
+    f.inputs.push(CellInput::Cell(buyer));
     let key = insert(&mut cells, f, value);
     let f = CellFormula {
         operation: crate::storage::cell_operation::Operation::Call {
@@ -407,6 +410,7 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
     let call_graph = graph(&cells, &at);
     let sql = crate::sql::compile_graph(member_graph.clone()).unwrap().sql;
     assert_eq!(sql, crate::sql::compile_graph(call_graph).unwrap().sql);
+    assert_exact_fact_join(&sql, &user, "__key");
     assert!(
         sql.contains("GROUP BY") && sql.contains("> 0") && sql.contains("JOIN"),
         "{sql}"
@@ -507,7 +511,7 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
         "{sql}"
     );
     assert!(sql.contains(&identity), "{sql}");
-    assert_exact_fact_join(&sql, &user);
+    assert_exact_fact_join(&sql, &user, crate::model::FACT_IDENTITY);
     // A receiver already on the same exact filtered population needs no added
     // nullability or population query, and retains the original predicate.
     let filtered_set = insert(
@@ -660,7 +664,7 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
             && sql.contains("LEFT JOIN"),
         "{sql}"
     );
-    assert_exact_fact_join(&sql, &user);
+    assert_exact_fact_join(&sql, &user, crate::model::FACT_IDENTITY);
 }
 
 #[test]

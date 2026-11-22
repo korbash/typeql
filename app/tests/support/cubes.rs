@@ -486,15 +486,10 @@ return People
     let model = Model::new(&[("demo/model.lua", source), ("demo/trading.lua", &schema)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let query = aggregate_sql(&model, "demo/model.lua");
-    let conflicting = source.replace("Bot._value=Bot.label", "Bot._value=Bot.id");
-    assert_eq!(model.save("demo/model.lua", &conflicting)["errors"], json!([]));
-    let rejected = model.command(&["sql"]);
-    assert!(!rejected.status.success());
-    assert_eq!(
-        String::from_utf8(rejected.stderr).unwrap().trim(),
-        "typeql-lsp: display column requires a common SQL scalar type"
-    );
-    let corrected = conflicting.replace("local ref=", "local Actor=schema.User | schema.Bot\nActor._value='same'\nlocal ref=");
+    let different_types = source.replace("Bot._value=Bot.label", "Bot._value=Bot.id");
+    assert_eq!(model.save("demo/model.lua", &different_types)["errors"], json!([]));
+    let mixed = aggregate_sql(&model, "demo/model.lua");
+    let corrected = different_types.replace("local ref=", "local Actor=schema.User | schema.Bot\nActor._value='same'\nlocal ref=");
     assert_eq!(model.save("demo/model.lua", &corrected)["errors"], json!([]));
     let explicit = aggregate_sql(&model, "demo/model.lua");
     let fixture = json!({
@@ -503,12 +498,16 @@ return People
                     "parameters":query["parameters"],
                     "expected":[{"person":"Ivan","orders":2},{"person":"Ivan","orders":2},
                                 {"person":"Peter","orders":1}]},
+                   {"name":"different label types yield text","sql":mixed["sql"],
+                    "parameters":mixed["parameters"],
+                    "expected":[{"person":"Ivan","orders":2},{"person":"1","orders":2},
+                                {"person":"2","orders":1}]},
                    {"name":"explicit common scalar rule","sql":explicit["sql"],
                     "parameters":explicit["parameters"],
                     "expected":[{"person":"same","orders":2},{"person":"same","orders":2},
                                 {"person":"same","orders":1}]}]
     });
-    assert_eq!(sql_execution::check(&fixture, false), 2);
+    assert_eq!(sql_execution::check(&fixture, false), 3);
 }
 
 #[test]

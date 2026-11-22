@@ -122,13 +122,17 @@ impl Evaluator {
                             .map(|(_, dtype)| dtype.clone())
                             .reduce(|left, right| left.product(&right))
                             .ok_or("named product expects at least two fields")?;
-                        let source = inputs
+                        let mut source = inputs
                             .iter()
                             .map(|(cell, _)| Source::Input(*cell))
                             .reduce(|left, right| Source::Product {
                                 left: Box::new(left),
                                 right: Box::new(right),
+                                roles: Vec::new(),
                             });
+                        if let Some(Source::Product { roles, .. }) = &mut source {
+                            *roles = names.clone();
+                        }
                         (product.named_product(&fields)?, source)
                     }
                     SetOperator::Union | SetOperator::PublicUnion => {
@@ -156,6 +160,7 @@ impl Evaluator {
                         let source = Source::Product {
                             left: Box::new(Source::Input(inputs[0].0.clone())),
                             right: Box::new(Source::Input(inputs[1].0.clone())),
+                            roles: Vec::new(),
                         };
                         (dtype(0)?.product(&right), Some(source))
                     }
@@ -182,9 +187,10 @@ impl Evaluator {
                             Ok(Box::new(Source::Input(cell.clone())))
                         };
                         source = match recipe {
-                            Node::Product { left, right, .. } => Some(Source::Product {
+                            Node::Product { left, right, fields } => Some(Source::Product {
                                 left: component(*left)?,
                                 right: component(*right)?,
+                                roles: fields.iter().map(|field| field.name.clone()).collect(),
                             }),
                             Node::Union { .. } => Some(Source::Union(
                                 inputs

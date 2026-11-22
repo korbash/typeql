@@ -111,7 +111,7 @@ WITH
     "read_e9e879fb08a5"."ID" AS "id",
     "read_e9e879fb08a5"."MANAGER_ID" AS "manager_id",
     "read_e9e879fb08a5"."NAME" AS "name",
-    ARRAY_CONSTRUCT('read:e9e879fb08a57d714eecd050f865db8c5105f1decee49530ab90fcc238723b2a', ROW_NUMBER() OVER (ORDER BY NULL)) AS "__typeql_read_identity"
+    ARRAY_CONSTRUCT('read:e9e879fb08a57d714eecd050f865db8c5105f1decee49530ab90fcc238723b2a', ARRAY_CONSTRUCT("read_e9e879fb08a5"."ACTIVE", "read_e9e879fb08a5"."ID", "read_e9e879fb08a5"."MANAGER_ID", "read_e9e879fb08a5"."NAME"), ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT("read_e9e879fb08a5"."ACTIVE", "read_e9e879fb08a5"."ID", "read_e9e879fb08a5"."MANAGER_ID", "read_e9e879fb08a5"."NAME") ORDER BY NULL)) AS "__typeql_read_identity"
   FROM "fixture"."case_users" AS "read_e9e879fb08a5"
 ),
 
@@ -234,7 +234,7 @@ WHERE "q2"."metric_9018702b80230b2d8f9154b9c22e450604cd27625f5c79705da45ea6f8e17
         {country='DE',day='all',level='country',amount=5},
         {country='FR',day='all',level='country',amount=16},
         {country='all',day='all',level='',amount=21},
-      },{contains={'UNION','GROUP BY','TO_CHAR(','AS DATE)'}}),
+      },{contains={'UNION','GROUP BY','TO_CHAR(','THEN CAST(TO_TIMESTAMP_TZ(','AS DATE)'}}),
       query('ordinary_total','ordinary_total',{{observations=3}},{
         fields={['/inspection/dimension/type/name']='Unit'},
       }),

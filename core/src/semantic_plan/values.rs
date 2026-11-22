@@ -19,6 +19,7 @@ pub(crate) enum Source {
     Product {
         left: Box<Source>,
         right: Box<Source>,
+        roles: Vec<String>,
     },
     Nominal {
         domain: Type,
@@ -203,7 +204,7 @@ impl Source {
             Source::Read { .. } => true,
             Source::Filter { input, .. } => input.execution_local_identity(),
             Source::Union(parts) => parts.iter().any(Source::execution_local_identity),
-            Source::Product { left, right } => {
+            Source::Product { left, right, .. } => {
                 left.execution_local_identity() || right.execution_local_identity()
             }
             _ => false,
@@ -219,7 +220,7 @@ impl Source {
             Source::Union(parts) => parts
                 .iter()
                 .any(|part| part.dynamic_population(include_groups)),
-            Source::Product { left, right } => {
+            Source::Product { left, right, .. } => {
                 left.dynamic_population(include_groups) || right.dynamic_population(include_groups)
             }
             _ => false,
@@ -235,7 +236,7 @@ impl Source {
                 }
                 Ok(())
             }
-            Source::Product { left, right } => {
+            Source::Product { left, right, .. } => {
                 left.visit_inputs(visit)?;
                 right.visit_inputs(visit)
             }
@@ -353,9 +354,10 @@ pub(crate) fn resolve_source(
                     ))
                 }
             }
-            Source::Product { left, right } => Ok(Source::Product {
+            Source::Product { left, right, roles } => Ok(Source::Product {
                 left: Box::new(walk(left, formula, fetch, active)?),
                 right: Box::new(walk(right, formula, fetch, active)?),
+                roles: roles.clone(),
             }),
             Source::Filter { input, predicate } => Ok(Source::Filter {
                 input: Box::new(walk(input, formula, fetch, active)?),

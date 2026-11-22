@@ -1,7 +1,7 @@
 //! Request-local lowering of canonical physical contracts.
 use super::*;
 use crate::formula::ExpressionKind;
-use crate::storage::bindings::{columns, Contract, InverseBinding, Recovery, Storage};
+use crate::storage::bindings::{columns, table_column_names, Contract, InverseBinding, Recovery, Storage};
 
 fn set_source(value: Value) -> Option<Source> {
     match value {
@@ -57,7 +57,7 @@ impl View<'_> {
         name: String,
         cell: &CellId,
         expression: Option<usize>,
-        stored: bool,
+        physical: Option<String>,
     ) -> Result<model::Column> {
         let (_, value) = self.load(cell)?;
         let (Value::Metric(plan), crate::semantic_plan::values::StaticType::Metric(dtype)) =
@@ -71,11 +71,38 @@ impl View<'_> {
             kind,
             nullable: plan.properties.nullable,
             unique: plan.unique,
-            physical: stored.then(|| name.to_uppercase()),
+            physical,
             expression,
-            unused: false,
             type_key: nominal_domain(&dtype.result)?,
+            fact_key_column: None,
         })
+    }
+
+    fn decoded_columns(
+        &mut self,
+        name: String,
+        declared: &CellId,
+        expression: usize,
+        schema: &mut Vec<model::Column>,
+    ) -> Result<()> {
+        let mut column = self.physical_column(name.clone(), declared, Some(expression), None)?;
+        let (_, value) = self.load(declared)?;
+        let StaticType::Metric(dtype) = value.r#type else {
+            return Err("decoded column must be a metric".into());
+        };
+        if column.type_key.is_none() && dtype.result.needs_fact_key() {
+            let key = format!("{name}_fact_key");
+            column.fact_key_column = Some(key.clone());
+            schema.push(model::Column {
+                name: key,
+                kind: model::StorageKind::Any,
+                nullable: column.nullable,
+                expression: Some(self.exact_key(expression)?),
+                ..Default::default()
+            });
+        }
+        schema.push(column);
+        Ok(())
     }
     pub(super) fn physical_read(&mut self, key: &str) -> Result<model::Source> {
         let cache = format!("read:{key}");
@@ -94,9 +121,15 @@ impl View<'_> {
             .storage
             .table()
             .map(|(database, table)| format!("{database}.{table}"));
+        let names = if table.is_some() {
+            table_column_names(&members)?.into_iter().map(Some).collect()
+        } else {
+            vec![None; members.len()]
+        };
         let mut schema = members
             .iter()
-            .map(|(name, cell)| self.physical_column(name.clone(), cell, None, table.is_some()))
+            .zip(names)
+            .map(|((name, cell), physical)| self.physical_column(name.clone(), cell, None, physical))
             .collect::<Result<Vec<_>>>()?;
         let identity = Some(crate::model::READ_IDENTITY.into());
         schema.push(model::Column {
@@ -106,8 +139,8 @@ impl View<'_> {
             unique: true,
             physical: None,
             expression: None,
-            unused: true,
             type_key: None,
+            fact_key_column: None,
         });
         let rows = match source.storage {
             Storage::Finite { rows } => rows,
@@ -192,10 +225,10 @@ impl View<'_> {
                 let result_source = view.decoded_source(&selected.recovery)?;
                 let key = view.cell(&selected.metric.decoded)?;
                 let identity = view.cell(&selected.identity.decoded)?;
-                Ok((result_source, vec![
-                    view.physical_column(KEY.into(), &selected.metric.declared, Some(key), false)?,
-                    view.physical_column(IDENTITY.into(), &selected.identity.declared, Some(identity), false)?,
-                ]))
+                let mut schema = Vec::new();
+                view.decoded_columns(KEY.into(), &selected.metric.declared, key, &mut schema)?;
+                view.decoded_columns(IDENTITY.into(), &selected.identity.declared, identity, &mut schema)?;
+                Ok((result_source, schema))
             })?;
             let id = self.plans.len() + 1;
             self.plans.push(model::Relation {
@@ -273,7 +306,7 @@ impl View<'_> {
                 if name == recovery.identity {
                     identity = Some(column.clone());
                 }
-                schema.push(view.physical_column(column.clone(), &cell, Some(result), false)?);
+                view.decoded_columns(column.clone(), &cell, result, &mut schema)?;
                 projections.push((cell, column));
             }
             Ok((source, schema, projections, identity))
@@ -328,17 +361,3 @@ pub(super) fn nominal_domain(dtype: &Type) -> Result<Option<super::super::identi
     })
 }
 
-pub(super) fn has_nominal(dtype: &Type) -> bool {
-    use super::super::identity::BaseIdentity;
-    use crate::sets::Node;
-    match dtype.carrier() {
-        Type::Base(BaseIdentity::Declared(_)) => true,
-        Type::Set(node) => match node.as_ref() {
-            Node::Literal { primitive, .. } => has_nominal(primitive),
-            Node::Union { parts } | Node::Intersection { parts } => parts.iter().any(has_nominal),
-            Node::Product { left, right, .. } => has_nominal(left) || has_nominal(right),
-            _ => false,
-        },
-        _ => false,
-    }
-}

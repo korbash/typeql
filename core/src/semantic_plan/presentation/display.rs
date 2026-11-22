@@ -37,12 +37,18 @@ impl View<'_> {
 
         let unit = Type::builtin(BuiltinKind::Unit);
         if dtype.subtype(&unit)? {
-            return self.display_unit(carrier, false);
-        }
-        if let Some(day) = &self.day {
-            if dtype.can_contain_unit()? && dtype.subtype(&day.union(&unit)?)? {
-                return self.display_unit(carrier, true);
-            }
+            let (when, value) = self.unit_display(carrier)?;
+            let null = self.allocate(Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Null {},
+            })?;
+            return self.display_case(
+                vec![Branch {
+                    when,
+                    then_value: value,
+                }],
+                null,
+            );
         }
         match dtype.set_node() {
             Some(Node::Union { parts }) => self.display_union(carrier, parts, &unit),
@@ -56,10 +62,10 @@ impl View<'_> {
     }
 
     fn display_union(&mut self, carrier: usize, parts: &[Type], unit: &Type) -> Result<usize> {
-        // A fact tag locates its nominal root. Several alternatives with that
-        // same root cannot choose among subtype settings at runtime.
+        // A fact tag names its nominal root. Alternatives with the same root
+        // use the display of their common ancestor.
         let mut roots = BTreeMap::new();
-        let mut kind = None;
+        let mut scalar = BTreeSet::new();
         let mut has_unit = false;
         for part in parts {
             if let Some(base) = bindings::nominal_domain(part)? {
@@ -70,46 +76,51 @@ impl View<'_> {
                     .push(part);
             } else if part.subtype(unit)? {
                 has_unit = true;
-                require_common_kind(&mut kind, StorageKind::String)?;
             } else {
-                let part_kind = part
-                    .display_scalar_kind(self.day.as_ref())?
-                    .ok_or(DISPLAY_TYPE_ERROR)?;
-                require_common_kind(&mut kind, part_kind)?;
+                scalar.insert(
+                    part.display_scalar_kind(self.day.as_ref())?
+                        .ok_or(DISPLAY_TYPE_ERROR)?,
+                );
             }
         }
+        if roots.is_empty() && !has_unit && scalar.len() == 1 {
+            return Ok(carrier);
+        }
+        let mut kinds = scalar.clone();
         let mut branches = Vec::new();
+        if has_unit {
+            let (when, value) = self.unit_display(carrier)?;
+            kinds.insert(StorageKind::String);
+            branches.push((when, value, StorageKind::String));
+        }
         for (name, (base, parts)) in roots {
             let root = Type::Base(base);
             let common = std::iter::successors(parts.first().copied(), |ty| ty.refinement_parent())
                 .find(|ty| parts.iter().all(|part| part.ancestor(ty)))
                 .unwrap_or(&root);
-            let Some(setting) = self.physical.cell_display_value_for_type(common)? else {
-                if let Some(reference_kind) = self.reference_kind(common)? {
-                    require_common_kind(&mut kind, reference_kind)?;
-                }
-                continue;
-            };
-            let (_, label) = self.load(&setting)?;
-            let StaticType::Metric(dtype) = label.r#type else {
-                if let Value::Error(cause) = label.value {
-                    return Err(cause.into());
-                }
-                return Err("invalid _value display formula".into());
-            };
-            let label_kind = dtype
-                .result
-                .display_scalar_kind(self.day.as_ref())?
-                .ok_or(DISPLAY_TYPE_ERROR)?;
-            require_common_kind(&mut kind, label_kind)?;
+            let (value, kind) =
+                if let Some(setting) = self.physical.cell_display_value_for_type(common)? {
+                    let (_, label) = self.load(&setting)?;
+                    let StaticType::Metric(dtype) = label.r#type else {
+                        if let Value::Error(cause) = label.value {
+                            return Err(cause.into());
+                        }
+                        return Err("invalid _value display formula".into());
+                    };
+                    let kind = dtype
+                        .result
+                        .display_scalar_kind(self.day.as_ref())?
+                        .ok_or(DISPLAY_TYPE_ERROR)?;
+                    (self.display_label(carrier, &setting, None)?, kind)
+                } else {
+                    (
+                        carrier,
+                        self.reference_kind(common)?.ok_or(DISPLAY_TYPE_ERROR)?,
+                    )
+                };
+            kinds.insert(kind);
             let key = self.exact_key(carrier)?;
-            let domain = self.allocate(Expression {
-                meta: Default::default(),
-                kind: ExpressionKind::Call {
-                    name: "tuple_left_string".into(),
-                    arguments: vec![key],
-                },
-            })?;
+            let domain = self.display_call("fact_base", key)?;
             let tag = self.allocate(Expression {
                 meta: Default::default(),
                 kind: ExpressionKind::Literal { value: name.into() },
@@ -122,27 +133,76 @@ impl View<'_> {
                     right: tag,
                 },
             })?;
-            branches.push(Branch {
-                when,
-                then_value: self.display_label(carrier, &setting, None)?,
-            });
+            branches.push((when, value, kind));
         }
-        let default = if has_unit {
-            self.display_unit(carrier, false)?
-        } else {
-            carrier
-        };
-        if branches.is_empty() {
-            Ok(default)
-        } else {
-            self.allocate(Expression {
-                meta: Default::default(),
-                kind: ExpressionKind::Case { branches, default },
+        let textual = kinds.len() > 1;
+        let branches = branches
+            .into_iter()
+            .map(|(when, value, kind)| {
+                let then_value = if textual {
+                    self.display_text(value, kind)?
+                } else {
+                    value
+                };
+                Ok(Branch { when, then_value })
             })
+            .collect::<Result<Vec<_>>>()?;
+        let default = match (scalar.len(), scalar.first()) {
+            (0, _) => self.allocate(Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Null {},
+            })?,
+            (1, Some(&kind)) if textual => self.display_text(carrier, kind)?,
+            _ if textual => self.display_call("display_scalar_text", carrier)?,
+            _ => carrier,
+        };
+        let value = self.display_case(branches, default)?;
+        match kinds.first().filter(|_| !textual) {
+            Some(StorageKind::Date) => self.display_call("display_date", value),
+            Some(StorageKind::String) if !scalar.is_empty() || has_unit => {
+                self.display_call("to_varchar", value)
+            }
+            _ => Ok(value),
         }
     }
 
-    fn reference_kind(&self, mut dtype: &Type) -> Result<Option<StorageKind>> {
+    fn display_case(&mut self, branches: Vec<Branch>, default: usize) -> Result<usize> {
+        if branches.is_empty() {
+            return Ok(default);
+        }
+        self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Case { branches, default },
+        })
+    }
+
+    fn display_text(&mut self, carrier: usize, kind: StorageKind) -> Result<usize> {
+        self.display_call(&format!("display_text_{kind}"), carrier)
+    }
+
+    fn display_call(&mut self, name: &str, argument: usize) -> Result<usize> {
+        self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Call {
+                name: name.into(),
+                arguments: vec![argument],
+            },
+        })
+    }
+
+    fn unit_display(&mut self, carrier: usize) -> Result<(usize, usize)> {
+        let key = self.exact_key(carrier)?;
+        let when = self.display_call("is_unit_key", key)?;
+        let value = self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Literal {
+                value: "all".into(),
+            },
+        })?;
+        Ok((when, value))
+    }
+
+    pub(super) fn reference_kind(&self, mut dtype: &Type) -> Result<Option<StorageKind>> {
         let contracts = self.physical.physical_bindings()?;
         loop {
             let requested = Domain::typed(dtype.clone());
@@ -186,22 +246,6 @@ impl View<'_> {
             };
             dtype = parent;
         }
-    }
-
-    fn display_unit(&mut self, carrier: usize, rolled_day: bool) -> Result<usize> {
-        let key = self.exact_key(carrier)?;
-        let name = if rolled_day {
-            "display_day_or_unit"
-        } else {
-            "display_unit"
-        };
-        self.allocate(Expression {
-            meta: Default::default(),
-            kind: ExpressionKind::Call {
-                name: name.into(),
-                arguments: vec![carrier, key],
-            },
-        })
     }
 
     fn display_label(

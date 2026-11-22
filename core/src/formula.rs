@@ -182,10 +182,6 @@ pub struct Metadata<E = Id, P = Id, S = Box<crate::model::Source>> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub origin: Option<E>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub field_parent: Option<E>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub dimension_filter: Option<E>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -193,9 +189,6 @@ pub struct Metadata<E = Id, P = Id, S = Box<crate::model::Source>> {
     pub value_type: Option<ParameterType>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value_kind: Option<StorageKind>,
-    /// Nominal identity of a scalar projection, attached during SQL lowering.
-    #[serde(skip)]
-    pub(crate) fact_domain: Option<crate::model::FactDomain>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metric_type: Option<StorageKind>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -290,13 +283,10 @@ impl<E, P, S> Default for Metadata<E, P, S> {
             field_name: None,
             named_fields: None,
             name: None,
-            origin: None,
-            field_parent: None,
             dimension_filter: None,
             description: None,
             value_type: None,
             value_kind: None,
-            fact_domain: None,
             metric_type: None,
             negated: false,
             nonfinite: false,
@@ -331,13 +321,10 @@ impl<E, P, S> Metadata<E, P, S> {
                 })
                 .transpose()?,
             name: self.name,
-            origin: self.origin.map(&mut *expression).transpose()?,
-            field_parent: self.field_parent.map(&mut *expression).transpose()?,
             dimension_filter: self.dimension_filter.map(&mut *expression).transpose()?,
             description: self.description,
             value_type: self.value_type,
             value_kind: self.value_kind,
-            fact_domain: self.fact_domain,
             metric_type: self.metric_type,
             negated: self.negated,
             nonfinite: self.nonfinite,
@@ -354,10 +341,7 @@ impl<E, P, S> Metadata<E, P, S> {
         map_plan: &mut impl FnMut(&'a P) -> Result<(), crate::CoreError>,
         source: &mut impl FnMut(&'a S) -> Result<(), crate::CoreError>,
     ) -> Result<(), crate::CoreError> {
-        for value in [&self.origin, &self.field_parent, &self.dimension_filter]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(value) = &self.dimension_filter {
             expression(value)?;
         }
         for value in [&self.plan, &self.target_plan].into_iter().flatten() {
@@ -694,10 +678,14 @@ mod tests {
         ] {
             assert!(from_value::<Expression>(v).is_err());
         }
-        assert!(
-            from_value::<Expression>(json!({"tag":"field","plan":1,"name":"id","origin":9}))
-                .is_ok()
-        );
+        for name in ["origin", "field_parent", "fact_domain"] {
+            let mut field = json!({"tag":"field","plan":1,"name":"id"});
+            field[name] = json!(9);
+            assert_eq!(
+                from_value::<Expression>(field).unwrap_err().to_string(),
+                format!("unknown field formula field {name}")
+            );
+        }
     }
     #[test]
     fn absent_required_references_are_errors_and_optional_metadata_stays_optional() {
@@ -709,12 +697,11 @@ mod tests {
     }
     #[test]
     fn fields_and_call_names_are_not_duplicated_in_metadata_on_reload() {
-        let node = from_value::<Expression>(json!({"tag":"field","plan":1,"name":"id","origin":9}))
-            .unwrap();
+        let node = from_value::<Expression>(json!({"tag":"field","plan":1,"name":"id"})).unwrap();
         assert!(node.meta.plan.is_none() && node.meta.name.is_none());
         assert_eq!(
             to_value(&node).unwrap(),
-            json!({"tag":"field","plan":1,"name":"id","origin":9})
+            json!({"tag":"field","plan":1,"name":"id"})
         );
         let call =
             from_value::<Expression>(json!({"tag":"call","name":"round","arguments":[1]})).unwrap();

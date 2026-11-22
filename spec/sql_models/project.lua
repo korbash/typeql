@@ -7,6 +7,7 @@ require('products')
 require('imports')
 require('money')
 require('nominal_identity')
+require('decoded_union')
 require('normalization')
 require('finite_actors')
 

@@ -20,7 +20,6 @@ fn sql_rejects_cyclic_expression_graphs() {
             expression,
         }],
         source: Source::Unit,
-        row_plan: None,
     };
     assert!(compile_graph(graph)
         .unwrap_err()
@@ -31,63 +30,47 @@ fn sql_rejects_cyclic_expression_graphs() {
 #[test]
 fn mixed_fact_comparison_does_not_fall_back_to_raw_carriers() {
     use crate::formula::Branch;
-    use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
 
     for operator in [Operator::Equal, Operator::NotEqual] {
         for swap_operands in [false, true] {
             let mut expressions = crate::formula::Expressions::standalone();
-            let mut add = |kind, fact_domain| {
+            let mut add = |kind| {
                 expressions
                     .add(Expression {
-                        meta: crate::formula::Metadata {
-                            fact_domain,
-                            ..Default::default()
-                        },
+                        meta: Default::default(),
                         kind,
                     })
                     .unwrap()
             };
-            let user = add(
-                ExpressionKind::Literal {
-                    value: "shared".into(),
-                },
-                Some(FactDomain::Nominal(BaseIdentity::Declared(
-                    NominalDeclKey {
-                        namespace: "fixture".into(),
-                        name: "User".into(),
-                    },
-                ))),
-            );
-            let raw = add(
-                ExpressionKind::Literal {
-                    value: "shared".into(),
-                },
-                None,
-            );
-            let yes = add(ExpressionKind::Literal { value: true.into() }, None);
-            let mixed = add(
-                ExpressionKind::Case {
-                    branches: vec![Branch {
-                        when: yes,
-                        then_value: user,
-                    }],
-                    default: raw,
-                },
-                None,
-            );
+            let raw = add(ExpressionKind::Literal {
+                value: "shared".into(),
+            });
+            let base = add(ExpressionKind::Literal {
+                value: "User".into(),
+            });
+            let key = add(ExpressionKind::Call {
+                name: KEY.into(),
+                arguments: vec![base, raw],
+            });
+            let user = add(ExpressionKind::KeyedValue { carrier: raw, key });
+            let yes = add(ExpressionKind::Literal { value: true.into() });
+            let mixed = add(ExpressionKind::Case {
+                branches: vec![Branch {
+                    when: yes,
+                    then_value: user,
+                }],
+                default: raw,
+            });
             let (left, right) = if swap_operands {
                 (raw, mixed)
             } else {
                 (mixed, raw)
             };
-            let expression = add(
-                ExpressionKind::Compare {
-                    left,
-                    right,
-                    operator,
-                },
-                None,
-            );
+            let expression = add(ExpressionKind::Compare {
+                left,
+                right,
+                operator,
+            });
             let graph = Graph {
                 expressions,
                 plans: vec![],
@@ -96,8 +79,12 @@ fn mixed_fact_comparison_does_not_fall_back_to_raw_carriers() {
                     expression,
                 }],
                 source: Source::Unit,
-                row_plan: None,
             };
+            let mut compiler = Compiler::new(graph.clone());
+            assert_eq!(
+                compiler.fact_keys(left, right).unwrap_err().to_string(),
+                "cannot compare a fact with an untyped value"
+            );
             assert_eq!(
                 compile_graph(graph).unwrap_err().to_string(),
                 "cannot compare a fact with an untyped value"
@@ -115,7 +102,6 @@ fn aggregate_stage_diagnostics_distinguish_incompatible_keys_from_missing_planne
         plans: vec![],
         entries: vec![],
         source: Source::Unit,
-        row_plan: None,
     });
     let mut add = |kind| {
         compiler

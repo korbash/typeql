@@ -7,11 +7,9 @@ use crate::formula::ExpressionKind;
 pub(super) use crate::model::{FACT_IDENTITY as FACT, FACT_KEY as KEY};
 const COUNT: &str = "__typeql_fact_variants";
 
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
-pub(super) enum FactLabel {
-    Group,
-    Domain(FactDomain),
-    Plan(Id),
+fn tuple_role_tag(roles: &[&str]) -> String {
+    // Role names are validated identifiers and cannot contain commas.
+    format!("tuple roles {}", roles.join(","))
 }
 
 pub(super) fn has_fact_domain(plan: &Relation) -> bool {
@@ -35,9 +33,6 @@ impl Compiler {
     /// Build the key of a typed fact without changing its projected value.
     pub(super) fn fact_key(&mut self, id: Id) -> Result<Option<Id>> {
         let expression = self.expr(id)?;
-        if let Some(domain) = &expression.meta().fact_domain {
-            return Ok(Some(self.tag_fact(id, domain.clone())?));
-        }
         let expression = match expression {
             Expression {
                 kind: ExpressionKind::Top { value, .. },
@@ -86,12 +81,10 @@ impl Compiler {
                         .iter()
                         .map(|field| field.name.as_str())
                         .collect::<Vec<_>>();
-                    let roles = serde_json::to_string(&roles).map_err(|error| error.to_string())?;
-                    let label = format!("tuple roles {roles}");
                     arguments.push(self.graph.expressions.add(Expression {
                         meta: Default::default(),
                         kind: ExpressionKind::Literal {
-                            value: label.into(),
+                            value: tuple_role_tag(&roles).into(),
                         },
                     })?);
                     typed = true;
@@ -116,7 +109,7 @@ impl Compiler {
             } if name == FACT => {
                 let population = self.plan(plan)?;
                 let exact = match &population.plan {
-                    Plan::Union { .. } => true,
+                    Plan::Cross { .. } | Plan::Union { .. } => true,
                     Plan::Image { result_source } => {
                         let [key] = result_source.dimensions() else {
                             return Err("image must have one key".into());
@@ -249,7 +242,38 @@ impl Compiler {
         Ok(Some(self.graph.expressions.add(expression)?))
     }
 
-    pub(super) fn comparison_keys(&mut self, left: Id, right: Id) -> Result<(Id, Id)> {
+    fn column_fact_key(&mut self, plan: Id, name: &str, value: Id) -> Result<Option<Id>> {
+        let Some(column) = self
+            .plan(plan)?
+            .schema
+            .into_iter()
+            .find(|column| column.name == name)
+        else {
+            return Ok(None);
+        };
+        if let Some(key_column) = column.fact_key_column {
+            let Expression { meta, kind } = self.expr(value)?;
+            let kind = match kind {
+                ExpressionKind::Field { .. } => ExpressionKind::Field {
+                    plan,
+                    name: key_column,
+                },
+                ExpressionKind::Property { parent, .. } => ExpressionKind::Property {
+                    parent,
+                    name: key_column,
+                },
+                _ => return Err("fact key column must be used through a field or property".into()),
+            };
+            return Ok(Some(self.graph.expressions.add(Expression { meta, kind })?));
+        }
+        column
+            .type_key
+            .map(FactDomain::Nominal)
+            .map(|domain| self.tag_fact(value, domain))
+            .transpose()
+    }
+
+    pub(super) fn fact_keys(&mut self, left: Id, right: Id) -> Result<(Id, Id)> {
         match (self.fact_key(left)?, self.fact_key(right)?) {
             (Some(left), Some(right)) => Ok((left, right)),
             (None, None) => Ok((left, right)),
@@ -257,71 +281,41 @@ impl Compiler {
         }
     }
 
-    fn column_fact_key(&mut self, plan: Id, name: &str, value: Id) -> Result<Option<Id>> {
-        let domain = self
-            .plan(plan)?
-            .schema
-            .into_iter()
-            .find(|column| column.name == name)
-            .and_then(|column| column.type_key)
-            .map(FactDomain::Nominal);
-        domain
-            .map(|domain| self.tag_fact(value, domain))
-            .transpose()
-    }
-
-    pub(super) fn fact_keys(&mut self, left: Id, right: Id, source: &Source) -> Result<(Id, Id)> {
-        let Some(left_key) = self.fact_key(left)? else {
-            return Ok((left, right));
-        };
-        let right_key = if let Some(key) = self.fact_key(right)? {
-            Some(key)
-        } else {
-            match self.expr(right)?.kind {
-                // A scalar image can be compared as a scalar. When it is a
-                // branch of a union, membership uses the branch identity.
-                ExpressionKind::Field { plan, name }
-                    if name == FACT && matches!(self.plan(plan)?.plan, Plan::Image { .. }) =>
-                {
-                    Some(self.graph.expressions.add(fact_field(plan))?)
+    pub(super) fn membership_keys(&mut self, left: Id, right: Id) -> Result<(Id, Id)> {
+        if let (Some(left_key), None) = (self.fact_key(left)?, self.fact_key(right)?) {
+            if let ExpressionKind::Field { plan, name } = self.expr(right)?.kind {
+                if name == FACT && matches!(self.plan(plan)?.plan, Plan::Image { .. }) {
+                    // A scalar image has its own scalar identity. Match that
+                    // identity against the typed members of a mixed carrier.
+                    return self.variant_keys(left_key, right);
                 }
-                _ => source
-                    .grouping()
-                    .map(|group| self.group_fact_key(group.dimensions()))
-                    .transpose()?,
             }
-        };
-        Ok(right_key.map_or((left, right), |key| (left_key, key)))
+        }
+        self.fact_keys(left, right)
     }
 
-    fn group_fact_key(&mut self, keys: &[Id]) -> Result<Id> {
-        if let [key] = keys {
-            if let Some(identity) = self.fact_key(*key)? {
-                return Ok(identity);
-            }
+    pub(super) fn grouping_keys(&mut self, left: Id, right: Id) -> Result<(Id, Id)> {
+        if let (Some(left_key), None) = (self.fact_key(left)?, self.fact_key(right)?) {
+            return self.variant_keys(left_key, right);
         }
-        let domain = self.fact_domain_label(FactLabel::Group)?;
-        let tag = self.graph.expressions.add(Expression {
-            meta: Default::default(),
-            kind: ExpressionKind::Literal {
-                value: domain.into(),
-            },
-        })?;
-        let mut arguments = vec![tag];
-        for key in keys {
-            arguments.push(self.fact_key(*key)?.unwrap_or(*key));
-        }
-        self.graph.expressions.add(Expression {
-            meta: Default::default(),
-            kind: ExpressionKind::Call {
-                name: "tuple".into(),
-                arguments,
-            },
-        })
+        self.fact_keys(left, right)
+    }
+
+    fn variant_keys(&mut self, left: Id, right: Id) -> Result<(Id, Id)> {
+        let mut variant = |value| {
+            self.graph.expressions.add(Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Call {
+                    name: "to_variant".into(),
+                    arguments: vec![value],
+                },
+            })
+        };
+        Ok((variant(left)?, variant(right)?))
     }
 
     fn tag_fact(&mut self, value: Id, domain: crate::model::FactDomain) -> Result<Id> {
-        let domain = self.fact_domain_label(FactLabel::Domain(domain))?;
+        let domain = self.fact_domain_label(domain)?;
         let tag = self.graph.expressions.add(Expression {
             meta: Default::default(),
             kind: ExpressionKind::Literal {
@@ -337,9 +331,9 @@ impl Compiler {
         })
     }
 
-    fn fact_domain_label(&mut self, key: FactLabel) -> Result<String> {
+    fn fact_domain_label(&mut self, key: FactDomain) -> Result<String> {
         // A nominal tag must survive different SQL requests and bindings.
-        if let FactLabel::Domain(FactDomain::Nominal(base)) = &key {
+        if let FactDomain::Nominal(base) = &key {
             return base.key();
         }
         let next = self.fact_domains.len() + 1;
@@ -399,8 +393,6 @@ impl Compiler {
         let sql = if let (Plan::Result { result_source } | Plan::Image { result_source }, None) =
             (&p.plan, &p.fact_domain)
         {
-            // Bound dimensions have an explicit nominal domain and decoded
-            // identity. Only anonymous result populations use grouping keys.
             let source = result_source.clone();
             let mut entries = selected
                 .iter()
@@ -411,60 +403,39 @@ impl Compiler {
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let keys = source
-                .grouping()
-                .map_or(source.dimensions(), Source::dimensions);
-            let fact = self.group_fact_key(keys)?;
+            let identity = p
+                .schema
+                .iter()
+                .find(|column| Some(&column.name) == p.identity.as_ref())
+                .and_then(|column| column.expression)
+                .ok_or("result population has no fact identity expression")?;
+            let fact = self.fact_key(identity)?.unwrap_or(identity);
             entries.push(Entry {
                 name: FACT.into(),
                 expression: fact,
             });
             self.compile_entries(entries, source)?
-        } else if p.fact_domain.is_some()
-            || matches!(p.plan, Plan::Table { .. } | Plan::Values { .. })
-        {
-            // A declared ID is authoritative. Otherwise a relation's complete
-            // record is its synthetic key; projected fields alone are never it.
-            let keys = if let Some(identity) = p
+        } else if let Some(domain) = p.fact_domain.clone() {
+            let key = p
                 .identity
                 .as_ref()
                 .and_then(|name| p.schema.iter().find(|c| c.name == *name))
-            {
-                vec![identity.clone()]
-            } else if let Some(identity) = p.schema.iter().find(|c| c.unique && !c.nullable) {
-                vec![identity.clone()]
-            } else {
-                p.schema.iter().filter(|c| !c.unused).cloned().collect()
-            };
+                .ok_or("bound population has no fact identity column")?;
             let mut wanted = required.clone();
-            wanted.extend(keys.iter().map(|c| c.name.clone()));
+            wanted.insert(key.name.clone());
             self.fact_dependencies
                 .entry(id)
                 .or_default()
                 .extend(wanted.iter().cloned());
             let sql = self.compile_plan(id, Some(wanted))?;
             let alias = self.alias(id, "f");
-            let domain = p
-                .fact_domain
-                .clone()
-                .or_else(|| {
-                    p.identity
-                        .as_ref()
-                        .and_then(|name| p.schema.iter().find(|c| c.name == *name))
-                        .and_then(|c| c.type_key.clone())
-                        .map(FactDomain::Nominal)
-                })
-                .map_or(FactLabel::Plan(p.id), FactLabel::Domain);
             let domain = self.fact_domain_label(domain)?;
-            let mut identity = vec![literal(&domain.into())?];
-            identity.extend(
-                keys.iter()
-                    .map(|c| format!("{}.{}", quote(&alias), quote(&c.name))),
-            );
+            let tag = literal(&domain.into())?;
             let mut columns = Self::fact_columns(&selected, &alias, false);
             columns.push(format!(
-                "ARRAY_CONSTRUCT({}) AS {}",
-                identity.join(", "),
+                "ARRAY_CONSTRUCT({tag}, {}.{}) AS {}",
+                quote(&alias),
+                quote(&key.name),
                 quote(FACT)
             ));
             format!(
@@ -475,32 +446,23 @@ impl Compiler {
             )
         } else if let Plan::Union { branches } = &p.plan {
             self.compile_fact_union(p.id, branches, &selected, true)?
-        } else if let Plan::Filter { input, conditions } | Plan::Project { input, conditions } =
-            &p.plan
-        {
+        } else if let Plan::Project { input, conditions } = &p.plan {
             let input = *input;
             let mut expressions = selected
                 .iter()
                 .filter_map(|c| c.expression)
                 .collect::<Vec<_>>();
             expressions.extend(conditions);
-            let mut wanted = self.required(&expressions, input)?;
-            if matches!(p.plan, Plan::Filter { .. }) {
-                wanted.extend(required);
-            }
+            let wanted = self.required(&expressions, input)?;
             let sql = self.compile_facts(input, wanted)?;
             let alias = self.alias(input, "f");
             let mut renderer = Renderer::at(input, alias.clone());
             let mut columns = Vec::new();
             for c in &selected {
-                let value = if matches!(p.plan, Plan::Filter { .. }) {
-                    format!("{}.{}", quote(&alias), quote(&c.name))
-                } else {
-                    self.render(
-                        c.expression.ok_or("fact projection has no expression")?,
-                        &mut renderer,
-                    )?
-                };
+                let value = self.render(
+                    c.expression.ok_or("fact projection has no expression")?,
+                    &mut renderer,
+                )?;
                 columns.push(format!("{value} AS {}", quote(&c.name)));
             }
             columns.push(format!(
@@ -530,7 +492,7 @@ impl Compiler {
                 tail.push(format!("QUALIFY {}", windows.join(" AND ")));
             }
             self.select(columns, sql, &alias, &renderer, tail)?
-        } else if let Plan::Cross { left, right } = &p.plan {
+        } else if let Plan::Cross { left, right, roles } = &p.plan {
             let (left, right) = (*left, *right);
             let expressions = selected
                 .iter()
@@ -557,13 +519,18 @@ impl Compiler {
                     quote(&c.name)
                 ));
             }
+            let fact = quote(FACT);
+            let mut components = vec![
+                format!("{}.{fact}", quote(&l)),
+                format!("{}.{fact}", quote(&r)),
+            ];
+            if !roles.is_empty() {
+                let roles = roles.iter().map(String::as_str).collect::<Vec<_>>();
+                components.push(literal(&tuple_role_tag(&roles).into())?);
+            }
             columns.push(format!(
-                "ARRAY_CONSTRUCT({}.{}, {}.{}) AS {}",
-                quote(&l),
-                quote(FACT),
-                quote(&r),
-                quote(FACT),
-                quote(FACT)
+                "ARRAY_CONSTRUCT({}) AS {fact}",
+                components.join(", ")
             ));
             format!(
                 "SELECT\n  {}\nFROM {} AS {}\nCROSS JOIN {} AS {}",
@@ -589,36 +556,34 @@ impl Compiler {
         keep_fact: bool,
     ) -> Result<String> {
         let mut branches = Vec::new();
+        let variant = self
+            .plan(plan)?
+            .schema
+            .first()
+            .is_some_and(|column| column.kind == StorageKind::Any);
         for id in inputs {
             let branch = self.plan(*id)?;
-            let wanted = selected
-                .iter()
-                .filter(|c| branch.schema.iter().any(|v| v.name == c.name))
-                .map(|c| c.name.clone())
-                .collect();
+            let wanted = selected.iter().map(|c| c.name.clone()).collect();
             let sql = self.compile_facts(*id, wanted)?;
             let alias = self.alias(*id, "u");
             let mut columns = Vec::new();
             for c in selected {
-                let available = branch.schema.iter().find(|v| v.name == c.name);
-                let mut value = if available.is_some() {
-                    format!("{}.{}", quote(&alias), quote(&c.name))
-                } else {
-                    format!("CAST(NULL AS {})", sql_type(c.kind)?)
-                };
-                if c.kind == StorageKind::Any
-                    && available.is_some_and(|v| v.kind != StorageKind::Any)
-                {
+                if !branch.schema.iter().any(|v| v.name == c.name) {
+                    return Err(format!("one_of branch has no column {}", c.name).into());
+                }
+                let mut value = format!("{}.{}", quote(&alias), quote(&c.name));
+                if c.kind == StorageKind::Any {
                     value = format!("TO_VARIANT({value})");
                 }
                 columns.push(format!("{value} AS {}", quote(&c.name)));
             }
-            columns.push(format!(
-                "{}.{} AS {}",
-                quote(&alias),
-                quote(FACT),
-                quote(FACT)
-            ));
+            let identity = format!("{}.{}", quote(&alias), quote(FACT));
+            let identity = if variant {
+                format!("TO_VARIANT({identity})")
+            } else {
+                identity
+            };
+            columns.push(format!("{identity} AS {}", quote(FACT)));
             branches.push(format!(
                 "SELECT\n  {}\nFROM {} AS {}",
                 columns.join(",\n  "),

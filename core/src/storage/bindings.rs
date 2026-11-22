@@ -361,6 +361,22 @@ pub(crate) fn columns(store: &Store, selection: &CellId) -> Result<Vec<(String, 
     }
 }
 
+pub(crate) fn table_column_names(columns: &[(String, CellId)]) -> Result<Vec<String>> {
+    let mut selected = BTreeMap::new();
+    let mut names = Vec::with_capacity(columns.len());
+    for (name, _) in columns {
+        let physical = name.to_uppercase();
+        if let Some(previous) = selected.insert(physical.clone(), name) {
+            return Err(format!(
+                "metrics {previous} and {name} map to the same physical column {physical}"
+            )
+            .into());
+        }
+        names.push(physical);
+    }
+    Ok(names)
+}
+
 impl Store {
     pub(crate) fn recovery_recipe(&self, cell: &CellId) -> Result<Recovery> {
         let Some(CellFormula {

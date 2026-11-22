@@ -124,6 +124,7 @@ impl Graph {
             &table,
         ))?;
         let members = crate::context::with(|c| columns(&c.store, &selection))?;
+        table_column_names(&members)?;
         let fields = self.prepare_binding_columns(&key, domain, selection, &members)?;
         let (domain_ref, selection_ref) = crate::context::with(|c| {
             Ok::<_, CoreError>((

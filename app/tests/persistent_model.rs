@@ -274,7 +274,7 @@ fn set_union_fact_identity_survives_saved_plan_and_result_restarts() {
         "{sql}"
     );
     assert_eq!(
-        sql.matches("ROW_NUMBER() OVER (ORDER BY NULL)").count(),
+        sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(").count(),
         1,
         "{sql}"
     );

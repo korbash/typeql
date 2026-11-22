@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod facts;
-use facts::{has_fact_domain, FactLabel, FACT, KEY};
+use facts::{has_fact_domain, FACT, KEY};
 
 type Id = usize;
 type Result<T> = std::result::Result<T, crate::CoreError>;
@@ -24,7 +24,6 @@ pub struct Graph {
     pub plans: Vec<Relation>,
     pub entries: Vec<Entry>,
     pub source: Source,
-    pub row_plan: Option<Id>,
 }
 
 pub fn quote(value: &str) -> String {
@@ -71,11 +70,73 @@ fn sql_type(kind: StorageKind) -> Result<&'static str> {
         _ => Err(format!("no SQL type for {kind}").into()),
     }
 }
+
+fn decimal_double(value: &str) -> String {
+    // Snowflake's positional format can round small DOUBLEs to zero and can
+    // switch to scientific notation for large ones. Move the decimal point
+    // of its precision-preserving scientific format instead.
+    let scientific = format!("TO_CHAR(TO_DOUBLE({value}), 'TME')");
+    let mantissa = format!("SPLIT_PART({scientific}, 'E', 1)");
+    let digits = format!("REPLACE(LTRIM({mantissa}, '-'), '.', '')");
+    let point = format!("(1 + CAST(SPLIT_PART({scientific}, 'E', 2) AS INTEGER))");
+    let sign = format!("CASE WHEN TO_DOUBLE({value}) < 0 THEN '-' ELSE '' END");
+    format!(
+        "({sign} || CASE WHEN {point} <= 0 THEN '0.' || REPEAT('0', -{point}) || {digits} WHEN {point} >= LENGTH({digits}) THEN {digits} || REPEAT('0', {point} - LENGTH({digits})) ELSE SUBSTR({digits}, 1, {point}) || '.' || SUBSTR({digits}, {point} + 1) END)"
+    )
+}
+
+fn display_date(value: &str) -> String {
+    // Snowflake can convert a TIMESTAMP to DATE after it is extracted from
+    // VARIANT. Converting a VARIANT that contains a TIMESTAMP directly fails.
+    let variant = format!("TO_VARIANT({value})");
+    format!(
+        "CASE WHEN TYPEOF({variant}) IN ('TIMESTAMP_NTZ', 'TIMESTAMP_LTZ', 'TIMESTAMP_TZ') THEN CAST(TO_TIMESTAMP_TZ({variant}) AS DATE) ELSE CAST({value} AS DATE) END"
+    )
+}
+
+fn display_text(value: &str, kind: StorageKind) -> Result<String> {
+    Ok(match kind {
+        StorageKind::String => format!("TO_VARCHAR({value})"),
+        StorageKind::Number => format!(
+            "CASE WHEN TYPEOF(TO_VARIANT({value})) = 'DOUBLE' THEN {} ELSE TO_VARCHAR({value}) END",
+            decimal_double(value)
+        ),
+        StorageKind::Boolean => format!("CASE WHEN {value} IS NULL THEN NULL WHEN CAST({value} AS BOOLEAN) THEN 'true' ELSE 'false' END"),
+        StorageKind::Date => format!("TO_CHAR({}, 'YYYY-MM-DD')", display_date(value)),
+        StorageKind::DateTime => {
+            format!(r#"TO_CHAR(CONVERT_TIMEZONE('UTC', CAST({value} AS TIMESTAMP_TZ)), 'YYYY-MM-DD"T"HH24:MI:SS.FF9TZH:TZM')"#)
+        }
+        StorageKind::Time => format!("TO_CHAR(CAST({value} AS TIME), 'HH24:MI:SS.FF9')"),
+        _ => return Err(format!("no canonical display text for {kind}").into()),
+    })
+}
+
+fn scalar_display_text(value: &str) -> Result<String> {
+    let kind = format!("TYPEOF(TO_VARIANT({value}))");
+    Ok(format!(
+        "CASE {kind} WHEN 'BOOLEAN' THEN {} WHEN 'DATE' THEN {} WHEN 'TIME' THEN {} WHEN 'TIMESTAMP_NTZ' THEN {} WHEN 'TIMESTAMP_LTZ' THEN {} WHEN 'TIMESTAMP_TZ' THEN {} WHEN 'DOUBLE' THEN {} ELSE TO_VARCHAR({value}) END",
+        display_text(value, StorageKind::Boolean)?,
+        display_text(value, StorageKind::Date)?,
+        display_text(value, StorageKind::Time)?,
+        display_text(value, StorageKind::DateTime)?,
+        display_text(value, StorageKind::DateTime)?,
+        display_text(value, StorageKind::DateTime)?,
+        decimal_double(value),
+    ))
+}
 fn indent(sql: &str) -> String {
     sql.lines()
         .map(|v| format!("  {v}"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn variant_carrier(kind: Option<StorageKind>, value: String) -> String {
+    if kind == Some(StorageKind::Any) {
+        format!("TO_VARIANT({value})")
+    } else {
+        value
+    }
 }
 
 #[derive(Default)]
@@ -125,7 +186,7 @@ struct Compiler {
     sql_names: HashMap<String, String>,
     plan_sql: HashMap<(Id, String), String>,
     compiling: HashSet<(Id, String)>,
-    fact_domains: HashMap<FactLabel, String>,
+    fact_domains: HashMap<FactDomain, String>,
     fact_dependencies: HashMap<Id, BTreeSet<String>>,
     unit_plan: Option<Id>,
 }
@@ -197,11 +258,8 @@ impl Compiler {
         if !self.key_visiting.insert(id) {
             return Err("cyclic SQL expression graph".into());
         }
-        let Expression { mut meta, kind } = self.expr(id)?;
+        let Expression { meta, kind } = self.expr(id)?;
         let kind = kind.try_map_refs(&mut |child| self.key(child), &mut Ok, &mut Ok)?;
-        // Origin and nominal fact identity do not change the rendered carrier.
-        meta.origin = None;
-        meta.fact_domain = None;
         let next = self.expressions_by_key.len();
         let key = *self
             .expressions_by_key
@@ -396,7 +454,7 @@ impl Compiler {
                             KEY => FACT.into(),
                             FACT => {
                                 let population = self.plan(plan)?;
-                                if matches!(&population.plan, Plan::Union { .. })
+                                if matches!(&population.plan, Plan::Cross { .. } | Plan::Union { .. })
                                     || matches!(&population.plan, Plan::Image { .. })
                                         && self.fact_key(id)?.is_some()
                                 {
@@ -406,7 +464,15 @@ impl Compiler {
                                     .identity
                                     .ok_or("logical fact has no bound identity")?
                             }
-                            _ => name,
+                            _ => {
+                                if let Some(key) = self.plans.get(&plan).and_then(|plan| plan.schema.iter()
+                                    .find(|c| c.name == name)
+                                    .and_then(|column| column.fact_key_column.clone()))
+                                {
+                                    names.insert(key);
+                                }
+                                name
+                            }
                         };
                         names.insert(column);
                     }
@@ -524,7 +590,7 @@ impl Compiler {
                     },
                 ..
             } => {
-                let (left, right) = self.comparison_keys(*left, *right)?;
+                let (left, right) = self.fact_keys(*left, *right)?;
                 format!(
                     "({} {} {})",
                     self.render(left, r)?,
@@ -579,13 +645,17 @@ impl Compiler {
                 ..
             } => self.call(&e, r)?,
             Expression {
+                meta,
                 kind: ExpressionKind::Coalesce { arguments, .. },
                 ..
             } => {
-                let values = self.render_list(arguments.clone(), r)?;
+                let values = self.render_list(arguments.clone(), r)?.into_iter()
+                    .map(|value| variant_carrier(meta.value_kind, value))
+                    .collect::<Vec<_>>();
                 format!("COALESCE({})", values.join(", "))
             }
             Expression {
+                meta,
                 kind:
                     ExpressionKind::Case {
                         branches, default, ..
@@ -597,10 +667,10 @@ impl Compiler {
                     parts.push(format!(
                         "WHEN {} THEN {}",
                         self.render(b.when, r)?,
-                        self.render(b.then_value, r)?
+                        variant_carrier(meta.value_kind, self.render(b.then_value, r)?)
                     ));
                 }
-                parts.push(format!("ELSE {}", self.render(*default, r)?));
+                parts.push(format!("ELSE {}", variant_carrier(meta.value_kind, self.render(*default, r)?)));
                 parts.push("END".into());
                 parts.join(" ")
             }
@@ -620,7 +690,7 @@ impl Compiler {
                 if ids.len() == 1
                     && matches!(self.expr(ids[0])?.kind, ExpressionKind::Parameter { .. })
                 {
-                    let kind = meta.value_kind.unwrap_or(StorageKind::String);
+                    let kind = meta.value_kind.ok_or("set parameter has no SQL value kind")?;
                     let target = if kind == StorageKind::Number {
                         "DOUBLE"
                     } else {
@@ -642,7 +712,7 @@ impl Compiler {
                 ..
             } => {
                 let source = candidate_source.as_ref();
-                let (value, candidate) = self.fact_keys(*value, *candidate, source)?;
+                let (value, candidate) = self.membership_keys(*value, *candidate)?;
                 let entries = vec![Entry {
                     name: "__value".into(),
                     expression: candidate,
@@ -797,65 +867,72 @@ impl Compiler {
         };
         let name = name.as_str();
         let args = self.render_list(operands.clone(), r)?;
-        let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
+        let arg = |i: usize| {
+            args.get(i).ok_or_else(|| {
+                crate::CoreError::Invalid(format!("SQL call {name} has no argument {}", i + 1))
+            })
+        };
+        if let Some(kind) = name.strip_prefix("display_text_") {
+            let kind = StorageKind::from_name(kind).ok_or("unsupported display scalar kind")?;
+            return display_text(arg(0)?, kind);
+        }
         let syntax = ScalarCall::from_name(name).map_or(SqlSyntax::Function, ScalarCall::syntax);
         Ok(match syntax {
-            SqlSyntax::Cast(target) => format!("CAST({} AS {target})", arg(0)),
-            SqlSyntax::Number if args.len() == 1 => format!("TO_DOUBLE({})", arg(0)),
+            SqlSyntax::Cast(target) => format!("CAST({} AS {target})", arg(0)?),
+            SqlSyntax::Number if args.len() == 1 => format!("TO_DOUBLE({})", arg(0)?),
             SqlSyntax::Timestamp => format!("TO_TIMESTAMP_TZ({})", args.join(", ")),
-            SqlSyntax::ConvertTimezone => format!("CONVERT_TIMEZONE({}, {})", arg(1), arg(0)),
+            SqlSyntax::ConvertTimezone => format!("CONVERT_TIMEZONE({}, {})", arg(1)?, arg(0)?),
             SqlSyntax::Tuple => format!("ARRAY_CONSTRUCT({})", args.join(", ")),
             SqlSyntax::FactKey => format!(
                 "CASE WHEN {} IS NOT NULL THEN ARRAY_CONSTRUCT({}, {}) END",
-                arg(1),
-                arg(0),
-                arg(1)
+                arg(1)?,
+                arg(0)?,
+                arg(1)?
             ),
             SqlSyntax::UtcDate => format!(
                 "TO_TIMESTAMP_TZ(TO_CHAR({}, 'YYYY-MM-DD') || ' 00:00:00 +00:00')",
-                arg(0)
+                arg(0)?
             ),
             SqlSyntax::UtcWeek => {
-                let utc = format!("CONVERT_TIMEZONE('UTC', {})", arg(0));
+                let utc = format!("CONVERT_TIMEZONE('UTC', {})", arg(0)?);
                 format!("CAST(DATEADD('day', 1 - DAYOFWEEKISO({utc}), DATE_TRUNC('day', {utc})) AS DATE)")
             }
             SqlSyntax::AddSeconds => format!(
                 "DATEADD('nanosecond', {} * 1000000000, CONVERT_TIMEZONE('UTC', {}))",
-                arg(1),
-                arg(0)
+                arg(1)?,
+                arg(0)?
             ),
             SqlSyntax::AddMonths => format!(
                 "DATEADD('month', {}, CONVERT_TIMEZONE('UTC', {}))",
-                arg(1),
-                arg(0)
+                arg(1)?,
+                arg(0)?
             ),
             SqlSyntax::ElapsedSeconds => format!(
                 "(DATEDIFF('nanosecond', {}, {}) / 1000000000.0)",
-                arg(1),
-                arg(0)
+                arg(1)?,
+                arg(0)?
             ),
-            _ if matches!(name, "display_unit" | "display_day_or_unit") => {
-                let value = arg(0);
-                let key = arg(1);
-                let display = if name == "display_day_or_unit" {
-                    format!("TO_CHAR(CAST({value} AS DATE), 'YYYY-MM-DD')")
-                } else {
-                    value
-                };
-                format!("CASE WHEN TO_VARIANT({key}) = TO_VARIANT(ARRAY_CONSTRUCT()) THEN 'all' ELSE {display} END")
+            _ if name == "is_unit_key" => {
+                format!("TO_VARIANT({}) = TO_VARIANT(ARRAY_CONSTRUCT())", arg(0)?)
             }
+            _ if name == "fact_base" => {
+                let value = arg(0)?;
+                format!("CASE WHEN IS_ARRAY(TO_VARIANT({value})) THEN CAST(GET(TO_VARIANT({value}), 0) AS VARCHAR) END")
+            }
+            _ if name == "display_scalar_text" => scalar_display_text(arg(0)?)?,
+            _ if name == "display_date" => display_date(arg(0)?),
             _ if name.starts_with("tuple_left_")
                 || name.starts_with("tuple_right_")
                 || name.starts_with("tuple_element_") =>
             {
                 let (index, kind) = if let Some(kind) = name.strip_prefix("tuple_left_") {
-                    ("0".into(), kind)
+                    ("0", kind)
                 } else if let Some(kind) = name.strip_prefix("tuple_element_") {
-                    (arg(1), kind)
+                    (arg(1)?.as_str(), kind)
                 } else {
-                    ("1".into(), name.strip_prefix("tuple_right_").unwrap())
+                    ("1", name.strip_prefix("tuple_right_").unwrap())
                 };
-                let value = format!("GET({}, {index})", arg(0));
+                let value = format!("GET({}, {index})", arg(0)?);
                 let kind = kind.strip_prefix("keyed_").unwrap_or(kind);
                 let target =
                     crate::storage_kind::StorageKind::from_name(kind).and_then(|kind| match kind {
@@ -873,9 +950,9 @@ impl Compiler {
             }
             _ if name.starts_with("utc_period_") || name.starts_with("period_") => {
                 let (unit, value) = if let Some(unit) = name.strip_prefix("utc_period_") {
-                    (unit, format!("CONVERT_TIMEZONE('UTC', {})", arg(0)))
+                    (unit, format!("CONVERT_TIMEZONE('UTC', {})", arg(0)?))
                 } else {
-                    (&name[7..], arg(0))
+                    (&name[7..], arg(0)?.clone())
                 };
                 let truncated = format!("DATE_TRUNC({}, {value})", literal(&unit.into())?);
                 if matches!(unit, "year" | "quarter" | "month" | "week" | "day") {
@@ -887,8 +964,8 @@ impl Compiler {
             _ if name.starts_with("datediff_") => format!(
                 "DATEDIFF({}, {}, {})",
                 literal(&name[9..].into())?,
-                arg(1),
-                arg(0)
+                arg(1)?,
+                arg(0)?
             ),
             _ => format!("{}({})", name.to_ascii_uppercase(), args.join(", ")),
         })
@@ -992,10 +1069,12 @@ impl Compiler {
         };
         let asof = meta.asof;
         let source = value_source.as_ref();
-        let (parent, key_expression) = if asof.is_none() {
-            self.fact_keys(*parent, *key, source)?
-        } else {
+        let (parent, key_expression) = if asof.is_some() {
             (*parent, *key)
+        } else if source.grouping().and_then(Source::group_key) == Some(*key) {
+            self.grouping_keys(*parent, *key)?
+        } else {
+            self.fact_keys(*parent, *key)?
         };
         let parent = self.render(parent, r)?;
         let key = format!("{parent}->{}", self.key(id)?);
@@ -1172,14 +1251,10 @@ fn physical_read_label(plan: &Relation) -> Result<String> {
 
 pub(crate) fn compile_graph(graph: Graph) -> Result<CompiledQuery> {
     let mut compiler = Compiler::new(graph);
-    let sql = if let Some(plan) = compiler.graph.row_plan {
-        compiler.compile_plan(plan, None)?
-    } else {
-        compiler.compile_entries(
-            compiler.graph.entries.clone(),
-            compiler.graph.source.clone(),
-        )?
-    };
+    let sql = compiler.compile_entries(
+        compiler.graph.entries.clone(),
+        compiler.graph.source.clone(),
+    )?;
     let parameters = compiler.parameters()?;
     Ok(CompiledQuery {
         dialect: "snowflake".into(),
@@ -1196,8 +1271,7 @@ impl Compiler {
             }
         }
         let p = self.plan(id)?;
-        // A terminal implementation read has one execution-local row numbering
-        // for this request. Different projections must share its complete CTE.
+        // A terminal read needs every represented column to distinguish rows.
         let required = if matches!(p.plan, Plan::Table { .. } | Plan::Values { .. })
             && p.identity.as_deref() == Some(crate::model::READ_IDENTITY)
         {
@@ -1242,7 +1316,7 @@ impl Compiler {
                     let source = result_source.clone();
                     self.compile_entries(entries, source)?
                 }
-                Plan::Cross { left, right } => {
+                Plan::Cross { left, right, .. } => {
                     let (left, right) = (*left, *right);
                     let expressions = selected
                         .iter()
@@ -1330,11 +1404,20 @@ impl Compiler {
                 }
                 Plan::Table { table } => {
                     let alias = label(&p.name);
+                    // Retain duplicate physical observations. Occurrence numbers assign
+                    // each identical row a distinct key. Within that partition the rows
+                    // are interchangeable, so re-evaluation produces the same key set.
+                    let row = selected.iter()
+                        .filter_map(|c| c.physical.as_ref())
+                        .map(|name| format!("{}.{}", quote(&alias), quote(name)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let row = format!("ARRAY_CONSTRUCT({row})");
                     let mut columns = Vec::new();
                     for c in &selected {
                         if c.name == crate::model::READ_IDENTITY && c.physical.is_none() {
                             columns.push(format!(
-                                "ARRAY_CONSTRUCT({}, ROW_NUMBER() OVER (ORDER BY NULL)) AS {}",
+                                "ARRAY_CONSTRUCT({}, {row}, ROW_NUMBER() OVER (PARTITION BY {row} ORDER BY NULL)) AS {}",
                                 physical_read_label(&p)?,
                                 quote(&c.name)
                             ));
@@ -1361,47 +1444,7 @@ impl Compiler {
                         quote(&alias)
                     )
                 }
-                Plan::Filter {
-                    input,
-                    conditions: predicates,
-                } => {
-                    let input = *input;
-                    let mut wanted = self.required(predicates, input)?;
-                    wanted.extend(names.iter().cloned());
-                    let sql = self.compile_plan(input, Some(wanted))?;
-                    let alias = self.alias(input, "p");
-                    let mut renderer = Renderer::at(input, alias.clone());
-                    let mut columns = selected
-                        .iter()
-                        .map(|c| {
-                            format!("{}.{} AS {}", quote(&alias), quote(&c.name), quote(&c.name))
-                        })
-                        .collect::<Vec<_>>();
-                    if columns.is_empty() {
-                        columns.push("1 AS \"__row\"".into());
-                    }
-                    let (mut conditions, mut windows) = (Vec::new(), Vec::new());
-                    for condition in predicates {
-                        let is_window = self.contains(*condition, |node| {
-                            matches!(node, ExpressionKind::Window { .. })
-                        })?;
-                        let rendered = self.render(*condition, &mut renderer)?;
-                        if is_window {
-                            windows.push(rendered);
-                        } else {
-                            conditions.push(rendered);
-                        }
-                    }
-                    let mut tail = Vec::new();
-                    if !conditions.is_empty() {
-                        tail.push(format!("WHERE {}", conditions.join(" AND ")));
-                    }
-                    if !windows.is_empty() {
-                        tail.push(format!("QUALIFY {}", windows.join(" AND ")));
-                    }
-                    self.select(columns, sql, &alias, &renderer, tail)?
-                }
-                Plan::Project {
+                             Plan::Project {
                     input,
                     conditions: predicates,
                 } => {
@@ -1702,7 +1745,7 @@ impl Compiler {
                 | Expression {
                     kind: ExpressionKind::Property { parent, .. },
                     ..
-                } if keys.contains(&self.key(parent)?) => {
+                } if keys.contains(&self.grouped_parent_key(parent)?) => {
                     // A single-valued lookup from an existing group key is
                     // constant within the group. Snowflake still requires
                     // its projected column in the grouping clause.
@@ -1715,6 +1758,16 @@ impl Compiler {
             }
         }
         Ok(dimensions)
+    }
+
+    fn grouped_parent_key(&mut self, parent: Id) -> Result<usize> {
+        // A lookup by the exact identity of a group key is still constant
+        // within that group, which already groups by its typed identity.
+        let carrier = match self.expr(parent)?.kind {
+            ExpressionKind::ExactKey { value } => value,
+            _ => parent,
+        };
+        self.key(carrier)
     }
     fn aggregate_branches(&mut self, aggregates: &[Id]) -> Result<Vec<Vec<Id>>> {
         let mut indexes = HashMap::new();
@@ -2028,12 +2081,8 @@ impl Compiler {
             expressions.push(entry.expression);
             self.parameter_expression(entry.expression, &mut collector)?;
         }
-        if let Some(plan) = self.graph.row_plan {
-            self.parameter_plan(plan, None, &mut collector)?;
-        } else {
-            let source = self.graph.source.clone();
-            self.parameter_source(&source, expressions, &mut collector)?;
-        }
+        let source = self.graph.source.clone();
+        self.parameter_source(&source, expressions, &mut collector)?;
         Ok(collector.ordered)
     }
 
@@ -2171,23 +2220,19 @@ impl Compiler {
                 self.parameter_expression(expr, c)?;
             }
         }
-        let passthrough = matches!(p.plan, Plan::Filter { .. });
         match p.plan {
             Plan::Result { result_source } | Plan::Image { result_source } => {
                 self.parameter_source(&result_source, expressions, c)?;
             }
-            Plan::Filter { input, conditions } | Plan::Project { input, conditions } => {
+            Plan::Project { input, conditions } => {
                 for condition in conditions {
                     expressions.push(condition);
                     self.parameter_expression(condition, c)?;
                 }
-                let mut wanted = self.required(&expressions, input)?;
-                if passthrough {
-                    wanted.extend(names.iter().cloned());
-                }
+                let wanted = self.required(&expressions, input)?;
                 self.parameter_plan(input, Some(wanted), c)?;
             }
-            Plan::Cross { left, right } => {
+            Plan::Cross { left, right, .. } => {
                 for input in [left, right] {
                     let wanted = self.required(&expressions, input)?;
                     self.parameter_plan(input, Some(wanted), c)?;

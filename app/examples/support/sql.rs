@@ -246,6 +246,21 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             .cloned()
             .unwrap_or(Json::Null),
         "TO_VARIANT" => a[0].clone(),
+        "IS_ARRAY" => json!(a[0].is_array()),
+        "TYPEOF" => json!(match &a[0] {
+            Json::Bool(_) => "BOOLEAN",
+            Json::Number(value) if value.is_f64() => "DOUBLE",
+            Json::Number(_) => "INTEGER",
+            Json::String(_) => "VARCHAR",
+            Json::Array(_) => "ARRAY",
+            Json::Object(_) => "OBJECT",
+            Json::Null => "NULL",
+        }),
+        "SPLIT_PART" => {
+            let index = a[2].as_u64().ok_or("SPLIT_PART expects a positive index")?;
+            json!(text(0)?.split(text(1)?).nth(index.saturating_sub(1) as usize).unwrap_or(""))
+        }
+        "REPEAT" => json!(text(0)?.repeat(a[1].as_i64().ok_or("REPEAT expects a count")?.max(0) as usize)),
         "TO_JSON" => Json::String(a[0].to_string()),
         "PARSE_JSON" => serde_json::from_str(text(0)?).map_err(|e| e.to_string())?,
         "FLOOR" => json!(a[0].as_f64().ok_or("FLOOR value")?.floor()),
@@ -266,6 +281,7 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             if a.len() == 2 {
                 match text(1)? {
                     "YYYY-MM-DD" => json!(date(0)?.format("%Y-%m-%d").to_string()),
+                    "TME" => json!(format!("{:E}", a[0].as_f64().ok_or("TME expects a number")?)),
                     f => return Err(format!("unsupported format {f}")),
                 }
             } else {
@@ -361,6 +377,10 @@ fn register(db: &Connection) {
         ("GET", 2),
         ("FLOOR", 1),
         ("TO_VARIANT", 1),
+        ("IS_ARRAY", 1),
+        ("TYPEOF", 1),
+        ("SPLIT_PART", 3),
+        ("REPEAT", 2),
         ("TO_JSON", 1),
         ("PARSE_JSON", 1),
         ("TO_DOUBLE", 1),

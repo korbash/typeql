@@ -18,7 +18,6 @@ pub enum StorageKind {
     #[serde(rename = "")]
     Unknown,
     Any,
-    Variant,
     Null,
     Boolean,
     Number,
@@ -50,7 +49,6 @@ impl StorageKind {
         match self {
             Self::Unknown => "",
             Self::Any => "any",
-            Self::Variant => "variant",
             Self::Null => "null",
             Self::Boolean => "boolean",
             Self::Number => "number",

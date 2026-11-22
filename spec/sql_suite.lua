@@ -96,6 +96,7 @@ return {
     products=require('spec.product_sql_fixtures'),
     imports=require('spec.import_sql_fixtures'),
     money=require('spec.money_sql_fixtures'),
+    decoded_union=require("spec.decoded_union_sql_fixtures"),
     nominal_identity={
       tables={},
       queries={

@@ -111,7 +111,6 @@ pub(crate) fn dimension(
         plans: view.plans,
         entries,
         source,
-        row_plan: None,
     })
 }
 fn identity_operation(operation: &Operation) -> bool {
@@ -207,6 +206,10 @@ impl View<'_> {
             return Err("cycle in owned expression inputs".into());
         }
         let (formula, value) = self.load(id)?;
+        let dtype = match &value.r#type {
+            StaticType::Metric(dtype) => Some(&dtype.result),
+            _ => None,
+        };
         let expression = match value.value {
             Value::Metric(plan) => plan.expression,
             Value::Literal { expression } => expression,
@@ -234,11 +237,44 @@ impl View<'_> {
             _ => return Err("expression input is not a metric or literal".into()),
         };
         let result = self.expression(id, &formula, expression)?;
+        let result = match dtype {
+            Some(dtype) => self.typed_carrier(result, dtype)?,
+            None => result,
+        };
         self.active.remove(&key);
         if self.pullbacks.is_empty() {
             self.cells.insert(key, result);
         }
         Ok(result)
+    }
+
+    fn typed_carrier(&mut self, value: usize, dtype: &Type) -> Result<usize> {
+        // A CASE/COALESCE of different scalar carriers needs VARIANT arms
+        // before SQL decides their common type and coerces a value.
+        let Some(mut node) = self.expressions.get(value).filter(|node| {
+            matches!(node.kind, ExpressionKind::Case { .. } | ExpressionKind::Coalesce { .. })
+        }).cloned() else {
+            return Ok(value);
+        };
+        let null = Type::builtin(super::identity::BuiltinKind::Null);
+        let dtype = dtype.without_null(&null)?;
+        let Some(crate::sets::Node::Union { parts }) = dtype.set_node() else {
+            return Ok(value);
+        };
+        let mut kinds = BTreeSet::new();
+        for part in parts {
+            let kind = if bindings::nominal_domain(part)?.is_some() {
+                self.reference_kind(part)?
+            } else {
+                part.display_scalar_kind(self.day.as_ref())?
+            };
+            kinds.insert(kind.unwrap_or(part.storage_kind()?));
+        }
+        if kinds.len() <= 1 {
+            return Ok(value);
+        }
+        node.meta.value_kind = Some(model::StorageKind::Any);
+        self.allocate(node)
     }
     fn expression(
         &mut self,
@@ -501,7 +537,10 @@ impl View<'_> {
         }));
         // Compute the window on its own population, then use fact identity to
         // carry its value through filters, aggregate consumers and composition.
-        let parent = self.expression(owner, formula, identity.clone())?;
+        let mut parent = self.expression(owner, formula, identity.clone())?;
+        if matches!(&window.kind, ExpressionKind::Top { .. }) {
+            parent = self.exact_key(parent)?;
+        }
         let (key, value, source) = self.independent(|view| {
             let key = view.expression(owner, formula, identity)?;
             if let Expression { kind: ExpressionKind::Top { value, by, other, limit, .. }, .. } = *window {
@@ -510,7 +549,7 @@ impl View<'_> {
                 let fallback = view.expression(owner, formula, other)?;
                 let (_, value) = view.load(owner)?;
                 let tagged = matches!(value.r#type,
-                    super::values::StaticType::Metric(dtype) if bindings::has_nominal(&dtype.result));
+                    super::values::StaticType::Metric(dtype) if dtype.result.needs_fact_key());
                 view.rank_categories(source, key, category, score, fallback, limit, tagged)
             } else {
                 let value = view.expression(owner, formula, Expr::Node(window))?;
@@ -543,6 +582,7 @@ impl View<'_> {
         use crate::formula::Expression;
         // Evaluate each operand at the receiver grain before grouping its
         // category. This also preserves filters and already grouped inputs.
+        let identity = self.exact_key(identity)?;
         let id = self.plan(
             model::Plan::Result {
                 result_source: population,
@@ -563,7 +603,7 @@ impl View<'_> {
         for (name, expression) in columns {
             plan.schema.push(model::Column {
                 name: name.into(),
-                kind: model::StorageKind::Variant,
+                kind: model::StorageKind::Any,
                 nullable: true,
                 expression: Some(expression),
                 ..Default::default()
@@ -835,13 +875,13 @@ impl View<'_> {
             identity: Some("value".into()),
             schema: vec![model::Column {
                 name: "value".into(),
-                kind: model::StorageKind::Variant,
+                kind: model::StorageKind::Any,
                 nullable: false,
                 unique: true,
                 physical: None,
                 expression: Some(identity),
-                unused: false,
                 type_key: None,
+                fact_key_column: None,
             }],
             fact_domain: None,
         });
@@ -934,7 +974,7 @@ impl View<'_> {
                                 },
                             })),
                         )?;
-                        let branch = if population.grouping().is_some() {
+                        let branch = if population.grouping().is_some() || population.plan().is_none() {
                             self.plan(
                                 model::Plan::Result {
                                     result_source: population,
@@ -988,7 +1028,7 @@ impl View<'_> {
                 };
                 Ok(model::Source::relation(id))
             }
-            Source::Product { left, right } => {
+            Source::Product { left, right, roles: names } => {
                 let key = format!("product:{}", self.source_key(source, formula)?);
                 let id = if let Some(id) = self.nominal_plans.get(&key) {
                     *id
@@ -1038,6 +1078,7 @@ impl View<'_> {
                         model::Plan::Cross {
                             left: roles[0],
                             right: roles[1],
+                            roles: names.clone(),
                         },
                         identity,
                     );
@@ -1075,6 +1116,15 @@ impl View<'_> {
                     *plan
                 } else {
                     let input = self.source(owner, formula, input)?;
+                    let Expr::Input(key_cell) = key else {
+                        return Err("image key must refer to its metric cell".into());
+                    };
+                    let (_, value) = self.load(key_cell)?;
+                    let StaticType::Metric(dtype) = value.r#type else {
+                        return Err("image key is not a metric".into());
+                    };
+                    let kind = dtype.result.display_scalar_kind(self.day.as_ref())?
+                        .unwrap_or(dtype.result.storage_kind()?);
                     let key = self.expression(owner, formula, key.clone())?;
                     let population = model::Source::Group {
                         key: Some(source_key.clone()),
@@ -1089,6 +1139,7 @@ impl View<'_> {
                         key,
                     );
                     self.plans[plan - 1].name = "Image".into();
+                    self.plans[plan - 1].schema[0].kind = kind;
                     self.nominal_plans.insert(source_key, plan);
                     plan
                 };

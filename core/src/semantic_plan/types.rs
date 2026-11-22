@@ -277,10 +277,6 @@ impl Type {
         }
     }
 
-    pub(crate) fn can_contain_unit(&self) -> Result<bool> {
-        Ok(!self.disjoint(&Self::builtin(BuiltinKind::Unit))?)
-    }
-
     pub(crate) fn predicate(&self) -> Option<Predicate> {
         match self.set_node()? {
             Node::Refinement { predicate, .. } => Some(*predicate),

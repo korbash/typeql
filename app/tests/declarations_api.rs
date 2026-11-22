@@ -1405,7 +1405,7 @@ return Event:with_namespace(ns:only{'id','amount'})"#,
     let fixture = json!({"tables":[table("old_events",json!([{"native_id":"same","units":200},{"native_id":"other","units":0}])),table("current_events",json!([{"native_id":"same","units":3}]))],"queries":[{"name":"independent sources","sql":sql,"parameters":[],"expected":[{"id":"old/same","amount":2},{"id":"old/other","amount":0},{"id":"current/same","amount":3}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
     assert_eq!(
-        sql.matches("ROW_NUMBER() OVER (ORDER BY NULL)").count(),
+        sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(").count(),
         2,
         "one CTE per explicit source: {sql}"
     );
@@ -1454,12 +1454,34 @@ return Item"#
     let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
     let sql = query["sql"].as_str().unwrap();
     assert_eq!(
-        sql.matches("ROW_NUMBER() OVER (ORDER BY NULL)").count(),
+        sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(").count(),
         1,
         "{sql}"
     );
     let fixture = json!({"tables":[{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"}],"rows":[{"id":1,"amount":0},{"id":2,"amount":0}]}],"queries":[{"name":"repeated source","sql":sql,"parameters":[],"expected":[{"id":1,"amount":0},{"id":2,"amount":0}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn physical_table_rejects_colliding_column_names() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"local tq = require('typeql')
+local ns = tq.namespace('column_collision')
+ns.Item = tq.dimension()
+local Item = ns.Item:with_namespace(ns)
+Item:declare('Code', tq.String)
+Item:declare('code', tq.String)
+Item:materialized_as{database='main', table='items'}
+return tq.Unit"#,
+    )]);
+    let report = model.rebuild();
+    let errors = report["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{report}");
+    assert_eq!(
+        errors[0]["message"],
+        "metrics Code and code map to the same physical column CODE",
+    );
 }
 
 #[test]
