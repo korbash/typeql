@@ -1,8 +1,8 @@
 const AGGREGATE_SOURCE: &str = r#"
 local tq=require('typeql')
 local schema=tq.namespace('observations')
-schema.Group=tq.dimension(tq.Number)
-schema.Observation=tq.dimension(tq.Number)
+schema.Group=tq.dimension()
+schema.Observation=tq.dimension()
 local Group=schema.Group.with_namespace(schema)
 local Observation=schema.Observation.with_namespace(schema)
 Group:declare('id',tq.Number,{inverse=true})
@@ -356,10 +356,10 @@ fn e2_aggregates_published_on_bots_preserve_their_exact_domain() {
     let source = r#"
 local tq=require('typeql')
 local schema=tq.namespace('actors')
-local User=tq.dimension(tq.Number)
+local User=tq.dimension()
 schema.User=User
-local Bot=tq.dimension(tq.Number,{parent=User})
-local Deal=tq.dimension(tq.Number)
+local Bot=tq.dimension(User)
+local Deal=tq.dimension()
 schema.Bot=Bot;schema.Deal=Deal
 local user,deal=User.with_namespace(schema),Deal.with_namespace(schema)
 user:declare('id',tq.Number,{inverse=true})
@@ -419,7 +419,7 @@ fn asof_uses_calendar_date_buckets_with_date_keys() {
 local tq=require('typeql')
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 local schema=tq.namespace('calendar')
-local Rate,Event=tq.dimension(tq.Date),tq.dimension(tq.Number)
+local Rate,Event=tq.dimension(),tq.dimension()
 schema.Rate=Rate;schema.Event=Event
 local rate,event=Rate.with_namespace(schema),Event.with_namespace(schema)
 rate:declare('id',tq.Date,{inverse=true})

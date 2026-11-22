@@ -272,11 +272,16 @@ impl ModulePlan {
 
 struct ModuleCapture {
     name: String,
-    roots: Vec<(CellNameKey, CellId)>,
+    roots: Vec<(CellNameKey, CellId, Option<DeclarationLocation>)>,
 }
 
 impl ModuleCapture {
-    fn root(&mut self, input: CellInput, path: &[OutputKey]) -> Result<CellInput> {
+    fn root(
+        &mut self,
+        input: CellInput,
+        path: &[OutputKey],
+        construction: Option<DeclarationLocation>,
+    ) -> Result<CellInput> {
         let CellInput::Cell(cell) = input else {
             return Ok(input);
         };
@@ -286,7 +291,7 @@ impl ModuleCapture {
             format!("{}:{:x}", self.name, Sha256::digest(canonical_key(path)?))
         };
         let key = CellNameKey::Project(ProjectName::ModuleReturn(name));
-        self.roots.push((key.clone(), cell));
+        self.roots.push((key.clone(), cell, construction));
         Ok(CellInput::Name(key))
     }
 }
@@ -770,11 +775,11 @@ impl Store {
         let output = OutputTables::default().capture(
             result.output,
             &mut Vec::new(),
-            &mut |input, path| capture.root(logical(input)?, path),
+            &mut |input, path, construction| capture.root(logical(input)?, path, construction),
             &mut physical,
             true,
         )?;
-        for (key, cell) in capture.roots {
+        for (key, cell, construction) in capture.roots {
             self.cell_put_name(
                 &key,
                 &CellName {
@@ -786,7 +791,8 @@ impl Store {
                             path: result.path.clone(),
                             line: 1,
                         }),
-                    ),
+                    )
+                    .with_construction(construction),
                 },
             )?;
         }
@@ -958,6 +964,7 @@ impl Store {
                         input,
                         shape: LogicalShape::Dimension,
                         view,
+                        ..
                     }),
                 ..
             }) = self.module_definition(&module.name)?
@@ -1304,6 +1311,7 @@ mod returned_dimension_tests {
                     input: DimensionInput::Cell { cell: cell.clone() },
                     shape: LogicalShape::Dimension,
                     view: None,
+                    construction: None,
                 },
                 callables: Default::default(),
                 requires: vec![],

@@ -135,6 +135,7 @@ pub(crate) enum SemanticErrorKind {
     DuplicateDeclaration,
     MetricFamily(String),
     InvalidLiteral,
+    InvalidBaseDimension,
 }
 impl SemanticError {
     pub(crate) fn new(kind: SemanticErrorKind, message: String) -> Self {

@@ -65,7 +65,7 @@ fn separate_project_runtime() {
         project.join("lua/acme/model.lua"),
         r#"local tq = require('typeql')
 local inventory=tq.namespace('inventory')
-inventory.Item=tq.dimension(tq.String)
+inventory.Item=tq.dimension()
 local Item=inventory.Item.with_namespace(inventory)
 Item:declare('id',tq.String,{inverse=true})
 Item:declare('label',tq.String)

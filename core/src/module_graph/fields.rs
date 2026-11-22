@@ -6,7 +6,7 @@ use crate::storage::{CellInput, CellNameKey};
 
 impl Graph {
     pub(super) fn publish_field(&mut self, field: FieldPublication) -> Result<()> {
-        self.publish_metric(field.declaration, true, false, |graph, key, domain| {
+        self.publish_metric(field.declaration, true, false, field.domain_location, |graph, key, domain| {
             let mut result = graph.syntax_cell(field.returns)?;
             if field.nullable {
                 result = graph.nullable_type_input(result)?;
@@ -32,7 +32,7 @@ impl Graph {
     }
 
     pub(super) fn publish_formula(&mut self, formula: FormulaPublication) -> Result<()> {
-        self.publish_metric(formula.declaration, false, false, |graph, _, domain| {
+        self.publish_metric(formula.declaration, false, false, None, |graph, _, domain| {
             let body = graph.syntax_cell(formula.formula.reference)?;
             let mut inputs = vec![CellInput::Cell(domain), CellInput::Cell(body)];
             if let Some(returns) = formula.returns {
@@ -51,8 +51,9 @@ impl Graph {
     fn publish_metric(
         &mut self,
         declaration: MetricPublication,
-        explicit_doc: bool,
+        field: bool,
         generated: bool,
+        domain_location: Option<DeclarationLocation>,
         build: impl FnOnce(&Self, &MetricDeclKey, CellId) -> Result<CellFormula>,
     ) -> Result<()> {
         let MetricPublication {
@@ -66,6 +67,12 @@ impl Graph {
         } = declaration;
         let mut related = Vec::new();
         let publish = || -> Result<_> {
+            if field && !name.as_bytes().split_first().is_some_and(|(first, rest)| {
+                (first.is_ascii_alphabetic() || *first == b'_')
+                    && rest.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            }) {
+                return Err("invalid metric name".into());
+            }
             let namespace = match namespace {
                 Some(namespace) => namespace,
                 None => {
@@ -126,7 +133,12 @@ impl Graph {
                 }
                 return Err(error);
             }
-            let cell = complete_at(build(self, &key, domain)?, &location, Vec::new(), &name)?;
+            let cell = complete_at(
+                build(self, &key, domain)?,
+                &location,
+                domain_location.into_iter().map(Into::into).collect(),
+                &name,
+            )?;
             crate::context::with(|c| {
                 let metadata = NameMetadata::new(
                     c.store.name_owner(Some(&location))?,
@@ -137,7 +149,7 @@ impl Graph {
                         publication: Publication {
                             definition: location.clone(),
                             doc: c.store.name_documentation(&location, doc.as_deref())?,
-                            explicit_doc: explicit_doc.then_some(doc).flatten(),
+                            explicit_doc: field.then_some(doc).flatten(),
                         },
                     },
                 );
@@ -179,7 +191,7 @@ impl Graph {
         declaration: MetricPublication,
         projection: Operation,
     ) -> Result<()> {
-        self.publish_metric(declaration, false, true, |_, _, domain| {
+        self.publish_metric(declaration, false, true, None, |_, _, domain| {
             let body = complete(CellFormula {
                 operation: projection,
                 inputs: vec![CellInput::Cell(domain)],

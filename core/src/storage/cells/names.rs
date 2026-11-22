@@ -775,6 +775,21 @@ impl Store {
         )
     }
 
+    fn cell_dimension_construction(
+        &self,
+        key: &NameKey,
+    ) -> Result<Option<DeclarationLocation>> {
+        let mut key = key.clone();
+        while let Some(binding) = self.cell_get_name(&key)? {
+            if let Some(source) = binding.source {
+                key = source;
+            } else {
+                return Ok(binding.metadata.construction().cloned());
+            }
+        }
+        Ok(None)
+    }
+
     /// A diagnostic is an ordinary Name user of the erroneous operation.
     /// Location and owner remain metadata; no error recipe or reverse index.
     pub(crate) fn cell_publish_error(
@@ -810,6 +825,24 @@ impl Store {
             if let Some(condition) = formula.operation.condition() {
                 if condition.message() == cause.as_str() {
                     cycle_metrics.extend(condition.metrics());
+                }
+            }
+            if cause.kind == crate::error::SemanticErrorKind::InvalidBaseDimension
+                && matches!(
+                    formula.operation,
+                    operation::Operation::Dimension { .. } | operation::Operation::SourceField { .. }
+                )
+            {
+                if let Some(Input::Cell(domain)) = formula.inputs.first() {
+                    if let Some(Formula {
+                        operation: operation::Operation::NamedValue { key, .. },
+                        ..
+                    }) = self.cell_formula(domain)?
+                    {
+                        if let Some(creation) = self.cell_dimension_construction(&key)? {
+                            diagnostic.related = vec![creation.into()];
+                        }
+                    }
                 }
             }
             for input in formula.inputs {

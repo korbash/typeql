@@ -2,7 +2,7 @@
 local tq=require('typeql')
 local schema=tq.namespace('reverse_sources')
 tq.use(schema)
-schema.Event=tq.dimension(tq.String)
+schema.Event=tq.dimension()
 local Event=schema.Event
 local event=Event.with_namespace(schema)
 event:declare('id',tq.product{source=tq.String,native_id=tq.String},{inverse=true})

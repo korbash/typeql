@@ -24,7 +24,6 @@ pub(crate) enum Operation {
     },
     Dimension {
         declaration: NominalDeclKey,
-        identity: Option<String>,
     },
     SourceField {
         key: MetricDeclKey,

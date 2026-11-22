@@ -2,7 +2,7 @@ local tq = require('typeql')
 local example = tq.namespace('example')
 tq.set_default_namespace(example)
 tq.use(example)
-example.Item = tq.dimension(tq.Number)
+example.Item = tq.dimension()
 local Item = example.Item
 Item:declare('id', tq.Number, { inverse = true })
 Item:declare('amount', tq.Number)

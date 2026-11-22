@@ -24,7 +24,7 @@ function M.bind(target, storage, decode, identity)
 end
 
 function M.catalog(schema, namespace, name, id_type, properties, rows)
-  schema[name] = tq.dimension(id_type)
+  schema[name] = tq.dimension()
   local dimension = schema[name]
   local view = dimension.with_namespace(schema)
   view:declare('id', id_type, {inverse=true})

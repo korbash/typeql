@@ -439,18 +439,10 @@ pub(crate) struct DimensionDeclaration {
     pub(crate) reference: String,
     pub(crate) name: String,
     pub(crate) namespace: String,
-    pub(crate) representation: DimensionInput,
+    pub(crate) arguments: usize,
     pub(crate) parent: Option<DimensionInput>,
-    pub(crate) view: Option<DimensionInput>,
+    pub(crate) parent_location: Option<DeclarationLocation>,
     pub(crate) location: DeclarationLocation,
-    pub(crate) identity_name: Option<String>,
-    #[serde(default = "true_flag")]
-    pub(crate) has_identity: bool,
-    pub(crate) doc: Option<String>,
-}
-
-fn true_flag() -> bool {
-    true
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -482,6 +474,7 @@ pub(crate) struct FieldPublication {
     #[serde(flatten)]
     pub(crate) declaration: MetricPublication,
     pub(crate) returns: DimensionInput,
+    pub(crate) domain_location: Option<DeclarationLocation>,
     #[serde(default)]
     pub(crate) nullable: bool,
     #[serde(default)]
@@ -536,6 +529,7 @@ pub(crate) struct ExportDeclaration {
     pub(crate) callable: Option<CallableDeclaration>,
     pub(crate) doc: Option<String>,
     pub(crate) location: DeclarationLocation,
+    pub(crate) construction: Option<DeclarationLocation>,
     #[serde(default)]
     pub(crate) invalid: bool,
 }
@@ -585,6 +579,8 @@ pub enum LuaValue<Input, Physical = PhysicalInput> {
         input: Input,
         shape: LogicalShape,
         view: Option<NamespaceView>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        construction: Option<DeclarationLocation>,
     },
     Fact {
         dtype: Input,
@@ -618,7 +614,11 @@ impl OutputTables {
         &mut self,
         value: LuaValue<Input, Physical>,
         path: &mut Vec<OutputKey>,
-        logical: &mut impl FnMut(Input, &[OutputKey]) -> Result<Saved, crate::CoreError>,
+        logical: &mut impl FnMut(
+            Input,
+            &[OutputKey],
+            Option<DeclarationLocation>,
+        ) -> Result<Saved, crate::CoreError>,
         physical: &mut impl FnMut(Physical) -> Result<Binding, crate::CoreError>,
         module: bool,
     ) -> Result<LuaValue<Saved, Binding>, crate::CoreError> {
@@ -632,10 +632,16 @@ impl OutputTables {
                 | Datum::String(_)),
             ) => Literal(value),
             Literal(Datum::Null) if !module => Literal(Datum::Null),
-            Symbolic { input, shape, view } => Symbolic {
-                input: logical(input, path)?,
+            Symbolic {
+                input,
                 shape,
                 view,
+                construction,
+            } => Symbolic {
+                input: logical(input, path, construction)?,
+                shape,
+                view,
+                construction: None,
             },
             Fact {
                 dtype,
@@ -643,7 +649,7 @@ impl OutputTables {
                 unit,
                 annotated,
             } => Fact {
-                dtype: logical(dtype, path)?,
+                dtype: logical(dtype, path, None)?,
                 literal,
                 unit,
                 annotated,

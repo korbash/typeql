@@ -3,7 +3,9 @@
 use super::*;
 #[cfg(test)]
 use crate::formula::ExpressionKind;
-use crate::lua_boundary::{DimensionInput, MemoValue, OutputKey as Key, OutputTables};
+use crate::lua_boundary::{
+    DeclarationLocation, DimensionInput, MemoValue, OutputKey as Key, OutputTables,
+};
 #[cfg(test)]
 use crate::semantic_plan::Type;
 
@@ -12,10 +14,15 @@ struct Capture<'a> {
     db: &'a Store,
     call: String,
     anonymous: BTreeMap<CellId, CellNameKey>,
-    roots: Vec<(CellNameKey, CellId)>,
+    roots: Vec<(CellNameKey, CellId, Option<DeclarationLocation>)>,
 }
 impl Capture<'_> {
-    fn leaf(&mut self, input: CellInput, path: &[Key]) -> Result<CellNameKey> {
+    fn leaf(
+        &mut self,
+        input: CellInput,
+        path: &[Key],
+        construction: Option<DeclarationLocation>,
+    ) -> Result<CellNameKey> {
         match input {
             CellInput::Name(key) => Ok(key),
             CellInput::Cell(cell) => {
@@ -32,7 +39,7 @@ impl Capture<'_> {
                     name,
                 });
                 self.anonymous.insert(cell.clone(), key.clone());
-                self.roots.push((key.clone(), cell));
+                self.roots.push((key.clone(), cell, construction));
                 Ok(key)
             }
         }
@@ -59,14 +66,14 @@ pub(super) fn capture(
             containers.capture(
                 value,
                 &mut vec![Key::Return(index)],
-                &mut |input, path| capture.leaf(resolve(input)?, path),
+                &mut |input, path, construction| capture.leaf(resolve(input)?, path, construction),
                 &mut |_| Err("memo outputs cannot contain physical bindings".into()),
                 false,
             )
         })
         .collect::<Result<Vec<_>>>()?;
     // No partial cache roots if a later output is unsupported.
-    for (key, cell) in capture.roots {
+    for (key, cell, construction) in capture.roots {
         db.cell_put_name(
             &key,
             &CellName {
@@ -75,7 +82,8 @@ pub(super) fn capture(
                 metadata: NameMetadata::new(
                     caller.clone(),
                     NameProvenance::CallResult { declaration: None },
-                ),
+                )
+                .with_construction(construction),
             },
         )?;
     }
@@ -260,11 +268,13 @@ mod tests {
                     input: DimensionInput::Cell { cell: cell.clone() },
                     shape: LogicalShape::Metric,
                     view: None,
+                    construction: None,
                 },
                 MemoValue::Symbolic {
                     input: DimensionInput::Cell { cell: cell.clone() },
                     shape: LogicalShape::Metric,
                     view: None,
+                    construction: None,
                 },
             ]
         };
@@ -361,6 +371,7 @@ pub(super) fn project(
             input: key,
             shape,
             view,
+            ..
         } => {
             let input = reference(db, key)?;
             match handles
@@ -372,6 +383,7 @@ pub(super) fn project(
                     input,
                     shape: *shape,
                     view: view.clone(),
+                    construction: None,
                 },
             }
         }

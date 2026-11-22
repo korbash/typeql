@@ -171,7 +171,7 @@ async fn http_disconnect_cancels_sql_and_releases_query_limit() {
         directory.0.join("model.lua"),
         r#"local tq=require('typeql')
 local ns=tq.namespace('core')
-ns.Item=tq.dimension(tq.Number)
+ns.Item=tq.dimension()
 local Item=ns.Item.with_namespace(ns)
 Item:declare('id',tq.Number,{inverse=true})
 Item:declare('field',tq.String)

@@ -969,7 +969,7 @@ local field_type = require("external")
 local count = io.open("builds", "a"); count:write("x"); count:close()
 print("builder diagnostic")
 local ns=tq.namespace('fixture')
-ns.Model=tq.dimension(tq.String)
+ns.Model=tq.dimension()
 tq.use(ns)
 ns.Model.with_namespace(ns):declare('field',tq[field_type])
 local field=ns.Model.field
@@ -1066,7 +1066,7 @@ return true
         let fixture = Fixture::new();
         let file = "lua/sample/project.lua";
         let path = fixture.root.join(file);
-        let source = "local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.Number)\nlocal Row=ns.Model.with_namespace(ns);Row:declare('raw',tq.String);local metric=Row.raw\n--- First export\nRow.first=metric\n--- Second export\nRow.second=metric\n--- Source fallback\nRow:declare('explicit',tq.Bool,{doc='Explicit parameter'})\nRow:declare('base',tq.Number)\ntq.use(ns)\nlocal calculated=ns.Model.base+1\n--- Calculated export\nRow.calculated=calculated\n--- Calculation alias\nRow.calculated_alias=calculated\n--- Multiline export\nRow:declare('multiline',\n tq.Number\n)\nfor i=1,2 do Row:declare(\"dynamic_\"..i,tq.String,{doc=\"Dynamic \"..i}) end\nRow.applied=ns.Model.first\nlocal explicit_doc=ns.Model.explicit\nreturn true\n";
+        let source = "local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension()\nlocal Row=ns.Model.with_namespace(ns);Row:declare('raw',tq.String);local metric=Row.raw\n--- First export\nRow.first=metric\n--- Second export\nRow.second=metric\n--- Source fallback\nRow:declare('explicit',tq.Bool,{doc='Explicit parameter'})\nRow:declare('base',tq.Number)\ntq.use(ns)\nlocal calculated=ns.Model.base+1\n--- Calculated export\nRow.calculated=calculated\n--- Calculation alias\nRow.calculated_alias=calculated\n--- Multiline export\nRow:declare('multiline',\n tq.Number\n)\nfor i=1,2 do Row:declare(\"dynamic_\"..i,tq.String,{doc=\"Dynamic \"..i}) end\nRow.applied=ns.Model.first\nlocal explicit_doc=ns.Model.explicit\nreturn true\n";
         fs::write(&path, source).unwrap();
         let mut worker = fixture.worker();
         let explorer = Explorer {
@@ -1293,7 +1293,7 @@ return true
     fn saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings() {
         let fixture = Fixture::new();
         let file = "lua/sample/project.lua";
-        let source="local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.Number)\nns.Model.with_namespace(ns):declare('raw',tq.String)\nlocal metric=ns.Model.with_namespace(ns).raw\n--- First export\nns.Model.with_namespace(ns).first=metric\n--- Second export\nns.Model.with_namespace(ns).second=metric\ntq.use(ns)\nns.applied=ns.Model.first\nreturn true\n";
+        let source="local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension()\nns.Model.with_namespace(ns):declare('raw',tq.String)\nlocal metric=ns.Model.with_namespace(ns).raw\n--- First export\nns.Model.with_namespace(ns).first=metric\n--- Second export\nns.Model.with_namespace(ns).second=metric\ntq.use(ns)\nns.applied=ns.Model.first\nreturn true\n";
         fs::write(fixture.root.join(file), source).unwrap();
         let explorer = Explorer {
             url: "http://localhost:4311".into(),
@@ -1540,7 +1540,7 @@ return true
         ] {
             let fixture = Fixture::new();
             let path = fixture.root.join("lua/sample/project.lua");
-            let valid = "local count=assert(io.open('builds','a'));count:write('x');count:close()\nlocal tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.String)\nlocal Row=ns.Model.with_namespace(ns);Row:declare('field',tq.String)\nRow.applied=ns.Model.field\ntq.use(ns)\ntq.use(ns,{only={'field'}})\nreturn true\n";
+            let valid = "local count=assert(io.open('builds','a'));count:write('x');count:close()\nlocal tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension()\nlocal Row=ns.Model.with_namespace(ns);Row:declare('field',tq.String)\nRow.applied=ns.Model.field\ntq.use(ns)\ntq.use(ns,{only={'field'}})\nreturn true\n";
             fs::write(&path, valid).unwrap();
             let mut worker = fixture.worker();
             let initial = fixture.hover_at(
@@ -1632,7 +1632,7 @@ return true
         let independent_source = |dtype: &str| {
             format!(
             "local tq=require('typeql'); local ns=tq.namespace('independent'); \
-             ns.Row=tq.dimension(tq.String); ns.Row.with_namespace(ns):declare('field',tq.{dtype}); \
+             ns.Row=tq.dimension(); ns.Row.with_namespace(ns):declare('field',tq.{dtype}); \
              tq.use(ns); local observed=ns.Row.field; return ns.Row"
         )
         };
@@ -1691,7 +1691,7 @@ return true
     fn saved_editor_roles_and_derived_provenance_use_declarations() {
         let fixture = Fixture::new();
         let path = fixture.root.join("lua/sample/project.lua");
-        let source = "local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.Number)\ntq.use(ns)\nlocal model=ns.Model.with_namespace(ns)\nmodel:declare('field',tq.String)\nns.View=model:filter(model.field:eq('x'))\nlocal value=ns.View.field\nreturn ns.View\n";
+        let source = "local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension()\ntq.use(ns)\nlocal model=ns.Model.with_namespace(ns)\nmodel:declare('field',tq.String)\nns.View=model:filter(model.field:eq('x'))\nlocal value=ns.View.field\nreturn ns.View\n";
         fs::write(&path, source).unwrap();
         let mut worker = fixture.worker();
         for (needle, expected) in [
@@ -2034,7 +2034,7 @@ return true
         }
         factory.push_str("}\nreturn true\n");
         for module in 0..modules {
-            let mut source=format!("local tq=require('typeql')\nlocal helper=tq.String\nlocal ns=tq.namespace('m{module}');ns.Model=tq.dimension(tq.Number);tq.use(ns)\n");
+            let mut source=format!("local tq=require('typeql')\nlocal helper=tq.String\nlocal ns=tq.namespace('m{module}');ns.Model=tq.dimension();tq.use(ns)\n");
             for field in 0..100 {
                 let kind = if field < 2 { "helper" } else { "tq.String" };
                 source.push_str(&format!(
@@ -2095,7 +2095,7 @@ return true
     #[test]
     fn editing_a_required_module_refreshes_declarations() {
         let fixture = Fixture::new();
-        let model = "local tq=require('typeql')\nlocal ns=tq.namespace('first');ns.Model=tq.dimension(tq.Number)\nns.Model.with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal field=ns.Model.field\nreturn ns.Model\n";
+        let model = "local tq=require('typeql')\nlocal ns=tq.namespace('first');ns.Model=tq.dimension()\nns.Model.with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal field=ns.Model.field\nreturn ns.Model\n";
         let path = fixture.root.join("lua/sample/first.lua");
         fs::write(&path, model).unwrap();
         fs::write(
@@ -2159,9 +2159,9 @@ return true
     fn changed_constructor_outputs() -> (Fixture, Worker) {
         let fixture = Fixture::new();
         let first_path = fixture.root.join("lua/sample/first.lua");
-        let first = "local tq=require('typeql')\nreturn function() local ns=tq.namespace('first');ns.Row=tq.dimension(tq.String);local Row=ns.Row.with_namespace(ns);Row:declare('raw',tq.String);Row.field=Row.raw;return Row.field end\n";
+        let first = "local tq=require('typeql')\nreturn function() local ns=tq.namespace('first');ns.Row=tq.dimension();local Row=ns.Row.with_namespace(ns);Row:declare('raw',tq.String);Row.field=Row.raw;return Row.field end\n";
         fs::write(&first_path, first).unwrap();
-        fs::write(fixture.root.join("lua/sample/second.lua"), "local tq=require('typeql')\nreturn function() local ns=tq.namespace('second');ns.Row=tq.dimension(tq.String);local Row=ns.Row.with_namespace(ns);Row:declare('raw',tq.String);Row.field=Row.raw;return Row.field end\n").unwrap();
+        fs::write(fixture.root.join("lua/sample/second.lua"), "local tq=require('typeql')\nreturn function() local ns=tq.namespace('second');ns.Row=tq.dimension();local Row=ns.Row.with_namespace(ns);Row:declare('raw',tq.String);Row.field=Row.raw;return Row.field end\n").unwrap();
         fs::write(fixture.root.join("lua/sample/project.lua"), "local first=require('sample.first');local second=require('sample.second');first();second();return true\n").unwrap();
         let mut worker = fixture.worker();
         let initial = fixture.hover_at(&mut worker, "lua/sample/first.lua", ".field=Row.raw");

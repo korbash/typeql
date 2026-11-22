@@ -1,7 +1,7 @@
 const WINDOW_READINGS: &str = r#"
 local tq=require('typeql')
 local schema=tq.namespace('readings')
-schema.Reading=tq.dimension(tq.Integer)
+schema.Reading=tq.dimension()
 local Reading=schema.Reading.with_namespace(schema)
 Reading:declare('key',tq.Integer,{inverse=true})
 Reading:declare('id',tq.Integer)

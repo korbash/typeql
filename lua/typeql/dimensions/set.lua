@@ -42,7 +42,8 @@ function M.name(value)
   return shape.name or shape.display or '<symbolic dimension>'
 end
 local function expression(method,a,b,fields)
-  return symbol{formula={operation=method,left=a,right=b,fields=fields}}
+  return symbol{definition=require('typeql.dimensions.scope').location(),
+    formula={operation=method,left=a,right=b,fields=fields}}
 end
 M.union=function(a,b) return expression('union',a,b) end
 M.intersection=function(a,b) return expression('intersection',a,b) end

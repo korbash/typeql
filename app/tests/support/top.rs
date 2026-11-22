@@ -167,8 +167,8 @@ fn saved_top_ranks_summed_categories_and_labels_every_original_row() {
 const NOMINAL_TOP: &str = r#"
 local tq=require('typeql')
 local ns=tq.namespace('rank_fixture')
-ns.Sensor=tq.dimension(tq.String)
-ns.Reading=tq.dimension(tq.Integer)
+ns.Sensor=tq.dimension()
+ns.Reading=tq.dimension()
 local Reading=ns.Reading.with_namespace(ns)
 Reading:declare('key',tq.Integer,{inverse=true})
 Reading:declare('sensor',ns.Sensor|nil)

@@ -218,6 +218,7 @@ mod tests {
                 input,
                 shape: crate::lua_boundary::LogicalShape::Dimension,
                 view: None,
+                construction: None,
             };
             let mut handles = Vec::new();
             serde_json::to_value(

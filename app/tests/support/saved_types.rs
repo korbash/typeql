@@ -126,7 +126,7 @@ fn saved_type_inspection_preserves_temporal_precision_and_nullable_windows() {
         r#"
 local tq=require('typeql')
 local ns=tq.namespace('input')
-ns.Event=tq.dimension(tq.Number)
+ns.Event=tq.dimension()
 local Event=ns.Event.with_namespace(ns)
 for name,dtype in pairs{
   id=tq.Integer, at=tq.Time, maybe=tq.Time|nil, duration=tq.Hours,
@@ -178,7 +178,7 @@ out.duration_sum=tq.hours(1)+Event.duration
 out.maybe_shift=Event.maybe:to_hour()+tq.hours(1)
 local shift=tq.hours(1)
 for _,name in ipairs{'First','Second'} do
-  ns[name]=tq.dimension(tq.Number)
+  ns[name]=tq.dimension()
   local row=ns[name].with_namespace(ns)
   row:declare('at',tq.Hour)
   local shifted=row.with_namespace(tq.namespace('observed'))
@@ -270,7 +270,7 @@ fn saved_types_follow_guards_and_keep_the_exact_falsy_and_null_branches() {
         r#"
 local tq=require('typeql')
 local ns=tq.namespace('input')
-ns.Row=tq.dimension(tq.Number)
+ns.Row=tq.dimension()
 local Row=ns.Row.with_namespace(ns)
 for name,dtype in pairs{value=tq.Number|nil,other=tq.Number,flag=tq.Bool|nil,text=tq.String|nil,
   null_input=(tq.Empty|nil)} do Row:declare(name,dtype) end
@@ -368,8 +368,8 @@ fn saved_product_roles_constants_and_nested_projection_types_are_exact() {
         r#"
 local tq=require('typeql')
 local ns=tq.use('records')
-ns.A=tq.dimension(tq.Number)
-ns.B=tq.dimension(tq.String)
+ns.A=tq.dimension()
+ns.B=tq.dimension()
 local A,B=ns.A,ns.B
 local row=A.with_namespace(ns)
 row:declare('is_null',tq.String)
@@ -492,10 +492,10 @@ local base=tq.use('original')
 local alternate=tq.use('specific')
 local alias=tq.use('alias')
 local renamed=tq.use('computed',{rename={extra='double_price',price='string_price'}})
-base.User=tq.dimension(tq.Number)
-base.Bot=tq.dimension(tq.Number,{parent=base.User})
-base.Other=tq.dimension(tq.String)
-base.Outsider=tq.dimension(tq.String)
+base.User=tq.dimension()
+base.Bot=tq.dimension(base.User)
+base.Other=tq.dimension()
+base.Outsider=tq.dimension()
 local User,Bot=base.User,base.Bot
 local user,bot=User.with_namespace(base),Bot.with_namespace(base)
 local out=tq.namespace('observed')
@@ -537,7 +537,7 @@ local flags=tq.one_of{User,base.Other}
 flags.with_namespace(renamed).is_bot=flags:is(Bot)
 user_out.renamed_flag=User.with_namespace(renamed:only{'is_bot'}).is_bot
 local family=(User|base.Other).with_namespace(alternate)
-family:declare('family',tq.Number)
+family.family=7
 user_out.family=User.with_namespace(alternate).family
 user_out.family_scaled=User.with_namespace(alternate).family*2
 base.Other.with_namespace(out).family_other=base.Other.with_namespace(alternate).family
@@ -580,10 +580,10 @@ fn saved_membership_types_are_total_and_nominal_branches_keep_their_carriers() {
         r#"
 local tq=require('typeql')
 local ns=tq.use('participants')
-ns.Person=tq.dimension(tq.String)
-ns.Machine=tq.dimension(tq.String)
-ns.Row=tq.dimension(tq.Number)
-ns.View=tq.dimension(tq.Number)
+ns.Person=tq.dimension()
+ns.Machine=tq.dimension()
+ns.Row=tq.dimension()
+ns.View=tq.dimension()
 local Person,Machine=ns.Person,ns.Machine
 local Row,View=ns.Row.with_namespace(ns),ns.View.with_namespace(ns)
 Person.with_namespace(ns):declare('bonus',tq.Number|nil)
@@ -651,10 +651,10 @@ fn saved_identity_lookups_aggregate_results_and_inverse_references_keep_exact_re
 local tq=require('typeql')
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 local ns=tq.use('input')
-ns.Calendar=tq.dimension(tq.Day)
-ns.Event=tq.dimension(tq.Number)
-ns.User=tq.dimension(tq.Number)
-ns.Purchase=tq.dimension(tq.Number)
+ns.Calendar=tq.dimension()
+ns.Event=tq.dimension()
+ns.User=tq.dimension()
+ns.Purchase=tq.dimension()
 local calendar=ns.Calendar.with_namespace(ns)
 local event=ns.Event.with_namespace(ns)
 local user=ns.User.with_namespace(ns)

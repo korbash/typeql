@@ -2,7 +2,7 @@ local tq=require('typeql')
 
 return function(name)
   local ns=tq.file_namespace(name)
-  ns.Reading=tq.dimension(tq.Number)
+  ns.Reading=tq.dimension()
   local Reading=ns.Reading.with_namespace(ns)
   Reading:declare('id',tq.Number,{inverse=true})
   Reading:declare('day',tq.Day)

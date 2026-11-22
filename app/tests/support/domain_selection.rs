@@ -1,5 +1,5 @@
 // D.5–7: public declarations exercise the one shared Rust selection path.
-const DOMAINS:&str="local tq=require('typeql');local ns=tq.namespace('core');ns.A=tq.dimension(tq.Number);ns.B=tq.dimension(tq.Number);ns.C=tq.dimension(tq.Number);local A,B,C=ns.A,ns.B,ns.C;ns.Bot=tq.dimension(tq.Number,{parent=A});local Bot=ns.Bot;tq.set_default_namespace(ns);tq.use(ns);";
+const DOMAINS:&str="local tq=require('typeql');local ns=tq.namespace('core');ns.A=tq.dimension();ns.B=tq.dimension();ns.C=tq.dimension();local A,B,C=ns.A,ns.B,ns.C;ns.Bot=tq.dimension(A);local Bot=ns.Bot;tq.set_default_namespace(ns);tq.use(ns);";
 fn metric_cells(report: &Value, namespace: &str, name: &str) -> Vec<String> {
     report["names"]
         .as_array()
@@ -91,7 +91,7 @@ return Outside"
 #[test]
 fn d5_equal_domains_written_differently_repeat_the_exact_key() {
     for domains in [("A|B", "B|A|A"), ("A|B", "A|(B|A)")] {
-        let source=format!("{DOMAINS}local X={};local Y={};X:declare('value',tq.Number);Y:declare('value',tq.String);return true",domains.0,domains.1);
+        let source=format!("{DOMAINS}local X={};local Y={};X.value=1;Y.value='text';return true",domains.0,domains.1);
         let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
         assert!(
             report["errors"].to_string().contains("duplicate"),
@@ -118,8 +118,8 @@ fn d5_equal_domains_written_differently_repeat_the_exact_key() {
 #[test]
 fn d5_crossing_and_unknown_domains_fail_registration_even_when_hidden() {
     for (declarations, reason) in [
-  ("local X=A|B;local Y=B|C;X:declare('value',tq.Number);Y:declare('value',tq.String)", "overlap without nesting"),
-  ("ns.X=tq.dimension(tq.Number,{parent=A});ns.Y=tq.dimension(tq.Number,{parent=A});ns.X:declare('value',tq.Number);ns.Y:declare('value',tq.String)", "compatibility is not proved"),
+  ("local X=A|B;local Y=B|C;X.value=1;Y.value='text'", "overlap without nesting"),
+  ("ns.X=tq.dimension(A);ns.Y=tq.dimension(A);ns.X:declare('value',tq.Number);ns.Y:declare('value',tq.String)", "compatibility is not proved"),
  ] {
  let source=format!("{DOMAINS}{declarations};tq.use(ns,{{hide={{'value'}}}});return true");
  let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert!(report["errors"].to_string().contains(&format!("incompatible metric domains core.value: {reason}")),"{report}");
@@ -328,7 +328,7 @@ fn d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_
 }
 #[test]
 fn d7_hover_completion_definition_and_execution_share_domain_selection() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.A=tq.dimension(tq.Number)\nns.Bot=tq.dimension(tq.Number,{parent=ns.A})\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.A.value=10\nns.Bot.value='bot'\nlocal out=tq.namespace('out')\nns.Bot.with_namespace(out).chosen=ns.Bot.value\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.A=tq.dimension()\nns.Bot=tq.dimension(ns.A)\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.A.value=10\nns.Bot.value='bot'\nlocal out=tq.namespace('out')\nns.Bot.with_namespace(out).chosen=ns.Bot.value\nreturn true\n";
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -435,7 +435,7 @@ fn d7_selected_name_cycles_keep_the_original_cause_and_repair_without_consumer_l
 }
 #[test]
 fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
-    let provider = format!("{DOMAINS}ns.Subject=tq.dimension(tq.Number,{{parent=A}});return true");
+    let provider = format!("{DOMAINS}ns.Subject=tq.dimension(A);return true");
     let consumer="local tq=require('typeql');local core=tq.namespace('core');local f=assert(io.open('executions','ab'));f:write('x');f:close();core.Subject.with_namespace(tq.namespace('out')):declare('value',tq.Number);return true";
     let reader="local tq=require('typeql');local core=tq.namespace('core');tq.use('out');local f=assert(io.open('reads','ab'));f:write('x');f:close();core.Subject.with_namespace(tq.namespace('results')).dependent=core.Subject.value+1;return true";
     let entry =
@@ -448,7 +448,7 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
     ]);
     let first = model.rebuild();
     assert_eq!(first["errors"], json!([]), "{}", first["errors"]);
-    let new_source = provider.replace("{parent=A}", "{parent=B}");
+    let new_source = provider.replace("ns.Subject=tq.dimension(A)", "ns.Subject=tq.dimension(B)");
     let changed = model.save("demo/provider.lua", &new_source);
     assert_eq!(changed["errors"], json!([]), "{}", changed["errors"]);
     let fresh = Model::new(&[
@@ -515,7 +515,7 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
     assert_eq!(metric_cells(&restored, "out", "value").len(), 1);
     assert_eq!(fs::read(model.0.join("executions")).unwrap(), b"xy");
     let collision_source = provider.replace(
-        "ns.Subject=tq.dimension(tq.Number,{parent=A})",
+        "ns.Subject=tq.dimension(A)",
         "ns.Subject=B;B.with_namespace(tq.namespace('out')).value=2",
     );
     let collision = model.save("demo/provider.lua", &collision_source);
@@ -544,9 +544,9 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
 const EXACT_DOMAINS: &str = r#"
 local tq = require('typeql')
 local core = tq.namespace('people')
-core.User = tq.dimension(tq.Number)
-core.Other = tq.dimension(tq.Number)
-core.Third = tq.dimension(tq.Number)
+core.User = tq.dimension()
+core.Other = tq.dimension()
+core.Third = tq.dimension()
 local User = core.User
 User.with_namespace(core):declare('email', tq.String | nil)
 User.with_namespace(core):declare('phone', tq.String | nil)
@@ -678,7 +678,7 @@ return true"
 
 #[test]
 fn d5_exact_filters_with_the_same_type_keep_separate_registrations() {
-    let source = format!("{EXACT_DOMAINS}Email.with_namespace(slots):declare('value', tq.Number)\nPhone.with_namespace(slots):declare('value', tq.Number)\nreturn true");
+    let source = format!("{EXACT_DOMAINS}Email.with_namespace(slots).value=1\nPhone.with_namespace(slots).value=2\nreturn true");
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
     let cells = metric_cells(&report, "slots", "value");
@@ -690,10 +690,20 @@ fn d5_exact_filters_with_the_same_type_keep_separate_registrations() {
         left["result"]["type"]["Metric"]["domain"],
         right["result"]["type"]["Metric"]["domain"]
     );
-    assert_ne!(
-        left["formula"]["literals"]["key"]["domain"],
-        right["formula"]["literals"]["key"]["domain"]
-    );
+    let key = |cell: &str| {
+        report["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row[0] == "slots" && row[2]["cell"] == cell)
+            .unwrap()[1]
+            .as_str()
+            .unwrap()
+            .split_once('\0')
+            .unwrap()
+            .1
+    };
+    assert_ne!(key(&cells[0]), key(&cells[1]));
     let errors = report["errors"].as_array().unwrap();
     assert!(
         errors.iter().any(|error| error["message"]
@@ -1047,8 +1057,8 @@ fn d5_proven_empty_filters_with_disjoint_upper_types_are_duplicate_domains() {
     let source = r#"
 local tq=require('typeql')
 local ns=tq.use('empty')
-ns.A=tq.dimension(tq.Number)
-ns.B=tq.dimension(tq.Number)
+ns.A=tq.dimension()
+ns.B=tq.dimension()
 local A=ns.A.with_namespace(ns)
 local B=ns.B.with_namespace(ns)
 A:declare('id',tq.Number)

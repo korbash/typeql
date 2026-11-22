@@ -9,7 +9,7 @@ return function(label,mode,copies)
   local schema=tq.namespace(label)
   local current_role='current_'..label:gsub('[^%w_]','_')
   local old_role='old_'..label:gsub('[^%w_]','_')
-  local Event=tq.dimension(tq.String)
+  local Event=tq.dimension()
   schema.Event=Event
   local event=Event.with_namespace(schema)
   event:declare('id',Identity,{inverse=true})

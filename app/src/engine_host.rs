@@ -1980,7 +1980,7 @@ mod tests {
             let script = root.join("fault.lua");
             std::fs::write(&script,r#"local N=require('typeql.native')
 local tq,J=require('typeql'),require('typeql.json')
-local ns=tq.namespace('fault_fixture');ns.Row=tq.dimension(tq.Number)
+local ns=tq.namespace('fault_fixture');ns.Row=tq.dimension()
 require('typeql.runtime.declarations').flush()
 local invalid=SYNCHRONOUS and {operation='storage',method='module_save',name='fault_fixture',path=debug.getinfo(1,'S').source:sub(2),
   output={kind='Symbolic',value={shape='Dimension',input='@typeql:missing-fault-fixture'}},

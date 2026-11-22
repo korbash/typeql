@@ -32,7 +32,7 @@ impl Fixture {
 local tq=require('typeql')
 local record=assert(io.open("builds","a"));record:write("x");record:close()
 local ns=tq.namespace('core')
-ns.Item=tq.dimension(tq.Number)
+ns.Item=tq.dimension()
 local Item=ns.Item.with_namespace(ns)
 Item:declare('id',tq.Number,{inverse=true})
 Item:declare('field',tq.String)
@@ -187,7 +187,7 @@ impl Drop for Lsp {
 #[test]
 fn initialize_and_shutdown_remain_responsive_while_preparation_waits_for_database_lock() {
     let fixture = Fixture::new();
-    fs::write(fixture.0.join("lua/demo/model.lua"),"local tq=require('typeql');local ns=tq.namespace('owner');ns.Item=tq.dimension(tq.Number);ns.Item.with_namespace(ns):declare('field',tq.String);return true").unwrap();
+    fs::write(fixture.0.join("lua/demo/model.lua"),"local tq=require('typeql');local ns=tq.namespace('owner');ns.Item=tq.dimension();ns.Item.with_namespace(ns):declare('field',tq.String);return true").unwrap();
     fs::create_dir_all(fixture.0.join(".typeql")).unwrap();
     let lock = fs::File::options()
         .read(true)

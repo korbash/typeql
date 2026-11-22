@@ -1,7 +1,7 @@
 //! Temporal method construction and provider-only saved substitutions.
 use super::*;
 fn provider(offset: u64, unit: &str, value_type: &str) -> String {
-    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension(tq.Number)\ncore.Input.with_namespace(core):declare('base',{value_type})\ncore.Input.with_namespace(core):declare('start',tq.Time)\ncore.Input.with_namespace(core):declare('number',tq.Number)\ncore.Input.with_namespace(core):declare('text',tq.String |nil)\ncore.Input.with_namespace(core):declare('duration',tq.Hours)\ntq.use('core')\ncore.Input.with_namespace(core).value=core.Input.base+core.Input.duration*{offset}\ncore.Input.with_namespace(core).epoch=core.Input.number:to_datetime{{unit='{unit}'}}\nreturn true\n")
+    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension()\ncore.Input.with_namespace(core):declare('base',{value_type})\ncore.Input.with_namespace(core):declare('start',tq.Time)\ncore.Input.with_namespace(core):declare('number',tq.Number)\ncore.Input.with_namespace(core):declare('text',tq.String |nil)\ncore.Input.with_namespace(core):declare('duration',tq.Hours)\ntq.use('core')\ncore.Input.with_namespace(core).value=core.Input.base+core.Input.duration*{offset}\ncore.Input.with_namespace(core).epoch=core.Input.number:to_datetime{{unit='{unit}'}}\nreturn true\n")
 }
 const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Input=tq.namespace('core').Input\nlocal f=assert(io.open('date-consumer-calls','ab'));f:write('x');f:close()\nlocal ns=tq.namespace('out');local out=Input.with_namespace(ns);local total=tq.Unit.with_namespace(ns)\nout.day=Input.value:to_day()\nout.month=Input.value:to_month()\nout.diff=Input.value:diff(Input.start,{unit='month'})\nout.epoch_day=Input.epoch:to_day()\nout.parsed=Input.text:to_date{format='YYYY-MM-DD'}\nout.zone=Input.value:to_timezone('Europe/Moscow')\nout.seconds=Input.duration:in_seconds()\ntotal.latest=Input.value:max():to_day()\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
@@ -145,7 +145,7 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     assert_eq!(
         first["attempt"]["write_tables"],
         json!({
-            "cells.formulas": 90, "cells.refcount": 90, "cells.results": 90, "cells.users": 177,
+            "cells.formulas": 90, "cells.refcount": 90, "cells.results": 90, "cells.users": 176,
             "files": 35, "meta": 2, "modules": 3, "names": 68, "names.users": 57,
             "regions": 16, "regions.by_file": 16, "scopes": 3
         })
@@ -153,7 +153,8 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     // A value/type edit replaces value plus day/month/diff/zone/latest (six);
     // a unit/error edit replaces epoch plus epoch_day (two). Exact writes include
     // their Cell/Name ownership edges and current presentation metadata.
-    counters(&first, 3, 90, 647, 0);
+    // The independent root no longer writes a representation input edge.
+    counters(&first, 3, 90, 646, 0);
     counters(&body, 1, 21, 257, 21);
     counters(&unit, 1, 7, 102, 7);
     counters(&failed, 1, 7, 108, 7);

@@ -4660,3 +4660,10 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 | `web/e2e/saved-explorer.spec.ts::saved logical declaration opens without SQL and clears on stale or malformed navigation` | Убран случай /e/. Сохранены открытие Name без SQL, просроченное имя и неверно закодированный адрес. |
 
 Общие вспомогательные функции графовых тестов вызывают конструкторы из `storage/test_support.rs`. Замена псевдонима ExpressionPlan на Expr не меняет входы или условия тестов.
+
+### Порция 1. Базовые dimensions
+
+- `spec/dimensions_spec.lua`, «declares overlapping nominal subtypes with compatible identities», удалён. Опции `parent` и `identity` и требование совпадения представлений больше не существуют. Совместимость дочерних областей проверяет `d5_crossing_and_unknown_domains_fail_registration_even_when_hidden`, условия приведения точной области — `as_type_requires_containment_in_the_exact_target_set`. `dimension_rejects_the_removed_parent_option` проверяет снятую форму конструктора.
+- `storage_representation_does_not_create_semantic_inheritance` заменён проверкой непересечения корня с числовой базой и наследования числового носителя у объявленного подмножества.
+- Тесты деклараций на производных областях перенесены на публикацию формул. В проверках типизации, case и пересчёта исходные свойства объявлены на конкретных базах. Сохранены проверки точных ключей и конфликтов, типы результата и отсутствие Lua replay.
+- В холодных сценариях aggregate и temporal число записей уменьшилось на два и одно соответственно. Убрано по одному ребру `cells.users` на корень, который больше не ссылается на тип представления. Проверки остальных записей и пересборок сохранены.

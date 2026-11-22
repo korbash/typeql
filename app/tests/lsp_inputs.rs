@@ -32,7 +32,7 @@ fn saved_model_inputs(check_completion: bool, helper_namespace: bool) {
         fs::create_dir_all(root.join("demo")).unwrap();
         let absent = "local tq=require('typeql')\nif false then\nlocal absent=tq.file_namespace()\nlocal value=absent.Item\nend\nreturn true\n";
         fs::write(root.join("demo/empty.lua"), absent).unwrap();
-        fs::write(root.join("demo/helper.lua"), "local tq=require('typeql')\nreturn function() local ns=tq.file_namespace();ns.Item=tq.dimension(tq.String);return ns end\n").unwrap();
+        fs::write(root.join("demo/helper.lua"), "local tq=require('typeql')\nreturn function() local ns=tq.file_namespace();ns.Item=tq.dimension();return ns end\n").unwrap();
         fs::write(
             root.join("typeql.json"),
             json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
@@ -44,7 +44,7 @@ fn saved_model_inputs(check_completion: bool, helper_namespace: bool) {
             r#"
 local tq = require('typeql')
 local builds=assert(io.open('builds','a'));builds:write('x');builds:close()
-local ns=tq.namespace('inputs');ns.Item=tq.dimension(tq.Number);ns.Item.with_namespace(ns):declare('field',tq.String);ns.Item.with_namespace(ns):declare('number_field',tq.Number)
+local ns=tq.namespace('inputs');ns.Item=tq.dimension();ns.Item.with_namespace(ns):declare('field',tq.String);ns.Item.with_namespace(ns):declare('number_field',tq.Number)
 tq.use('inputs');tq.use('inputs',{rename={field='renamed'}});local model=ns.Item;tq.namespace('file:demo/model')
 local file=tq.file_namespace()
 file.Item=ns.Item

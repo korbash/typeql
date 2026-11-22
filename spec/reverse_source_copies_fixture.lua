@@ -5,7 +5,7 @@ local group_keys=tq.file_namespace('group_keys')
 tq.set_default_namespace(group_keys)
 return function(label)
   local schema=tq.namespace(label)
-  schema.Event=tq.dimension(tq.String)
+  schema.Event=tq.dimension()
   local Event=schema.Event
   local event=Event.with_namespace(schema)
   event:declare('id',tq.String,{inverse=true})

@@ -65,7 +65,7 @@ fn saved_type_projection_reads_its_cell_without_publication() {
     owner.command(crate::Transaction::Begin).unwrap();
     append_fixture(&owner, super::identity_tests::proven_fixture(json!({"records":[
 
-        {"kind":"dimension","ref":"@typeql:d","name":"Row","representation":"number","location":{"path":"/virtual/cold-type.lua","line":1}}
+        {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0,"location":{"path":"/virtual/cold-type.lua","line":1}}
     ]}))).unwrap();
     owner.command(crate::Transaction::Commit).unwrap();
 
@@ -93,7 +93,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     engine.command(crate::Transaction::Begin).unwrap();
     append_fixture(&engine,super::identity_tests::proven_fixture(json!({"records":[
 
-            {"kind":"dimension","ref":"@typeql:d","name":"Row","representation":"number","location":{"path":"/virtual/cell-model.lua","line":1}},
+            {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0,"location":{"path":"/virtual/cell-model.lua","line":1}},
             {"kind":"field","ref":"@typeql:f","domain":"@typeql:d","name":"value","returns":"number","location":{"path":"/virtual/cell-model.lua","line":2}}
         ]}))).unwrap();
     let both = engine
@@ -114,7 +114,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         })
         .unwrap();
     append_fixture(&engine,super::identity_tests::proven_fixture(json!({"records":[
-        {"kind":"field","ref":"@typeql:compound","domain":{"$typeql_cell":both},"name":"compound","returns":"number"}
+        {"kind":"formula","ref":"@typeql:compound","domain":{"$typeql_cell":both},"name":"compound","formula":{"reference":"@typeql:f"}}
     ]}))).unwrap();
     let compound_key = engine
         .with(|| {
@@ -191,12 +191,12 @@ fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
     engine.command(crate::Transaction::Begin).unwrap();
     append_fixture(&engine, super::identity_tests::proven_fixture(json!({"records":[
 
-        {"kind":"dimension","ref":"@typeql:a","name":"A","representation":"number"},
-        {"kind":"dimension","ref":"@typeql:b","name":"B","representation":"number"},
-        {"kind":"field","ref":"@typeql:general","namespace":"general","name":"value",
-            "domain":{"$typeql_set":"union","left":"@typeql:a","right":"@typeql:b"},"returns":"number"},
+        {"kind":"dimension","ref":"@typeql:a","name":"A","arguments":0},
+        {"kind":"dimension","ref":"@typeql:b","name":"B","arguments":0},
         {"kind":"field","ref":"@typeql:specific","namespace":"specific","name":"value",
             "domain":"@typeql:a","returns":"number"},
+        {"kind":"formula","ref":"@typeql:general","namespace":"general","name":"value",
+            "domain":{"$typeql_set":"union","left":"@typeql:a","right":"@typeql:b"},"formula":{"reference":"@typeql:specific"}},
         {"kind":"file_scope","path":"hidden.lua","scope":{"imports":[
             {"namespace":"general"},{"namespace":"specific","views":[{"hide":["value"]}]}
         ]}},

@@ -6,7 +6,7 @@ fn symbolic_support_uses_unit_and_keeps_false_as_an_observation() {
     let source = r#"
 local tq=require('typeql')
 local raw=tq.use('witness_input')
-raw.Row=tq.dimension(tq.Number)
+raw.Row=tq.dimension()
 local Row=raw.Row.with_namespace(raw)
 Row:declare('id',tq.Number,{inverse=true})
 Row:declare('flag',tq.Bool|nil)
@@ -79,7 +79,7 @@ fn defined_direct_member_removes_null_but_a_self_relation_does_not() {
     let source = r#"
 local tq=require('typeql')
 local ns=tq.use('optional_rows')
-ns.Row=tq.dimension(tq.Number)
+ns.Row=tq.dimension()
 local Row=ns.Row
 local declared=Row.with_namespace(ns)
 declared:declare('id',tq.Number,{inverse=true})
@@ -136,7 +136,7 @@ fn selected_inverse_key_changes_recovered_facts_and_invalid_key_repairs() {
     let source = r#"
 local tq=require('typeql')
 local ns=tq.namespace('inverse_source')
-ns.Item=tq.dimension(tq.Number)
+ns.Item=tq.dimension()
 local Item=ns.Item.with_namespace(ns)
 Item:declare('id',tq.Number,{inverse=true})
 Item:declare('account',tq.Number,{inverse=true})
@@ -194,7 +194,7 @@ fn saved_constructor_errors_keep_independent_causes_and_repair() {
     let source = r#"
 local tq=require('typeql')
 local ns=tq.namespace('constructor_errors')
-ns.Row=tq.dimension(tq.Number)
+ns.Row=tq.dimension()
 local Row=ns.Row.with_namespace(ns)
 Row:declare('broken',tq.Number|nil,{inverse=true})
 Row:declare('healthy',tq.Number)
@@ -257,7 +257,7 @@ fn one_required_model_has_independent_names_and_rows_in_two_stores() {
 local tq=require('typeql')
 local data=require('demo.data')
 local ns=tq.namespace('shared_model')
-ns.Item=tq.dimension(tq.Number)
+ns.Item=tq.dimension()
 local Item=ns.Item.with_namespace(ns)
 Item:declare('id',tq.Number,{inverse=true})
 Item:declare('amount',tq.Number)
@@ -313,8 +313,8 @@ fn assert_seven_bot_columns(population: &str) {
 local tq=require('typeql')
 local core=tq.use('core')
 local bots=tq.use('bots')
-core.User=tq.dimension(tq.Number)
-core.Bot=tq.dimension(tq.Number,{parent=core.User})
+core.User=tq.dimension()
+core.Bot=tq.dimension(core.User)
 local User,Bot=core.User,core.Bot
 local user,bot=User.with_namespace(core),Bot.with_namespace(bots)
 user:declare('id',tq.Number,{inverse=true})
@@ -383,8 +383,8 @@ fn saved_filters_with_published_or_conjoined_predicates_keep_the_broad_type() {
     let source = r#"
 local tq=require('typeql')
 local ns=tq.use('filter_types')
-ns.User=tq.dimension(tq.Number)
-ns.Bot=tq.dimension(tq.Number,{parent=ns.User})
+ns.User=tq.dimension()
+ns.Bot=tq.dimension(ns.User)
 local User,Bot=ns.User.with_namespace(ns),ns.Bot
 User:declare('active',tq.Bool)
 User.is_bot=User:is(Bot)

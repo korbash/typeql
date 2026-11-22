@@ -242,7 +242,7 @@ pub(super) fn model(delay: f64, dtype: &str) -> String {
     } else {
         format!("local until_time=os.clock()+{delay};while os.clock()<until_time do end;")
     };
-    format!("local tq=require('typeql');\ntq.use('demo')\nlocal f=assert(io.open('builds','a'));f:write('x');f:close();{delay}\nlocal ns=tq.namespace('demo');ns.Item=tq.dimension(tq.Number)\nns.Item.with_namespace(ns):declare('field',tq.{dtype})\nlocal field=ns.Item.field\nreturn true\n")
+    format!("local tq=require('typeql');\ntq.use('demo')\nlocal f=assert(io.open('builds','a'));f:write('x');f:close();{delay}\nlocal ns=tq.namespace('demo');ns.Item=tq.dimension()\nns.Item.with_namespace(ns):declare('field',tq.{dtype})\nlocal field=ns.Item.field\nreturn true\n")
 }
 
 pub(super) fn string_hover(reply: &Value) {

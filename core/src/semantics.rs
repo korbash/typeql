@@ -133,19 +133,30 @@ mod storage_tests {
     use crate::semantic_plan::identity::{BaseIdentity, BuiltinKind, NominalDeclKey};
 
     #[test]
-    fn storage_representation_does_not_create_semantic_inheritance() {
+    fn declared_roots_are_independent_and_builtin_subsets_share_their_carrier() {
         let dtype = Type::Base(BaseIdentity::Declared(NominalDeclKey {
             namespace: "demo".into(),
             name: "item".into(),
         }));
         let number = Type::builtin(BuiltinKind::Number);
+        let subset = Type::OpaqueSubset {
+            declaration: NominalDeclKey {
+                namespace: "demo".into(),
+                name: "count".into(),
+            },
+            parent: Box::new(number.clone()),
+        };
         assert_eq!(
-            dtype
-                .storage_kind_with(&mut |_| Ok(Some(crate::storage_kind::StorageKind::Number)))
-                .unwrap(),
-            crate::storage_kind::StorageKind::Number
+            dtype.storage_kind().unwrap(),
+            crate::storage_kind::StorageKind::Any
         );
         assert!(dtype.disjoint(&number).unwrap());
+        assert!(subset.subtype(&number).unwrap());
+        assert_eq!(subset.carrier(), &number);
+        assert_eq!(
+            subset.storage_kind().unwrap(),
+            crate::storage_kind::StorageKind::Number
+        );
     }
 
     #[test]

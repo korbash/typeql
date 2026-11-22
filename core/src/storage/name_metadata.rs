@@ -167,6 +167,8 @@ pub struct NameMetadata {
     origin: NameOwner,
     pub(crate) provenance: NameProvenance,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) construction: Option<DeclarationLocation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) blocked_metric_key: Option<CellNameKey>,
 }
 
@@ -334,6 +336,7 @@ impl NameMetadata {
         Self {
             origin,
             provenance,
+            construction: None,
             blocked_metric_key: None,
         }
     }
@@ -429,6 +432,15 @@ impl NameMetadata {
             .map(|location| RelatedLocation { location, name })
     }
 
+    pub(crate) fn construction(&self) -> Option<&DeclarationLocation> {
+        self.construction.as_ref().or_else(|| self.definition())
+    }
+
+    pub(crate) fn with_construction(mut self, construction: Option<DeclarationLocation>) -> Self {
+        self.construction = construction;
+        self
+    }
+
     pub(crate) fn attach_export(&mut self, publication: Publication) {
         match &mut self.provenance {
             NameProvenance::Declaration {
@@ -472,6 +484,7 @@ impl NameMetadata {
     pub(crate) fn refresh_from_publication(&mut self, current: &Self) {
         self.provenance
             .refresh_from_publication(&current.provenance);
+        self.construction.clone_from(&current.construction);
     }
 }
 

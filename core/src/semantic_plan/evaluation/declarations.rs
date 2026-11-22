@@ -11,6 +11,55 @@ fn set_type(value: &Completed) -> Result<Type> {
         _ => Err("expected a dimension or metric result type".into()),
     }
 }
+
+fn is_base_declaration(
+    mut cell: CellId,
+    allow_builtin: bool,
+    fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+) -> Result<bool> {
+    use cell_operation::SetRecipe;
+    use crate::{semantic_plan::identity::BuiltinKind, sets::Node};
+
+    loop {
+        let (formula, value) = fetch(&cell)?;
+        match formula.operation {
+            Operation::Dimension { .. } => return Ok(true),
+            Operation::NamedValue { .. } => {
+                let Some(CellInput::Cell(selected)) = formula.inputs.first() else {
+                    return Ok(false);
+                };
+                cell = *selected;
+            }
+            Operation::Set(SetRecipe::Base(BaseIdentity::Builtin(kind))) => {
+                return Ok(allow_builtin && !matches!(kind, BuiltinKind::Record | BuiltinKind::Pair));
+            }
+            Operation::Set(SetRecipe::Node(Node::Refinement { .. })) => return Ok(allow_builtin),
+            Operation::Set(SetRecipe::Node(Node::Literal { .. })) if allow_builtin => {
+                // The Bool singletons tq.True and tq.False are declared built-ins.
+                let StaticType::Set(Type::Set(node)) = &value.r#type else {
+                    return Ok(false);
+                };
+                return Ok(matches!(
+                    node.as_ref(),
+                    Node::Literal {
+                        primitive: Type::Base(BaseIdentity::Builtin(BuiltinKind::Bool)),
+                        ..
+                    }
+                ));
+            }
+            _ => return Ok(false),
+        }
+    }
+}
+
+fn invalid_base(message: &str) -> crate::CoreError {
+    crate::error::SemanticError::new(
+        crate::error::SemanticErrorKind::InvalidBaseDimension,
+        message.into(),
+    )
+    .into()
+}
+
 impl Evaluator {
     pub(super) fn declaration(
         &mut self,
@@ -158,14 +207,17 @@ impl Evaluator {
                 };
                 static_set(dtype, source)
             }
-            Dimension { declaration, .. } => {
+            Dimension { declaration } => {
                 let declaration = declaration.clone();
-                // Representation is an explicit input but never nominal identity.
-                set_type(&input(0)?.1)?;
-                let dtype = if inputs.len() > 1 {
+                let dtype = if let Some((parent, value)) = inputs.first() {
+                    if !is_base_declaration(*parent, true, fetch)? {
+                        return Err(invalid_base(
+                            "dimension parent must be a built-in or declared base dimension",
+                        ));
+                    }
                     Type::OpaqueSubset {
                         declaration,
-                        parent: Box::new(set_type(&input(1)?.1)?),
+                        parent: Box::new(set_type(value)?),
                     }
                 } else {
                     Type::Base(BaseIdentity::Declared(declaration))
@@ -342,6 +394,9 @@ impl Evaluator {
                 ..
             } => {
                 let (domain_id, domain) = input(0)?;
+                if !is_base_declaration(*domain_id, false, fetch)? {
+                    return Err(invalid_base("declare requires a declared base dimension"));
+                }
                 let domain = set_type(domain)?;
                 let returns = set_type(&input(1)?.1)?;
                 let nullable = !returns.disjoint(self.builtins.require("Null")?)?;

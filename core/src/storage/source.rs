@@ -208,6 +208,9 @@ impl Store {
         metadata: &mut NameMetadata,
         original: bool,
     ) -> Result<()> {
+        if let Some(location) = &mut metadata.construction {
+            self.position_location(location, original)?;
+        }
         metadata
             .provenance
             .visit_locations(&mut |location| self.position_location(location, original))

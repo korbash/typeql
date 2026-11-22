@@ -3,7 +3,7 @@ tq.set_default_namespace(tq.file_namespace('group_keys'))
 local null = require('typeql.json').null
 local function model()
   local schema=tq.namespace('historical_rates')
-  local rate_dimension,event_dimension=tq.dimension(tq.Number),tq.dimension(tq.Number)
+  local rate_dimension,event_dimension=tq.dimension(),tq.dimension()
   schema.Rate=rate_dimension
   schema.Event=event_dimension
   local Rate=rate_dimension.with_namespace(schema)

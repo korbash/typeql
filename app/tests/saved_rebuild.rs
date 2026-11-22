@@ -206,7 +206,7 @@ fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
     let first = |kind: &str, table: &str| {
         format!(
             r#"local tq=require('typeql')
-local ns=tq.namespace('first');ns.First=tq.dimension(tq.Number)
+local ns=tq.namespace('first');ns.First=tq.dimension()
 local first=ns.First.with_namespace(ns)
 first:declare('id',tq.Number,{{inverse=true}})
 first:declare('value',tq.{kind})
@@ -293,7 +293,7 @@ fn twenty() -> Lsp {
     let mut entry = String::new();
     for i in 0..20 {
         entry += &format!("require('demo.m{i}');\n");
-        let mut source=format!("local tq=require('typeql')\nlocal ns=tq.namespace('m{i}');ns.Item=tq.dimension(tq.Number);tq.use(ns)\n");
+        let mut source=format!("local tq=require('typeql')\nlocal ns=tq.namespace('m{i}');ns.Item=tq.dimension();tq.use(ns)\n");
         for j in 0..100 {
             source += &format!("ns.Item.with_namespace(ns):declare('field{j}',tq.String)\n");
         }
@@ -446,7 +446,7 @@ fn unchanged_owner_restart_creates_no_cells() {
 fn a_created_module_is_discovered_and_built_on_the_next_request() {
     let mut lsp = Lsp::baseline();
     let extra = lsp.root.join("demo/extra.lua");
-    fs::write(&extra, "local tq=require('typeql');local ns=tq.namespace('extra');ns.Extra=tq.dimension(tq.Number);ns.Extra.with_namespace(ns):declare('tag',tq.String);return true\n").unwrap();
+    fs::write(&extra, "local tq=require('typeql');local ns=tq.namespace('extra');ns.Extra=tq.dimension();ns.Extra.with_namespace(ns):declare('tag',tq.String);return true\n").unwrap();
     // The entry point now requires the new module; only the created file is
     // reported, so the edited entry point must be found by rehashing known paths.
     fs::write(

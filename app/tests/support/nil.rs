@@ -1,7 +1,7 @@
 //! Public nil exports, saved consumers and strict module error ownership.
 use super::*;
 fn provider(value: &str) -> String {
-    format!("local tq=require('typeql')\nlocal ns=tq.namespace('nil_provider')\nns.Row=tq.dimension(tq.Number)\nns.Row.with_namespace(ns):declare('seed',tq.Number|nil)\ntq.use('nil_provider')\nns.Row.with_namespace(ns).value={value}\nreturn true\n")
+    format!("local tq=require('typeql')\nlocal ns=tq.namespace('nil_provider')\nns.Row=tq.dimension()\nns.Row.with_namespace(ns):declare('seed',tq.Number|nil)\ntq.use('nil_provider')\nns.Row.with_namespace(ns).value={value}\nreturn true\n")
 }
 const CONSUMER: &str = "local tq=require('typeql');tq.use('nil_provider');local f=assert(io.open('nil-consumer-calls','ab'));f:write('x');f:close();local out=tq.namespace('nil_provider').Row.with_namespace(tq.namespace('nil_out'));out.value=tq.namespace('nil_provider').Row.value:coalesce(nil,0,nil);return true";
 fn inspect(model: &Model, report: &Value, ns: &str, name: &str) -> Value {
@@ -149,7 +149,7 @@ fn undeclared_module_global_is_owned_error_and_repair_preserves_standards_requir
 fn omitted_nil_and_falsy_arguments_preserve_saved_expression_identity() {
     let source = r#"local tq = require('typeql')
 local ns = tq.namespace('nil_arguments')
-ns.Row = tq.dimension(tq.Number)
+ns.Row = tq.dimension()
 local Row = ns.Row.with_namespace(ns)
 Row:declare('amount', tq.Number | nil)
 Row:declare('label', nil | tq.String)

@@ -1,8 +1,8 @@
 const CUBE_SOURCE: &str = r#"
 local tq=require('typeql')
 local schema=tq.namespace('trading')
-schema.User=tq.dimension(tq.Number)
-schema.Deal=tq.dimension(tq.Number)
+schema.User=tq.dimension()
+schema.Deal=tq.dimension()
 local User=schema.User.with_namespace(schema)
 local Deal=schema.Deal.with_namespace(schema)
 User:declare('id',tq.Number,{inverse=true})

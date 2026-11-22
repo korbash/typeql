@@ -131,18 +131,9 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 
 impl Type {
     pub(crate) fn storage_kind(&self) -> Result<crate::storage_kind::StorageKind> {
-        self.storage_kind_with(&mut |_| Ok(None))
-    }
-
-    pub(crate) fn storage_kind_with(
-        &self,
-        declared: &mut impl FnMut(&NominalDeclKey) -> Result<Option<crate::storage_kind::StorageKind>>,
-    ) -> Result<crate::storage_kind::StorageKind> {
         use crate::storage_kind::StorageKind as Kind;
         match self {
-            Self::Base(BaseIdentity::Declared(identity)) => {
-                Ok(declared(identity)?.unwrap_or(Kind::Any))
-            }
+            Self::Base(BaseIdentity::Declared(_)) => Ok(Kind::Any),
             Self::Base(BaseIdentity::Builtin(kind)) => Ok(match kind {
                 BuiltinKind::String | BuiltinKind::Unit => Kind::String,
                 BuiltinKind::Number | BuiltinKind::Duration | BuiltinKind::CalendarDuration => {
@@ -155,16 +146,16 @@ impl Type {
                 BuiltinKind::Record => Kind::Record,
                 BuiltinKind::Pair => Kind::Pair,
             }),
-            Self::OpaqueSubset { parent, .. } => parent.storage_kind_with(declared),
+            Self::OpaqueSubset { parent, .. } => parent.storage_kind(),
             Self::Cube(_) | Self::CubeLevel(_) => Ok(Kind::Any),
             Self::Absent => Ok(Kind::String),
             Self::Set(node) => match node.as_ref() {
-                Node::Literal { primitive, .. } => primitive.storage_kind_with(declared),
-                Node::Refinement { parent, .. } => parent.storage_kind_with(declared),
+                Node::Literal { primitive, .. } => primitive.storage_kind(),
+                Node::Refinement { parent, .. } => parent.storage_kind(),
                 Node::Union { parts } | Node::Intersection { parts } => {
                     let mut kinds = BTreeSet::new();
                     for part in parts {
-                        let kind = part.storage_kind_with(declared)?;
+                        let kind = part.storage_kind()?;
                         if !matches!(kind, Kind::Null | Kind::Any) {
                             kinds.insert(kind);
                         }

@@ -139,13 +139,14 @@ local function output_key(key)
   return assert(tonumber(key.Number),'invalid Lua table key')
 end
 
-local function logical_output(value)
+local function logical_output(value,diagnostic)
   local declarations=require("typeql.runtime.declarations")
   local receiver=D.qualified_receiver(value) or value
   if not (D.is(receiver)) then return nil end
   local ns=D.qualified_namespace(value)
   local view=ns and NS.state(ns)
   return {input=declarations.reference(receiver),shape=S.is(receiver) and "Dimension" or "Metric",
+    construction=diagnostic and S.is(receiver) and S.state(receiver).definition or nil,
     view=view and {namespace=view.namespace or view.name,views=view.views or J.array()}}
 end
 
@@ -179,7 +180,7 @@ local function encoder(mode,context)
       end
       return {kind='Literal',value=input==nil and J.null or input}
     end
-    local symbolic=logical_output(input)
+    local symbolic=logical_output(input,not argument)
     if symbolic then return {kind='Symbolic',value=symbolic} end
     local ns=NS.state(input)
     if ns and not ns.source then

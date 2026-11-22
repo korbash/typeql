@@ -7,9 +7,9 @@ describe('Automatic formula nullability', function()
 
   it('requires nominal proof for casts and for explicit facts', function()
     local ns=tq.namespace('InferenceNominalCasts')
-    ns.Code=tq.dimension(tq.String)
-    ns.Other=tq.dimension(tq.String)
-    ns.Row=tq.dimension(tq.Number)
+    ns.Code=tq.dimension()
+    ns.Other=tq.dimension()
+    ns.Row=tq.dimension()
     local Code, Other = ns.Code, ns.Other
     local Row=ns.Row.with_namespace(ns)
     Row:declare('code',Code)

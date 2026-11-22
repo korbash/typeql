@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     sync::Arc,
 };
 mod description;
@@ -1051,43 +1051,6 @@ impl TypePresentation {
             definition: definition.cloned(),
         })
     }
-}
-
-/// Use the declared identity representation to present available methods.
-pub(crate) fn editor_storage_kind(
-    store: &Store,
-    dtype: &crate::semantic_plan::Type,
-) -> Result<crate::storage_kind::StorageKind, CoreError> {
-    use crate::{
-        semantic_plan::{values::StaticType, Type},
-        storage::{CellId, CellInput},
-    };
-    fn kind(
-        store: &Store,
-        dtype: &Type,
-        active: &mut HashSet<CellId>,
-    ) -> Result<crate::storage_kind::StorageKind, CoreError> {
-        dtype.storage_kind_with(&mut |declaration| {
-            let Some(binding) = store.cell_get_name(&Key::object(&declaration.namespace, &declaration.name))? else {
-                return Ok(None);
-            };
-            let Some(formula) = store.cell_formula(&binding.cell)? else { return Ok(None) };
-            if !matches!(formula.operation, crate::storage::cell_operation::Operation::Dimension { declaration: ref key, .. } if key == declaration) {
-                return Ok(None);
-            }
-            let Some(CellInput::Cell(input)) = formula.inputs.first() else { return Ok(None) };
-            let StaticType::Set(representation) = store.cell_result_required(input)?.r#type else {
-                return Ok(None);
-            };
-            if !active.insert(binding.cell.clone()) {
-                return Ok(None);
-            }
-            let result = kind(store, &representation, active).map(Some);
-            active.remove(&binding.cell);
-            result
-        })
-    }
-    kind(store, dtype, &mut HashSet::new())
 }
 
 #[cfg(test)]

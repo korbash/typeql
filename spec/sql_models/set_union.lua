@@ -6,7 +6,7 @@ tq.set_default_namespace(group_keys)
 
 local function base(namespace, table_name)
   local schema = tq.namespace(namespace)
-  schema.Fact = tq.dimension(tq.Number)
+  schema.Fact = tq.dimension()
   local Fact = schema.Fact.with_namespace(schema)
   Fact:declare('id', tq.Number, {inverse=true})
   Fact:declare('amount', tq.Number)
@@ -56,7 +56,7 @@ count('cube_count', tq.one_of{cube,cube})
 
 local tags = tq.namespace('sql.union.tags')
 tq.use(tags)
-tags.Tag = tq.dimension(tq.String)
+tags.Tag = tq.dimension()
 local Tag = tags.Tag.with_namespace(tags)
 Tag:declare('label', tq.String, {inverse=true})
 local tag_source = tq.catalog{schema=Tag, rows={{label='tag'}}}
@@ -71,7 +71,7 @@ local included = tagged.tag_label:defined()
 count('product_count', tq.one_of{included,included})
 query('empty_projection', overlap, {})
 
-tags.Letter = tq.dimension(tq.String)
+tags.Letter = tq.dimension()
 local Letter = tags.Letter.with_namespace(tags)
 Letter:declare('id', tq.String, {inverse=true})
 local letters = tq.catalog{schema=Letter,rows={{id='a'},{id='b'},{id='c'}}}

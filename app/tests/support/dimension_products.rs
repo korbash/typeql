@@ -5,7 +5,7 @@ fn provider(reverse: bool, name: &str) -> String {
     } else {
         ("ns.A", "ns.B")
     };
-    format!("local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.A=tq.dimension(tq.Number)\nns.B=tq.dimension(tq.String)\nns.Product=tq.product{{{name}={a},seller={b}}}\nns.Same=ns.A*ns.A\nns.Nested=(ns.A*ns.B)*ns.A\nns.Static=tq.Number*tq.String\nns.A.with_namespace(ns):declare('score',tq.Number)\nreturn true\n")
+    format!("local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.A=tq.dimension()\nns.B=tq.dimension()\nns.Product=tq.product{{{name}={a},seller={b}}}\nns.Same=ns.A*ns.A\nns.Nested=(ns.A*ns.B)*ns.A\nns.Static=tq.Number*tq.String\nns.A.with_namespace(ns):declare('score',tq.Number)\nreturn true\n")
 }
 const CONSUMER: &str="local tq=require('typeql')\ntq.use('core')\nlocal Product=tq.namespace('core').Product\nlocal Same=tq.namespace('core').Same\nlocal Nested=tq.namespace('core').Nested\nlocal Static=tq.namespace('core').Static\nlocal f=assert(io.open('product-calls','ab'));f:write('x');f:close()\nlocal ns=tq.namespace('out');local out=Product.with_namespace(ns);local same=Same.with_namespace(ns);local nested=Nested.with_namespace(ns);local static=Static.with_namespace(ns)\nout.buyer=Product.buyer\nout.seller=Product.seller\nsame.left=Same.left\nsame.right=Same.right\nnested.nested=Nested.left.right\nstatic.rounded=Static.left:floor()\nout.score=Product.buyer.score\nout.reader=Product.buyer.score\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {

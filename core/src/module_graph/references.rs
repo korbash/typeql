@@ -69,39 +69,14 @@ impl Graph {
             names.push(field.name);
             cells.push(self.syntax_cell(field.dimension)?);
         }
-        let fetch = |cell: &CellId| {
-            crate::context::with(|c| {
-                Ok((
-                    c.store.cell_formula(cell)?.ok_or("missing set operand")?,
-                    c.store.cell_result_required(cell)?,
-                ))
-            })
-        };
-        let structural = cells
-            .iter()
-            .map(|cell| crate::context::with(|c| c.store.cell_formula(cell)))
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .all(|formula| {
-                formula.is_some_and(|formula| matches!(formula.operation, Operation::Set(_)))
-            });
-        let formula = CellFormula {
+        // Normalize the result type without erasing the expression that created it.
+        complete(CellFormula {
             operation: Operation::SetExpression {
                 operator: syntax.operator,
                 fields: names,
             },
             inputs: cells.into_iter().map(CellInput::Cell).collect(),
-        };
-        // Pure type syntax has the normalized structural identity. A set
-        // expression that depends on a Name keeps the lookup as an input.
-        if structural {
-            use crate::semantic_plan::values::StaticType;
-            let result = cell_evaluator()?.evaluate(&formula, fetch)?;
-            if let StaticType::Set(dtype) = result.r#type {
-                return type_cell_for(&dtype, &mut complete);
-            }
-        }
-        complete(formula)
+        })
     }
 
     /// Diagnose the current immutable result.

@@ -123,6 +123,12 @@ function M.namespace(value,name,where,borrowed)
   local ref=token();remember(value,ref)
   append{kind='namespace',ref=ref,name=name,location=location(where),borrowed=borrowed}
 end
+local function dimension_location(value)
+  local D=require('typeql.dimensions.core')
+  value=D.qualified_receiver(value) or value
+  local definition=D.sets.is(value) and D.sets.state(value).definition
+  return definition and location(definition) or nil
+end
 function M.export(namespace,name,value,where)
   local ns=require('typeql.namespaces').state(namespace)
   local valid_name=type(name)=='string' and name:match('^[%a_][%w_]*$')~=nil
@@ -138,19 +144,22 @@ function M.export(namespace,name,value,where)
   append{kind='export',source=source,doc=doc,ref=token(),namespace=assert(symbols[namespace]),
     name=type(name)=='string' and name or nil,invalid=not valid,
     callable=valid_name and type(value)=='function' and require('typeql.runtime.definitions').declare_namespace_function(ns.name,name,value) or nil,
-    value=valid_name and valid and type(value)~='function' and M.reference(value) or nil,location=location(where)}
+    value=valid_name and valid and type(value)~='function' and M.reference(value) or nil,
+    construction=dimension_location(value),location=location(where)}
   return valid_name and valid
 end
 
-function M.virtual_dimension(representation,options)
+function M.virtual_dimension(...)
   local D=require('typeql.dimensions.core')
-  representation=representation or D.sets.String;assert(D.sets.is(representation),'dimension representation must be a dimension')
+  local args=table.pack(...)
   local ref=token();local where=D.scope.location();local value=D.sets.symbol('',where)
-  remember(value,ref);D.symbol_dimension(value,{type=value,representation=representation})
-  unbound[value]=function(namespace,name,location)
-    local spec={};for key,child in pairs(options or {}) do spec[key]=child end
-    spec.value=value;spec.namespace=namespace;spec.definition=location
-    return M.dimension(name,representation,spec)
+  remember(value,ref);D.symbol_dimension(value,{type=value})
+  unbound[value]=function(namespace,name,export_location)
+    D.sets.state(value).name=name
+    local parent=args[1]
+    append{kind='dimension',ref=ref,namespace=namespace,name=name,arguments=args.n,
+      parent=args.n==1 and D.is(parent) and M.reference(parent,'type') or nil,
+      parent_location=dimension_location(parent),location=location(export_location)}
   end
   return value
 end
@@ -161,26 +170,6 @@ end
 function M.namespace_include(namespace,view,where)
   local ns=require('typeql.namespaces').state(namespace)
   append{kind='namespace_include',namespace=ns.name,view=view,location=location(where)}
-end
-function M.dimension(name,representation,options)
-  local D=require('typeql.dimensions.core')
-  local S=D.sets
-  assert(type(name)=='string' and name:match('^[%a_][%w_]*$'),'invalid dimension name')
-  representation=representation or S.String
-  assert(S.is(representation),'dimension representation must be a dimension')
-  local value=options and options.value
-  local ref=value and assert(symbols[value]) or token()
-  local loc=options and options.definition or D.scope.location()
-  value=value or S.symbol(name,loc)
-  S.state(value).name=name;S.state(value).definition=loc
-  S.state(value).description=options and options.doc
-  remember(value,ref)
-  D.symbol_dimension(value,{type=value,representation=representation})
-  append{kind='dimension',ref=ref,namespace=options and options.namespace,name=name,view=options and options.view and M.reference(options.view,'type'),
-    parent=options and options.parent and M.reference(options.parent,'type'),representation=M.reference(representation,'type'),
-    location=location(loc),identity_name=options and options.identity_name,
-    has_identity=not options or options.has_identity~=false,doc=options and options.doc}
-  return value
 end
 local function publication_namespace(namespace)
   if not namespace then return nil end
@@ -203,7 +192,7 @@ end
 function M.metric(domain,name,returns,options,schema_field)
   local D=require('typeql.dimensions.core')
   assert(D.sets.is(domain),'metric domain must be a dimension')
-  assert(type(name)=='string' and name:match('^[%a_][%w_]*$'),'invalid metric name')
+  name=type(name)=='string' and name or ''
   assert(D.sets.is(returns),'source metric requires a declared result dimension')
   options=options or {}
   local value=options.value
@@ -214,7 +203,7 @@ function M.metric(domain,name,returns,options,schema_field)
   local state=D.state(value);state.name=name;state.definition=loc;state.doc=options.doc
   remember(value,ref)
   append{kind='field',ref=ref,namespace=options.namespace,access_path=options.access_path,domain=M.reference(domain),name=name,
-    returns=M.reference(returns,'type'),
+    returns=M.reference(returns,'type'),domain_location=dimension_location(domain),
     location=location(loc),doc=options.doc,unique=options.inverse==true or options.unique==true,
     nullable=options.nullable==true,unused=options.unused==true,identity=schema_field and options.identity==true,
     inverse_alias=schema_field and name=='id' and options.inverse==true}

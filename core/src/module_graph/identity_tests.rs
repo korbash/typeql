@@ -54,7 +54,7 @@ pub(super) fn proven_fixture(mut value: Value) -> Value {
                 for (name, value) in values {
                     if matches!(
                         name.as_str(),
-                        "input" | "parent" | "left" | "right" | "returns" | "representation"
+                        "input" | "parent" | "left" | "right" | "returns"
                     ) {
                         if let Some(key) = value.as_str().and_then(|key| keys.get(key)) {
                             *value = key.clone();
@@ -81,7 +81,7 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command(crate::Transaction::Begin).unwrap();
     append_fixture(&engine,proven_fixture(json!({"builtins":[{"input":"number","name":"Number"},{"input":"string","name":"String"},{"input":"null","name":"Null"},{"input":"record","name":"Record"},{"input":boolean,"name":"Bool"}],"records":[
-        {"kind":"dimension","ref":"@typeql:row","name":"ConditionalRow","representation":"number"},
+        {"kind":"dimension","ref":"@typeql:row","name":"ConditionalRow","arguments":0},
         {"kind":"field","ref":"@typeql:amount","domain":"@typeql:row","name":"amount","returns":"number","nullable":true},
         {"kind":"field","ref":"@typeql:flag","domain":"@typeql:row","name":"flag","returns":boolean,"nullable":true},
         {"kind":"field","ref":"@typeql:text","domain":"@typeql:row","name":"text","returns":"string","nullable":true},
@@ -208,7 +208,7 @@ fn declarations(
     for module in modules {
         records.push(
             json!({"kind":"dimension","ref":format!("@typeql:{module}"),
-            "name":"Status","representation":"number",
+            "name":"Status","arguments":0,
             "declared_by":format!("models.{module}"),"location":{"path":format!("models/{module}.lua"),"line":line}}),
         );
         records.push(
@@ -442,7 +442,7 @@ fn changed_binary_formulas_keep_the_descendants_type_hash() {
     append_fixture(&engine,proven_fixture(json!({"builtins":[{"input":"number","name":"Number"},{"input":"integer","name":"Integer"},
                 {"input":"null","name":"Null"},{"input":"record","name":"Record"},
                 {"input":"time","name":"Time"},{"input":"duration","name":"Duration"},{"input":"calendar","name":"CalendarDuration"}],"records":[
-        {"kind":"dimension","ref":"@typeql:d","name":"Row","representation":"number"},
+        {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0},
         {"kind":"field","ref":"@typeql:field","domain":"@typeql:d","name":"amount","returns":"number"},
         {"kind":"binary","ref":"@typeql:old","left":{"reference":"@typeql:field"},"right":{"value":2},"operator":"*"},
         {"kind":"binary","ref":"@typeql:old-child","left":{"reference":"@typeql:old"},"right":{"reference":"@typeql:field"},"operator":"+"}

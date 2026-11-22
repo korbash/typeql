@@ -95,7 +95,7 @@ fn metric_view(
     let domain = domain_type
         .map(|domain| types.owned(engine, store, domain))
         .transpose()?;
-    let storage = editor_storage_kind(store, result_type)?;
+    let storage = result_type.storage_kind()?;
     if dimension && storage == crate::storage_kind::StorageKind::Record {
         shape = crate::model::MetricShape::Row;
     }

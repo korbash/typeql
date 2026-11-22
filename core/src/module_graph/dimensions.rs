@@ -55,61 +55,41 @@ impl Graph {
             reference: token,
             name,
             namespace,
-            representation,
+            arguments,
             parent,
-            view,
+            parent_location,
             location: _,
-            identity_name,
-            has_identity,
-            doc,
         } = declaration;
         crate::context::with(|c| {
             c.store
                 .cell_check_dimension_declaration(&namespace, &name, &token)
         })?;
 
-        let representation_type = self.syntax_cell(representation)?;
-        let view_cell = view.map(|input| self.syntax_cell(input)).transpose()?;
-        let parent_cell = parent.map(|input| self.syntax_cell(input)).transpose()?;
-        let identity = has_identity.then(|| identity_name.unwrap_or_else(|| "__fact".into()));
-        let representation = self.set_type_at(&representation_type)?;
-        if let Some(view) = &view_cell {
-            self.set_type_at(view)?;
-        }
-        if let Some(parent) = &parent_cell {
-            let parent = self.set_type_at(parent)?;
-            let same_representation = crate::context::with(|c| {
-                use crate::read_model::editor_storage_kind;
-                Ok::<_, CoreError>(
-                    editor_storage_kind(&c.store, &parent)?
-                        == editor_storage_kind(&c.store, &representation)?,
-                )
-            })?;
-            if identity.is_none() || !same_representation {
-                return Err("child and parent must use the same identity representation".into());
+        let (inputs, related) = match (arguments, parent) {
+            (0, None) => (vec![], vec![]),
+            (1, Some(parent)) => (
+                vec![CellInput::Cell(self.syntax_cell(parent)?)],
+                parent_location.into_iter().map(Into::into).collect(),
+            ),
+            (1, None) => {
+                return Err("dimension parent must be a built-in or declared base dimension".into());
             }
-        }
-        let cell = match view_cell {
-            Some(cell) => cell,
-            None => complete_at(
-                CellFormula {
-                    operation: Operation::Dimension {
-                        declaration: crate::semantic_plan::identity::NominalDeclKey {
-                            namespace: namespace.clone(),
-                            name: name.clone(),
-                        },
-                        identity,
-                    },
-                    inputs: std::iter::once(representation_type)
-                        .chain(parent_cell)
-                        .map(CellInput::Cell)
-                        .collect(),
-                },
-                location,
-                Vec::new(),
-                &name,
-            )?,
+            _ => return Err("tq.dimension expects zero arguments or one base dimension".into()),
         };
+        let cell = complete_at(
+            CellFormula {
+                operation: Operation::Dimension {
+                    declaration: crate::semantic_plan::identity::NominalDeclKey {
+                        namespace: namespace.clone(),
+                        name: name.clone(),
+                    },
+                },
+                inputs,
+            },
+            location,
+            related,
+            &name,
+        )?;
 
         crate::context::with(|c| {
             c.store.cell_put_name(
@@ -125,8 +105,8 @@ impl Graph {
                             exported_at: None,
                             publication: Publication {
                                 definition: location.clone(),
-                                doc: c.store.name_documentation(location, doc.as_deref())?,
-                                explicit_doc: doc,
+                                doc: c.store.name_documentation(location, None)?,
+                                explicit_doc: None,
                             },
                         },
                     ),

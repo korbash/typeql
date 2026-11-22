@@ -11,7 +11,7 @@ tq.use('ActorNavigationDetails', {only={'title'}})
 -- Ordinary base properties use their names as physical columns.
 do
   local ns=scope('ordinary_names')
-  ns.Row=tq.dimension(tq.String)
+  ns.Row=tq.dimension()
   local Row=ns.Row.with_namespace(ns)
   Row:declare('id',tq.String,{inverse=true})
   Row:declare('name',tq.String)
@@ -24,7 +24,7 @@ end
 -- A nested tuple field projects its underlying aggregate.
 do
   local ns=scope('summary_source')
-  ns.Item=tq.dimension(tq.String)
+  ns.Item=tq.dimension()
   local Item=ns.Item.with_namespace(ns)
   Item:declare('id',tq.String,{inverse=true})
   saved.bind(Item,{'id'},'summary_source')
@@ -40,7 +40,7 @@ end
 -- Only explicitly selected properties have physical columns.
 do
   local ns=scope('selected_source')
-  ns.Item=tq.dimension(tq.String)
+  ns.Item=tq.dimension()
   local Item=ns.Item.with_namespace(ns)
   Item:declare('id',tq.String,{inverse=true})
   Item:declare('hidden',tq.Number)
@@ -69,8 +69,8 @@ end
 -- Named products retain nullable decoded fields and role-qualified joins.
 do
   local ns=scope('product_recovery')
-  ns.Row=tq.dimension(tq.Number)
-  ns.Storage=tq.dimension(tq.Number)
+  ns.Row=tq.dimension()
+  ns.Storage=tq.dimension()
   local Row=ns.Row.with_namespace(ns)
   local Stored=ns.Storage.with_namespace(ns)
   local price=tq.product{amount=tq.Number,currency=tq.String}
@@ -104,8 +104,8 @@ end
 -- Same-domain buyer and seller are separate roles.
 do
   local ns=tq.namespace('JoinRoleInputs')
-  ns.User=tq.dimension(tq.String)
-  ns.Flag=tq.dimension(tq.Bool)
+  ns.User=tq.dimension()
+  ns.Flag=tq.dimension()
   local User=ns.User.with_namespace(ns)
   local Flag=ns.Flag.with_namespace(ns)
   User:declare('id',tq.String,{inverse=true})
@@ -125,7 +125,7 @@ end
 -- An unbound nominal product cannot be displayed.
 do
   local ns = scope("unbound")
-  ns.A = tq.dimension(tq.Number)
+  ns.A = tq.dimension()
   local product = tq.product{buyer=ns.A,seller=ns.A}
   product.with_namespace(ns).buyer_fact = product.buyer
   queries.unbound = product
@@ -134,8 +134,8 @@ end
 -- Rename a published formula at display without changing its computation.
 do
   local ns=scope('imported_formulas')
-  ns.User=tq.dimension(tq.String)
-  ns.Bot=tq.dimension(tq.String)
+  ns.User=tq.dimension()
+  ns.Bot=tq.dimension()
   local User=ns.User.with_namespace(ns)
   User:declare('id',tq.String,{inverse=true})
   saved.bind(User,{'id'},'external_users')
@@ -152,7 +152,7 @@ end
 -- Equivalent aliases can be compared in a filter.
 do
   local ns=scope('membership_aliases')
-  ns.User=tq.dimension(tq.String)
+  ns.User=tq.dimension()
   local User=ns.User.with_namespace(ns)
   User:declare('id',tq.String,{inverse=true})
   saved.bind(User,{'id'},'membership_alias_users',{{id='a'},{id='b'}})
@@ -167,8 +167,8 @@ end
 -- Disjoint alternatives remain explicit even when one key repeats.
 do
   local schema=scope('classification_inputs')
-  schema.A=tq.dimension(tq.Number)
-  schema.B=tq.dimension(tq.Number)
+  schema.A=tq.dimension()
+  schema.B=tq.dimension()
   local A,B=schema.A.with_namespace(schema),schema.B.with_namespace(schema)
   A:declare('id',tq.Number,{inverse=true})
   A:declare('optional',tq.String|nil)
@@ -190,7 +190,7 @@ end
 -- A renamed projection retains its exact filtered population.
 do
   local schema=scope('subset_deals')
-  schema.Deal=tq.dimension(tq.Number)
+  schema.Deal=tq.dimension()
   local Deal=schema.Deal.with_namespace(schema)
   Deal:declare('id',tq.Number,{inverse=true})
   Deal:declare('amount',tq.Number)
@@ -207,7 +207,7 @@ end
 -- Both named filter branches stay visible in the union.
 do
   local ns=scope('named_subsets')
-  ns.Deal=tq.dimension(tq.Number)
+  ns.Deal=tq.dimension()
   local Deal=ns.Deal.with_namespace(ns)
   Deal:declare('id',tq.Number,{inverse=true})
   Deal:declare('amount',tq.Number)
@@ -258,7 +258,7 @@ end
 -- Defined includes false and excludes absent booleans.
 do
   local ns=scope('confirmed_users')
-  ns.User=tq.dimension(tq.Number)
+  ns.User=tq.dimension()
   local User=ns.User.with_namespace(ns)
   User:declare('id',tq.Number,{inverse=true})
   User:declare('confirmed',tq.Bool|nil)
@@ -270,7 +270,7 @@ end
 -- The explicit decoder reads stored normalization without recomputing it.
 do
   local ns=scope('normalized_user')
-  ns.User=tq.dimension(tq.Number)
+  ns.User=tq.dimension()
   local User=ns.User.with_namespace(ns)
   User:declare('id',tq.Number,{inverse=true})
   User:declare('email',tq.String)
@@ -292,8 +292,8 @@ end
 -- Reference recovery uses the declared inverse key.
 do
   local ns=scope('buyer_emails')
-  ns.User=tq.dimension(tq.Number)
-  ns.Deal=tq.dimension(tq.Number)
+  ns.User=tq.dimension()
+  ns.Deal=tq.dimension()
   local User,Deal=ns.User.with_namespace(ns),ns.Deal.with_namespace(ns)
   User:declare('id',tq.Number,{inverse=true})
   User:declare('email',tq.String,{inverse=true})
@@ -327,7 +327,7 @@ end
 -- Temporal shifts for a compound lookup preserve date and hour precision.
 do
   local schema=scope('calendar_lookup')
-  schema.Event=tq.dimension(tq.Number)
+  schema.Event=tq.dimension()
   local Event=schema.Event.with_namespace(schema)
   Event:declare('id',tq.Number,{inverse=true})
   Event:declare('day',tq.Day)
@@ -352,7 +352,7 @@ end
 -- Constant and mixed tuples stay on the declared row domain.
 do
   local schema=scope('constant_table')
-  schema.Row=tq.dimension(tq.Number)
+  schema.Row=tq.dimension()
   local Row=schema.Row.with_namespace(schema)
   Row:declare('id',tq.Number,{inverse=true})
   Row:declare('optional',tq.Number|nil)
@@ -371,7 +371,7 @@ end
 -- Exact decoder literals need no stored status column.
 do
   local ns=scope('literal_decoder_type')
-  ns.Item=tq.dimension(tq.String)
+  ns.Item=tq.dimension()
   local Item=ns.Item.with_namespace(ns)
   Item:declare('id',tq.String,{inverse=true})
   Item:declare('status',tq.String)
@@ -389,8 +389,8 @@ end
 -- A namespace callable can return the classified union display.
 do
   local schema=scope('callable_sources')
-  schema.Item=tq.dimension(tq.Number)
-  schema.Archive=tq.dimension(tq.Number)
+  schema.Item=tq.dimension()
+  schema.Archive=tq.dimension()
   local Item=schema.Item.with_namespace(schema)
   local Archive=schema.Archive.with_namespace(schema)
   Item:declare('id',tq.Number,{inverse=true})
@@ -411,7 +411,7 @@ end
 -- A reserved-looking physical column is data.
 do
   local ns=scope('runtime_column')
-  ns.Item=tq.dimension(tq.String)
+  ns.Item=tq.dimension()
   local Item=ns.Item.with_namespace(ns)
   Item:declare('id',tq.String,{inverse=true})
   Item:declare('_runtime',tq.Number)
@@ -422,7 +422,7 @@ end
 -- Method calls retain their classification and grouping plans.
 do
   local ns=scope('builtin_formula_input')
-  ns.Item=tq.dimension(tq.Number)
+  ns.Item=tq.dimension()
   local Item=ns.Item.with_namespace(ns)
   Item:declare('id',tq.Number,{inverse=true})
   Item:declare('amount',tq.Number)
@@ -444,7 +444,7 @@ end
 -- Ordered cases keep false and nullable branches in the source rows.
 do
   local ns=scope('case_rows')
-  ns.Row=tq.dimension(tq.Number)
+  ns.Row=tq.dimension()
   local Row=ns.Row.with_namespace(ns)
   Row:declare('id',tq.Number,{inverse=true})
   Row:declare('amount',tq.Number)
@@ -460,7 +460,7 @@ end
 -- Defined projection narrows optional values.
 do
   local schema=scope('optional_source')
-  schema.Item=tq.dimension(tq.Number)
+  schema.Item=tq.dimension()
   local Item=schema.Item.with_namespace(schema)
   Item:declare('id',tq.Number,{inverse=true})
   Item:declare('optional',tq.String|nil)
@@ -472,7 +472,7 @@ end
 -- Explicit inverse identity needs its parameter even when ID is hidden.
 do
   local schema=scope('parameterized_facts')
-  schema.Row=tq.dimension(tq.Number)
+  schema.Row=tq.dimension()
   local Row=schema.Row.with_namespace(schema)
   Row:declare('id',tq.Number,{inverse=true})
   Row:declare('label',tq.Number)
@@ -496,7 +496,7 @@ end
 -- A physical decoder retains its explicit arithmetic.
 do
   local ns = scope('reverse_builder_item')
-  ns.Item = tq.dimension(tq.String)
+  ns.Item = tq.dimension()
   local Item = ns.Item.with_namespace(ns)
   Item:declare('id',tq.String,{inverse=true})
   Item:declare('amount',tq.Number)
@@ -517,7 +517,7 @@ end
 -- Conversion arguments reach the SQL dialect intact.
 do
   local ns=scope('converted_inputs')
-  ns.Row=tq.dimension(tq.Number)
+  ns.Row=tq.dimension()
   local Row=ns.Row.with_namespace(ns)
   Row:declare('id',tq.Number,{inverse=true})
   Row:declare('amount',tq.Number)

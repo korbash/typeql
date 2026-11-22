@@ -22,8 +22,8 @@ for _, name in ipairs { "Seconds", "Minutes", "Hours", "Days", "Weeks", "Months"
   M[name:lower()] = function(value) return require("typeql.runtime.declarations").duration(name, value) end
 end
 
-function M.dimension(representation,options)
-  return require('typeql.runtime.declarations').virtual_dimension(representation,options)
+function M.dimension(...)
+  return require('typeql.runtime.declarations').virtual_dimension(...)
 end
 M.catalog = require('typeql.native').file_access(function(path,options)
   return require('typeql.runtime.declarations').catalog(options,path)

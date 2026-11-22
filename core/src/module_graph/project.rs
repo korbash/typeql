@@ -467,7 +467,8 @@ impl Graph {
                         publication,
                     },
                 )
-            };
+            }
+            .with_construction(declaration.construction);
             c.store.cell_put_name(
                 &key,
                 &CellName {

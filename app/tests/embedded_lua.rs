@@ -96,7 +96,7 @@ local first,second=tq.namespace('first'),tq.namespace('second')
 assert(first~=second,'independent namespace declarations must remain distinct')
 tq.use('first',{prefix='first_'});tq.use('second',{prefix='second_'})
 for _,ns in ipairs{first,second} do
- ns.Row=tq.dimension(tq.Number);local Row=ns.Row.with_namespace(ns);Row:declare('text',tq.String)
+ ns.Row=tq.dimension();local Row=ns.Row.with_namespace(ns);Row:declare('text',tq.String)
  Row.upper=Row.text:upper()
 end
 io.write('script-errors-ready\n')
@@ -110,7 +110,7 @@ io.write('script-errors-ready\n')
     assert_eq!(output.stdout, b"script-errors-ready\n");
     fs::write(
         fixture.0.join("project.lua"),
-        "local tq=require('typeql');local ns=tq.namespace('first');ns.Row=tq.dimension(tq.Number);ns.Row.with_namespace(ns):declare('text',tq.String);tq.use(ns);local value=ns.Row.text.missing;return true",
+        "local tq=require('typeql');local ns=tq.namespace('first');ns.Row=tq.dimension();ns.Row.with_namespace(ns):declare('text',tq.String);tq.use(ns);local value=ns.Row.text.missing;return true",
     )
     .unwrap();
     let failed = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
