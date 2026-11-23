@@ -13,7 +13,6 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
             Method::Literal.name(),
             Method::Is.name(),
             Method::IsNot.name(),
-            Method::Case.name(),
         ],
     ),
     (
@@ -186,7 +185,7 @@ impl Methods<'_> {
     fn common(&self) -> impl Iterator<Item = Method> + '_ {
         use Method::*;
         let methods: &[Method] = if self.dimension {
-            &[WithNamespace, From, MaterializedAs, Defined, Is, IsNot]
+            &[WithNamespace, From, MaterializedAs, Defined, Is, IsNot, Case]
         } else {
             &[WithNamespace, Defined, Image, At, Asof, Is, IsNot]
         };
@@ -612,4 +611,28 @@ fn dimension_completions_offer_defined_and_exclude_removed_methods() {
     assert!(names.contains(&"defined"), "missing defined in {names:?}");
     assert!(!names.contains(&"doc"), "unexpected doc in {names:?}");
     assert!(!names.contains(&"rename"), "unexpected rename in {names:?}");
+}
+
+#[cfg(test)]
+#[test]
+fn case_is_described_only_for_dimensions() {
+    let groups = ["typeql.symbol".into()];
+    for dimension in [true, false] {
+        let (specific, common) = Methods {
+            groups: &groups,
+            shape: crate::model::MetricShape::Scalar,
+            storage: crate::storage_kind::StorageKind::Number,
+            dimension,
+            declare: false,
+            temporal: None,
+        }
+        .describe();
+        assert_eq!(
+            specific
+                .iter()
+                .chain(&common)
+                .any(|method| method.name == "case"),
+            dimension
+        );
+    }
 }

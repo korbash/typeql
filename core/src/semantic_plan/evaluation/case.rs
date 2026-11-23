@@ -1,266 +1,498 @@
-//! Ordered choice over direct immutable cells. Initial construction and saved
-//! substitution enter this same typed body; narrowing never filters its source.
+//! Ordered choice on the receiver's fact. Branch proofs refine immutable cell
+//! inputs for analysis without changing their identities or published results.
 use super::*;
-use crate::formula::ExpressionKind;
-use crate::formula::{Branch, Metadata};
-use crate::semantic_plan::domains::Domain;
+use crate::formula::{Branch, ExpressionKind, Metadata};
+use crate::sets::Node;
+
+type Fetch<'a> = dyn FnMut(&CellId) -> Result<(CellFormula, Completed)> + 'a;
+const CONDITION: &str =
+    "case condition must be a Bool expression; use x:is(...) to test membership";
+
+fn null_value() -> Expr {
+    Expr::Node(Box::new(Expression {
+        meta: Metadata::default(),
+        kind: ExpressionKind::Null {},
+    }))
+}
+
+fn value_type(value: &Completed) -> Result<&Type> {
+    match &value.r#type {
+        StaticType::Metric(dtype) => Ok(&dtype.result),
+        StaticType::Set(dtype) | StaticType::Literal(dtype) => Ok(dtype),
+        StaticType::Error => match &value.value {
+            Value::Error(cause) => Err(cause.clone().into()),
+            _ => unreachable!(),
+        },
+        _ => Err("case needs a scalar expression".into()),
+    }
+}
+
+fn either(left: &Type, right: &Type) -> Result<Type> {
+    if left.subtype(right)? {
+        return Ok(right.clone());
+    }
+    if right.subtype(left)? {
+        return Ok(left.clone());
+    }
+    left.union(right)
+}
+
+fn restrict(dtype: &Type, bound: &Type) -> Result<Type> {
+    if dtype.subtype(bound)? {
+        return Ok(dtype.clone());
+    }
+    if bound.subtype(dtype)? {
+        return Ok(bound.clone());
+    }
+    if dtype.disjoint(bound)? {
+        return Ok(Type::empty());
+    }
+    if let Type::Set(node) = dtype {
+        if let Node::Union { parts } = node.as_ref() {
+            return parts.iter().try_fold(Type::empty(), |acc, part| {
+                either(&acc, &restrict(part, bound)?)
+            });
+        }
+    }
+    dtype.intersection(bound)
+}
+
+fn alternatives(source: Source) -> Vec<Source> {
+    match source {
+        Source::Union(parts) => parts,
+        source => vec![source],
+    }
+}
+
+struct Membership {
+    subject: CellId,
+    subject_type: Type,
+    negated: bool,
+    target: Type,
+    static_target: Type,
+    population: Source,
+    dynamic: Vec<Source>,
+}
+
+#[derive(Clone)]
+struct BranchBounds {
+    receiver: CellId,
+    types: BTreeMap<CellId, Type>,
+    populations: BTreeMap<CellId, PopulationBounds>,
+    reachable: bool,
+}
+
+#[derive(Clone, Default)]
+struct PopulationBounds {
+    // Each bound is a union that contains this expression's possible facts.
+    included: Vec<Vec<Source>>,
+    excluded: Vec<Source>,
+}
+
+impl BranchBounds {
+    fn new(receiver: CellId, source: Source, reachable: bool) -> Self {
+        Self {
+            receiver,
+            types: BTreeMap::new(),
+            populations: BTreeMap::from([(
+                receiver,
+                PopulationBounds {
+                    included: vec![alternatives(source)],
+                    excluded: Vec::new(),
+                },
+            )]),
+            reachable,
+        }
+    }
+
+    fn assume(&mut self, test: &Membership, matched: bool) -> Result<()> {
+        if !self.reachable {
+            return Ok(());
+        }
+        let member = matched != test.negated;
+        let current = self.types.get(&test.subject).unwrap_or(&test.subject_type);
+        let bound = if member {
+            test.target.clone()
+        } else {
+            test.static_target.negate()
+        };
+        let refined = restrict(current, &bound)?;
+        self.reachable = !refined.is_empty()?;
+        if &refined != current {
+            self.types.insert(test.subject, refined);
+        }
+
+        if !test.dynamic.is_empty() && self.reachable {
+            let population = self.populations.entry(test.subject).or_default();
+            if member {
+                population
+                    .included
+                    .push(alternatives(test.population.clone()));
+            } else {
+                population.excluded.extend(test.dynamic.iter().cloned());
+            }
+            for bound in &mut population.included {
+                let mut kept = Vec::new();
+                for part in std::mem::take(bound) {
+                    if !covers_any(&population.excluded, &part)? {
+                        kept.push(part);
+                    }
+                }
+                self.reachable &= !kept.is_empty();
+                *bound = kept;
+            }
+        }
+        Ok(())
+    }
+
+    fn covered_by(&self, subject: &CellId, domain: &Source) -> Result<bool> {
+        let Some(population) = self.populations.get(subject) else {
+            return Ok(false);
+        };
+        for bound in &population.included {
+            if domain.covers(&Source::Union(bound.clone()))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn has_population_fact(&self, subject: &CellId) -> bool {
+        self.populations.get(subject).is_some_and(|population| {
+            *subject != self.receiver
+                || population.included.len() > 1
+                || !population.excluded.is_empty()
+        })
+    }
+}
+
+fn covers_any(domains: &[Source], source: &Source) -> Result<bool> {
+    for domain in domains {
+        if domain.covers(source)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn application_inputs(formula: &CellFormula) -> Option<(&CellId, &CellId)> {
+    let [CellInput::Cell(first), CellInput::Cell(second), ..] = formula.inputs.as_slice() else {
+        return None;
+    };
+    match &formula.operation {
+        Operation::Member(member) if !member.projection => Some((first, second)),
+        Operation::Call {
+            method: Method::At, ..
+        } => Some((second, first)),
+        _ => None,
+    }
+}
+
 impl Evaluator {
+    /// Re-evaluate types that depend on the tested fact, preserving every
+    /// declaration and the original execution domain of each expression.
+    fn branch_cell(
+        &mut self,
+        id: &CellId,
+        bounds: &BranchBounds,
+        memo: &mut BTreeMap<CellId, (CellFormula, Completed, bool)>,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<bool> {
+        if let Some((_, _, changed)) = memo.get(id) {
+            return Ok(*changed);
+        }
+        let (formula, mut value) = fetch(id)?;
+        let mut changed = false;
+        let declared_domain = match (&formula.operation, formula.inputs.first()) {
+            (
+                Operation::Formula { .. } | Operation::DisplayFormula | Operation::LiftLiteral,
+                Some(CellInput::Cell(domain)),
+            ) => Some(domain),
+            _ => None,
+        };
+        // Branch facts describe the application argument. The selected
+        // declaration can also be evaluated on an unrelated fact.
+        let function_input = application_inputs(&formula).map(|(_, function)| function);
+        let fixed_input =
+            |input: &CellId| Some(input) == declared_domain || Some(input) == function_input;
+        if let Value::Metric(plan) = &value.value {
+            if !matches!(
+                formula.operation,
+                Operation::SourceField { .. } | Operation::ImplementationColumn(_)
+            ) {
+                plan.expression.visit_inputs(&mut |input| {
+                    if !fixed_input(input) {
+                        changed |= self.branch_cell(input, bounds, memo, fetch)?;
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        if changed {
+            let mut scoped = |input: &CellId| {
+                if !fixed_input(input) {
+                    if let Some((formula, value, _)) = memo.get(input) {
+                        return Ok((formula.clone(), value.clone()));
+                    }
+                }
+                fetch(input)
+            };
+            let inferred = match self.covered_branch_application(&formula, bounds, &mut scoped)? {
+                Some(value) => value,
+                None => self.evaluate(&formula, scoped)?,
+            };
+            self.restrict_cell_result(&mut value, value_type(&inferred)?.clone())?;
+        }
+        if let Some(bound) = bounds.types.get(id) {
+            let narrowed = restrict(value_type(&value)?, bound)?;
+            self.restrict_cell_result(&mut value, narrowed)?;
+            changed = true;
+        }
+        if changed {
+            value = Completed::new(value.value, value.r#type)?;
+        }
+        changed |= bounds.has_population_fact(id);
+        memo.insert(*id, (formula, value, changed));
+        Ok(changed)
+    }
+
+    fn restrict_cell_result(&self, value: &mut Completed, narrowed: Type) -> Result<()> {
+        match (&mut value.r#type, &mut value.value) {
+            (StaticType::Metric(dtype), Value::Metric(plan)) => {
+                plan.properties.nullable = !narrowed.disjoint(self.builtins.require("Null")?)?;
+                dtype.result = narrowed;
+            }
+            (StaticType::Set(dtype) | StaticType::Literal(dtype), _) => *dtype = narrowed,
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+
+    fn covered_branch_application(
+        &mut self,
+        formula: &CellFormula,
+        bounds: &BranchBounds,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Option<Completed>> {
+        let Some((receiver, selected)) = application_inputs(formula) else {
+            return Ok(None);
+        };
+        if !bounds.populations.contains_key(receiver) {
+            return Ok(None);
+        }
+        let (selected_formula, metric) = fetch(selected)?;
+        let Value::Metric(plan) = &metric.value else {
+            return Ok(None);
+        };
+        let source =
+            super::super::values::resolve_source(&plan.source, &selected_formula, &mut *fetch)?;
+        if !bounds.covered_by(receiver, &source)? {
+            return Ok(None);
+        }
+        let (_, fact) = fetch(receiver)?;
+        self.application_narrowed(receiver, &fact, selected, &metric, None, true, fetch)
+            .map(Some)
+    }
+
+    fn case_membership(
+        &mut self,
+        condition: &Input,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Option<Membership>> {
+        let Operation::Call {
+            method: method @ (Method::Is | Method::IsNot),
+            arguments,
+        } = &condition.formula.operation
+        else {
+            return Ok(None);
+        };
+        let mut fetch = fetch;
+        let inputs = self.check_inputs(&condition.formula, &mut fetch)?;
+        let subject = inputs.first().ok_or("case membership has no subject")?;
+        let mut target = Type::empty();
+        let mut static_target = Type::empty();
+        let mut population = Vec::new();
+        let mut dynamic = Vec::new();
+        for (dtype, part) in self.membership_targets(arguments, &inputs, &mut fetch)? {
+            target = either(&target, &dtype)?;
+            if let Some(part) = part.filter(|part| part.dynamic) {
+                if part.parameter {
+                    // A parameter's value has a type bound, without an exact
+                    // population that a later branch could rule out.
+                    population.push(Source::Nominal { domain: dtype });
+                    continue;
+                }
+                let source = super::super::values::resolve_source(
+                    &part.source,
+                    &condition.formula,
+                    &mut fetch,
+                )?;
+                for part in alternatives(source.clone()) {
+                    if let Source::Nominal { domain } = part {
+                        static_target = either(&static_target, &domain)?;
+                    } else {
+                        dynamic.push(part);
+                    }
+                }
+                population.push(source);
+            } else {
+                static_target = either(&static_target, &dtype)?;
+                population.push(Source::Nominal { domain: dtype });
+            }
+        }
+        Ok(Some(Membership {
+            subject: subject.cell,
+            subject_type: value_type(&subject.value)?.clone(),
+            negated: *method == Method::IsNot,
+            target,
+            static_target,
+            population: Source::Union(population.into_iter().flat_map(alternatives).collect()),
+            dynamic,
+        }))
+    }
+
     fn case_value(
         &mut self,
         receiver: &Input,
         value: &Input,
-        narrowed: Option<&Type>,
-        population: Option<&super::super::values::ResolvedSourceKey>,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        bounds: &BranchBounds,
+        fetch: &mut Fetch<'_>,
     ) -> Result<(Expr, Type)> {
-        match (&value.value.value, &value.value.r#type) {
-            (Value::Literal { .. }, StaticType::Literal(dtype)) => {
-                Ok((Expr::Input(value.cell.clone()), dtype.clone()))
-            }
-            (Value::Metric(plan), StaticType::Metric(dtype)) => {
-                crate::metrics::require_scalar(plan.shape, "case branch")?;
-                // Values already computed on the receiver's exact domain are
-                // ordinary scalar operands. A narrower function is pulled back
-                // through the original receiver, using branch-local analysis.
-                let same_domain = if let (Some(receiver), Some(branch)) = (
-                    Domain::metric(&receiver.formula, &receiver.value, fetch)?,
-                    Domain::metric(&value.formula, &value.value, fetch)?,
-                ) {
-                    receiver.equivalent(&branch)?
-                } else {
-                    false
-                };
-                let resolved = super::super::values::resolve_source(
-                    &plan.source,
-                    &value.formula,
-                    &mut *fetch,
-                )?;
-                if same_domain {
-                    let receiver = self.check_operand(receiver, fetch)?;
-                    let source = resolved.comparison_key()?;
-                    if source != receiver.source_key && !matches!(resolved, Source::Unit) {
-                        return Err(format!(
-                            "metric source mismatch: {source} vs {}",
-                            receiver.source_key
-                        )
-                        .into());
-                    }
-                }
-                if same_domain || matches!(resolved, Source::Unit) {
-                    let result = match narrowed {
-                        Some(narrowed) if value.cell == receiver.cell => {
-                            dtype.result.intersection(narrowed)?
-                        }
-                        _ => dtype.result.clone(),
-                    };
-                    return Ok((Expr::Input(value.cell.clone()), result));
-                }
-                let applied = self.application_narrowed(
-                    &receiver.cell,
-                    &receiver.value,
-                    &value.cell,
-                    &value.value,
-                    narrowed,
-                    fetch,
-                )?;
-                let (Value::Metric(plan), StaticType::Metric(dtype)) =
-                    (applied.value, applied.r#type)
-                else {
-                    return Err("case branch application did not produce a metric".into());
-                };
-                // A dimension branch checks the exact runtime population. A
-                // value defined on that same population is inside its domain
-                // here, even when both populations share a wider static type.
-                let result = if population.is_some_and(|population| {
-                    resolved.comparison_key().ok().as_ref() == Some(population)
-                }) {
-                    match &value.value.r#type {
-                        StaticType::Metric(dtype) => dtype.result.clone(),
-                        _ => unreachable!(),
-                    }
-                } else {
-                    dtype.result.clone()
-                };
-                Ok((plan.expression, result))
-            }
-            _ => Err("case branch expects a scalar value or metric".into()),
+        if matches!(value.value.r#type, StaticType::Literal(_)) {
+            return Ok((Expr::Input(value.cell), value_type(&value.value)?.clone()));
         }
+        let mut memo = BTreeMap::new();
+        let unconstrained = bounds.types.is_empty()
+            && bounds.populations.len() == 1
+            && !bounds.has_population_fact(&receiver.cell);
+        let refined = if unconstrained {
+            &value.value
+        } else {
+            self.branch_cell(&value.cell, bounds, &mut memo, fetch)?;
+            &memo[&value.cell].1
+        };
+        let (Value::Metric(plan), StaticType::Metric(dtype)) = (&refined.value, &refined.r#type)
+        else {
+            return Err("case branch expects a scalar value or metric".into());
+        };
+        crate::metrics::require_scalar(plan.shape, "case branch")?;
+        let mut fetch = fetch;
+        let resolved =
+            super::super::values::resolve_source(&plan.source, &value.formula, &mut fetch)?;
+        if matches!(resolved, Source::Unit) {
+            return Ok((Expr::Input(value.cell), dtype.result.clone()));
+        }
+        let applied = self.application_narrowed(
+            &receiver.cell,
+            &receiver.value,
+            &value.cell,
+            refined,
+            bounds.types.get(&receiver.cell),
+            bounds.covered_by(&receiver.cell, &resolved)?,
+            &mut fetch,
+        )?;
+        let (Value::Metric(plan), StaticType::Metric(dtype)) = (applied.value, applied.r#type)
+        else {
+            return Err("case branch application did not produce a metric".into());
+        };
+        Ok((plan.expression, dtype.result))
     }
+
     pub(super) fn case(
         &mut self,
         formula: &CellFormula,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        mut fetch: &mut Fetch<'_>,
     ) -> Result<Completed> {
-        let inputs = self.check_inputs(formula, fetch)?;
+        let inputs = self.check_inputs(formula, &mut fetch)?;
         if inputs.len() < 2 || inputs.len() % 2 != 0 {
             return Err("case needs a receiver, condition/value pairs and default".into());
         }
         let receiver = &inputs[0];
-        let operand = self.check_operand(receiver, fetch)?;
-        let domain = match &receiver.value.r#type {
-            StaticType::Metric(dtype) => dtype.domain.clone(),
-            StaticType::Set(dtype) => dtype.clone(),
-            StaticType::Literal(_) => Type::Base(super::super::identity::BaseIdentity::Builtin(
-                super::super::identity::BuiltinKind::Unit,
-            )),
-            _ => return Err("case needs a dimension or metric receiver".into()),
+        let (Value::Set { source, .. }, StaticType::Set(domain)) =
+            (&receiver.value.value, &receiver.value.r#type)
+        else {
+            return Err(
+                "case requires a dimension receiver; use Domain:case{{metric:is(S), ...}}".into(),
+            );
         };
-        let default = inputs.last().unwrap();
-        let (default, default_type) = self.case_value(receiver, default, None, None, fetch)?;
-        // Dimension receivers test their current fact. A metric receiver tests
-        // its result, which need not belong to its input population.
-        let mut uncovered = if matches!(receiver.value.r#type, StaticType::Set(_)) {
-            let resolved =
-                super::super::values::resolve_source(&operand.source, formula, &mut *fetch)?;
-            let populations = match resolved {
-                Source::Union(parts) => parts,
-                source => vec![source],
-            };
-            Some(
-                populations
-                    .iter()
-                    .map(Source::comparison_key)
-                    .collect::<Result<std::collections::BTreeSet<_>>>()?,
-            )
-        } else {
-            None
+        let source = match source {
+            Some(source) => {
+                super::super::values::resolve_source(source, &receiver.formula, &mut fetch)?
+            }
+            None => Source::Nominal {
+                domain: domain.clone(),
+            },
         };
+        let boolean = self.builtins.require("Bool")?.clone();
+        let null = self.builtins.require("Null")?.clone();
+        let boolean_or_null = boolean.union(&null)?;
+        let truth = boolean.literal(&true.into())?;
+        let mut remaining = BranchBounds::new(receiver.cell, source, !domain.is_empty()?);
         let mut returns = Type::empty();
-        let mut remaining = operand.value_type.clone();
         let mut branches = Vec::new();
         for pair in inputs[1..inputs.len() - 1].chunks_exact(2) {
             let condition = &pair[0];
-            let mut branch_population = None;
-            let mut possible = !remaining.is_empty()?;
-            let (when, narrowed) = match (&condition.value.value, &condition.value.r#type) {
-                (Value::Metric(_), StaticType::Metric(dtype)) => {
-                    let declared = dtype.result.clone();
-                    let kind = declared.storage_kind()?;
-                    if !matches!(
-                        kind,
-                        crate::storage_kind::StorageKind::Boolean
-                            | crate::storage_kind::StorageKind::Null
-                    ) {
-                        return Err("case condition must be a set or Bool metric".into());
-                    }
-                    let (when, key) = self.case_value(receiver, condition, None, None, fetch)?;
-                    let true_type = self.builtins.require("Bool")?.literal(&true.into())?;
-                    possible &= !key.disjoint(&true_type)?;
-                    if key.subtype(&true_type)? {
-                        remaining = Type::empty();
-                    }
-                    (when, None)
-                }
-                (Value::Literal { .. }, StaticType::Literal(dtype)) => {
-                    let key = dtype.clone();
-                    if key.storage_kind()? == crate::storage_kind::StorageKind::Boolean {
-                        let true_type = self.builtins.require("Bool")?.literal(&true.into())?;
-                        possible &= !key.disjoint(&true_type)?;
-                        if key.subtype(&true_type)? {
-                            remaining = Type::empty();
-                        }
-                        (Expr::Input(condition.cell.clone()), None)
-                    } else {
-                        let narrowed = remaining.intersection(&key)?;
-                        possible &= !narrowed.is_empty()?;
-                        let complement = key.negate();
-                        remaining = remaining.intersection(&complement)?;
-                        let check = crate::membership::symbolic(
-                            &operand.value_type,
-                            &key,
-                            &self.builtins,
-                            false,
-                        )?;
-                        (
-                            super::super::membership::build(
-                                &check,
-                                &Expr::Input(receiver.cell.clone()),
-                                &[],
-                            )?,
-                            Some(narrowed),
-                        )
-                    }
-                }
-                (Value::Set { .. }, StaticType::Set(_)) => {
-                    let (target, population) = self.membership_target(condition, fetch)?;
-                    if let Some(population) = &population {
-                        let source = super::super::values::resolve_source(
-                            &population.source,
-                            formula,
-                            &mut *fetch,
-                        )?;
-                        let key = source.comparison_key()?;
-                        if let Some(uncovered) = &mut uncovered {
-                            uncovered.remove(&key);
-                        }
-                        branch_population = Some(key);
-                    }
-                    let narrowed = remaining.intersection(&target)?;
-                    possible &= !narrowed.is_empty()?;
-                    if !population.as_ref().is_some_and(|p| p.dynamic) {
-                        let complement = target.negate();
-                        remaining = remaining.intersection(&complement)?;
-                    }
-                    let check = crate::membership::symbolic(
-                        &operand.value_type,
-                        &target,
-                        &self.builtins,
-                        population.as_ref().is_some_and(|p| p.dynamic),
-                    )?;
-                    let populations = population
-                        .into_iter()
-                        .map(|p| {
-                            Ok(super::super::membership::Population {
-                                target: p.target,
-                                kind: p.kind,
-                                candidate: p.candidate,
-                                source: p.source,
-                                dynamic: p.dynamic,
-                                parameter: p.parameter,
-                            })
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    let when = super::super::membership::build(
-                        &check,
-                        &Expr::Input(receiver.cell.clone()),
-                        &populations,
-                    )?;
-                    (when, Some(narrowed))
-                }
-                _ => return Err("case condition must be a set or Bool metric".into()),
+            let valid = match &condition.value.r#type {
+                StaticType::Metric(dtype) => dtype.result.subtype(&boolean_or_null)?,
+                StaticType::Literal(dtype) => dtype.subtype(&boolean)?,
+                _ => false,
             };
-            let (then_value, result) = self.case_value(
-                receiver,
-                &pair[1],
-                narrowed.as_ref(),
-                branch_population.as_ref(),
-                fetch,
-            )?;
-            if possible {
-                returns = returns.union(&result)?;
+            if !valid {
+                return Err(CONDITION.into());
             }
+            let (when, key) = if remaining.reachable
+                || matches!(condition.value.r#type, StaticType::Literal(_))
+            {
+                self.case_value(receiver, condition, &remaining, fetch)?
+            } else {
+                (null_value(), null.clone())
+            };
+            let mut branch = remaining.clone();
+            branch.reachable &= !key.disjoint(&truth)?;
+            remaining.reachable &= !key.subtype(&truth)?;
+            if let Some(test) = self.case_membership(condition, fetch)? {
+                branch.assume(&test, true)?;
+                if key.disjoint(&null)? {
+                    remaining.assume(&test, false)?;
+                }
+            }
+            let then_value = if branch.reachable {
+                let (value, dtype) = self.case_value(receiver, &pair[1], &branch, fetch)?;
+                returns = either(&returns, &dtype)?;
+                value
+            } else {
+                null_value()
+            };
             branches.push(Branch { when, then_value });
         }
-        if !remaining.is_empty()? && uncovered.is_none_or(|parts| !parts.is_empty()) {
-            returns = returns.union(&default_type)?;
-        }
-        let nullable = !returns.disjoint(self.builtins.require("Null")?)?;
-        let expression = Expr::Node(Box::new(Expression {
-            meta: Metadata::default(),
-            kind: ExpressionKind::Case { branches, default },
-        }));
+        let default = if remaining.reachable {
+            let (value, dtype) =
+                self.case_value(receiver, inputs.last().unwrap(), &remaining, fetch)?;
+            returns = either(&returns, &dtype)?;
+            value
+        } else {
+            null_value()
+        };
+        let nullable = !returns.disjoint(&null)?;
+        let expression = if branches.is_empty() {
+            default
+        } else {
+            Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Case { branches, default },
+            }))
+        };
         let properties = inferred_properties(crate::model::MetricShape::Scalar, nullable, &inputs);
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
-                source: Source::Input(receiver.cell.clone()),
-
+                source: Source::Input(receiver.cell),
                 expression,
                 properties,
                 unique: false,
             }),
             StaticType::Metric(MetricType {
-                domain,
+                domain: domain.clone(),
                 result: returns,
             }),
         )

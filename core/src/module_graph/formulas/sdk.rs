@@ -124,14 +124,14 @@ impl Graph {
                 let name = declaration_syntax::record_field(key, "tuple")?;
                 components.push(cell_operation::Component {
                     name: Some(name.to_owned()),
-                    value: self.argument_recipe(value, &mut inputs)?,
+                    value: self.argument_recipe(value, &mut inputs, false)?,
                 });
             }
         } else {
             for value in &values {
                 components.push(cell_operation::Component {
                     name: None,
-                    value: self.argument_recipe(value, &mut inputs)?,
+                    value: self.argument_recipe(value, &mut inputs, false)?,
                 });
             }
         }

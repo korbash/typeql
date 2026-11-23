@@ -4855,3 +4855,26 @@ SQL-фикстура constants показывает компоненты кор�
   `product(fields)` после изменения границы Lua. Набор из 6 965 запросов
   сохранился. JSON записан с отступами и сортировкой ключей. Манифест
   semantic-goldens.json хранит хеш эталонов для семантической версии 32.
+
+#### Явные булевы ветки `Domain:case`
+
+- `metric_case_checks_the_receiver_value_not_its_input_population` заменён
+  тестом `case_membership_checks_the_related_fact_not_the_receiver`. Проверка
+  теперь явно применяет `is` к связанному факту, как требует semantics §3.2.
+- `case_pulls_back_branch_value_on_a_different_domain_with_the_same_static_type`
+  заменён тестом `case_reads_a_related_metric_explicitly_on_the_receiver`.
+  Тест отдельно проверяет обращение через связь и выбор значения на области
+  dimension-получателя. Удалённое неявное применение к факту метрики больше
+  не входит в контракт.
+- `ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filtering_rows`
+  проверяет конечный набор значений через явные вызовы `is`, сохраняя проверку
+  полноты веток, точных типов, falsy-значений и сохранения строк.
+- `case_recovers_mixed_native_keys_from_distinct_selected_sources` проверяет
+  тип составного ключа и исполняет итоговый SQL на двух одинаковых нативных
+  идентификаторах из разных источников.
+- `prepared_alias_keeps_the_defined_observation_for_application` сохраняет
+  доказательство `Defined(f)` через именованный дескриптор с подготовленными
+  полями.
+- `typed_literals_keep_their_saved_carrier_and_sql_representation` переводит
+  проверку даты в явное `is(tq.value(...))`. Аргумент остаётся одним фактом,
+  сохраняя каноническую форму и типизированное сравнение.

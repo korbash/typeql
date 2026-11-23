@@ -39,13 +39,13 @@ event:from({old=Old,current=Current},function(reads)
   local all=tq.one_of{reads.old,reads.current}
   local out=all:with_namespace(decoded)
   -- Shared metrics require explicit cases; union does not choose declarations.
-  out.id=all:case{{reads.old,old.id},{reads.current,current.id}}
-  out.source=all:case{{reads.old,old.source},{reads.current,current.source}}
-  out.native_id=all:case{{reads.old,old.native_id},{reads.current,current.native_id}}
-  out.time=all:case{{reads.old,old.time},{reads.current,current.time}}
-  out.amount=all:case{{reads.old,old.amount},{reads.current,current.amount}}
-  out.comment=all:case{{reads.old,old.comment},{reads.current,current.comment}}
-  out.enabled=all:case{{reads.old,old.enabled},{reads.current,current.enabled}}
+  out.id=all:case{{all:is(reads.old),old.id},{all:is(reads.current),current.id}}
+  out.source=all:case{{all:is(reads.old),old.source},{all:is(reads.current),current.source}}
+  out.native_id=all:case{{all:is(reads.old),old.native_id},{all:is(reads.current),current.native_id}}
+  out.time=all:case{{all:is(reads.old),old.time},{all:is(reads.current),current.time}}
+  out.amount=all:case{{all:is(reads.old),old.amount},{all:is(reads.current),current.amount}}
+  out.comment=all:case{{all:is(reads.old),old.comment},{all:is(reads.current),current.comment}}
+  out.enabled=all:case{{all:is(reads.old),old.enabled},{all:is(reads.current),current.enabled}}
   return out
 end,{identity='id'})
 local output=tq.namespace('reverse_sources.output')

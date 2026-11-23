@@ -3,7 +3,7 @@ use super::*;
 fn provider(offset: u32, kind: &str) -> String {
     format!("local tq=require('typeql');local ns=tq.namespace('cases');ns.User=tq.dimension();ns.Bot=tq.dimension(ns.User);ns.Contact=tq.dimension();ns.Bot:with_namespace(ns):declare('owner',ns.Contact);ns.User:with_namespace(ns):declare('contact',ns.Contact);ns.Contact:with_namespace(ns):declare('email',tq.String);ns.User:with_namespace(ns):declare('flag',tq.Bool|nil);ns.Bot:with_namespace(ns):declare('only',tq.True);ns.User:with_namespace(ns):declare('amount',tq.Number);ns.Bot:with_namespace(ns):declare('raw',tq.{kind});tq.use('cases');ns.Bot:with_namespace(ns).value=ns.Bot.raw+{offset};return true")
 }
-const CONSUMER:&str="local tq=require('typeql');tq.use('cases');local User=tq.namespace('cases').User;local Bot=tq.namespace('cases').Bot;local f=assert(io.open('case-calls','ab'));f:write('x');f:close();local out=User:with_namespace(tq.namespace('case_out'));out.email=User:case{{Bot,Bot.owner.email},default=User.contact.email};out.value=User:case{{Bot,Bot.value},default=0};out.scalar=User.amount:case{{User.flag,User.amount},default=0};out.false_key=User.flag:case{{false,99},{tq.False,0},{tq.True,1},default=2};out.missing=User:case{{User.flag}};out.partial=User:case{{Bot.only,1}};tq.namespace('case_out').defined=tq.one_of{User.flag,User.amount,User.flag};tq.namespace('case_out').empty=tq.one_of{User.flag:choose(nil,nil),User.flag:choose(nil,nil)};return true";
+const CONSUMER:&str="local tq=require('typeql');tq.use('cases');local User=tq.namespace('cases').User;local Bot=tq.namespace('cases').Bot;local f=assert(io.open('case-calls','ab'));f:write('x');f:close();local out=User:with_namespace(tq.namespace('case_out'));out.email=User:case{{User:is(Bot),Bot.owner.email},default=User.contact.email};out.value=User:case{{User:is(Bot),Bot.value},default=0};out.scalar=User:case{{User.flag,User.amount},default=0};out.false_key=User:case{{false,99},{User.flag:is(tq.False),0},{User.flag:is(tq.True),1},default=2};out.missing=User:case{{User.flag}};out.partial=User:case{{Bot.only,1}};tq.namespace('case_out').defined=tq.one_of{User.flag,User.amount,User.flag};tq.namespace('case_out').empty=tq.one_of{User.flag:choose(nil,nil),User.flag:choose(nil,nil)};return true";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     published_body(
         model,
@@ -114,14 +114,14 @@ local Row=ns.Row:with_namespace(ns)
 Row:declare('seed',tq.Number)
 local out=Row:with_namespace(tq.namespace('case_out'))
 local function literal(v) return Row.seed:eq(0):choose(v,v) end
-out.ordered=literal(0):case{{false,99},{true,false},{true,'wrong'},default='wrong'}
-out.false_matching=literal(false):case{{false,99},{tq.False,0},{tq.True,1},default=2}
-out.text=literal('buy'):case{{'buy','site'},{'sell','user'}}
-out.zero_matching=literal(0):case{{0,''},default='wrong'}
-out.missing_result=literal(0):case{{true}}
-out.unmatched=literal(0):case{{false,1}}
-out.nil_default=literal(0):case{{false,1},default=nil}
-out.false_default=literal(0):case{default=false}
+out.ordered=Row:case{{false,99},{true,false},{true,'wrong'},default='wrong'}
+out.false_matching=Row:case{{false,99},{literal(false):is(tq.False),0},{literal(false):is(tq.True),1},default=2}
+out.text=Row:case{{literal('buy'):is('buy'),'site'},{literal('buy'):is('sell'),'user'}}
+out.zero_matching=Row:case{{literal(0):is(0),''},default='wrong'}
+out.missing_result=Row:case{{true}}
+out.unmatched=Row:case{{false,1}}
+out.nil_default=Row:case{{false,1},default=nil}
+out.false_default=Row:case{default=false}
 return out"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let valid = model.rebuild();
@@ -187,7 +187,7 @@ fn case_over_independent_base_union_uses_namespace_bindings_and_saved_substituti
             let replacement = format!(
                 "local human,bot=ns.Human:with_namespace(ns),ns.Bot:with_namespace(ns);\
                  human:declare('base_{name}',{dtype});bot:declare('base_{name}',{dtype});\
-                 ns.User:with_namespace(ns).{name}=ns.User:case{{{{human,human.base_{name}}},{{bot,bot.base_{name}}}}};"
+                 ns.User:with_namespace(ns).{name}=ns.User:case{{{{ns.User:is(human),human.base_{name}}},{{ns.User:is(bot),bot.base_{name}}}}};"
             );
             initial = initial.replace(&field, &replacement);
         }

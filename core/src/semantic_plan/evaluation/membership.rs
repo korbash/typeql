@@ -204,6 +204,7 @@ impl Evaluator {
                 });
                 (key, population)
             }
+            (Value::Literal { .. }, StaticType::Literal(dtype)) => (dtype.clone(), None),
             (Value::Metric(plan), StaticType::Metric(dtype)) => {
                 crate::metrics::require_scalar(plan.shape, "is target")?;
                 let result = dtype.result.clone();
@@ -271,6 +272,17 @@ impl Evaluator {
     ) -> Result<Completed> {
         let inputs = self.check_inputs(formula, fetch)?;
         let receiver = self.check_operand(inputs.first().ok_or("is needs a receiver")?, fetch)?;
+        let targets = self.membership_targets(arguments, &inputs, fetch)?;
+        let output = kernel::apply_many(receiver, targets, negated, &self.builtins)?;
+        self.complete_check(output, &inputs)
+    }
+
+    pub(super) fn membership_targets(
+        &mut self,
+        arguments: &[Syntax],
+        inputs: &[Input],
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Vec<(Type, Option<kernel::Population>)>> {
         let mut flat = Vec::new();
         for argument in arguments {
             if let Some(entries) = argument.table() {
@@ -302,8 +314,7 @@ impl Evaluator {
                 _ => (self.basic_literal(argument, None)?.value.value_type, None),
             });
         }
-        let output = kernel::apply_many(receiver, targets, negated, &self.builtins)?;
-        self.complete_check(output, &inputs)
+        Ok(targets)
     }
     pub(super) fn parameter(
         &mut self,

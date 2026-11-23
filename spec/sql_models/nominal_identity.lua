@@ -15,7 +15,7 @@ local Bot, bot = catalog('Bot', tq.String, {bot_type=tq.String, comment=tq.Strin
 })
 local Actor = tq.one_of{User,Bot}
 local actor = Actor:with_namespace(schema)
-local actor_id = Actor:case{{User,user.id},{Bot,bot.id}}
+local actor_id = Actor:case{{Actor:is(User),user.id},{Actor:is(Bot),bot.id}}
 query('actors', Actor, {kind=actor.bot_type})
 query('actor_values', Actor, {id=actor_id, kind=actor.bot_type})
 query('projected', actor.bot_type:defined(), {id=actor_id, kind=actor.bot_type})

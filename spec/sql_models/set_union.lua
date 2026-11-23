@@ -37,8 +37,8 @@ count('repeated', tq.one_of{first_base,first_base})
 count('nested', tq.one_of{overlap,first_base})
 local distinct = tq.one_of{first_base,second_base}
 query('distinct', distinct, {
-  id=distinct:case{{first_base,A.id},{second_base,B.id}},
-  amount=distinct:case{{first_base,A.amount},{second_base,B.amount}},
+  id=distinct:case{{distinct:is(first_base),A.id},{distinct:is(second_base),B.id}},
+  amount=distinct:case{{distinct:is(first_base),A.amount},{distinct:is(second_base),B.amount}},
 })
 count('distinct_count', distinct)
 count('independent_count', tq.one_of{first_base,copied_base})

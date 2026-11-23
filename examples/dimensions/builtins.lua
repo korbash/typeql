@@ -25,7 +25,7 @@ local shared=Countries:filter(Countries:is(Europe))
 local outside=Countries:filter(Countries:is(Europe):not_())
 local combined=tq.namespace('builtin_countries')
 Countries.value=Countries:case{
-  {Europe,Europe:with_namespace(ns).value},{Asia,Asia:with_namespace(ns).value},
+  {Countries:is(Europe),Europe:with_namespace(ns).value},{Countries:is(Asia),Asia:with_namespace(ns).value},
 }
 combined:with_fields_in(combined).Countries=Countries
 Countries=combined.Countries

@@ -47,12 +47,12 @@ computed.price = tq.tuple{amount=A.price.amount*2,currency=A.price.currency}
 query('doubled', A, {amount=computed.price.amount,currency=computed.price.currency})
 local all = tq.one_of{input.A,input.B}
 local fields = tq.file_namespace('union_output')
-all.price = all:case{{input.A,A.price},{input.B,B.price}}
+all.price = all:case{{all:is(input.A),A.price},{all:is(input.B),B.price}}
 input:with_fields_in(fields).All = all
 all = input.All
 local output = all:with_namespace(fields)
 query('money_union', all, {amount=output.price.amount,currency=output.price.currency,only_b=B.only_b})
 local logical = all:with_namespace(tq.namespace('sql.money.logical_identifiers'))
-logical.id = all:case{{input.A,A.id},{input.B,B.id}}
-query('identifiers', all, {id=all:case{{input.A,A.id:to_string()},{input.B,B.id}}})
+logical.id = all:case{{all:is(input.A),A.id},{all:is(input.B),B.id}}
+query('identifiers', all, {id=all:case{{all:is(input.A),A.id:to_string()},{all:is(input.B),B.id}}})
 query('hidden_identity', all, {label='same'})

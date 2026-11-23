@@ -65,7 +65,7 @@ return function(label,mode,copies)
     -- one_of combines facts. Each common metric is an explicit case, rather
     -- than an implicit same-name dispatch between decoder branches.
     for _,name in ipairs{'id','source','native_id','time','amount','comment','enabled'} do
-      all[name]=all:case{{old_rows,old[name]},{current_rows,current[name]}}
+      all[name]=all:case{{all:is(old_rows),old[name]},{all:is(current_rows),current[name]}}
     end
     decoded:with_fields_in(decoded).Rows=all
     return decoded.Rows:with_namespace(decoded)

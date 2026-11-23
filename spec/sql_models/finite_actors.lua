@@ -16,7 +16,7 @@ local Bot, bot = catalog('Bot', tq.String, {kind_key=tq.String, comment=tq.Strin
   {id='historical',kind_key='worker',comment='Old work'},
 })
 local computed = Bot:with_namespace(derived)
-computed.bot_type = bot.kind_key:case{{'interactive','interactive'},default='worker'}
+computed.bot_type = Bot:case{{bot.kind_key:is('interactive'),'interactive'},default='worker'}
 local User, user = catalog('User', tq.String, {email=tq.String}, {
   {id='human',email='human@example.test'}, {id='shared',email='shared@example.test'},
 })
@@ -38,8 +38,8 @@ schema:with_fields_in(derived).Actor = Actor
 Actor = schema.Actor
 
 query('bots', Bot, {id=bot.id,kind=computed.bot_type})
-query('actors', Actor, {id=Actor:case{{User,user.id},{Bot,bot.id}},kind=Actor.bot_type})
-query('nested', AnyActor, {id=AnyActor:case{{User,user.id},{Bot,bot.id},{Service,service.id}},kind=AnyActor.bot_type})
+query('actors', Actor, {id=Actor:case{{Actor:is(User),user.id},{Actor:is(Bot),bot.id}},kind=Actor.bot_type})
+query('nested', AnyActor, {id=AnyActor:case{{AnyActor:is(User),user.id},{AnyActor:is(Bot),bot.id},{AnyActor:is(Service),service.id}},kind=AnyActor.bot_type})
 query('references', Deal, {id=deal.id,kind=reference.bot_type,comment=reference.comment})
 query('projected', Bot, {kind=computed.bot_type})
 -- An explicitly absent reference is null. A populated key outside the
@@ -48,4 +48,4 @@ query('reference_flags', Deal, {id=deal.id,is_bot=Deal:case{
   {deal.actor_key:is_not(), reference:is(Bot)},
 }})
 query('bot_flags', Bot, {id=bot.id,is_bot=Bot.is_bot})
-query('other', OtherActor, {id=OtherActor:case{{Bot,bot.id},{Service,service.id}},kind=OtherActor.bot_type})
+query('other', OtherActor, {id=OtherActor:case{{OtherActor:is(Bot),bot.id},{OtherActor:is(Service),service.id}},kind=OtherActor.bot_type})

@@ -142,41 +142,49 @@ WITH
   FROM "__typeql_4_bound_dimension" AS "q2"
 ),
 
-"__typeql_6_candidates" AS (
+"__typeql_6_inverse" AS (
+  SELECT
+    "q2"."metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217" AS "__key",
+    "q2"."metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217" AS "__value"
+  FROM "__typeql_4_bound_dimension" AS "q2"
+),
+
+"__typeql_7_candidates" AS (
   SELECT
     CASE WHEN "q2"."metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217" IS NOT NULL THEN ARRAY_CONSTRUCT('base:81a84465636c6172656482a96e616d657370616365d92973716c2e636f6d70696c655f636f6e7472616374732e636173655f6d616e616765725f696e70757473a46e616d65a455736572', "q2"."metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217") END AS "__value"
   FROM "__typeql_2_bound_dimension" AS "q2"
   WHERE "q2"."metric_58d6f7eb507ec0c8e7d1ae44efdf37755b70e705c35e8bdfe88f81ff8cb6cb49"
 ),
 
-"__typeql_7_bound_dimension" AS (
+"__typeql_8_bound_dimension" AS (
   SELECT
     "q1"."active" AS "metric_58d6f7eb507ec0c8e7d1ae44efdf37755b70e705c35e8bdfe88f81ff8cb6cb49",
     "q1"."manager_id" AS "metric_33d0917783568ae9347803956573de1ab162487d090aff3eb2f00ee19e94067a"
   FROM "__typeql_1_read_e9e879fb08a5" AS "q1"
 ),
 
-"__typeql_8_bound_dimension" AS (
+"__typeql_9_bound_dimension" AS (
   SELECT
     "q1"."id" AS "metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217",
     "q1"."name" AS "metric_e9e4842ed551bb58d49bcf89184752cc91bfd48654f224367e318701eb678e0d"
   FROM "__typeql_1_read_e9e879fb08a5" AS "q1"
 ),
 
-"__typeql_9_rows" AS (
+"__typeql_10_rows" AS (
   SELECT
     "f3"."metric_e9e4842ed551bb58d49bcf89184752cc91bfd48654f224367e318701eb678e0d" AS "metric_e9e4842ed551bb58d49bcf89184752cc91bfd48654f224367e318701eb678e0d",
     ARRAY_CONSTRUCT('base:81a84465636c6172656482a96e616d657370616365d92973716c2e636f6d70696c655f636f6e7472616374732e636173655f6d616e616765725f696e70757473a46e616d65a455736572', "f3"."metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217") AS "__typeql_fact_identity"
-  FROM "__typeql_8_bound_dimension" AS "f3"
+  FROM "__typeql_9_bound_dimension" AS "f3"
 )
 
 SELECT
-  CASE WHEN COALESCE(("inverse_1"."__value" IN (SELECT "__value" FROM "__typeql_3_candidates")), FALSE) THEN "bound_dimension_2"."metric_e9e4842ed551bb58d49bcf89184752cc91bfd48654f224367e318701eb678e0d" ELSE NULL END AS "admin_name",
-  COALESCE((CASE WHEN COALESCE(("inverse_1"."__value" IN (SELECT "__value" FROM "__typeql_6_candidates")), FALSE) THEN 'active' ELSE 'other' END = 'active'), FALSE) AS "is_active",
-  CASE WHEN COALESCE(("inverse_1"."__value" IN (SELECT "__value" FROM "__typeql_6_candidates")), FALSE) THEN 'active' ELSE 'other' END AS "status"
-FROM "__typeql_7_bound_dimension" AS "q2"
+  CASE WHEN COALESCE(("inverse_1"."__value" IN (SELECT "__value" FROM "__typeql_3_candidates")), FALSE) THEN CASE WHEN ("inverse_2"."__value" IS NOT NULL) THEN "bound_dimension_3"."metric_e9e4842ed551bb58d49bcf89184752cc91bfd48654f224367e318701eb678e0d" ELSE NULL END ELSE NULL END AS "admin_name",
+  COALESCE((CASE WHEN COALESCE(("inverse_1"."__value" IN (SELECT "__value" FROM "__typeql_7_candidates")), FALSE) THEN 'active' ELSE 'other' END = 'active'), FALSE) AS "is_active",
+  CASE WHEN COALESCE(("inverse_1"."__value" IN (SELECT "__value" FROM "__typeql_7_candidates")), FALSE) THEN 'active' ELSE 'other' END AS "status"
+FROM "__typeql_8_bound_dimension" AS "q2"
 LEFT JOIN "__typeql_5_inverse" AS "inverse_1" ON "q2"."metric_33d0917783568ae9347803956573de1ab162487d090aff3eb2f00ee19e94067a" = "inverse_1"."__key"
-LEFT JOIN "__typeql_9_rows" AS "bound_dimension_2" ON "inverse_1"."__value" = "bound_dimension_2"."__typeql_fact_identity"
+LEFT JOIN "__typeql_6_inverse" AS "inverse_2" ON "q2"."metric_33d0917783568ae9347803956573de1ab162487d090aff3eb2f00ee19e94067a" = "inverse_2"."__key"
+LEFT JOIN "__typeql_10_rows" AS "bound_dimension_3" ON "inverse_1"."__value" = "bound_dimension_3"."__typeql_fact_identity"
 WHERE "q2"."metric_58d6f7eb507ec0c8e7d1ae44efdf37755b70e705c35e8bdfe88f81ff8cb6cb49"]=]},
         column_types={status={type='"active" | "other"',nullable=false},is_active={type='false | true',nullable=false},
           admin_name={type='Null | String',nullable=true}},

@@ -37,7 +37,7 @@ impl Graph {
             return complete(CellFormula {
                 operation: Operation::TypedLiteral {
                     value,
-                    singleton: false,
+                    singleton,
                     duration: true,
                 },
                 inputs: vec![CellInput::Cell(type_cell_for(&dtype, &mut complete)?)],

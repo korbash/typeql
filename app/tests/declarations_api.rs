@@ -3,6 +3,8 @@
 mod saved_lua_contracts;
 #[path = "support/saved_types.rs"]
 mod saved_types;
+#[path = "support/dimension_case.rs"]
+mod dimension_case;
 #[path = "support/recovery_rebuild.rs"]
 mod recovery_rebuild;
 #[path = "../examples/support/sql.rs"]
@@ -424,7 +426,7 @@ out.text='2026-06-01'
 out.same=out.stamp:eq(tq.value(tq.Time,'2026-06-01T00:00:00.000+00:00'))
 out.same_day=out.stamp:eq(tq.value(tq.Day,'2026-06-01'))
 out.named=out.stamp:eq(out.day:as_type(tq.Time))
-out.classification=out.stamp:case{{tq.value(tq.Time,'2026-06-01T00:00:00Z'),'match'},default='other'}
+out.classification=out:case{{out.stamp:is(tq.value(tq.Time,'2026-06-01T00:00:00Z')),'match'},default='other'}
 return out
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
@@ -1217,11 +1219,11 @@ ns.Operation=tq.one_of{Incoming,Outgoing}
 local Operation=ns.Operation
 local wide=Operation:with_namespace(ns)
 local out=Operation:with_namespace(tq.file_namespace('output'))
-out.direction=Operation:case{{Incoming,Incoming.direction},{Outgoing,Outgoing.direction}}
+out.direction=Operation:case{{Operation:is(Incoming),Incoming.direction},{Operation:is(Outgoing),Outgoing.direction}}
 out.left=wide.left
 out.right=wide.right
-out.amount=Operation:case{{Incoming,Incoming.left},{Outgoing,Outgoing.right}}
-local label=wide.left:case{{10,'cv'}}
+out.amount=Operation:case{{Operation:is(Incoming),Incoming.left},{Operation:is(Outgoing),Outgoing.right}}
+local label=Operation:case{{wide.left:is(10),'cv'}}
 out.classification=label:coalesce('lite')
 return out
 "#;
@@ -1374,7 +1376,7 @@ Row:from(source,function(read)
   return out
 end,{identity='id'})
 local out=Row:with_namespace(tq.file_namespace('classified'))
-local label=Row.id:case{{0,'cv'}}
+local label=Row:case{{Row.id:is(0),'cv'}}
 out.id=Row.id
 out.tech=label:coalesce('lite')
 return out
@@ -1459,8 +1461,8 @@ Event:with_namespace(ns:only{'id','amount'}):from({old=Old,current=Current},func
  local old=reads.old:with_namespace(old_decoded);old.id='old/'..a.native_id;old.amount=a.units/100
  local current=reads.current:with_namespace(current_decoded);current.id='current/'..c.native_id;current.amount=c.units
  local all=tq.one_of{reads.old,reads.current};local out=all:with_namespace(decoded)
- out.id=all:case{{reads.old,old.id},{reads.current,current.id}}
- out.amount=all:case{{reads.old,old.amount},{reads.current,current.amount}}
+ out.id=all:case{{all:is(reads.old),old.id},{all:is(reads.current),current.id}}
+ out.amount=all:case{{all:is(reads.old),old.amount},{all:is(reads.current),current.amount}}
  return out
 end,{identity='id'})
 return Event:with_namespace(ns:only{'id','amount'})"#,
@@ -2329,8 +2331,8 @@ item:from({stored=stored,finite=finite},function(reads)
  reads.stored:with_namespace(left).id=a.id;reads.stored:with_namespace(left).value=a.value
  reads.finite:with_namespace(right).id=b.code;reads.finite:with_namespace(right).value=b.value
  local both=tq.one_of{reads.stored,reads.finite};local out=both:with_namespace(decoded)
- out.id=both:case{{reads.stored,reads.stored:with_namespace(left).id},{reads.finite,reads.finite:with_namespace(right).id}}
- out.value=both:case{{reads.stored,reads.stored:with_namespace(left).value},{reads.finite,reads.finite:with_namespace(right).value}}
+ out.id=both:case{{both:is(reads.stored),reads.stored:with_namespace(left).id},{both:is(reads.finite),reads.finite:with_namespace(right).id}}
+ out.value=both:case{{both:is(reads.stored),reads.stored:with_namespace(left).value},{both:is(reads.finite),reads.finite:with_namespace(right).value}}
  return out
 end,{identity='id'});return item"#;
     let model = Model::new(&[("demo/model.lua", source)]);
@@ -2362,8 +2364,8 @@ local decoded=tq.file_namespace('decoded')
 item:from({left=left,right=right},function(reads)
  local a=reads.left:with_namespace(left.columns);local b=reads.right:with_namespace(right.columns)
  local all=tq.one_of{reads.left,reads.right};local out=all:with_namespace(decoded)
- out.id=all:case{{reads.left,'left/'..a.id},{reads.right,'right/'..b.id}}
- out.value=all:case{{reads.left,a.value},{reads.right,b.value}};return out
+ out.id=all:case{{all:is(reads.left),'left/'..a.id},{all:is(reads.right),'right/'..b.id}}
+ out.value=all:case{{all:is(reads.left),a.value},{all:is(reads.right),b.value}};return out
 end,{identity='id'});return item"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let first = model.rebuild();

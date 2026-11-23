@@ -94,7 +94,8 @@ impl Graph {
                 inputs.push(self.scalar_argument(argument)?);
                 values.push(Argument::Input(1));
             } else {
-                values.push(self.argument_recipe(argument, &mut inputs)?);
+                let singleton = matches!(method, Method::Is | Method::IsNot);
+                values.push(self.argument_recipe(argument, &mut inputs, singleton)?);
             }
         }
         Ok(CellFormula {
@@ -111,6 +112,7 @@ impl Graph {
         &self,
         argument: &LuaArgument,
         inputs: &mut Vec<CellId>,
+        singleton: bool,
     ) -> Result<Argument> {
         Ok(match argument {
             LuaArgument::Reference(value) => {
@@ -122,14 +124,14 @@ impl Graph {
                 Argument::Dimension(inputs.len() - 1)
             }
             LuaArgument::Scalar(value) if value.requires_cell() => {
-                inputs.push(self.literal_cell(value, false)?);
+                inputs.push(self.literal_cell(value, singleton)?);
                 Argument::Input(inputs.len() - 1)
             }
             LuaArgument::Scalar(value) => Argument::Scalar(value.datum()),
             LuaArgument::Compound(CompoundArgument::Table { entries }) => {
                 let entries = entries
                     .iter()
-                    .map(|(key, value)| Ok((key.clone(), self.argument_recipe(value, inputs)?)))
+                    .map(|(key, value)| Ok((key.clone(), self.argument_recipe(value, inputs, singleton)?)))
                     .collect::<Result<BTreeMap<_, _>>>()?;
                 Argument::Table(entries)
             }

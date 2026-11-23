@@ -178,8 +178,8 @@ do
   saved.bind(B,{'id'},'classification_b',{{id=0}})
   local cases=scope('classification_outputs')
   local union=tq.one_of{A,B}
-  union.tech=union:case{{A,'cv'},{B,'lite'}}
-  local nullable=A.id:case{{0,'cv'}}
+  union.tech=union:case{{union:is(A),'cv'},{union:is(B),'lite'}}
+  local nullable=A:case{{A.id:is(0),'cv'}}
   local classified=A:with_namespace(scope('classification_fallback'))
   local fallback=nullable:coalesce('lite')
   classified.tech=fallback
@@ -216,7 +216,7 @@ do
   ns.Expensive=Deal:filter(Deal.amount:gte(10))
   ns.Selected=tq.one_of{ns.Cheap,ns.Expensive}
   local result=ns.Selected:with_namespace(scope('named_subset_outputs'))
-  result.double=ns.Selected:case{{ns.Cheap,Deal.amount*2},{ns.Expensive,Deal.amount*2}}
+  result.double=ns.Selected:case{{ns.Selected:is(ns.Cheap),Deal.amount*2},{ns.Selected:is(ns.Expensive),Deal.amount*2}}
   queries.partitions = ns.Selected
 end
 
@@ -250,7 +250,7 @@ do
   local Bot,bot=catalog('Bot',{kind_key=tq.String},{{id='shared',kind_key='interactive'},{id='bot',kind_key='worker'}})
   local metrics=scope('finite_bot_kind')
   local public=Bot:with_namespace(metrics)
-  public.bot_type=bot.kind_key:case{{'interactive','interactive'},default='worker'}
+  public.bot_type=Bot:case{{bot.kind_key:is('interactive'),'interactive'},default='worker'}
   queries.finite_actor = Bot
 end
 
@@ -338,9 +338,9 @@ do
   local input=Active:with_namespace(scope('case_manager_metrics'))
   input.manager=User.id:inverse(Active:with_namespace(ns).manager_id)
   local out=Active:with_namespace(scope('case_manager_rows'))
-  out.status=input.manager:case{{Active,'active'},default='other'}
+  out.status=Active:case{{input.manager:is(Active),'active'},default='other'}
   out.is_active=out.status:is('active')
-  out.admin_name=input.manager:case{{Admin,User.name}}
+  out.admin_name=Active:case{{input.manager:is(Admin),input.manager:with_namespace(ns).name}}
   queries.manager_case=Active
 end
 
@@ -403,7 +403,7 @@ do
     local raw=read:with_namespace(source.columns)
     local out=read:with_namespace(scope('fixed_status_decoder'))
     out.id=raw.id
-    out.status=raw.id:case{{'first','closed'},default='open'}
+    out.status=read:case{{raw.id:is('first'),'closed'},default='open'}
     return out
   end,{identity='id'})
   queries.decoder = Item
@@ -426,7 +426,7 @@ do
   local ns=tq.namespace('CallableUnionQuery')
   ns.Items=tq.one_of{Item,Archive}
   local out=ns.Items:with_namespace(scope('callable_union_output'))
-  out.amount=ns.Items:case{{Item,Item.amount},{Archive,Archive.amount}}
+  out.amount=ns.Items:case{{ns.Items:is(Item),Item.amount},{ns.Items:is(Archive),Archive.amount}}
   ns.query=function() return out end
   queries.callable = ns.query()
 end

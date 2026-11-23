@@ -16,7 +16,7 @@ describe('Dimension and independent metric core', function()
     ns.Expensive=Deal:filter(Deal.amount:gte(10))
     ns.Selected=tq.one_of{ns.Cheap,ns.Expensive}
     local result=ns.Selected:with_namespace(tq.file_namespace('named_subset_outputs'))
-    result.double=ns.Selected:case{{ns.Cheap,Deal.amount*2},{ns.Expensive,Deal.amount*2}}
+    result.double=ns.Selected:case{{ns.Selected:is(ns.Cheap),Deal.amount*2},{ns.Selected:is(ns.Expensive),Deal.amount*2}}
     assert.truthy(symbolic.sets.is(ns.Cheap))
     assert.truthy(symbolic.sets.is(ns.Expensive))
   end)

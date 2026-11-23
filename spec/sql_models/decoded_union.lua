@@ -75,7 +75,7 @@ query('nullable_day', Order, {day=Order.stamp:to_day()})
 local Emails = Order.email:image{'address'}
 local Amounts = Order.amount:image{'amount'}
 local mixed = tq.one_of{Emails, Amounts}
-query('mixed', mixed, {label=mixed:case{{Emails, Emails.address}, {Amounts, Amounts.amount}}})
+query('mixed', mixed, {label=mixed:case{{mixed:is(Emails), Emails.address}, {mixed:is(Amounts), Amounts.amount}}})
 local mixed_facts = tq.one_of{Amounts, User}
 query('mixed_fact_union', tq.Unit, {facts=mixed_facts:count()})
 local mixed_key = Order:case{{Order.id:eq(1), Order.buyer}, default=Order.amount}

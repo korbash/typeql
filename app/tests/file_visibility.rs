@@ -1552,7 +1552,7 @@ local Items,Archive=ns.Items:with_namespace(ns),ns.Archive:with_namespace(ns)
 Items:declare('raw_amount',tq.Number);Archive:declare('raw_amount',tq.Number)
 ns.Combined=ns.Items|ns.Archive
 local Combined=ns.Combined
-Combined:with_namespace(ns).amount=Combined:case{{Items,Items.raw_amount},{Archive,Archive.raw_amount}}
+Combined:with_namespace(ns).amount=Combined:case{{Combined:is(Items),Items.raw_amount},{Combined:is(Archive),Archive.raw_amount}}
 return true
 "#;
     let consumer="local tq=require('typeql');tq.use('raw');local Items=tq.namespace('raw').Items;local Archive=tq.namespace('raw').Archive;local Other=tq.namespace('raw').Other;local out=tq.namespace('out');Items:with_namespace(out).items=Items.amount*2;Archive:with_namespace(out).archive=Archive.amount*2;out.Wide=Items|Archive|Other;out.Wide:with_namespace(out).wide=out.Wide.amount;return true";

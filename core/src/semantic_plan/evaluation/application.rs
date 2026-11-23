@@ -184,7 +184,7 @@ impl Evaluator {
         selected: &Completed,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
-        self.application_narrowed(receiver_id, receiver, selected_id, selected, None, fetch)
+        self.application_narrowed(receiver_id, receiver, selected_id, selected, None, false, fetch)
     }
     /// Case narrows only its branch's receiver analysis. The immutable receiver
     /// and its logical source remain direct inputs of the surrounding operation.
@@ -195,6 +195,7 @@ impl Evaluator {
         selected_id: &CellId,
         selected: &Completed,
         narrowed: Option<&Type>,
+        covered: bool,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
         let (plan, dtype) = match (&selected.value, &selected.r#type) {
@@ -296,8 +297,8 @@ impl Evaluator {
                 ..
             }
         );
-        let mut dynamic =
-            resolved.dynamic_population(false) || keyed_group && !plan.properties.nullable;
+        let mut dynamic = !covered
+            && (resolved.dynamic_population(false) || keyed_group && !plan.properties.nullable);
         if dynamic && matches!(&receiver.value, Value::Set { .. }) {
             let (receiver_formula, _) = fetch(receiver_id)?;
             if let (Some(domain), Some(receiver)) = (
@@ -385,7 +386,7 @@ fn defined_observation(
         let (formula, result) = fetch(input)?;
         if !matches!(
             formula.operation,
-            Operation::NamedValue { .. } | Operation::Defined
+            Operation::NamedValue { .. } | Operation::PreparedFields(_) | Operation::Defined
         ) {
             break;
         }

@@ -308,14 +308,14 @@ out.null_only=nil
 out.first_nil=tq.tuple(nil,Row.value)
 out.last_nil=tq.tuple(Row.value,nil)
 out.record=tq.tuple{absent=nil,zero=Row.value:coalesce(0),flag=false,text=''}
-local side=Row.other:case{{0,'buy'},default='sell'}
+local side=Row:case{{Row.other:is(0),'buy'},default='sell'}
 out.side=side
-out.mapped=side:case{{'buy','site'},{'sell','user'}}
-out.incomplete=side:case{{'buy','site'},default=nil}
-out.missing=side:case{{'buy',nil},{'sell','user'},default=nil}
+out.mapped=Row:case{{side:is('buy'),'site'},{side:is('sell'),'user'}}
+out.incomplete=Row:case{{side:is('buy'),'site'},default=nil}
+out.missing=Row:case{{side:is('buy'),nil},{side:is('sell'),'user'},default=nil}
 out.choice=positive:choose('cv','lite')
-out.finite=Row.other:case{{0,'cv'},default='lite'}
-out.nullable=Row.other:case{{0,'cv'}}
+out.finite=Row:case{{Row.other:is(0),'cv'},default='lite'}
+out.nullable=Row:case{{Row.other:is(0),'cv'}}
 out.completed=out.nullable:coalesce('lite')
 out.open_text=Row.text:coalesce('cv')
 return out
@@ -609,8 +609,8 @@ View:declare('record',Row)
 View:declare('flag',tq.Bool|nil)
 local obs=tq.namespace('observed')
 local result=Row:with_namespace(obs)
-result.person_case=Row.actor:case{{Person,Row.actor},default=nil}
-result.machine_case=Row.actor:case{{Machine,Row.actor},default=nil}
+result.person_case=Row:case{{Row.actor:is(Person),Row.actor},default=nil}
+result.machine_case=Row:case{{Row.actor:is(Machine),Row.actor},default=nil}
 result.actor=Row.actor
 result.link=Row.flag:choose(Row.person:as_type(Person),nil)
 result.link_bonus=result.link.bonus
@@ -624,9 +624,9 @@ local values={
 local targets={};for i=1,300 do targets[i]=i end
 values[10]=Row.value:is(targets)
 for i,check in ipairs(values) do result['check_'..i]=check end
-local code=Row.value:case{{0,'open'},default='closed'}
+local code=Row:case{{Row.value:is(0),'open'},default='closed'}
 result.code=code
-result.narrowed=code:case{{'open',code},default=nil}
+result.narrowed=Row:case{{code:is('open'),code},default=nil}
 local condition=Row.value:gt(0)
 result.borrowed=condition:choose('positive','other')
 result.built=Row.value:literal('builder')
