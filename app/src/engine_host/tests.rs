@@ -1,4 +1,7 @@
 use super::*;
+use crate::protocol;
+use typeql_core::Transaction;
+use typeql_protocol::engine::{self, Call, VERSION};
 use std::{io::BufReader, os::unix::net::UnixStream, time::Duration};
 struct Client {
     session: u64,
@@ -64,7 +67,7 @@ impl Client {
         assert!(reply.ok, "{:?}", reply.error);
     }
 }
-fn fixture_workspace(root: PathBuf) -> Workspace {
+pub(super) fn fixture_workspace(root: PathBuf) -> Workspace {
     let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -75,7 +78,7 @@ fn fixture_workspace(root: PathBuf) -> Workspace {
         entrypoint: "project".into(),
     }
 }
-fn fixture() -> (PathBuf, Host) {
+pub(super) fn fixture() -> (PathBuf, Host) {
     let root = std::env::temp_dir().join(format!("typeql-host-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let host = Host::start_owned(fixture_workspace(root.clone())).unwrap();
@@ -396,6 +399,7 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         let exported = published
             .as_ref()
             .unwrap()
+            .model
             .inspect(typeql_core::read_model::InspectTarget::Namespace {
                 namespace: "fault_fixture".into(),
                 name: Some("Row".into()),
@@ -835,68 +839,5 @@ fn saved_script_commit_keeps_its_names_out_of_the_next_publication() {
     let reopened = Host::start_owned(workspace).unwrap();
     assert_eq!(names(&reopened.published().unwrap()), ["edited"]);
     drop(reopened);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn private_engine_commit_keeps_the_saved_publication() {
-    let (root, host) = fixture();
-    drop(host);
-    let workspace = fixture_workspace(root.clone());
-    let mut state = State::new(workspace.clone(), None).unwrap();
-    state.start_rebuild().unwrap();
-    let snapshot =
-        crate::inputs::Snapshot::scan(&workspace.root, Some(&workspace.library), &[], None, &[])
-            .unwrap();
-    state.refresh(workspace, snapshot).unwrap();
-    assert!(state.end_rebuild(true, BTreeMap::new()).unwrap().committed);
-
-    let id = 2;
-    let session = 3;
-    state.engines.insert(
-        id,
-        OwnedEngine {
-            engine: Engine::memory().unwrap(),
-            owner: None,
-            retired: true,
-            executor_session: None,
-        },
-    );
-    state.sessions.insert(
-        session,
-        Session {
-            engine: Some(id),
-            builder: false,
-            script: true,
-            handshake: true,
-            aborted: false,
-            cancel: Default::default(),
-        },
-    );
-    for request in [
-        StorageRequest::Begin { script_path: None },
-        StorageRequest::Commit {},
-    ] {
-        state
-            .execute(
-                session,
-                id,
-                Ok(IncomingRequest::Lua(LuaRequest::Storage(request))),
-                false,
-            )
-            .unwrap();
-    }
-    assert_eq!(
-        state
-            .published
-            .read()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .revision()
-            .unwrap(),
-        1
-    );
-    drop(state);
     std::fs::remove_dir_all(root).unwrap();
 }

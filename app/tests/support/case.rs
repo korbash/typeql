@@ -157,9 +157,7 @@ return out"#;
         );
         let report = model.save("demo/model.lua", &bad);
         assert!(
-            report["errors"]
-                .to_string()
-                .contains(&format!("no metric {retired}")),
+            has_error(&report, &format!("no metric {retired}")),
             "{report}"
         );
     }

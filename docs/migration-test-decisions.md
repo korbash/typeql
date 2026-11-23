@@ -98,7 +98,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `cube_preserves_null_groups_totals_and_window_partitions`, `parameter_values_keep_sql_null_and_quote_semantics`, `bindings_support_arbitrary_names_typed_sets_and_empty_sets`, `declared_parameter_without_a_value_fails`, `undeclared_binding_fails`, `forward_cte_reference_fails`, `calendar_boundary_and_unknown_timezone` |
+| оставить на месте; полный semantic audit не выполнен | `parameter_values_keep_sql_null_and_quote_semantics`, `bindings_support_arbitrary_names_typed_sets_and_empty_sets`, `declared_parameter_without_a_value_fails`, `undeclared_binding_fails`, `forward_cte_reference_fails`, `calendar_boundary_and_unknown_timezone` |
 
 ### `app/src/bin/typeql-check.rs`
 
@@ -148,11 +148,11 @@ examples/editor и physical-зависимые fixtures остаются в оч
 |---|---|
 | оставить на месте; полный semantic audit не выполнен | `canonical_document_uris_keep_files_and_resolve_missing_descendants`, `file_uri_round_trips_unix_drive_and_unc_paths` |
 
-### `app/src/syntax.rs`
+### `app/src/syntax/tests.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `saved_namespace_short_alias_uses_the_same_literal_address`, `rejects_strings_and_resolves_member_calls`, `resolves_declarations_assign_fields_and_visible_bindings`, `constructor_hovers_read_the_completed_declaration`, `resolves_metric_fields_in_model_builders`, `resolves_model_names_but_ignores_ordinary_strings`, `ordinary_record_keys_do_not_resolve_as_lua_variables`, `completion_does_not_treat_concatenation_or_varargs_as_member_access`, `completion_keeps_valid_receivers_and_source_intact`, `completes_empty_and_partial_fields_from_the_ast`, `rejects_comments_and_all_lua_string_forms`, `navigation_symbols_and_highlighting_do_not_need_a_model` |
+| перенесены в отдельный модуль | `saved_namespace_view_uses_the_same_literal_address`, `rejects_strings_and_resolves_member_calls`, `resolves_local_bindings_and_ignores_bare_keys_and_strings`, `ordinary_record_keys_do_not_resolve_as_lua_variables`, `completion_does_not_treat_concatenation_or_varargs_as_member_access`, `completion_keeps_valid_receivers_and_source_intact`, `completes_empty_and_partial_fields_from_the_ast`, `rejects_comments_and_all_lua_string_forms`, `document_symbols_and_highlighting_do_not_need_a_model` (в `app/src/syntax/cold_start_tests.rs`) |
 | Сохранить проверки сохранённых файлов и UTF-16. Удалён неиспользуемый строгий token_edits; восстановление по token_edits_recover остаётся в core/src/storage/source.rs. | `converts_lsp_utf16_positions_without_losing_the_identifier_range` |
 | разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `keeps_bindings_inside_their_lexical_scope` |
 | переписать/включить: isolated timing check: make responsiveness-check | `large_document_tokens_are_linear_in_lines_and_keep_utf16_columns` |
@@ -634,11 +634,11 @@ examples/editor и physical-зависимые fixtures остаются в оч
 |---|---|
 | оставить на месте; полный semantic audit не выполнен | `literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_facts`, `nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_distinct_cells`, `metric_as_dimension_uses_nonnullness_and_preserves_target_and_filtered_grouped_sources`, `fixed_finite_set_check_and_its_not_complement_lower_to_total_sql_with_an_explicit_query_source`, `static_namespace_name_reads_reselect_current_cells_with_same_and_different_types`, `public_is_truth_table_distinguishes_no_arguments_empty_list_explicit_null_and_long_lists`, `public_target_lists_keep_defined_populations_and_always_null_metrics_distinct_from_null_literals` |
 
-### `core/src/semantic_plan/saved/tests/projection.rs`
+### `core/src/semantic_plan/evaluation/tests/projection.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `owned_public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells`, `selected_nullable_pair_projection_preserves_whole_parent_guard_original_error_and_repair` |
+| Перенесены на кортежи с проверками порядка, ролей, вложенных форм, null всего кортежа и восстановления | `public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells`, `selected_nullable_tuple_projection_preserves_whole_parent_guard_original_error_and_repair` |
 
 ### `core/src/semantic_plan/saved/tests/union.rs`
 
@@ -4323,7 +4323,7 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 | `panicking_lsp_job_replies_once_and_the_next_job_runs` | Вводит панику в очереди реальных LSP-заданий, проверяет единственный ответ с кодом `-32603` и успешный ответ на следующее задание. |
 | `panicking_owner_handler_does_not_stop_later_requests_or_rebuilds` | Вводит панику в реальном обработчике запроса владельца. Проверяет ответы следующих соединений и публикацию более новой ревизии тем же сборщиком. |
 | `knowing_the_http_port_does_not_grant_workspace_access` | Проверка доступа использует действующие session и code/files. |
-| `cube_types_keep_named_roles_and_distinguish_levels_from_their_keys` | Убрана проверка тестовой операции проекции по списку осей. Публичная `Rows.level` и SQL `GROUPING` проверяются прежним тестом. |
+| `cube_types_keep_named_roles_and_distinguish_levels_from_their_keys` | Удалён вместе с типом встроенного куба, операцией проекции осей и SQL `GROUPING`. Фабрика проверяет типы именованных ролей, явные уровни и исполненные строки в compile-манифесте. |
 | `embedded_runtime_preserves_data_debug_and_pure_lua_without_external_tools` | Счётчик аллокаций проверяет `binary_allocator_records_semantic_requests` в Rust. Остальные проверки IPC остаются. |
 | `explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces` | Ошибка сборки проверяется публичным `check` на сохранённом файле. |
 | `transport_rejects_lossy_lua_values_and_preserves_json_markers` | Дополнительные поля проверяются на действующих пакетах отправки объявлений и чтения версий файлов. |
@@ -4556,7 +4556,7 @@ Lua SDK 2 539 → 1 933. Файлы `core/src` с `serde_json` 54 → 53.
 | `core/src/storage/cells/storage_tests.rs::file_scope_is_one_canonical_row_and_keeps_name_subscriptions_on_reopen` | Проверяет компактный ID, диапазоны и единый serde адрес после повторного открытия. |
 | `core/src/storage/cells/wave.rs::graph_error_roots_retarget_without_duplicate_references_and_repair_collects_them` | Перечисляет диагностические ключи модуля по типу, сохраняя проверки ремонта и освобождения ячеек. |
 | `spec/packaging_spec.lua` | Проверяет ABI 12, соответствующий аргументам LuaDatum. |
-| `web/server/grouping.test.ts::cube row identity uses the grouping discriminator, including null-valued detail rows` | Удалена проверка браузерных ветвей: их пакет всегда был пуст. Продакшен-декодер куба проверяет флаги, null-значения, точный ключ и пустой уровень в `app/src/web/cube_rows.rs::restores_present_axes_before_discarding_transport_columns`. |
+| `web/server/grouping.test.ts::cube row identity uses the grouping discriminator, including null-valued detail rows` | Удалена проверка браузерных ветвей: их пакет всегда был пуст. После перехода на Lua-фабрику удалён также `restores_present_axes_before_discarding_transport_columns`. Транспортные колонки и декодирование флагов были частью удалённого примитива. Типизированный Unit и null-компоненты проверяются в строках фабрики. |
 
 ## Ревью VI — изоляция сбоев и очередь сохранений
 
@@ -4750,3 +4750,37 @@ SQL-фикстура constants показывает компоненты кор�
   380/1295, 398/1338 и 192/602 выше этих порогов. Снимки не содержат
   диагностик примеров и ошибок запросов.
 
+
+### Ревью 6. Инвентарь удалённых проверок
+
+| Тест | Решение |
+| --- | --- |
+| `cube_preserves_null_groups_totals_and_window_partitions` | Снят вместе с прежним SQL-путём `CUBE`. Фикстуры фабрики проверяют строки null-групп, итог на пустом источнике и окна по явным ключам и уровням. |
+| `restores_present_axes_before_discarding_transport_columns` | Удалён вместе с декодером `web/cube_rows.rs` и транспортными флагами. Типизированные роли и итог выводятся через обычную SQL-проекцию. |
+| `cube_types_keep_named_roles_and_distinguish_levels_from_their_keys` | Удалён вместе с `Type::Cube` и `Type::CubeLevel`. У фабрики проверяются раздельные роли, уровень и ключи в исполненных SQL-фикстурах. |
+| `constructor_hovers_read_the_completed_declaration` | Удалён тест выполнения устаревшего конструктора по позиции. Hover использует опубликованную ревизию и синтаксис сохранённого файла. |
+| `resolves_declarations_assign_fields_and_visible_bindings` | Удалён путь навигации внутри `:assign`. Обычные присваивания и лексические связи проверяет `resolves_local_bindings_and_ignores_bare_keys_and_strings`. |
+| `resolves_metric_fields_in_model_builders` | Удалены конструкторы модели и специальный hover их строковых аргументов. Чтение метрик через точку проверяет обычный hover. |
+| `resolves_model_names_but_ignores_ordinary_strings` | Удалён строковый конструктор модели. Отсутствие hover у обычных строк проверяет `rejects_comments_and_all_lua_string_forms`. |
+
+В `resolves_local_bindings_and_ignores_bare_keys_and_strings` убрана проверка
+позиции запуска пробы. Проверки лексических связей и ключей таблицы сохранены.
+Спека `projects owned named and positional tuple values through selected nullable metrics`
+переименована в `rejects a missing role on a named tuple metric` и сравнивает
+полное сообщение `no metric left`.
+
+#### Снимки редактора после ревью
+
+- `:declare` предлагается на пользовательских базах. Сняты предложения на
+  встроенных базах и вычислимых множествах.
+- Rust индексирует публичный `tq.catalog(options)` и показывает параметр
+  `name` у `tq.file_namespace`. У `tq.one_of` остался один аргумент
+  `values`. Hover ссылается на актуальные определения функций.
+- Переименование локальной `pairs` сдвинуло позиции на строке 58
+  `dimensions/builtins.lua`. На строках 16 и 36 `dimensions/main.lua`
+  сменились получатели квалифицированных обращений. На совпадающих позициях
+  ранее непустые ответы сохранились.
+- На debug-бинарнике сняты 15 022 позиции и 6 965 запросов без диагностик и
+  ошибок. Непустых hover и completion 382/1317, 400/1376 и 192/610 для
+  builtins, dimensions и reverse соответственно. Строгое сравнение остаётся
+  в серверном гейте с прежними порогами 258/54, 244/69 и 105/29.

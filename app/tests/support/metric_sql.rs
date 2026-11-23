@@ -301,9 +301,7 @@ return out
         &source.replace("ns.Row.fact", "ns.Row:fact()"),
     );
     assert!(
-        report["errors"]
-            .to_string()
-            .contains("no method fact"),
+        has_error(&report, "no method fact for receiver"),
         "{report}"
     );
 }
@@ -440,9 +438,7 @@ return out
     let model = Model::new(&[("demo/deals.lua", DEALS), ("demo/model.lua", source)]);
     let report = model.rebuild();
     assert!(
-        report["errors"]
-            .to_string()
-            .contains("as_type cannot prove"),
+        has_error(&report, "as_type cannot prove String; use a conversion or rounding operation"),
         "{}",
         report["errors"]
     );

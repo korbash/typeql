@@ -278,16 +278,9 @@ fn policy(source: &str, constructors: bool) -> ModulePolicy {
                                 matches!(
                                     method,
                                     "dimension"
-                                        | "metrics"
                                         | "metric"
                                         | "namespace"
                                         | "export"
-                                        | "import_namespaces"
-                                        | "describe_namespaces"
-                                        | "derive"
-                                        | "catalog"
-                                        | "model"
-                                        | "materialize"
                                 )
                             })
                             && !matches!(
@@ -338,6 +331,27 @@ fn policy(source: &str, constructors: bool) -> ModulePolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_colon_names_do_not_exempt_calls_from_effect_tracking() {
+        for name in [
+            "metrics",
+            "import_namespaces",
+            "describe_namespaces",
+            "derive",
+            "catalog",
+            "model",
+            "materialize",
+        ] {
+            let source = format!("return receiver:{name}()");
+            assert_eq!(
+                module_policy(&source).conservative,
+                [format!("untracked module call: receiver:{name}")]
+            );
+        }
+        let source = "local tq=require('typeql');return tq.catalog{'a'}";
+        assert!(module_policy(source).conservative.is_empty());
+    }
     #[test]
     fn constructor_memo_does_not_hide_mutation_in_another_export_or_external_reads() {
         assert_eq!(

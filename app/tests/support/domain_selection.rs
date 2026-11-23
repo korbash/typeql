@@ -95,7 +95,7 @@ fn d5_equal_domains_written_differently_repeat_the_exact_key() {
         let source=format!("{DOMAINS}ns.X={};ns.Y={};ns.X.value=1;ns.Y.value='text';return true",domains.0,domains.1);
         let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
         assert!(
-            report["errors"].to_string().contains("duplicate"),
+            has_error(&report, "duplicate export core.value"),
             "{report}"
         );
         assert_eq!(
@@ -123,7 +123,7 @@ fn d5_crossing_and_unknown_domains_fail_registration_even_when_hidden() {
   ("ns.X=tq.dimension(A);ns.Y=tq.dimension(A);ns.X:declare('value',tq.Number);ns.Y:declare('value',tq.String)", "compatibility is not proved"),
  ] {
  let source=format!("{DOMAINS}{declarations};tq.use(ns,{{hide={{'value'}}}});return true");
- let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert!(report["errors"].to_string().contains(&format!("incompatible metric domains core.value: {reason}")),"{report}");
+ let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert!(has_error(&report, &format!("incompatible metric domains core.value: {reason}")),"{report}");
  assert!(report["errors"].as_array().unwrap().iter().any(|error|error["related"].as_array().is_some_and(|places|places.len()>=2)),"{report}");
  }
 }
@@ -133,9 +133,7 @@ fn d5_full_coverage_then_specificity_and_partial_nullable_application() {
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
     assert!(
-        report["errors"]
-            .to_string()
-            .contains("ambiguous metric value"),
+        has_error(&report, "ambiguous metric value"),
         "{report}"
     );
     let wide = selected_read(&model, &report, "wide");
@@ -186,9 +184,7 @@ fn d5_null_does_not_fall_back_and_namespaces_have_no_priority() {
         let source=format!("{DOMAINS}local left=tq.namespace('left');local right=tq.namespace('right');A:with_namespace(left).value=1;A:with_namespace(right).value=2;{imports};local value='Lua local cannot rank metrics';local out=tq.namespace('out');A:with_namespace(out).answer=A.value;return true");
         let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
         assert!(
-            report["errors"]
-                .to_string()
-                .contains("ambiguous metric value"),
+            has_error(&report, "ambiguous metric value"),
             "{report}"
         );
         let places = report["errors"]
@@ -212,9 +208,7 @@ fn d5_import_diagnostic_sites_move_and_reopen_without_changing_scope_identity() 
     let model = Model::new(&[("demo/model.lua", &source)]);
     let check = |report: &Value, shift: u64| {
         assert!(
-            report["errors"]
-                .to_string()
-                .contains("ambiguous metric value"),
+            has_error(report, "ambiguous metric value"),
             "{report}"
         );
         let places = report["errors"]
@@ -380,9 +374,7 @@ fn d6_domain_changes_repeat_registration_and_reselect_without_consumer_lua() {
         &provider.replace("core.Subject=core.C", "core.Subject=core.B|core.C"),
     );
     assert!(
-        changed["errors"]
-            .to_string()
-            .contains("incompatible metric domains extra.value"),
+        has_error(&changed, "incompatible metric domains extra.value: overlap without nesting"),
         "{changed}"
     );
     let repaired = model.save("demo/extra.lua", provider);
@@ -420,7 +412,7 @@ fn d7_selected_name_cycles_keep_the_original_cause_and_repair_without_consumer_l
     ]);
     let bad = model.rebuild();
     assert!(
-        bad["errors"].to_string().contains("cyclic metric names"),
+        has_error(&bad, "cyclic metric names: core.x -> core.y -> core.x"),
         "{}",
         bad["errors"]
     );
@@ -521,9 +513,7 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
     );
     let collision = model.save("demo/provider.lua", &collision_source);
     assert!(
-        collision["errors"]
-            .to_string()
-            .contains("duplicate metric domain out.value"),
+        has_error(&collision, "duplicate metric domain out.value"),
         "{}",
         collision["errors"]
     );
@@ -640,7 +630,7 @@ return true
         errors
             .iter()
             .any(|error| error["message"].as_str().is_some_and(|message| {
-                message.starts_with("duplicate export slots.value")
+                message == "duplicate export slots.value"
                     || message == "duplicate metric domain slots.value"
             }) && error["related"]
                 .as_array()
@@ -711,7 +701,7 @@ fn d5_exact_filters_with_the_same_type_keep_separate_registrations() {
     assert!(
         errors.iter().any(|error| error["message"]
             .as_str()
-            .is_some_and(|message| message.contains("compatibility is not proved"))
+            .is_some_and(|message| message == "incompatible metric domains slots.value: compatibility is not proved")
             && error["related"]
                 .as_array()
                 .is_some_and(|places| places.len() >= 2)),
@@ -720,7 +710,7 @@ fn d5_exact_filters_with_the_same_type_keep_separate_registrations() {
     assert!(
         errors
             .iter()
-            .all(|error| !error["message"].as_str().unwrap().contains("duplicate")),
+            .all(|error| error["message"] == "incompatible metric domains slots.value: compatibility is not proved"),
         "{errors:?}"
     );
 }
@@ -732,7 +722,7 @@ fn d5_exact_filters_prove_equal_disjoint_nested_and_crossing_domains() {
         (
             "User",
             "tq.one_of{User, Email}",
-            "duplicate metric domain",
+            "duplicate metric domain slots.value",
             1,
         ),
         ("Email", "User:filter(User.email:is())", "", 2),
@@ -740,7 +730,7 @@ fn d5_exact_filters_prove_equal_disjoint_nested_and_crossing_domains() {
         (
             "tq.one_of{Email, User, core.Other}",
             "tq.one_of{Phone, User, core.Third}",
-            "overlap without nesting",
+            "incompatible metric domains slots.value: overlap without nesting",
             2,
         ),
     ] {
@@ -761,7 +751,7 @@ fn d5_exact_filters_prove_equal_disjoint_nested_and_crossing_domains() {
             );
         } else {
             assert!(
-                report["errors"].to_string().contains(error),
+                has_error(&report, error),
                 "{left}, {right}: {}",
                 report["errors"]
             );
@@ -800,9 +790,7 @@ return true
     let changed_source = provider.replace("core.Subject = core.Other", "core.Subject = Phone");
     let changed = model.save("demo/provider.lua", &changed_source);
     assert!(
-        changed["errors"]
-            .to_string()
-            .contains("compatibility is not proved"),
+        has_error(&changed, "incompatible metric domains slots.value: compatibility is not proved"),
         "{}",
         changed["errors"]
     );
@@ -891,9 +879,7 @@ return true
     let collision_source = provider.replace("core.Subject = core.Other", "core.Subject = Email");
     let collision = model.save("demo/provider.lua", &collision_source);
     assert!(
-        collision["errors"]
-            .to_string()
-            .contains("duplicate metric domain slots.value"),
+        has_error(&collision, "duplicate metric domain slots.value"),
         "{}",
         collision["errors"]
     );
@@ -1014,7 +1000,7 @@ return true
             .find(|error| {
                 error["message"]
                     .as_str()
-                    .is_some_and(|actual| actual.contains(message))
+                    .is_some_and(|actual| actual == message)
             })
             .unwrap_or_else(|| panic!("{message}: {}", report["errors"]));
         assert!(
@@ -1074,9 +1060,7 @@ return true
 "#;
     let report = Model::new(&[("demo/model.lua", source)]).rebuild();
     assert!(
-        report["errors"]
-            .to_string()
-            .contains("duplicate metric domain"),
+        has_error(&report, "duplicate metric domain empty.value"),
         "{}",
         report["errors"]
     );

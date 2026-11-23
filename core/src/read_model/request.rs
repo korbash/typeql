@@ -53,6 +53,7 @@ pub enum Namespace {
     Module(String),
 }
 
+#[derive(Clone)]
 pub struct SdkCallable {
     pub name: String,
     pub parameters: Vec<String>,

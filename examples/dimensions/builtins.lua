@@ -55,7 +55,7 @@ local other=exports.outside:with_namespace(tq.namespace('builtin_query.outside')
 exports:with_fields_in(tq.file_namespace('grid_roles')).grid=Grid
 local grid=exports.grid:with_namespace(tq.namespace('builtin_query.grid'));grid.country=Grid.country.value;grid.channel=Grid.channel.value
 exports:with_fields_in(tq.file_namespace('pair_roles')).self_product=CountryPairs
-local pairs=exports.self_product:with_namespace(tq.namespace('builtin_query.self_product'));pairs.a=CountryPairs.origin.value;pairs.b=CountryPairs.destination.value
+local pair_projection=exports.self_product:with_namespace(tq.namespace('builtin_query.self_product'));pair_projection.a=CountryPairs.origin.value;pair_projection.b=CountryPairs.destination.value
 exports:with_fields_in(tq.file_namespace('nested_roles')).nested=Nested
 local nested=exports.nested:with_namespace(tq.namespace('builtin_query.nested'));nested.country=Nested.market.country.value;nested.channel=Nested.market.channel.value;nested.asia=Nested.asia.value
 exports.values=Event

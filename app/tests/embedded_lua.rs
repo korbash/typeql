@@ -123,14 +123,7 @@ io.write('script-errors-ready\n')
         .unwrap();
     assert_eq!(failed.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
-    assert!(
-        report["errors"].as_array().unwrap().iter().any(|error| {
-            error["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("no metric missing"))
-        }),
-        "{report}"
-    );
+    assert!(crate::diagnostic_messages::has_error(&report, "no metric missing"), "{report}");
 }
 #[test]
 fn semantic_commands_keep_their_protected_call_after_global_replacement() {
@@ -171,10 +164,15 @@ it('reports failed callbacks',function() protected.fail() end)
     assert_eq!(run_spec(&mut bridge, 2)["ok"], true);
     let failure = run_spec(&mut bridge, 3);
     assert_eq!(failure["ok"], false);
-    assert!(failure["error"]
+    let message = failure["error"]
         .as_str()
         .unwrap()
-        .contains("expected callback failure"));
+        .lines()
+        .next()
+        .unwrap()
+        .rsplit_once(": ")
+        .map(|(_, message)| message);
+    assert_eq!(message, Some("expected callback failure"), "{failure}");
 }
 #[test]
 fn engine_identity_is_a_stable_build_constant() {
@@ -459,7 +457,8 @@ end)
         let request = || json!({"op":"spec_run","index":2});
         assert!(third.request(request()).is_err());
         let error = third.request(request()).unwrap_err();
-        assert!(error.contains("unknown specification index"), "{error}");
+        let message = error.lines().next().unwrap().rsplit_once(": ").map(|(_, message)| message);
+        assert_eq!(message, Some("unknown specification index"), "{error}");
         assert_eq!(load_specs(&mut third), names);
         assert_eq!(run_spec(&mut third, 1)["ok"], true);
     }

@@ -80,11 +80,9 @@ fn application_provider_body_rebinding_and_error_repair_preserve_consumer_lua_an
     let other="local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.User=tq.dimension()\nns.Deal=tq.dimension()\nns.Other=tq.dimension()\nns.Deal:with_namespace(ns):declare('buyer',ns.User|nil)\nns.Other:with_namespace(ns):declare('label',tq.Number)\nreturn true\n";
     let disjoint = model.save("demo/provider.lua", other);
     saved(&model, &disjoint);
-    assert!(
-        inspect(&model, &disjoint, "label")["result"]["value"]["Error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("not applicable")
+    assert_eq!(
+        inspect(&model, &disjoint, "label")["result"]["value"]["Error"]["message"],
+        "metric label is not applicable to receiver domain"
     );
     let repaired = model.save("demo/provider.lua", &provider(2, "Number"));
     assert_eq!(repaired["errors"], json!([]), "{repaired}");

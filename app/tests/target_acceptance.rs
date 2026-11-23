@@ -8,6 +8,7 @@
 //! early publication -> module_replacement_keeps_outputs_redeclared_after_a_foreign_reference;
 //! presentation -> namespace_memo_presentation_tracks_current_source_without_changing_identity.
 //! C1-C4 and old barrier/lexical-nominal cases are superseded by that active suite.
+use crate::diagnostic_messages::{has_error, messages};
 use super::{lsp_binary::lsp_test_binary, saved_lsp::Lsp};
 use serde_json::{json, Value};
 use std::{fs, process::Command};
@@ -120,10 +121,13 @@ fn c4_provider_name_repair_rebuilds_errors_without_consumer_lua() {
         ],
     );
     let cold = lsp.rebuild();
-    assert!(
-        !cold["errors"].to_string().contains("not a composition"),
-        "{cold}"
-    );
+    let mut causes = messages(&cold["errors"]).collect::<Vec<_>>();
+    causes.sort_unstable();
+    assert_eq!(causes, [
+        "no metric missing_metric",
+        "no metric missing_metric",
+        "no metric other_missing",
+    ], "{cold}");
     assert_current_safe_interface(&mut lsp);
     let executions = fs::read(lsp.root.join("consumer-executions")).unwrap();
     let errors = lsp.inspect(201, json!({"module":"demo.consumer"}));
@@ -139,17 +143,13 @@ fn c4_provider_name_repair_rebuilds_errors_without_consumer_lua() {
                 .map(|value| value["cell"].clone())
         })
         .collect::<Vec<_>>();
-    assert!(
-        cold["errors"].to_string().contains("missing_metric"),
-        "{cold}"
-    );
     assert!(errors.as_object().is_some_and(|e| e.len() >= 2), "{errors}");
     let mut original = None;
     for candidates in errors.as_object().unwrap().values() {
         for candidate in candidates.as_array().unwrap() {
             let message = candidate["message"].as_str().unwrap();
-            assert!(
-                message.contains("missing_metric"),
+            assert_eq!(
+                message, "no metric missing_metric",
                 "dependent must retain first cause: {errors}"
             );
             if let Some(cause) = &original {
@@ -243,22 +243,7 @@ fn assert_current_safe_interface(lsp: &mut Lsp) {
 }
 
 fn assert_cli_model_error(lsp: &Lsp, cause: &str) {
-    for args in [vec!["check"], vec!["sql"]] {
-        let output = lsp.run(&args);
-        let diagnostic = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            !output.status.success(),
-            "{args:?} accepted a model error: {diagnostic}"
-        );
-        assert!(
-            diagnostic.contains(cause),
-            "{args:?} must fail for the original model cause {cause}: {diagnostic}"
-        );
-    }
+    crate::diagnostic_messages::assert_cli_model_error(lsp.run(&["check"]), lsp.run(&["sql"]), cause);
 }
 
 // A changed provider and unchanged consumer distinguish graph propagation from
@@ -768,9 +753,7 @@ fn c2_same_name_and_domain_with_different_call_arguments_reports_duplicate_publi
     );
     let first = lsp.rebuild();
     assert!(
-        first["errors"]
-            .to_string()
-            .contains("duplicate export target.a"),
+        has_error(&first, "duplicate export target.a"),
         "{first}"
     );
     let accepted = owned_name_cell(&first, "demo.left", "a");
@@ -785,19 +768,13 @@ fn c2_same_name_and_domain_with_different_call_arguments_reports_duplicate_publi
     );
     let rebuilt = lsp.rebuild();
     assert!(
-        rebuilt["errors"]
-            .to_string()
-            .contains("duplicate export target.a"),
+        has_error(&rebuilt, "duplicate export target.a"),
         "{rebuilt}"
     );
     let checked = lsp.run(&["check"]);
     assert!(!checked.status.success());
-    assert!(format!(
-        "{}{}",
-        String::from_utf8_lossy(&checked.stdout),
-        String::from_utf8_lossy(&checked.stderr)
-    )
-    .contains("duplicate export target.a"));
+    let report = serde_json::from_slice(&checked.stdout).unwrap();
+    assert!(has_error(&report, "duplicate export target.a"), "{report}");
     assert_eq!(owned_name_cell(&lsp.report(), "demo.left", "a"), accepted);
 }
 
@@ -1006,10 +983,10 @@ fn c6_physical_binding_changes_sql_but_creates_no_logical_cells() {
 
 #[test]
 fn c4_saved_unary_type_error_keeps_its_cause_and_repairs_without_consumer_lua() {
-    assert_saved_scalar_type_error("-i.a", "unary - is not available");
+    assert_saved_scalar_type_error("-i.a", "unary - is not available for metric type string");
 }
 
-fn assert_saved_scalar_type_error(expression: &str, cause_fragment: &str) {
+fn assert_saved_scalar_type_error(expression: &str, expected_cause: &str) {
     let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension();local Item=p.Item\nItem:declare('a',tq.Number)\nreturn {namespace=p,Item=Item}\n";
     let consumer=format!("local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nItem.total={expression}\nItem.uses=i.total+1\nreturn true\n");
     let entry =
@@ -1034,12 +1011,7 @@ fn assert_saved_scalar_type_error(expression: &str, cause_fragment: &str) {
     let total = module_cell(&lsp.report(), "demo.consumer", "total");
     let total = lsp.inspect(225, json!({"cell":total}));
     let cause = &total["result"]["value"]["Error"]["message"];
-    assert!(
-        cause
-            .as_str()
-            .is_some_and(|cause| cause.contains(cause_fragment)),
-        "{total}"
-    );
+    assert_eq!(cause, expected_cause, "{total}");
     let body = lsp.inspect(230, json!({"cell":total["formula"]["inputs"][1]["Cell"]}));
     assert_eq!(
         body["formula"]["operation"],
@@ -1263,12 +1235,7 @@ fn c4_saved_products_preserve_original_errors_and_repair_independently_without_l
         json!({"cell":module_cell(&report,"demo.consumer","total")}),
     );
     let cause = total["result"]["value"]["Error"]["message"].clone();
-    assert!(
-        cause
-            .as_str()
-            .is_some_and(|cause| cause.contains("literal type")),
-        "{total}"
-    );
+    assert_eq!(cause, "literal type  is incompatible with expected ", "{total}");
     let body = lsp.inspect(281, json!({"cell":total["formula"]["inputs"][1]["Cell"]}));
     assert_eq!(body["formula"]["operation"], "product");
     assert_eq!(body["result"]["value"]["Error"]["message"], cause);

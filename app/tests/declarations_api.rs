@@ -7,6 +7,7 @@ mod saved_types;
 mod recovery_rebuild;
 #[path = "../examples/support/sql.rs"]
 mod sql_execution;
+use crate::diagnostic_messages::has_error;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -171,7 +172,7 @@ fn d2_file_namespaces_defaults_and_definition_file() {
     let bad = format!("{SETUP}tq.set_default_namespace(ns);return true");
     let report = Model::new(&[("demo/model.lua", &bad)]).rebuild();
     assert!(
-        report["errors"].to_string().contains("duplicate"),
+        has_error(&report, "duplicate export Project(DefaultNamespace(\"demo/model.lua\"))"),
         "{report}"
     );
 }
@@ -194,7 +195,7 @@ fn d3_use_options_only_transform_metrics_and_include_is_explicit() {
     let hidden="local tq=require('typeql');require('demo.provider');local ns=tq.use('core',{hide={'user'}});assert(ns.user and ns.purchase);local out=tq.namespace('out');ns.purchase:with_namespace(out).hidden=ns.purchase.user;return true";
     let report =
         Model::new(&[("demo/model.lua", hidden), ("demo/provider.lua", provider)]).rebuild();
-    assert!(report["errors"].to_string().contains("no metric user"));
+    assert!(has_error(&report, "no metric user"));
     let bridge = "local tq=require('typeql');tq.use('core');tq.namespace('bridge');return true";
     let source = hidden.replace(
         "tq.use('core',{hide={'user'}})",
@@ -206,7 +207,7 @@ fn d3_use_options_only_transform_metrics_and_include_is_explicit() {
         ("demo/bridge.lua", bridge),
     ])
     .rebuild();
-    assert!(report["errors"].to_string().contains("no metric user"));
+    assert!(has_error(&report, "no metric user"));
 }
 #[test]
 fn d4_qualified_receivers_and_file_top_level_contract() {
@@ -226,7 +227,7 @@ fn d4_qualified_receivers_and_file_top_level_contract() {
     let bad="local tq=require('typeql');local function f() tq.set_default_namespace(tq.namespace('core')) end;f();return true";
     let report = Model::new(&[("demo/model.lua", bad)]).rebuild();
     assert!(
-        report["errors"].to_string().contains("file top level"),
+        has_error(&report, "tq.set_default_namespace must be called at file top level"),
         "{report}"
     );
 }
@@ -240,14 +241,16 @@ fn d8_exact_publication_duplicates_and_owner_replacement() {
     let next = model.save("demo/model.lua", &source.replace("Item.a+1", "Item.a+2"));
     assert_eq!(next["errors"], json!([]));
     assert_ne!(old, metric(&next, "core", "total"));
-    for suffix in ["Item:declare('a',tq.Number)", "ns.Item=ns.Item"] {
+    for (suffix, message) in [
+        ("Item:declare('a',tq.Number)", "duplicate export core.a"),
+        ("ns.Item=ns.Item", "duplicate export core.Item"),
+    ] {
         let report = model.save(
             "demo/model.lua",
             &source.replace("return true", &format!("{suffix};return true")),
         );
         assert!(
-            report["errors"].to_string().contains("duplicate"),
-            "{report}"
+            has_error(&report, message), "{report}"
         );
     }
 }
@@ -273,7 +276,7 @@ fn d8_memo_cannot_republish_the_same_exact_key() {
     let source = format!("{SETUP}local f=require('demo.factory');f(Item);f(Item);return true");
     let report = Model::new(&[("demo/model.lua", &source), ("demo/factory.lua", helper)]).rebuild();
     assert!(
-        report["errors"].to_string().contains("duplicate"),
+        has_error(&report, "duplicate export shared.a"),
         "{}",
         report["errors"]
     );
@@ -310,7 +313,7 @@ fn d2_default_and_file_namespace_do_not_import_and_use_covers_the_file() {
         &format!("{no_import}Item:declare('a',tq.Number);Item.total=Item.a+1;return true"),
     )])
     .rebuild();
-    assert!(report["errors"].to_string().contains("no metric a"));
+    assert!(has_error(&report, "no metric a"));
     for (index, source) in [
         format!("{SETUP}Item:declare('a',tq.Number);Item.total=Item.a+1;return true"),
         format!(
@@ -325,7 +328,7 @@ fn d2_default_and_file_namespace_do_not_import_and_use_covers_the_file() {
     }
     let source=format!("{SETUP}local out=tq.file_namespace('output');Item:with_namespace(out).hidden=1;Item.total=Item.hidden;return true");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
-    assert!(report["errors"].to_string().contains("no metric hidden"));
+    assert!(has_error(&report, "no metric hidden"));
 }
 #[test]
 fn d8_narrow_publication_leaves_the_wide_declaration_unchanged() {
@@ -465,9 +468,7 @@ return out
         &source.replace("tq.Time,'2026-06-01'", "tq.Time,'2026-02-30'"),
     );
     assert!(
-        invalid["errors"]
-            .to_string()
-            .contains("invalid literal for Time"),
+        has_error(&invalid, "invalid literal for Time: \"2026-02-30\""),
         "{invalid}"
     );
     let fixed = model.save("demo/model.lua", source);
@@ -589,9 +590,10 @@ fn d9_ambiguity_is_an_error_and_inapplicable_names_are_not_columns() {
     ]);
     assert!(!out.status.success());
     let error = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        error.contains("ambiguous metric a") && error.contains("core") && error.contains("other"),
-        "{error}"
+    let path = typeql_lsp::platform::normalized(&model.0.join("demo/model.lua"));
+    assert_eq!(
+        error.trim_end(),
+        format!("typeql-lsp: ambiguous metric a in dimension display: core.a ({path}:1), other.a ({path}:1)")
     );
     let report = model.save("demo/model.lua", &source.replace("tq.use(other);", ""));
     assert_eq!(report["errors"], json!([]));
@@ -1237,19 +1239,19 @@ local decoded=tq.file_namespace('decoded')
 #[test]
 fn h_requires_explicit_builder_inverse_and_a_qualified_complete_decoder() {
     for (body,cause) in [
- ("Item:with_namespace(ns):from(source)","explicit builder"),
- ("Item:with_namespace(ns):from({},function(read) return read end,{identity='id'})","at least one"),
- ("Item:with_namespace(ns):from({source},function(read) return read end,{identity='id'})","string names"),
- ("Item:with_namespace(ns):from({bad=false},function(read) return read end,{identity='id'})","source handle"),
- ("Item:with_namespace(ns):from(source,function(read) return read end)","inverse identity"),
- ("Item:with_namespace(ns):from(source,function(read) return read end,{identity='id'})","qualified"),
- ("Item:with_namespace(ns):from(source,function(read) return {} end,{identity='id'})","qualified"),
- ("Item:with_namespace(ns):from(source,function(read) local out=read:with_namespace(decoded);out.id=read:with_namespace(source.columns).id;return out end,{identity='id'})","missing target metric amount"),
- ("Item:with_namespace(ns):from(source,function(read) local raw=read:with_namespace(source.columns);local out=read:with_namespace(decoded);out.id=raw.id;out.amount=raw.amount;return out end,{identity='amount'})","invertible"),
- ("Item:with_namespace(ns):from(source,function(read) local raw=read:with_namespace(source.columns);local out=read:with_namespace(decoded);out.id=raw.id;out.amount='wrong';return out end,{identity='id'})","incompatible type"),
- ("Item:with_namespace(ns):from(source,function(read) local raw=read:with_namespace(source.columns);local out=read:with_namespace(decoded);out.id=raw.id;out.amount=nil;return out end,{identity='id'})","incompatible type"),
+ ("Item:with_namespace(ns):from(source)","from requires an explicit builder function"),
+ ("Item:with_namespace(ns):from({},function(read) return read end,{identity='id'})","from requires at least one explicitly selected source"),
+ ("Item:with_namespace(ns):from({source},function(read) return read end,{identity='id'})","from sources require nonempty string names"),
+ ("Item:with_namespace(ns):from({bad=false},function(read) return read end,{identity='id'})","from source bad must be an explicitly selected source handle or finite catalog"),
+ ("Item:with_namespace(ns):from(source,function(read) return read end)","from requires an explicit inverse identity metric"),
+ ("Item:with_namespace(ns):from(source,function(read) return read end,{identity='id'})","from builder must return a dimension qualified with its decoded namespace/view"),
+ ("Item:with_namespace(ns):from(source,function(read) return {} end,{identity='id'})","from builder must return a dimension qualified with its decoded namespace/view"),
+ ("Item:with_namespace(ns):from(source,function(read) local out=read:with_namespace(decoded);out.id=read:with_namespace(source.columns).id;return out end,{identity='id'})","decoder is missing target metric amount"),
+ ("Item:with_namespace(ns):from(source,function(read) local raw=read:with_namespace(source.columns);local out=read:with_namespace(decoded);out.id=raw.id;out.amount=raw.amount;return out end,{identity='amount'})","identity must explicitly select a declared invertible nonnull metric"),
+ ("Item:with_namespace(ns):from(source,function(read) local raw=read:with_namespace(source.columns);local out=read:with_namespace(decoded);out.id=raw.id;out.amount='wrong';return out end,{identity='id'})","decoder metric amount has incompatible type or nullable result"),
+ ("Item:with_namespace(ns):from(source,function(read) local raw=read:with_namespace(source.columns);local out=read:with_namespace(decoded);out.id=raw.id;out.amount=nil;return out end,{identity='id'})","decoder metric amount has incompatible type or nullable result"),
  ] {
-  let model=Model::new(&[("demo/model.lua",&format!("{BINDING_SCHEMA}{body};return Item"))]);let report=model.rebuild();assert!(report["errors"].to_string().contains(cause),"{body}: {report}");
+  let model=Model::new(&[("demo/model.lua",&format!("{BINDING_SCHEMA}{body};return Item"))]);let report=model.rebuild();assert!(has_error(&report, cause),"{body}: {report}");
  }
 }
 
@@ -1944,9 +1946,7 @@ fn h_nullable_target_requires_an_explicit_decoder_value_and_accepts_null() {
     let model = Model::new(&[("demo/model.lua", &missing)]);
     let report = model.rebuild();
     assert!(
-        report["errors"]
-            .to_string()
-            .contains("missing target metric label"),
+        has_error(&report, "decoder is missing target metric label"),
         "{}",
         report["errors"]
     );
@@ -1967,11 +1967,9 @@ fn h_no_recovery_is_discovered_and_duplicate_contracts_are_rejected() {
     assert_eq!(model.rebuild()["errors"], json!([]));
     let output = model.command(&["sql"]);
     assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("no explicitly selected physical implementation"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim_end(),
+        "typeql-lsp: logical dimension has no explicitly selected physical implementation"
     );
     let source = format!(
         r#"{BINDING_SCHEMA}
@@ -1981,7 +1979,15 @@ return Item"#
     );
     for compile_first in [false, true] {
         let model = Model::new(&[("demo/model.lua", &source)]);
-        assert_eq!(model.rebuild()["errors"], json!([]));
+        let accepted = model.rebuild();
+        assert_eq!(accepted["errors"], json!([]));
+        let recovery = accepted["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row[0]["value"]["kind"] == "recovery")
+            .unwrap();
+        let key = recovery[0]["value"]["value"]["binding"].as_str().unwrap();
         if compile_first {
             assert!(model.command(&["sql"]).status.success());
         }
@@ -1993,9 +1999,7 @@ return Item"#
             ),
         );
         assert!(
-            report["errors"]
-                .to_string()
-                .contains("duplicate export binding "),
+            has_error(&report, &format!("duplicate export binding {key}")),
             "{}",
             report["errors"]
         );
@@ -2121,10 +2125,10 @@ fn h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings() {
         ),
         (
             "{{id=1,title='x',amount=1,unknown=false}}",
-            "absent from the selected schema view",
+            "catalog column unknown is absent from the selected schema view",
         ),
-        ("{{id=1,title={},amount=1}}", "scalar literals"),
-        ("{{id=1,title='x',amount=math.huge}}", "finite"),
+        ("{{id=1,title={},amount=1}}", "catalog values must be scalar literals"),
+        ("{{id=1,title='x',amount=math.huge}}", "catalog literals must be finite"),
     ] {
         let bad = storage.replace(
             "{{id=0,title='',enabled=false,amount=0},{id=1,title='one',amount=5}}",
@@ -2132,7 +2136,7 @@ fn h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings() {
         );
         let report = model.save("demo/storage.lua", &bad);
         assert!(
-            report["errors"].to_string().contains(cause),
+            has_error(&report, cause),
             "{cause}: {}",
             report["errors"]
         );
@@ -2300,9 +2304,7 @@ end,{identity='id'});return item"#;
     let bad = source.replace("{code=3}", "{id=3}");
     let report = model.save("demo/model.lua", &bad);
     assert!(
-        report["errors"]
-            .to_string()
-            .contains("catalog column id is absent from the selected schema view"),
+        has_error(&report, "catalog column id is absent from the selected schema view"),
         "{}",
         report["errors"]
     );
@@ -2347,10 +2349,16 @@ end,{identity='id'});return item"#;
     assert_eq!(sql_execution::check(&fixture(&after, 3), false), 1);
     let duplicate = source.replace("name='right'", "name='left'");
     let failed = model.save("demo/model.lua", &duplicate);
+    let keys = failed["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row[0]["value"]["kind"] == "binding")
+        .map(|row| row[0]["value"]["value"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 1, "{failed}");
     assert!(
-        failed["errors"]
-            .to_string()
-            .contains("duplicate export binding "),
+        has_error(&failed, &format!("duplicate export binding {}", keys[0])),
         "{}",
         failed["errors"]
     );
@@ -2601,8 +2609,8 @@ end, {{identity='id'}})
 return Item
 "#
     );
-    let errors = Model::new(&[("demo/model.lua", &invalid)]).rebuild()["errors"].to_string();
-    assert!(errors.contains("missing target metric amount"), "{errors}");
+    let report = Model::new(&[("demo/model.lua", &invalid)]).rebuild();
+    assert!(has_error(&report, "decoder is missing target metric amount"), "{report}");
 }
 
 #[test]
@@ -2766,8 +2774,8 @@ return out
         ("support.lua", &support),
         ("imports.lua", &imports),
     ]);
-    let errors = model.rebuild()["errors"].to_string();
-    assert!(errors.contains("no metric backend"), "{errors}");
+    let report = model.rebuild();
+    assert!(has_error(&report, "no metric backend"), "{report}");
 
     let incomplete = r#"
 local tq = require('typeql')
@@ -2790,11 +2798,8 @@ Row:from(source, function(read)
 end, {identity='id'})
 return Row
 "#;
-    let errors = Model::new(&[("demo/model.lua", incomplete)]).rebuild()["errors"].to_string();
-    assert!(
-        errors.contains("price") && errors.contains("incompatible type"),
-        "{errors}"
-    );
+    let report = Model::new(&[("demo/model.lua", incomplete)]).rebuild();
+    assert!(has_error(&report, "decoder metric price has incompatible type or nullable result"), "{report}");
 }
 
 #[test]

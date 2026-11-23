@@ -33,7 +33,6 @@ use typeql_core::{ModulePath, ModuleStep};
 
 fn read_editor(
     host: &Host,
-    workspace: &Workspace,
     request: EditorRead,
 ) -> Result<Value, RequestFailure> {
     let EditorRead {
@@ -46,15 +45,15 @@ fn read_editor(
     let Some(probe) = probe else {
         return Ok(empty());
     };
+    let publication = host.published_revision()?;
     let (sdk_callables, sdk_exports) = match probe.reference.as_ref() {
         Some(Reference::Namespace {
             namespace: Namespace::Sdk,
             ..
-        }) => crate::syntax::sdk_callables(&workspace.library),
+        }) => publication.sdk.entries(),
         _ => (Vec::new(), Vec::new()),
     };
-    let view = host
-        .published()?
+    let view = publication.model
         .expression(ExpressionRead {
             path,
             expression: probe.expression,
@@ -618,7 +617,7 @@ impl Worker {
         let core_error = RequestFailure::from;
         match request {
             SavedRequest::Editor(request) => {
-                read_editor(&host, workspace, request).map(SavedReply::Editor)
+                read_editor(&host, request).map(SavedReply::Editor)
             }
             SavedRequest::Diagnostic { path } => {
                 let (source, errors) = host

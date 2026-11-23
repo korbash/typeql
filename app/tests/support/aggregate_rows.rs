@@ -285,7 +285,7 @@ fn durable_restart_rebinds_saved_asof_and_preserves_original_rows() {
     let invalid = model.save("demo/model.lua",
         "local f=require('demo.rates');local invalid=f.mapping:asof(f.event.day,{fallback='nearest'});return f.queries.lookup");
     assert!(
-        invalid["errors"].to_string().contains("asof fallback"),
+        has_error(&invalid, "asof fallback must be 'next' or 'none'"),
         "{}",
         invalid["errors"]
     );

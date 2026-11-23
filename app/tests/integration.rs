@@ -18,7 +18,10 @@ mod saved_syntax;
 mod target_acceptance;
 mod workspace_owner;
 
+#[path = "support/diagnostic_messages.rs"]
+mod diagnostic_messages;
 #[path = "support/lsp_binary.rs"]
 mod lsp_binary;
 #[path = "support/saved_lsp.rs"]
 mod saved_lsp;
+

@@ -104,9 +104,7 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     let failed = model.save("demo/provider.lua", &provider(2, "fortnight", "tq.Time"));
     provider_only(&model, &failed);
     assert!(
-        failed["errors"]
-            .to_string()
-            .contains("to_datetime unit must be 'second' or 'millisecond'"),
+        has_error(&failed, "to_datetime unit must be 'second' or 'millisecond'"),
         "{failed}"
     );
     eprintln!("date invalid unit {}", failed["attempt"]);

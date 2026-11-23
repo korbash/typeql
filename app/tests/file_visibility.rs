@@ -1,4 +1,5 @@
 //! Active file-scope/namespace acceptance against the matching executable.
+use crate::diagnostic_messages::{has_error, messages};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -185,14 +186,14 @@ fn own_export_without_use_is_not_visible_and_equal_domains_have_no_priority() {
     let source = format!("{BASE}Item:with_namespace(ns).total=Item.a+1");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
     assert!(
-        report["errors"].to_string().contains("no metric a"),
+        has_error(&report, "no metric a"),
         "{}",
         report["errors"]
     );
     let source=format!("{BASE}local other=tq.namespace('other');(Item):with_namespace(other):declare('a',tq.Number);tq.use('demo');tq.use('other');Item:with_namespace(ns).total=Item.a+1");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
     assert!(
-        report["errors"].to_string().contains("ambiguous metric a"),
+        has_error(&report, "ambiguous metric a"),
         "{}",
         report["errors"]
     );
@@ -213,9 +214,7 @@ fn independent_virtual_declarations_conflict_but_alias_and_structural_cse_surviv
     let source = format!("{BASE}(Item):with_namespace(ns):declare('a',tq.Number)");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
     assert!(
-        report["errors"]
-            .to_string()
-            .contains("duplicate export demo.a"),
+        has_error(&report, "duplicate export demo.a"),
         "{}",
         report["errors"]
     );
@@ -415,9 +414,7 @@ fn same_namespace_virtual_dimensions_conflict_and_distinct_namespaces_remain_nom
     let source="local tq=require('typeql');local ns=tq.namespace('demo');ns.User=tq.dimension();ns.User=tq.dimension()";
     let report = Model::new(&[("demo/model.lua", source)]).rebuild();
     assert!(
-        report["errors"]
-            .to_string()
-            .contains("duplicate export demo.User"),
+        has_error(&report, "duplicate export demo.User"),
         "{}",
         report["errors"]
     );
@@ -433,12 +430,10 @@ fn same_namespace_virtual_dimensions_conflict_and_distinct_namespaces_remain_nom
         named(&report, "other", "Alias")
     );
 }
-fn cycle_names(report: &Value, names: &[&str]) {
-    let errors = report["errors"].to_string();
-    assert!(errors.contains("cyclic metric names"), "{errors}");
-    for name in names {
-        assert!(errors.contains(name), "missing {name}: {errors}");
-    }
+fn cycle_names(report: &Value, names: &[&str], cause: &str) {
+    let errors = &report["errors"];
+    assert!(has_error(report, cause), "{errors}");
+    assert!(messages(errors).all(|actual| actual == cause), "{errors}");
     for name in names {
         assert!(
             report["names"]
@@ -452,23 +447,44 @@ fn cycle_names(report: &Value, names: &[&str]) {
 }
 #[test]
 fn name_cycle_self_and_pair_are_original_operations_with_closed_chains_and_stable_cutoff() {
-    for (body,names) in [("Item:with_namespace(ns).a=Item.a+1",vec!["a"]),("Item:with_namespace(ns).a=Item.b+1;Item:with_namespace(ns).b=Item.a+1;Item:with_namespace(ns).dependent=Item.a+2",vec!["a","b"])] {
+    for (body, names, cause) in [
+        (
+            "Item:with_namespace(ns).a=Item.a+1",
+            &["a"][..],
+            "cyclic metric names: demo.a -> demo.a",
+        ),
+        (
+            "Item:with_namespace(ns).a=Item.b+1;Item:with_namespace(ns).b=Item.a+1;Item:with_namespace(ns).dependent=Item.a+2",
+            &["a", "b"][..],
+            "cyclic metric names: demo.a -> demo.b -> demo.a",
+        ),
+    ] {
         let source=format!("{BASE}tq.use('demo');{body}");
         // BASE.a is removed: independent virtual declarations may not be silently
         // replaced by an expression while constructing a recursive definition.
         let source=source.replace("(Item):with_namespace(ns):declare('a',tq.Number);","");
-        let model=Model::new(&[("demo/model.lua",&source)]);let first=model.rebuild();cycle_names(&first,&names);
+        let model=Model::new(&[("demo/model.lua",&source)]);let first=model.rebuild();cycle_names(&first,names,cause);
         let original=published_body(&model,model.rpc("typeql/inspect",json!({"cell":named(&first,"demo",names[0])})));assert_eq!(original["formula"]["operation"],"binary","{original}");
-        let second=model.rebuild();assert_eq!(first["revision"],second["revision"]);for name in &names {assert_eq!(named(&first,"demo",name),named(&second,"demo",name));}
+        let second=model.rebuild();assert_eq!(first["revision"],second["revision"]);for name in names {assert_eq!(named(&first,"demo",name),named(&second,"demo",name));}
         assert_eq!(second["attempt"]["modules_executed"],0,"{}",second["attempt"]);
-        assert!(!first["errors"].to_string().contains("no metric"),"{}",first["errors"]);
     }
 }
 #[test]
 fn name_cycle_long_and_fanout_components_diagnose_every_metric() {
-    for (body,names) in [("Item:with_namespace(ns).a=Item.b+1;Item:with_namespace(ns).b=Item.c+1;Item:with_namespace(ns).c=Item.a+1",vec!["a","b","c"]),("Item:with_namespace(ns).a=Item.b+Item.c;Item:with_namespace(ns).b=Item.d+1;Item:with_namespace(ns).c=Item.d+2;Item:with_namespace(ns).d=Item.a+1",vec!["a","b","c","d"])] {
+    for (body, names, cause) in [
+        (
+            "Item:with_namespace(ns).a=Item.b+1;Item:with_namespace(ns).b=Item.c+1;Item:with_namespace(ns).c=Item.a+1",
+            &["a", "b", "c"][..],
+            "cyclic metric names: demo.a -> demo.b -> demo.c -> demo.a",
+        ),
+        (
+            "Item:with_namespace(ns).a=Item.b+Item.c;Item:with_namespace(ns).b=Item.d+1;Item:with_namespace(ns).c=Item.d+2;Item:with_namespace(ns).d=Item.a+1",
+            &["a", "b", "c", "d"][..],
+            "cyclic metric names: demo.a -> demo.b -> demo.d -> demo.a; demo.a -> demo.c -> demo.d -> demo.a",
+        ),
+    ] {
         let source=format!("{BASE}tq.use('demo');{body}").replace("(Item):with_namespace(ns):declare('a',tq.Number);","");
-        let report=Model::new(&[("demo/model.lua",&source)]).rebuild();cycle_names(&report,&names);
+        let report=Model::new(&[("demo/model.lua",&source)]).rebuild();cycle_names(&report,names,cause);
         assert!(report["errors"].as_array().unwrap().iter().any(|error|error["related"].as_array().is_some_and(|places|places.len()>=names.len())),"{}",report["errors"]);
     }
 }
@@ -482,7 +498,7 @@ fn name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections
     let dependent="local tq=require('typeql');local Input=tq.namespace('core').Input;local ns=tq.namespace('dependent');tq.use('cycle');Input:with_namespace(ns).value=Input.a+2;return true";
     let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.left');require('demo.right');require('demo.dependent');return true"),("demo/common.lua",common),("demo/left.lua",left),("demo/right.lua",right),("demo/dependent.lua",dependent)]);
     let first = model.rebuild();
-    cycle_names(&first, &["a", "b"]);
+    cycle_names(&first, &["a", "b"], "cyclic metric names: cycle.a -> cycle.b -> cycle.a");
     for module in ["demo.left", "demo.right", "demo.dependent"] {
         assert!(
             first["names"]
@@ -1405,11 +1421,10 @@ fn editor_completion_reports_ambiguity_with_declarations_and_import_scope() {
     assert_eq!(model.rebuild()["errors"], json!([]));
     let reply=model.rpc_response("textDocument/completion",json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/model.lua"))},"position":{"line":5,"character":"if false then local value=User.".len()}}));
     let error = &reply["error"];
-    assert!(
-        error["message"]
-            .as_str()
-            .unwrap()
-            .contains("ambiguous metric same"),
+    let path = typeql_lsp::platform::normalized(&model.0.join("demo/model.lua"));
+    assert_eq!(
+        error["message"],
+        format!("ambiguous metric same: left.same ({path}:3), right.same ({path}:4)"),
         "{reply}"
     );
     let data = &error["data"];
@@ -1558,7 +1573,7 @@ return true
         &provider.replace("'raw_amount',tq.Number", "'raw_amount',tq.String"),
     );
     assert!(
-        changed["errors"].to_string().contains("incompatible"),
+        has_error(&changed, "literal type  is incompatible with expected "),
         "{}",
         changed["errors"]
     );
@@ -1577,7 +1592,7 @@ return true
         &provider.replace("ns.Items|ns.Archive", "ns.Items"),
     );
     assert!(
-        narrowed["errors"].to_string().contains("amount"),
+        has_error(&narrowed, "metric amount is not applicable to receiver domain"),
         "{}",
         narrowed["errors"]
     );
@@ -1769,10 +1784,12 @@ return true";
         );
         assert_eq!(named(&broken, "out", "independent"), independent);
         if body.contains("out") || body == "Row.a=Row.a" {
-            assert!(
-                broken["errors"].to_string().contains("cyclic metric names"),
-                "{broken}"
-            );
+            let cause = if body == "Row.a=Row.a" {
+                "cyclic metric names: raw.a -> raw.a"
+            } else {
+                "cyclic metric names: out.b -> raw.a -> out.b"
+            };
+            assert!(has_error(&broken, cause), "{broken}");
         }
         let repaired = model.save("demo/provider.lua", provider);
         assert_eq!(repaired["errors"], json!([]));
@@ -1878,7 +1895,7 @@ fn memo_returned_actual_namespace_reference_keeps_its_source_after_replay() {
         "demo/provider.lua",
         &provider.replace("ns.Item:with_namespace(ns).a=ns.Item.base+1;", ""),
     );
-    assert!(missing["errors"].to_string().contains("no metric a"));
+    assert!(has_error(&missing, "no metric a"));
     assert!(missing["names"]
         .as_array()
         .unwrap()
@@ -1900,7 +1917,7 @@ fn failed_module_before_late_use_keeps_its_cause_after_owner_reopen() {
     );
     let report = model.save("demo/model.lua", &broken);
     assert!(
-        report["errors"].to_string().contains("before late import"),
+        has_error(&report, "before late import"),
         "{report}"
     );
     assert_eq!(fs::read(model.0.join("attempts")).unwrap().len(), 2);
@@ -1912,7 +1929,7 @@ fn failed_module_before_late_use_keeps_its_cause_after_owner_reopen() {
     );
     let cold = model.rebuild();
     assert!(
-        cold["errors"].to_string().contains("before late import"),
+        has_error(&cold, "before late import"),
         "{cold}"
     );
     assert_eq!(cold["revision"], report["revision"], "{cold}");
@@ -1948,7 +1965,7 @@ fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change
         ("demo/consumer.lua", consumer),
     ]);
     let first = model.rebuild();
-    assert!(first["errors"].to_string().contains("no metric two"));
+    assert!(has_error(&first, "no metric two"));
     let expanded = model.save(
         "demo/provider.lua",
         &provider.replace(
@@ -1957,13 +1974,13 @@ fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change
         ),
     );
     assert!(
-        !expanded["errors"].to_string().contains("no metric two"),
+        !has_error(&expanded, "no metric two"),
         "{expanded}"
     );
     assert_ne!(named(&first, "out", "two"), named(&expanded, "out", "two"));
     let switched = model.save("demo/bridge.lua", &bridge.replace("'first'", "'second'"));
     assert!(
-        switched["errors"].to_string().contains("no metric one"),
+        has_error(&switched, "no metric one"),
         "{switched}"
     );
     assert_ne!(
@@ -1987,7 +2004,7 @@ fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change
     );
     let grown=model.save("demo/provider.lua",&provider.replace("return true","core.Row:with_namespace(second).three=core.Row:with_namespace(second).two+3;return true"));
     assert!(
-        !grown["errors"].to_string().contains("no metric three"),
+        !has_error(&grown, "no metric three"),
         "{grown}"
     );
     assert_ne!(

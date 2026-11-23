@@ -1,3 +1,4 @@
+use crate::diagnostic_messages::has_error;
 use super::saved_lsp::{model, string_hover, Lsp, SOURCE};
 use serde_json::{json, Value};
 use std::{
@@ -192,9 +193,7 @@ fn rebuild_and_check_build_saved_files_and_check_fails() {
     );
     let report: Value = serde_json::from_slice(&semantic.stdout).unwrap();
     assert!(
-        report["errors"]
-            .to_string()
-            .contains("semantic factory failure"),
+        has_error(&report, "semantic factory failure"),
         "{report}"
     );
     lsp.saved("demo/model.lua", &model(0., "String"));

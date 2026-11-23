@@ -103,9 +103,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     assert_consumer_unchanged(&model, &failed);
 
     eprintln!("aggregate invalid value: {}", failed["attempt"]);
-    assert!(failed["errors"]
-        .to_string()
-        .contains("sum requires a numeric metric"));
+    assert!(has_error(&failed, "sum requires a numeric metric"));
     let rejected = inspect(&model, &failed, "total");
     assert_eq!(rejected["formula"]["operation"], "call");
     assert_eq!(rejected["formula"]["literals"]["method"], "sum");
@@ -399,8 +397,8 @@ D:alias()
 return true
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
-    let errors = model.rebuild()["errors"].to_string();
+    let report = model.rebuild();
     for name in ["keys", "nest", "assign", "drop", "describe", "alias"] {
-        assert!(errors.contains(&format!("no method {name}")), "{errors}");
+        assert!(has_error(&report, &format!("no method {name} for receiver")), "{report}");
     }
 }

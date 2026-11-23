@@ -75,11 +75,9 @@ fn public_projection_value_type_name_rebinding_errors_and_repair_use_saved_paren
     );
     let missing = model.save("demo/provider.lua", &provider("Integer", 2, "renamed"));
     saved(&model, &missing);
-    assert!(
-        inspect(&model, &missing, "buyer")["result"]["value"]["Error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("no metric buyer")
+    assert_eq!(
+        inspect(&model, &missing, "buyer")["result"]["value"]["Error"]["message"],
+        "no metric buyer"
     );
     assert!(inspect(&model, &missing, "seller")["result"]["value"]["Metric"].is_object());
     let rebound = provider("Integer", 2, "buyer").replace("ns.Item.raw+2", "ns.Item.other");
@@ -94,12 +92,7 @@ fn public_projection_value_type_name_rebinding_errors_and_repair_use_saved_paren
     let foreign = model.save("demo/provider.lua", &foreign);
     saved(&model, &foreign);
     let cause = inspect(&model, &foreign, "buyer")["result"]["value"]["Error"]["message"].clone();
-    assert!(
-        cause
-            .as_str()
-            .is_some_and(|cause| cause.contains("not applicable")),
-        "{foreign}"
-    );
+    assert_eq!(cause, "metric payload is not applicable to receiver domain", "{foreign}");
     assert_eq!(
         inspect(&model, &foreign, "dependent")["result"]["value"]["Error"]["message"],
         cause

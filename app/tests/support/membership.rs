@@ -89,11 +89,10 @@ fn membership_provider_value_target_and_error_repair_recompute_without_consumer_
         &provider(2, "core.Input.base:eq(nil)", "tq.Time|nil"),
     );
     saved(&model, &failed);
-    assert!(failed["errors"].to_string().contains("x:is()"), "{failed}");
-    assert!(
-        inspect(&model, &failed, "member")["result"]["value"]["Error"]["message"]
-            .as_str()
-            .is_some_and(|s| s.contains("x:is()"))
+    assert!(has_error(&failed, "comparison with literal nil is unsupported; use x:is()"), "{failed}");
+    assert_eq!(
+        inspect(&model, &failed, "member")["result"]["value"]["Error"]["message"],
+        "comparison with literal nil is unsupported; use x:is()"
     );
     let repaired = model.save(
         "demo/provider.lua",

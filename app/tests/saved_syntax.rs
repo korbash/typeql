@@ -130,10 +130,7 @@ fn saved_syntax_reaches_graph_users_and_editor_queries_with_the_current_span() {
         assert!(unavailable_hover["result"].is_null(), "{unavailable_hover}");
         assert!(!complete(&mut lsp, id + 1).to_string().contains("field"));
         let origin = original_error(&mut lsp, id + 2, line);
-        assert!(origin["message"]
-            .as_str()
-            .unwrap()
-            .contains("Invalid Lua syntax"));
+        assert_eq!(origin["message"], "Invalid Lua syntax in module demo.bad");
         if cause.is_null() {
             cause = origin["message"].clone();
         }
@@ -171,29 +168,17 @@ fn saved_syntax_reaches_graph_users_and_editor_queries_with_the_current_span() {
             "{diagnostic}"
         );
         let unavailable = display(&mut lsp, id + 8, "demo/model.lua");
-        assert!(
-            unavailable["error"]
-                .to_string()
-                .contains(cause.as_str().unwrap()),
-            "{unavailable}"
-        );
+        assert_eq!(unavailable["error"]["message"], cause, "{unavailable}");
         assert!(display(&mut lsp, id + 9, "demo/good.lua")
             .get("error")
             .is_none());
         assert_eq!(lsp.report()["cells"]["demo.good"], before);
     }
-    for command in ["check", "sql"] {
-        let output = lsp.cli(command);
-        let report = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            !output.status.success() && report.contains(cause.as_str().unwrap()),
-            "{report}"
-        );
-    }
+    crate::diagnostic_messages::assert_cli_model_error(
+        lsp.cli("check"),
+        lsp.cli("sql"),
+        cause.as_str().unwrap(),
+    );
 
     let workspace = typeql_lsp::workspace::Workspace::load(&lsp.root).unwrap();
     typeql_lsp::workspace_owner::stop(&workspace).unwrap();

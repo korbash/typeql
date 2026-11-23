@@ -66,13 +66,10 @@ fn nil_export_replacement_reopen_and_comparison_error_repair_rebuild_saved_users
     );
     let broken = model.save("demo/provider.lua", &provider("ns.Row.seed:eq(nil)"));
     unchanged_consumer(&model, &broken);
-    assert!(broken["errors"].to_string().contains("x:is()"), "{broken}");
+    assert!(has_error(&broken, "comparison with literal nil is unsupported; use x:is()"), "{broken}");
     let cause =
         inspect(&model, &broken, "nil_out", "value")["result"]["value"]["Error"]["message"].clone();
-    assert!(
-        cause.as_str().is_some_and(|e| e.contains("x:is()")),
-        "{cause}"
-    );
+    assert_eq!(cause, "comparison with literal nil is unsupported; use x:is()");
     let repaired = model.save("demo/provider.lua", &initial);
     assert_eq!(repaired["errors"], json!([]), "{repaired}");
     unchanged_consumer(&model, &repaired);
@@ -108,9 +105,7 @@ fn undeclared_module_global_is_owned_error_and_repair_preserves_standards_requir
         &good.replace("ns.value=helper.value", "ns.value=misspelled"),
     );
     assert!(
-        broken["errors"]
-            .to_string()
-            .contains("undeclared global misspelled"),
+        has_error(&broken, "undeclared global misspelled"),
         "{broken}"
     );
     assert!(
@@ -137,9 +132,7 @@ fn undeclared_module_global_is_owned_error_and_repair_preserves_standards_requir
         ),
     );
     assert!(
-        isolated["errors"]
-            .to_string()
-            .contains("undeclared global declared"),
+        has_error(&isolated, "undeclared global declared"),
         "{isolated}"
     );
     assert_eq!(model.save("demo/provider.lua", good)["errors"], json!([]));

@@ -23,25 +23,24 @@ data are a separate future step ([semantics §5.5](semantics.md)).
 The modules under `lua/typeql/` have the following roles.
 The files remain separate where they have distinct callers or lifetimes.
 
-Lua may reject malformed declaration tables or invalid handles and turn native
-status flags into API errors. These adapter checks do not derive types or walk
-query dependencies; the semantic decisions and records belong to Rust.
+Lua marshals declarations and reports native failures as API errors. Rust
+validates declaration options, names, roles and types and resolves dependencies.
+The Lua adapter never reads local variables or upvalues. It sends executed
+file-scope facts such as `tq.use` and the access file from `debug.getinfo`.
+Positions are used for diagnostics and navigation.
 
 | Modules | Reason for Lua | Rust boundary |
 | --- | --- | --- |
-| `init`, `runtime/declarations` | Public constructors, symbolic references, declared field names, lexical candidates and invoking user callbacks with symbolic arguments. Records are emitted in batches without waiting for inferred state. | `module_graph` resolves declarations, member/call/operator nodes, SDK combinators, derive, physical sources and reverse bindings through the existing native semantic functions. |
-| `metric`, `dimensions/core`, `dimensions/schema` | Metatables, overloaded Lua syntax, argument tables, formula composition, declaration callbacks, handles and lexical import interfaces. Folding a user list into symbolic union/product/formula nodes constructs a declaration; the Rust engine performs each set operation. | Types, narrowing, applicability, row operations, public members, grouping, identity references and catalog lookup/validation are native. |
-| `dimensions/scope`, `function_metadata` | Only the executing Lua program can supply locals, upvalues, closure identity, function parameters and declaration positions. | Scope supplies declaration IDs, local/outer/import provenance and lexical depth; `scope.rs` ranks and selects candidates. |
-| `dimensions/set`, `dimensions/builtins`, `dimensions/temporal` | Lua dimension handles, declared builtin metadata, aliases, operator overloads and conversion of native type keys back to handles. | Set inclusion/equality/emptiness, literal predicates, temporal precision, storage capabilities and result inference are Rust operations. |
-| `ast`, `graph`, `model_reference` | Stable native IDs must be associated with actual Lua objects. The adapter pins referenced callbacks/handles, marshals tables and supplies exported result names. | Typed formula nodes live in the Rust arena; Rust closes dependencies and registered plans. |
+| `init`, `runtime/declarations`, `dimensions/core` | Constructors, symbolic handles, overloaded Lua syntax, argument records and callbacks invoked with symbolic arguments. The adapter emits those records in batches. | `module_graph` resolves declarations, member/call/operator nodes, physical sources and reverse bindings. It decides whether a field is prepared locally or published. |
+| `dimensions/scope` | Obtains file provenance and declaration positions. | Rust resolves file imports and candidates. |
+| `dimensions/set`, `dimensions/builtins` | Lua dimension handles, built-in names and operator overloads. | Set inclusion, equality, emptiness, literal predicates, temporal precision, storage capabilities and result inference are Rust operations. |
 | `dimensions/set`, `util` | Normalize named product fields and freeze public tables. | These helpers do not infer types, resolve dependencies or render SQL. |
-| `namespaces` | Lua module exports, namespace handles, ordinary import tables, closures and declaration provenance. | Namespace applicability and candidate precedence are calculated in Rust. Lua discovers exports and supplies their declared namespace order. |
+| `namespaces` | Lua module exports, namespace handles, import arguments and access-file provenance. | Rust validates namespaces and import options and selects metric candidates. |
 | `native`, `json` | Load the preloaded `typeql._host` module, marshal Lua tables and serialize external JSON. | Rust implements `request`, protected `command`, and ABI checking. Rust also owns process framing and all engine transport IO. |
-| `compiler` | Wrap query results in the public Lua API and translate IDs to handles. | Compilation is native. Reverse builders run during construction with symbolic physical reads. Preparation, inverse recovery, coverage and type validation, and publication run inside `module_graph`. |
-| `lsp/session`, `lsp/sandbox` | Load saved modules in a private require graph during rebuild and instrument lexical probes at the actual source location. Local projects use normal Lua; the optional restricted policy exposes read access with a Lua heap limit. | Rust owns parsing, worker generation invalidation, process deadlines and semantic queries. |
+| `lsp/session`, `lsp/sandbox` | Load saved modules in a private require graph during rebuild. The optional restricted policy limits file access and Lua heap use. | Rust owns parsing, worker generation invalidation, process deadlines and saved editor queries. |
 | `paths` | Normalize paths, file URIs and Lua source locations. | Filesystem paths are adapter data, not type rules. |
 | `runtime/run`, `runtime/cli_request`, `runtime/lsp_request` | Execute scripts/callbacks and map CLI object handles to Lua values. | Rust owns the worker loop, process framing, command commit/rollback, cancellation and command failure codes. |
-| `runtime/definitions` | Observe Lua IO, describe facade objects/upvalues, invoke exported Lua functions and restore declared handles or requested closures. IO wrappers are restored after each callback. | Rust owns constructor eligibility, code versions, canonical argument keys and saved whole-call outputs. Lua still marshals legacy facade records while those projections are being removed. |
+| `runtime/definitions` | Invoke exported Lua functions and marshal callable descriptors and handles. Loose scripts can supply compiled parameter names. | The Rust syntax parser reads saved callable signatures and default-argument syntax. Rust owns constructor eligibility, code versions, canonical arguments and saved whole-call outputs. |
 
 ## Canonical core data
 
@@ -122,8 +121,7 @@ examples run their value and SQL assertions separately in
 CLI, LSP and HTTP connect to one workspace-owner process. Its dedicated Rust
 EngineHost retains the saved redb handle and caches; client Engines use a shared
 immutable foundation and private sparse pages. Each context serializes its own
-work and retains its stale set through cancellation. Probe offsets are excluded
-from semantic snapshot identity. Connection closure releases its pools; liveness
+work and retains its stale set through cancellation. Connection closure releases its pools; liveness
 locks protect files and startup removes abandoned copies. Explorer views are
 complete reconstructible responses, without persisted view sessions or dictionaries.
 See [revisions and rebuild](architecture.md).
@@ -138,26 +136,23 @@ initialization and saved-input changes. Native filesystem notifications watch
 input parent directories, including atomic-save renames; periodic verification
 is only a fallback. Requests wait cancellably for the builder. Hover, completion,
 definition, diagnostics, Explorer and saved SQL read the published revision
-without running Lua. The editor returns an empty reply if the model cannot answer
-at a position. Cancellation kills the active process group.
+without running Lua. SDK navigation uses the callable index paired with that
+revision. Project-only edits reuse the index. The editor returns an empty reply
+if the model cannot answer at a position. Cancellation kills the active process group.
 
 The SDK uses one backend: native.lua requires typeql._host, registered by Rust
 in a worker process using mlua. Lua 5.4.8 is vendored into the executable, with all
-standard libraries including debug. The Lua-source/binary ABI is 12. Engine IPC
+standard libraries including debug. The Lua-source/binary ABI is 15. Engine IPC
 version 4 uses MessagePack for the identity handshake and ordered batches of
 calls and results on an inherited Unix socketpair or Windows named pipe. Rust
 opens and owns the channel.
-The worker registers request, command, scope_index and run_process. Scope indexing
-calls the Rust syntax parser locally; command protects its Lua callback and sends
-begin/commit/abort to the host. Storage operations run inside that command.
+The worker registers the declaration transport, protected commands, file facts
+and saved-source callable metadata. The protected command sends begin, commit
+and abort to the host. Storage operations run inside that command.
 The worker observes SDK imports after Begin, including modules already loaded
 in the VM. CLI --run uses the same command path.
 
-The Rust worker reads and writes framed messages using binary Rust stdio. Every
-editor request gets a fresh VM, with SDK chunks compiled while waiting for work.
-Its private Rust context retains captured project stores until that context is
-discarded. A VM change clears source runtime aliases, while captured bindings
-remain available in their original stores; none enters the saved publication.
+The Rust worker reads and writes framed messages using binary Rust stdio.
 User print/io.stdout output goes to stderr during protocol requests. CLI scripts
 retain stdout, stdin, arguments and exit codes. Interactive workers share the
 foreground terminal process group; the parent forwards received termination
@@ -179,10 +174,9 @@ points are unsupported. typeql-dev check exercises the single runtime path.
 Under `TYPEQL_STORAGE_TRACE`, every completed build/request reports engine call
 counts, frame bytes, host/transport/Lua time and top methods by count and time.
 Module declaration notifications use bounded one-way frames. A request flushes
-preceding notifications and returns the result of that exact call. Definition
-and lexical metadata writes are synchronous, so their errors surface at the
-write rather than a later read or commit. A failed metadata write aborts the
-command before commit. The transport has no query memo, deferred request queue,
+preceding notifications and returns the result of that exact call. Metadata
+writes that need an immediate result use synchronous requests. A failed metadata
+write aborts the command before commit. The transport has no query memo, deferred request queue,
 or placeholder replies. Immutable formula results and exported constructor
 outputs are reused by the native store.
 There are no restart/rebind/model-pending control failures. Callable restore is
@@ -254,10 +248,3 @@ Ownership comes from authenticated `declared_by`, never the source location.
 Remove this phase tag with factory replay in migration steps 2/4; it is not a
 separate ownership index or table.
 
-The saved-only worker reuses its loaded SDK, while command completion releases
-module environments, registries, source indexes and Explorer registration handles.
-Weak facade metadata follows live command objects or CLI transport handles. The
-retained `bind_callable` bridge reconstructs a selected callable from persisted
-lexical scopes; ambiguous same-line candidates fail closed. It never recovers
-live user upvalues for this selection. This reconstruction and its factory DSL
-metadata are removed in migration steps 4/5, rather than becoming a target resolver.

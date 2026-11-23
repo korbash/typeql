@@ -331,9 +331,8 @@ fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
     assert!(
         report["result"]["items"]
             .as_array()
-            .is_some_and(|items| items.iter().any(|item| item["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("cyclic")))),
+            .is_some_and(|items| items.iter().any(|item|
+                item["message"] == "cyclic module dependency cycle_a")),
         "{report}"
     );
     lsp.stop();

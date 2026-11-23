@@ -255,25 +255,46 @@ impl EditorRead {
         let expression = match syntax.role {
             HoverRole::Method => syntax.receiver.as_deref(),
             HoverRole::Identifier | HoverRole::Member => syntax
-                .runtime_expression
+                .assigned_target
                 .as_deref()
                 .or(syntax.expression.as_deref()),
         };
-        let probe = expression
-            .zip(syntax.probe_offset)
-            .map(|(expression, offset)| {
-                let declaration = (syntax.role == HoverRole::Member
-                    && syntax.runtime_expression.as_deref() == Some(expression))
-                .then(|| ExportSite {
-                    name: syntax.identifier.name.clone(),
-                    line: syntax.identifier.range.start.line,
-                });
-                EditorProbe {
-                    expression: expression.into(),
-                    declaration,
-                    reference: syntax::saved_namespace_reference(source, offset, expression),
+        let probe = expression.map(|expression| {
+            let (declaration, reference) = match syntax.role {
+                HoverRole::Member if syntax.assigned_target.is_some() => (
+                    Some(ExportSite {
+                        name: syntax.identifier.name.clone(),
+                        line: syntax.identifier.range.start.line,
+                    }),
+                    syntax::saved_namespace_reference(source, syntax.identifier_offset, expression),
+                ),
+                HoverRole::Identifier if syntax.assigned_local => {
+                    let reference = syntax
+                        .local_dimension
+                        .map(|constructor_line| Reference::LocalDimension {
+                            constructor_line,
+                            before_line: syntax.identifier.range.start.line as u64 + 1,
+                        })
+                        .or_else(|| {
+                            syntax::saved_namespace_reference(
+                                source,
+                                syntax.identifier_offset,
+                                syntax.expression.as_deref()?,
+                            )
+                        });
+                    (None, reference)
                 }
-            });
+                _ => (
+                    None,
+                    syntax::saved_namespace_reference(source, syntax.identifier_offset, expression),
+                ),
+            };
+            EditorProbe {
+                expression: expression.into(),
+                declaration,
+                reference,
+            }
+        });
         let method = syntax.role == HoverRole::Method;
         let presentation = match operation {
             EditorOperation::Hover => EditorPresentation::Hover {
@@ -297,8 +318,12 @@ impl EditorRead {
         source: &str,
         explorer: Option<&Explorer>,
     ) -> Self {
-        let probe = syntax.probe_offset.map(|offset| EditorProbe {
-            reference: syntax::saved_namespace_reference(source, offset, &syntax.receiver),
+        let probe = Some(EditorProbe {
+            reference: syntax::saved_namespace_reference(
+                source,
+                syntax.receiver_end,
+                &syntax.receiver,
+            ),
             expression: syntax.receiver,
             declaration: None,
         });

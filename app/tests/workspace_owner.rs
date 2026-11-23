@@ -336,8 +336,12 @@ return true
             // A module error is a committed result: the rebuild succeeds and
             // the error has a diagnostic name owned by demo.model.
             result.unwrap();
-            let report = errors(&client).to_string();
-            assert!(report.contains("deliberately broken model"), "{report}");
+            let report = errors(&client);
+            assert!(
+                crate::diagnostic_messages::messages(&report)
+                    .any(|message| message == "deliberately broken model"),
+                "{report}"
+            );
             // A request without saves does not execute the module again.
             errors(&client);
             assert_eq!(runs(), initial + 1);
