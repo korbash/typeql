@@ -331,7 +331,7 @@ fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
             "domain":"@typeql:a","returns":"number"},
         {"kind":"namespace","ref":"@typeql:general_ns","name":"general","location":{"path":"fixture.lua","line":1}},
         {"kind":"export","ref":"@typeql:general_domain","namespace":"@typeql:general_ns","name":"Domain",
-            "location":{"path":"fixture.lua","line":1},"value":{"$typeql_set":"union","left":"@typeql:a","right":"@typeql:b"}},
+            "location":{"path":"fixture.lua","line":1},"value":{"$typeql_set":"public_union","left":"@typeql:a","right":"@typeql:b"}},
         {"kind":"formula","ref":"@typeql:general","namespace":"general","name":"value",
             "domain":{"$typeql_name":{"kind":"object","value":{"namespace":"general","name":"Domain"}}},"formula":{"reference":"@typeql:specific"}},
         {"kind":"file_scope","path":"hidden.lua","scope":{"imports":[
@@ -404,12 +404,13 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
     append_fixture(
         &engine,
         json!({"records":[
-            {"kind":"sdk","name":"tuple","ref":"@typeql:tuple","named":true,"values":[
-                {"name":"note","value":{"value":""}},
-                {"name":"flag","value":{"value":false}},
-                {"name":"amount","value":{"value":0}}]},
+            {"kind":"sdk","name":"tuple","ref":"@typeql:tuple","values":[
+                {"kind":"table","entries":{
+                    "s:note":{"value":""},
+                    "s:flag":{"value":false},
+                    "s:amount":{"value":0}}}]},
             {"kind":"sdk","name":"tuple","ref":"@typeql:pair","values":[
-                {"value":{"value":0}},{"value":{"value":false}}]},
+                {"value":0},{"value":false}]},
             {"kind":"member","ref":"@typeql:note","receiver":"@typeql:tuple","name":"note"}
         ]}),
     )

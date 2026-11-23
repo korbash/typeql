@@ -4800,3 +4800,20 @@ SQL-фикстура constants показывает компоненты кор�
   смешанная скалярная формула `String | Number` проверяется по точным строкам
   SQL-результата согласно §7.8. Проверки полных сообщений для номинальной ссылки
   и кортежа сохранены.
+
+#### Граница Lua
+
+- Из `spec/named_product_spec.lua`, спеки `validates named product field syntax`,
+  удалена проверка повторяющейся роли через список пар. Именованное произведение
+  теперь принимает таблицу с полями, где Lua хранит один элемент на ключ.
+  Проверки арности, типа поля и допустимости имени сохранены.
+- `lua_shape_errors_stay_at_the_declaration_and_leave_other_records_intact`
+  проверяет полные диагностики форм и сохранение деклараций из того же пакета.
+- В `h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings`
+  проверка прежних `nil` для `source.value`, `source.values` и `source.map`
+  перенесена в `lua_shape_errors_stay_at_the_declaration_and_leave_other_records_intact`.
+  Каждый ключ проверяется по полной диагностике. Проверки SQL и неизменности
+  логических ячеек при правке данных каталога сохранены.
+- `top_level_use_checks_the_actual_frame_including_tail_calls_and_aliases`
+  сравнивает полные диагностики сохранённого модуля вместо перехвата Lua-ошибки.
+  Прямой вызов, вызов через алиас и хвостовые позиции сохраняют покрытие.

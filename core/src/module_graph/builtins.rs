@@ -43,7 +43,7 @@ impl Graph {
                 NameOwner::from_module("@sdk"),
                 NameProvenance::Builtin {
                     definition: declaration.definition,
-                    description: declaration.description,
+                    description: None,
                 },
             );
             if metadata.types.get(name) == Some(&dtype)

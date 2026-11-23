@@ -2,6 +2,7 @@
 //! ordinary formula evaluator and selector without namespace registrations.
 use super::*;
 use crate::lua_boundary::{DimensionInput, ExpressionSite, FormulaPublication, LuaArgument};
+use crate::module_graph::declaration_syntax;
 use crate::semantic_plan::{values::StaticType, Type};
 use crate::storage::{cell_operation::TableKey, CellInput};
 use std::collections::BTreeSet;
@@ -71,9 +72,24 @@ impl Graph {
     pub(super) fn named_product(
         &mut self,
         site: &ExpressionSite,
-        value: DimensionInput,
+        fields: &LuaArgument,
     ) -> Result<()> {
-        let domain = self.syntax_cell(value)?;
+        use crate::lua_boundary::SetOperator;
+        let fields = declaration_syntax::options(fields, "named product expects a table")?;
+        let mut names = Vec::with_capacity(fields.len());
+        let mut inputs = Vec::with_capacity(fields.len());
+        for (key, field) in fields {
+            names.push(declaration_syntax::record_field(key, "product")?.to_owned());
+            let dtype = field.dimension().ok_or("product fields must be dimensions")?;
+            inputs.push(CellInput::Cell(self.syntax_cell(dtype.clone())?));
+        }
+        let domain = complete(CellFormula {
+            operation: Operation::SetExpression {
+                operator: SetOperator::NamedProduct,
+                fields: names,
+            },
+            inputs,
+        })?;
         let dtype = self.set_type_at(&domain)?;
         let paths = match dtype.set_node() {
             Some(crate::sets::Node::Product { fields, .. }) => fields

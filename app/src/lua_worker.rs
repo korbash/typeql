@@ -11,7 +11,7 @@ use std::{
 };
 use typeql_core::CoreError;
 
-pub const ABI: u64 = 15;
+pub const ABI: u64 = 16;
 type Channel = Rc<RefCell<Transport>>;
 mod sdk_syntax;
 
@@ -21,12 +21,18 @@ struct FileFrame {
     line: usize,
 }
 
-fn file_frame(lua: &Lua, stop: Option<&Function>) -> Option<FileFrame> {
+fn file_frame(
+    lua: &Lua,
+    stop: Option<&Function>,
+    sdk_root: &Path,
+    sdk_caller: bool,
+) -> Option<FileFrame> {
     enum Search {
         Stop,
         Skip,
         Found(FileFrame),
     }
+    let mut first_sdk_file = None;
     for level in 0.. {
         let frame = lua.inspect_stack(level, |frame| {
             if stop.is_some_and(|stop| *stop == frame.function()) {
@@ -48,14 +54,21 @@ fn file_frame(lua: &Lua, stop: Option<&Function>) -> Option<FileFrame> {
             Search::Skip => continue,
             Search::Found(frame) => frame,
         };
-        if path.contains("/lua/typeql/")
-            || path.starts_with("lua/typeql/")
-            || path.contains("/share/lua/") && path.contains("/typeql/")
-        {
+        let path = std::path::absolute(Path::new(&path)).ok()?;
+        if sdk_caller {
+            if !path.starts_with(sdk_root)
+                || first_sdk_file.get_or_insert_with(|| path.clone()) == &path
+            {
+                continue;
+            }
+        } else if path.starts_with(sdk_root) {
             continue;
         }
-        let path = std::path::absolute(Path::new(&path)).ok()?;
-        return Some(FileFrame { kind, path: crate::platform::normalized(&path), line });
+        return Some(FileFrame {
+            kind,
+            path: crate::platform::normalized(&path),
+            line,
+        });
     }
     None
 }
@@ -74,28 +87,37 @@ fn file_fact(
     lua: &Lua,
     callback: Function,
     fact: FileFact,
+    sdk_root: PathBuf,
 ) -> mlua::Result<Function> {
     lua.create_function(move |lua, mut arguments: MultiValue| {
-        let Some(FileFrame { kind, path, .. }) = file_frame(lua, None) else {
+        let Some(FileFrame { kind, path, line }) = file_frame(lua, None, &sdk_root, false) else {
             return Err(mlua::Error::runtime("missing access file"));
         };
+        let invalid = |message: &str| {
+            let site = lua.create_table()?;
+            site.set("path", path.as_str())?;
+            site.set("line", line)?;
+            let diagnostic = lua.create_table()?;
+            diagnostic.set("message", message)?;
+            diagnostic.set("site", site)?;
+            callback.call::<MultiValue>(diagnostic)
+        };
         if matches!(fact, FileFact::Use) && kind != "main" {
-            return Err(mlua::Error::runtime("tq.use must be called at file top level"));
+            return invalid("tq.use must be called at file top level");
         }
         if matches!(fact, FileFact::Default) {
             arguments.push_front(LuaValue::Boolean(kind == "main"));
         }
-        let address = if !matches!(fact, FileFact::Address) {
-            path
-        } else {
+        let address = if matches!(fact, FileFact::Address) {
             let suffix = match arguments.pop_front() {
                 Some(LuaValue::String(suffix)) => Some(suffix),
                 None | Some(LuaValue::Nil) => None,
-                Some(_) => {
-                    return Err(mlua::Error::runtime("file namespace name must be a string"))
-                }
+                Some(_) => return invalid("file namespace name must be a string"),
             };
-            let suffix = suffix.as_ref().map(mlua::String::to_str).transpose()?;
+            let suffix = match suffix.as_ref().map(mlua::String::to_str).transpose() {
+                Ok(suffix) => suffix,
+                Err(_) => return invalid("file namespace name must be a string"),
+            };
             let root = std::path::absolute(std::env::var("TYPEQL_ROOT").unwrap_or_else(|_| ".".into()))
                 .map_err(mlua::Error::external)?;
             let root = crate::platform::normalized(&root);
@@ -104,6 +126,8 @@ fn file_fact(
                 &root,
                 suffix.as_ref().map(|suffix| suffix.as_ref()),
             )
+        } else {
+            path
         };
         arguments.push_front(LuaValue::String(lua.create_string(address)?));
         callback.call::<MultiValue>(arguments)
@@ -403,6 +427,11 @@ impl Vm {
         } else {
             None
         };
+        let library = std::env::var("TYPEQL_LIBRARY_ROOT")
+            .map_err(external)?
+            .replace('\\', "/");
+        let sdk_root =
+            std::path::absolute(Path::new(&library).join("lua/typeql")).map_err(external)?;
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
         module.set(
@@ -412,26 +441,25 @@ impl Vm {
             })?,
         )?;
         observe_code_inputs(&lua, &module, &transport)?;
-        module.set(
-            "file_use",
-            lua.create_function(|lua, callback: Function| file_fact(lua, callback, FileFact::Use))?,
-        )?;
-        module.set(
-            "file_default",
-            lua.create_function(|lua, callback: Function| file_fact(lua, callback, FileFact::Default))?,
-        )?;
-        module.set(
-            "file_context",
-            lua.create_function(|lua, callback: Function| file_fact(lua, callback, FileFact::Address))?,
-        )?;
-        module.set(
-            "file_access",
-            lua.create_function(|lua, callback: Function| file_fact(lua, callback, FileFact::Access))?,
-        )?;
+        for (name, fact) in [
+            ("file_use", FileFact::Use),
+            ("file_default", FileFact::Default),
+            ("file_context", FileFact::Address),
+            ("file_access", FileFact::Access),
+        ] {
+            let sdk_root = sdk_root.clone();
+            module.set(
+                name,
+                lua.create_function(move |lua, callback: Function| {
+                    file_fact(lua, callback, fact, sdk_root.clone())
+                })?,
+            )?;
+        }
         module.set(
             "file_location",
-            lua.create_function(|lua, stop: Option<Function>| {
-                Ok(match file_frame(lua, stop.as_ref()) {
+            lua.create_function(move |lua, (stop, sdk_caller): (Option<Function>, Option<bool>)| {
+                let frame = file_frame(lua, stop.as_ref(), &sdk_root, sdk_caller.unwrap_or(false));
+                Ok(match frame {
                     Some(frame) => (Some(frame.path), Some(frame.line)),
                     None => (None, None),
                 })
@@ -608,9 +636,6 @@ impl Vm {
             }
         }
         lua.load("package.searchers[3]=function(name) for _,ext in ipairs{'.so','.dll','.dylib'} do local file=package.searchpath(name,(package.path:gsub('%.lua',ext)));if file then error('TypeQL: C modules are not supported: '..name,0) end end;return '' end;package.searchers[4]=nil").exec()?;
-        let library = std::env::var("TYPEQL_LIBRARY_ROOT")
-            .map_err(external)?
-            .replace('\\', "/");
         let root = std::env::var("TYPEQL_ROOT")
             .map_err(external)?
             .replace('\\', "/");

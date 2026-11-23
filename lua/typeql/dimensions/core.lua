@@ -6,7 +6,7 @@ local M = {sets=sets,scope=scope}
 local ds=setmetatable({}, {__mode='k'})
 local es=setmetatable({}, {__mode='k'})
 local facts=setmetatable({}, {__mode='k'})
-local expr_mt, decl_mt={},{}
+local expr_mt, decl_mt={__metatable=false},{__metatable=false}
 local qualified=setmetatable({}, {__mode="k"})
 function M.is_value(x) return type(x)=='table' and facts[x]~=nil end
 function M.fact_state(x) return facts[x] end
@@ -34,18 +34,17 @@ function M.expression(value)
   if fact and fact.expression then return fact.expression end
   return require('typeql.runtime.declarations').literal(value)
 end
-function M.product(raw_fields)
-  local product=sets.named_product(sets.product_entries(raw_fields))
-  return require('typeql.runtime.declarations').named_product(product)
+function M.product(fields)
+  return require('typeql.runtime.declarations').named_product(fields)
 end
-local fact_mt={__newindex=function() error('facts are immutable',2) end}
+local fact_mt={__newindex=function() error('facts are immutable',2) end,__metatable=false}
 fact_mt.__tostring=function(x) return rawequal(x,M.unit) and 'unit' or (sets.name(facts[x].type)..'('..tostring(facts[x].value)..')') end
 function M.value(dtype,value)
-  assert(sets.is(dtype),'value expects a dimension')
+  return require('typeql.runtime.declarations').value(dtype,value)
+end
+function M.typed_fact(dtype,value,expression)
   local fact=setmetatable({},fact_mt)
-  local syntax={type=dtype,value=value,annotated=true}
-  facts[fact]=syntax
-  syntax.expression=require('typeql.runtime.declarations').literal(fact)
+  facts[fact]={type=dtype,value=value,annotated=true,expression=expression}
   return fact
 end
 function M.recorded_fact(dtype,value,unit,annotated)
@@ -83,12 +82,16 @@ function methods.with_namespace(receiver,site,dimension,namespace)
   receiver=M.qualified_receiver(receiver) or receiver
   local NS=require('typeql.namespaces')
   if not NS.state(namespace) then return require('typeql.runtime.declarations').invalid('expected a namespace or view') end
-  local mt={}
-  for name,value in pairs(getmetatable(receiver)) do mt[name]=value end
-  mt.__metatable=false
-  local q=setmetatable({},mt)
+  local q
+  if dimension then
+    q=sets.qualified(receiver)
+    ds[q]=ds[receiver]
+  else
+    local state=es[receiver]
+    q=setmetatable({},state.domain and decl_mt or expr_mt)
+    es[q]=state
+  end
   qualified[q]={receiver=receiver,namespace=namespace}
-  if dimension then sets.share_reference(q,receiver);ds[q]=ds[receiver] else es[q]=es[receiver] end
   return q
 end
 function M.publish(receiver,name,value) return publish(receiver,name,value) end
@@ -115,8 +118,9 @@ for _,mt in ipairs{expr_mt,decl_mt} do
   for symbol,name in pairs{['+']='__add',['-']='__sub',['*']='__mul',['/']='__div',['..']='__concat'} do
     mt[name]=function(a,b) return require('typeql.runtime.declarations').binary(a,b,symbol) end
   end
+  mt.__len=function() return require("typeql.runtime.declarations").invalid("cannot take the Lua length of a symbolic metric") end
   mt.__unm=function(value) return require('typeql.runtime.declarations').unary(value,'-') end
   mt.__call=function(value,...) return require('typeql.runtime.declarations').call(value,...) end
 end
-function M.tuple(...) return require("typeql.runtime.declarations").product("tuple",...) end
+function M.tuple(...) return require("typeql.runtime.declarations").tuple(...) end
 return M

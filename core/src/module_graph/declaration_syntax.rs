@@ -3,6 +3,13 @@ use super::*;
 use crate::lua_boundary::{DimensionInput, LuaArgument, TableBinding};
 use crate::storage::cell_operation::{Datum, TableKey};
 
+pub(super) fn record_field<'a>(key: &'a TableKey, constructor: &str) -> Result<&'a str> {
+    match key {
+        TableKey::Name(name) if crate::semantics::identifier(name) => Ok(name),
+        _ => Err(format!("named {constructor} field name must be an identifier").into()),
+    }
+}
+
 pub(super) type Entries = BTreeMap<TableKey, LuaArgument>;
 
 pub(super) fn option<'a>(entries: &'a Entries, name: &str) -> Option<&'a LuaArgument> {

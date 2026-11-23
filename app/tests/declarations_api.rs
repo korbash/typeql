@@ -2132,7 +2132,7 @@ return item
 fn h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings() {
     let schema="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();local item=ns.Item:with_namespace(ns);item:declare('id',tq.Number,{inverse=true});item:declare('title',tq.String);item:declare('enabled',tq.Bool|nil);item:declare('amount',tq.Number);return ns.Item";
     let storage="local tq=require('typeql');local Item=require('demo.schema');return tq.catalog{schema=Item:with_namespace(tq.namespace('core')),rows={{id=0,title='',enabled=false,amount=0},{id=1,title='one',amount=5}}}";
-    let entry="local tq=require('typeql');local Item=require('demo.schema');local source=require('demo.storage');local ns=tq.namespace('core');assert(source.value==nil and source.values==nil and source.map==nil);local decoded=tq.file_namespace('decoded');Item:with_namespace(ns):from(source,function(read) local raw=read:with_namespace(source.columns);local out=read:with_namespace(decoded);out.id=raw.id;out.title=raw.title;out.enabled=raw.enabled;out.amount=raw.amount;return out end,{identity='id'});return Item:with_namespace(ns)";
+    let entry="local tq=require('typeql');local Item=require('demo.schema');local source=require('demo.storage');local ns=tq.namespace('core');local decoded=tq.file_namespace('decoded');Item:with_namespace(ns):from(source,function(read) local raw=read:with_namespace(source.columns);local out=read:with_namespace(decoded);out.id=raw.id;out.title=raw.title;out.enabled=raw.enabled;out.amount=raw.amount;return out end,{identity='id'});return Item:with_namespace(ns)";
     let model = Model::new(&[
         ("demo/model.lua", entry),
         ("demo/schema.lua", schema),
@@ -3078,7 +3078,7 @@ fn invalid_lua_declaration_keeps_the_rest_of_the_module() {
         ),
         ("local bad=Item.sum", "no metric sum"),
         ("local bad=Item:amount()", "no method amount for receiver"),
-        ("local bad=Item._value", "no metric _value"),
+        ("Item.x = Item._value + 1", "no metric _value"),
         ("local bad=ns:only{'amount'}.Item", "cannot read objects through a namespace view"),
         ("local bad=ns:only{'amount'}.hide", "cannot read objects through a namespace view"),
         ("local bad=ns:with_fields_in(ns).Item", "cannot read objects through with_fields_in"),
@@ -3169,4 +3169,218 @@ return true"#;
         ("demo/inner.lua", inner),
     ]).rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
+}
+
+#[test]
+fn lua_shape_errors_stay_at_the_declaration_and_leave_other_records_intact() {
+    let cases = [
+        (
+            "Item.x = Item.amount + Item",
+            3,
+            "binary operation requires a metric",
+        ),
+        (
+            "Item.x = Item.amount + {}",
+            3,
+            "binary operation requires a metric",
+        ),
+        (
+            "Item.x = Item.amount + print",
+            3,
+            "binary operation requires a metric",
+        ),
+        (
+            "local x = tq.days(nil)",
+            3,
+            "duration count must be a finite integer",
+        ),
+        (
+            "local x = tq.days(print)",
+            3,
+            "duration count must be a finite integer",
+        ),
+        (
+            "local x = tq.days(string.char(255))",
+            3,
+            "duration count must be a finite integer",
+        ),
+        (
+            "local t = {}; for i=1, 80 do t={t} end; local x = Item.amount + t",
+            3,
+            "binary operation requires a metric",
+        ),
+        (
+            "local x = tq.product{[string.char(255)]=Item,b=Item}",
+            3,
+            "named product field name must be an identifier",
+        ),
+        (
+            "local x = tq.file_namespace(string.char(255))",
+            3,
+            "file namespace name must be a string",
+        ),
+        ("local x = tq.value(5, 1)", 3, "value expects a dimension"),
+        (
+            "local x = tq.value(Item.amount, 1)",
+            3,
+            "value expects a dimension",
+        ),
+        (
+            "local x = tq.product(5)",
+            3,
+            "named product expects a table",
+        ),
+        (
+            "ns.f = print",
+            3,
+            "model exports require a Lua function from a file",
+        ),
+        (
+            "ns.f = assert(load('return 1'))",
+            3,
+            "model exports require a Lua function from a file",
+        ),
+        (
+            "local function add()\n  tq.use(ns)\nend\nadd()",
+            4,
+            "tq.use must be called at file top level",
+        ),
+        (
+            "local x = tq.file_namespace(5)",
+            3,
+            "file namespace name must be a string",
+        ),
+        (
+            "local x = tq.witness({})",
+            3,
+            "witness expects a dimension, metric or scalar fact",
+        ),
+        (
+            "local x = tq.witness(print)",
+            3,
+            "witness expects a dimension, metric or scalar fact",
+        ),
+        (
+            "local x = Item:materialized_as{database='f',table='rows'}.colums",
+            3,
+            "no physical source member colums",
+        ),
+        (
+            "local x = Item:materialized_as{database='f',table='rows'}.value",
+            3,
+            "no physical source member value",
+        ),
+        (
+            "local x = Item:materialized_as{database='f',table='rows'}.values",
+            3,
+            "no physical source member values",
+        ),
+        (
+            "local x = Item:materialized_as{database='f',table='rows'}.map",
+            3,
+            "no physical source member map",
+        ),
+        (
+            "local x = ns[Item.amount]",
+            3,
+            "namespace object name must be a string",
+        ),
+        (
+            "local x = #Item.amount",
+            3,
+            "cannot take the Lua length of a symbolic metric",
+        ),
+        (
+            "local x = tq.product{{'buyer',Item},{'seller',Item}}",
+            3,
+            "named product field name must be an identifier",
+        ),
+        (
+            "local x = tq.tuple{{'buyer',Item.amount},{'seller',Item.amount}}",
+            3,
+            "named tuple field name must be an identifier",
+        ),
+        (
+            "local x = tq.tuple{Item.amount, Item.amount}",
+            3,
+            "named tuple field name must be an identifier",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (statement, line, expected) in cases {
+        let source = format!(
+            "{SETUP}\nItem:declare('amount',tq.Number)\n{statement}\nItem.after = 7\nreturn true"
+        );
+        let model = Model::new(&[("demo/model.lua", &source)]);
+        let output = model.command(&["rebuild"]);
+        if !output.status.success() {
+            failures.push(format!(
+                "{statement}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+            continue;
+        }
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let errors = report["errors"].as_array().unwrap();
+        let actual = errors
+            .iter()
+            .map(|error| error["message"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        if actual != [expected]
+            || errors[0]["line"] != line
+            || !errors[0]["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("/demo/model.lua"))
+        {
+            failures.push(format!("{statement}: {errors:?}"));
+        } else {
+            metric(&report, "core", "after");
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn symbolic_metatables_are_protected() {
+    let source = format!(
+        r#"{SETUP}
+local declaration = Item:declare('amount', tq.Number)
+assert(getmetatable(Item) == false)
+assert(getmetatable(tq.Number) == false)
+assert(getmetatable(Item.amount) == false)
+assert(getmetatable(declaration) == false)
+assert(getmetatable(tq.unit) == false)
+assert(getmetatable(tq.value(tq.Number, 1)) == false)
+Item.after = 7
+return true"#
+    );
+    let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
+    assert_eq!(report["errors"], json!([]));
+    metric(&report, "core", "after");
+}
+
+#[test]
+fn project_file_under_lua_typeql_has_its_own_file_scope() {
+    let provider = "local tq=require('typeql');local ns=tq.namespace('catalog');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('amount',tq.Number);return true";
+    let consumer = r#"local tq=require('typeql')
+local ns=tq.use('catalog')
+local out=tq.file_namespace('derived')
+tq.set_default_namespace(out)
+ns.Item.total=ns.Item.amount+1
+return out"#;
+    let model = Model::new(&[
+        (
+            "demo/model.lua",
+            "require('demo.provider'); return require('demo.lua.typeql.consumer')",
+        ),
+        ("demo/provider.lua", provider),
+        ("demo/lua/typeql/consumer.lua", consumer),
+    ]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]));
+    metric(
+        &report,
+        "file-named:[\"file:demo/lua/typeql/consumer\",\"derived\"]",
+        "total",
+    );
 }

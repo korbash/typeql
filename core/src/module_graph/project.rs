@@ -394,6 +394,9 @@ impl Graph {
             })?;
             return Err("namespace exports must be dimensions, metrics or functions".into());
         }
+        if declaration.callable_without_source {
+            return Err("model exports require a Lua function from a file".into());
+        }
         let key = Key::object(&namespace, name);
         if let Some(previous) = crate::context::with(|c| c.store.cell_get_name(&key))? {
             let retiring = crate::context::with(|c| {
@@ -496,13 +499,12 @@ impl Graph {
         } else if fields_namespace.is_some() {
             return Err("with_fields_in requires a local result".into());
         }
-        let doc = declaration.doc;
         crate::context::with(|c| {
             let origin = c.store.name_owner(Some(location))?;
             let publication = Publication {
                 definition: location.clone(),
-                doc: c.store.name_documentation(location, doc.as_deref())?,
-                explicit_doc: doc,
+                doc: c.store.name_documentation(location, None)?,
+                explicit_doc: None,
             };
             let metadata = if let Some(previous) =
                 c.store.cell_get_name(&key)?.filter(|candidate| {

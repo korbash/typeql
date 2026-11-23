@@ -63,7 +63,8 @@ local function sorted(values)
 end
 local function callable_record(value)
   local info=debug.getinfo(value,'Su')
-  local path=assert(info.source:match('^@(.+)$'),'native functions cannot be model exports')
+  local path=N.callable_file(value)
+  if not path then return nil end
   local line,last=math.max(1,info.linedefined),math.max(1,info.lastlinedefined)
   local source=loaded_sources[path]
   local spec=source and N.saved_callable(source,line,last)
@@ -107,6 +108,7 @@ function M.declare_namespace_function(namespace,name,fn)
   if known then return {key=known} end
   local key={module=executing_module and executing_module.name or "",selector="namespace:"..J.encode(J.array{namespace,name})}
   local code=callable_record(fn)
+  if not code then return nil end
   named_functions[fn]=key
   if executing_module then module_function(key,code,fn,executing_module.source) end
   return {key=key,code=code}
@@ -220,9 +222,10 @@ local function encoder(mode,context)
         local old=functions[input]
         local key=old and old.code or named_functions[input] or context.bound[input]
         if not key then
-          if debug.getinfo(input,'S').source:sub(1,1)~='@' then unsupported('native functions cannot be cached') end
           key={module=context.name,selector=J.encode(path)}
-          context.callables[key.selector]=callable_record(input)
+          local code=callable_record(input)
+          if not code then unsupported('native functions cannot be cached') end
+          context.callables[key.selector]=code
           context.bound[input]=key
         end
         return {kind='Callable',value=key}

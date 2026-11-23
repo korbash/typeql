@@ -1,8 +1,7 @@
 //! SDK combinators resolve their symbolic inputs in the same executor as calls.
 use super::*;
 use crate::lua_boundary::{
-    DimensionInput, DisplayScope, ExpressionSite, ProductComponent, ScalarSyntax, SdkConstruction,
-    SdkOperator,
+    DisplayScope, ExpressionSite, LuaArgument, ScalarSyntax, SdkConstruction, SdkOperator,
 };
 use crate::{module_graph::declaration_syntax, storage::CellInput};
 
@@ -59,7 +58,20 @@ impl Graph {
                 self.binding_from(site, target, &target_scope, decoded, &decoded_scope, sources, identity.to_owned())
             }
             Literal { value } => self.sdk_literal(site, name, value.scalar().ok_or("expected a scalar expression")?.clone()),
-            Duration { value } => self.sdk_literal(site, name, value),
+            Value { dimension, value } => {
+                let dtype = dimension.dimension().ok_or("value expects a dimension")?;
+                let mut value = value.scalar().ok_or("expected a scalar expression")?.clone();
+                value.dtype = Some(dtype.clone());
+                self.sdk_literal(site, name, value)
+            }
+            Duration { unit, value } => {
+                let mut value = value.scalar()
+                    .filter(|scalar| !scalar.requires_cell())
+                    .ok_or("duration count must be a finite integer")?
+                    .clone();
+                value.duration_unit = Some(unit);
+                self.sdk_literal(site, name, value)
+            }
             OneOf { alternatives } => {
                 let message = "tq.one_of expects an array of at least two dimensions";
                 let alternatives = declaration_syntax::options(&alternatives, message)?;
@@ -70,53 +82,58 @@ impl Graph {
                     .collect::<Result<Vec<_>>>()?;
                 self.logical_union(site, name, alternatives)
             }
-            Tuple { values, named } => self.sdk_product(site, name, values, named),
+            Tuple { values } => self.sdk_tuple(site, name, values),
             Image { value, names, argument_count } => {
                 self.image(site, value, names, argument_count)
             }
             UnpublishedDimension => Err("local dimension must be exported before its references can be resolved".into()),
-            NamedProduct { value } => self.named_product(site, value),
+            NamedProduct { fields } => self.named_product(site, &fields),
             WithFieldsIn { namespace, fields } => self.field_destination(site, namespace, fields),
             UnknownApi { member } => Err(format!("tq.{member} is not part of the API").into()),
             Invalid { message } => Err(message.into()),
-            Witness { value } => self.sdk_source(site, name, Operation::Witness, value),
+            Witness { value } => {
+                let input = value.reference().or_else(|| value.dimension())
+                    .ok_or("witness expects a dimension, metric or scalar fact")?;
+                self.complete_expression(
+                    site,
+                    name,
+                    CellFormula {
+                        operation: Operation::Witness,
+                        inputs: vec![CellInput::Cell(self.syntax_cell(input.clone())?)],
+                    },
+                )
+            }
         }
     }
 
-    fn sdk_source(
+    fn sdk_tuple(
         &mut self,
         site: &ExpressionSite,
         name: &str,
-        operation: Operation,
-        input: DimensionInput,
+        values: Vec<LuaArgument>,
     ) -> Result<()> {
-        self.complete_expression(
-            site,
-            name,
-            CellFormula {
-                operation,
-                inputs: vec![CellInput::Cell(self.syntax_cell(input)?)],
-            },
-        )
-    }
-
-    fn sdk_product(
-        &mut self,
-        site: &ExpressionSite,
-        name: &str,
-        mut values: Vec<ProductComponent>,
-        named: bool,
-    ) -> Result<()> {
-        if named {
-            values.sort_by(|left, right| left.name.cmp(&right.name));
-        }
+        let fields = match values.as_slice() {
+            [value] => value.entries(),
+            _ => None,
+        };
+        let named = fields.is_some();
         let mut inputs = Vec::new();
         let mut components = Vec::new();
-        for value in values {
-            components.push(cell_operation::Component {
-                name: value.name,
-                value: self.argument_recipe(&value.value, &mut inputs)?,
-            });
+        if let Some(fields) = fields {
+            for (key, value) in fields {
+                let name = declaration_syntax::record_field(key, "tuple")?;
+                components.push(cell_operation::Component {
+                    name: Some(name.to_owned()),
+                    value: self.argument_recipe(value, &mut inputs)?,
+                });
+            }
+        } else {
+            for value in &values {
+                components.push(cell_operation::Component {
+                    name: None,
+                    value: self.argument_recipe(value, &mut inputs)?,
+                });
+            }
         }
         self.complete_expression(
             site,

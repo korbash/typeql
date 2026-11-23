@@ -104,10 +104,29 @@ pub(super) fn install(lua: &Lua, module: &Table) -> mlua::Result<()> {
         )?,
     )?;
     module.set(
-        "witness_present",
-        lua.create_function(|lua, value: LuaValue| {
-            let null: Table = lua.named_registry_value("typeql.null")?;
-            Ok(!value.is_nil() && value != LuaValue::Table(null))
+        "witness_form",
+        lua.create_function(|lua, syntax: LuaValue| {
+            use typeql_core::lua_boundary::{WitnessForm, WitnessSyntax};
+            let syntax: WitnessSyntax =
+                serde_json::from_value(from_lua(lua, syntax)?).map_err(external)?;
+            Ok(match syntax.form() {
+                WitnessForm::Unit => Some("unit"),
+                WitnessForm::Null => Some("null"),
+                WitnessForm::Symbolic | WitnessForm::Invalid => None,
+            })
+        })?,
+    )?;
+    module.set(
+        "callable_file",
+        lua.create_function(|_, callable: Function| {
+            let info = callable.info();
+            let path = info
+                .source
+                .as_deref()
+                .and_then(|source| source.strip_prefix('@'));
+            Ok(path
+                .filter(|path| Path::new(path).is_file())
+                .map(str::to_owned))
         })?,
     )?;
     module.set(
@@ -117,7 +136,9 @@ pub(super) fn install(lua: &Lua, module: &Table) -> mlua::Result<()> {
             let LuaValue::String(name) = value else {
                 return Ok(Some(message));
             };
-            let name = name.to_str()?;
+            let Ok(name) = name.to_str() else {
+                return Ok(Some(message));
+            };
             Ok((name.is_empty() || name.as_bytes().contains(&0)).then_some(message))
         })?,
     )?;

@@ -104,33 +104,19 @@ impl Graph {
         }
     }
 
-    fn set_syntax(&self, mut syntax: SetSyntax) -> Result<CellId> {
-        let mut cells = Vec::new();
+    fn set_syntax(&self, syntax: SetSyntax) -> Result<CellId> {
         if syntax.operator == crate::lua_boundary::SetOperator::NamedProduct {
-            if syntax.left.is_some() || syntax.right.is_some() {
-                return Err("named product accepts only its fields".into());
-            }
-        } else {
-            cells
-                .push(self.syntax_cell(syntax.left.ok_or("set expression needs a left operand")?)?);
-            if let Some(right) = syntax.right {
-                cells.push(self.syntax_cell(right)?);
-            }
+            return Err("named product expects a table".into());
         }
-        syntax
-            .fields
-            .sort_by(|left, right| left.name.cmp(&right.name));
-        let mut names = Vec::with_capacity(syntax.fields.len());
-        for field in syntax.fields {
-            names.push(field.name);
-            let dimension = field.dimension.ok_or("product fields must be dimensions")?;
-            cells.push(self.syntax_cell(dimension)?);
+        let mut cells = vec![self.syntax_cell(syntax.left.ok_or("set expression needs a left operand")?)?];
+        if let Some(right) = syntax.right {
+            cells.push(self.syntax_cell(right)?);
         }
         // Normalize the result type without erasing the expression that created it.
         complete(CellFormula {
             operation: Operation::SetExpression {
                 operator: syntax.operator,
-                fields: names,
+                fields: Vec::new(),
             },
             inputs: cells.into_iter().map(CellInput::Cell).collect(),
         })

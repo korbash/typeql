@@ -41,8 +41,6 @@ pub struct SetSyntax {
     pub(crate) operator: SetOperator,
     pub(crate) left: Option<DimensionInput>,
     pub(crate) right: Option<DimensionInput>,
-    #[serde(default)]
-    pub(crate) fields: Vec<SetField>,
 }
 
 pub use crate::semantic_plan::identity::BuiltinKind as BuiltinName;
@@ -64,18 +62,9 @@ pub struct RefinementSyntax {
     pub(crate) step: Option<f64>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SetField {
-    pub name: String,
-    #[serde(rename = "type")]
-    pub dimension: Option<DimensionInput>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SetOperator {
-    Union,
     PublicUnion,
     Intersection,
     Negate,
@@ -225,7 +214,34 @@ fn argument_entries<'de, D: serde::Deserializer<'de>>(
         .collect())
 }
 
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub struct WitnessSyntax(pub(crate) LuaArgument);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WitnessForm {
+    Symbolic,
+    Unit,
+    Null,
+    Invalid,
+}
+
+impl WitnessSyntax {
+    pub fn form(&self) -> WitnessForm {
+        self.0.witness_form()
+    }
+}
+
 impl LuaArgument {
+    pub(crate) fn witness_form(&self) -> WitnessForm {
+        match self {
+            Self::Reference(_) | Self::Dimension(_) => WitnessForm::Symbolic,
+            Self::Scalar(syntax) if !syntax.unit && matches!(syntax.value, LuaDatum::Null) => WitnessForm::Null,
+            Self::Scalar(syntax) if syntax.datum().scalar_builtin().is_ok() => WitnessForm::Unit,
+            _ => WitnessForm::Invalid,
+        }
+    }
+
     pub(crate) fn string(&self) -> Option<&str> {
         match &self.scalar()?.value {
             LuaDatum::String(value) => Some(value),
@@ -282,16 +298,19 @@ pub(crate) enum SdkOperator {
     Literal {
         value: LuaArgument,
     },
+    Value {
+        dimension: LuaArgument,
+        value: LuaArgument,
+    },
     Duration {
-        value: ScalarSyntax,
+        unit: String,
+        value: LuaArgument,
     },
     OneOf {
         alternatives: LuaArgument,
     },
     Tuple {
-        values: Vec<ProductComponent>,
-        #[serde(default)]
-        named: bool,
+        values: Vec<LuaArgument>,
     },
     Image {
         value: DimensionInput,
@@ -300,7 +319,7 @@ pub(crate) enum SdkOperator {
     },
     UnpublishedDimension,
     NamedProduct {
-        value: DimensionInput,
+        fields: LuaArgument,
     },
     WithFieldsIn {
         namespace: Option<String>,
@@ -309,7 +328,7 @@ pub(crate) enum SdkOperator {
     UnknownApi { member: String },
     Invalid { message: String },
     Witness {
-        value: DimensionInput,
+        value: LuaArgument,
     },
     BindingSource {
         domain: DimensionInput,
@@ -332,17 +351,11 @@ pub(crate) enum SdkOperator {
     },
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProductComponent {
-    pub(crate) name: Option<String>,
-    pub(crate) value: LuaArgument,
-}
-
 impl SdkOperator {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Literal { .. } => "literal",
+            Self::Value { .. } => "value",
             Self::Duration { .. } => "duration",
             Self::OneOf { .. } => "one_of",
             Self::Tuple { .. } => "tuple",
@@ -380,8 +393,8 @@ pub(crate) struct NamedSource {
 pub(crate) struct BinaryConstruction {
     #[serde(flatten)]
     pub(crate) site: ExpressionSite,
-    pub(crate) left: ArithmeticOperand,
-    pub(crate) right: ArithmeticOperand,
+    pub(crate) left: LuaArgument,
+    pub(crate) right: LuaArgument,
     pub(crate) operator: crate::formula::Operator,
 }
 
@@ -392,19 +405,6 @@ pub(crate) struct UnaryConstruction {
     pub(crate) site: ExpressionSite,
     pub(crate) value: DimensionInput,
     pub(crate) operator: crate::formula::Operator,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub(crate) enum ArithmeticOperand {
-    Reference {
-        reference: DimensionInput,
-    },
-    Scalar(ScalarSyntax),
-    Dimension {
-        #[serde(rename = "dimension")]
-        _dimension: DimensionInput,
-    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -463,8 +463,6 @@ pub(crate) struct BuiltinDeclaration {
     pub(crate) name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) definition: Option<DeclarationLocation>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -526,7 +524,8 @@ pub(crate) struct ExportDeclaration {
     pub(crate) name: Option<String>,
     pub(crate) value: Option<DimensionInput>,
     pub(crate) callable: Option<CallableDeclaration>,
-    pub(crate) doc: Option<String>,
+    #[serde(default)]
+    pub(crate) callable_without_source: bool,
     pub(crate) location: DeclarationLocation,
     pub(crate) construction: Option<DeclarationLocation>,
     pub(crate) base_reference: Option<String>,
@@ -906,7 +905,7 @@ mod declaration_tests {
             "records": [{
                 "kind": "sdk", "ref": "@typeql:tuple",
                 "location": {"path": "example.lua", "line": 1}, "name": "tuple",
-                "values": [{"value": {"value": 0}}],
+                "values": [{"value": 0}],
             }]
         });
         assert!(serde_json::from_value::<DeclarationBatch>(packet.clone()).is_ok());
@@ -915,7 +914,7 @@ mod declaration_tests {
         assert!(serde_json::from_value::<DeclarationBatch>(extra).is_err());
 
         let mut extra = packet;
-        extra["records"][0]["values"][0]["value"]["other"] = json!(true);
+        extra["records"][0]["values"][0]["other"] = json!(true);
         assert!(serde_json::from_value::<DeclarationBatch>(extra).is_err());
     }
 }

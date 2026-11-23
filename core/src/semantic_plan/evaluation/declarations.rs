@@ -135,14 +135,10 @@ impl Evaluator {
                         }
                         (product.named_product(&fields)?, source)
                     }
-                    SetOperator::Union | SetOperator::PublicUnion => {
+                    SetOperator::PublicUnion => {
                         let left = dtype(0)?;
                         let right = dtype(1)?;
-                        let union = if matches!(operator, SetOperator::PublicUnion) {
-                            left.public_union(&right, self.builtins.require("Null")?)?
-                        } else {
-                            left.union(&right)?
-                        };
+                        let union = left.public_union(&right, self.builtins.require("Null")?)?;
                         let source = Source::Union(
                             inputs
                                 .iter()

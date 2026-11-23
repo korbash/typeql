@@ -1,8 +1,6 @@
 //! Symbolic arithmetic reaches the saved evaluator through the same immutable recipes.
 use super::*;
-use crate::lua_boundary::{
-    ArithmeticOperand, BinaryConstruction, ExpressionSite, UnaryConstruction,
-};
+use crate::lua_boundary::{BinaryConstruction, ExpressionSite, UnaryConstruction};
 use crate::storage::CellInput;
 
 impl Graph {
@@ -11,20 +9,19 @@ impl Graph {
             let mut inputs = Vec::new();
             let mut literals = Vec::new();
             for operand in [syntax.left, syntax.right] {
-                match operand {
-                    ArithmeticOperand::Reference { reference } => {
-                        inputs.push(CellInput::Cell(graph.syntax_cell(reference)?));
+                match (operand.reference(), operand.dimension(), operand.scalar()) {
+                    (_, Some(_), _) => return Err("binary operation requires a metric".into()),
+                    (Some(reference), None, _) => {
+                        inputs.push(CellInput::Cell(graph.syntax_cell(reference.clone())?));
                         literals.push(None);
                     }
-                    ArithmeticOperand::Scalar(value) if value.requires_cell() => {
-                        let cell = graph.literal_cell(&value, false)?;
+                    (_, _, Some(value)) if value.requires_cell() => {
+                        let cell = graph.literal_cell(value, false)?;
                         inputs.push(CellInput::Cell(cell));
                         literals.push(None);
                     }
-                    ArithmeticOperand::Scalar(value) => literals.push(Some(value.datum())),
-                    ArithmeticOperand::Dimension { .. } => {
-                        return Err("binary operation requires a metric".into())
-                    }
+                    (_, _, Some(value)) => literals.push(Some(value.datum())),
+                    _ => return Err("binary operation requires a metric".into()),
                 }
             }
             Ok(CellFormula {

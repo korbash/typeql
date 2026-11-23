@@ -103,10 +103,6 @@ impl Model {
         fs::write(self.0.join(path), source).unwrap();
         self.rpc("typeql/rebuild", json!({}))
     }
-    fn raw(&self, source: &str) -> Output {
-        fs::write(self.0.join("script.lua"), source).unwrap();
-        self.command(&["--run", "script.lua"])
-    }
 }
 impl Drop for Model {
     fn drop(&mut self) {
@@ -242,9 +238,23 @@ fn independent_virtual_declarations_conflict_but_alias_and_structural_cse_surviv
 }
 #[test]
 fn top_level_use_checks_the_actual_frame_including_tail_calls_and_aliases() {
-    let model = Model::new(&[]);
-    for source in ["local tq=require('typeql');tq.use 'demo'","local tq=require('typeql');local use=tq.use;return use('demo')","local tq=require('typeql');local function f() tq.use('demo');return true end;local ok,e=pcall(f);assert(not ok and tostring(e):find('file top level',1,true))","local tq=require('typeql');local use=tq.use;local function f() return use('demo') end;local ok,e=pcall(f);assert(not ok and tostring(e):find('file top level',1,true))"] {
-        let output=model.raw(source);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    for (code, line) in [
+        ("tq.use 'demo'", None),
+        ("local use=tq.use\nreturn use('demo')", None),
+        ("local function f()\n  tq.use('demo')\n  return true\nend\nf()\nreturn true", Some(3)),
+        ("local use=tq.use\nlocal function f()\n  return use('demo')\nend\nf()\nreturn true", Some(4)),
+    ] {
+        let source = format!("local tq=require('typeql')\n{code}");
+        let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
+        let errors = report["errors"].as_array().unwrap();
+        if let Some(line) = line {
+            let [error] = errors.as_slice() else { panic!("{code}: {errors:?}") };
+            assert_eq!(error["message"], "tq.use must be called at file top level");
+            assert_eq!(error["line"], line);
+            assert!(error["path"].as_str().unwrap().ends_with("/demo/model.lua"));
+        } else {
+            assert!(errors.is_empty(), "{code}: {errors:?}");
+        }
     }
 }
 #[test]
@@ -2054,7 +2064,7 @@ first.Code = tq.String
 second.Code = tq.String
 second.Alias = first.Code
 first:with_fields_in(first).Product = tq.product{code=tq.String,time=tq.Time}
-second:with_fields_in(second).Product = tq.product{{'time',tq.Time},{'code',tq.String}}
+second:with_fields_in(second).Product = tq.product{time=tq.Time,code=tq.String}
 first.A = tq.dimension()
 first.B = tq.dimension()
 second.Combined = first.A | first.B

@@ -25,7 +25,7 @@ function M.begin_file(path)
   path=require('typeql.paths').absolute(path);file_imports[path]=J.array();declarations.file_scope(path,file_imports[path])
 end
 function M.state(value) return spaces[value] or views[value] end
-local function object_member(ns,key)
+local function object_member(ns,key,on_call)
   local published=ns.published[key]
   if published~=true then
     local definitions=require('typeql.runtime.definitions')
@@ -36,29 +36,24 @@ local function object_member(ns,key)
       return definitions.namespace_function(nil,saved)
     end
   end
-  return declarations.returned_dimension{ Name={kind='object',value={namespace=ns.name,name=key}} }
-end
-local function callable_member(receiver,method,object)
-  local function call(...)
-    if rawequal((...),receiver) then return method(...) end
-    if type(object)=='function' then return object(...) end
-    local where=D().scope.location()
-    error(where.path..':'..where.line..': attempt to call a dimension value',0)
-  end
-  if type(object)=='function' then return call end
-  local mt=copy(getmetatable(object))
-  mt.__call=function(_,...) return call(...) end
-  return setmetatable(object,mt)
+  return declarations.returned_dimension({Name={kind='object',value={namespace=ns.name,name=key}}},on_call)
 end
 function M.restore(state)
   state.published={}
   local value=setmetatable({}, {
     __index=function(self,key)
-      if type(key)~='string' then return nil end
-      local object=object_member(spaces[self],key)
+      if not declarations.text(key) then return declarations.invalid('namespace object name must be a string') end
       local method=methods[key]
-      if method then return callable_member(self,method,object) end
-      return object
+      if not method then return object_member(spaces[self],key) end
+      local object=object_member(spaces[self],key,function(_,...)
+        if rawequal((...),self) then return method(...) end
+        return declarations.invalid('attempt to call a dimension value')
+      end)
+      if type(object)~='function' then return object end
+      return function(...)
+        if rawequal((...),self) then return method(...) end
+        return object(...)
+      end
     end,
     __newindex=function(self,name,value)
       local ns=spaces[self];local where=D().scope.location()
@@ -87,6 +82,7 @@ end
 function M.namespace(name) return namespace(name,false) end
 -- The native wrapper combines path and optional name into the address.
 M.file_namespace=native.file_context(function(path)
+  if type(path)=='table' then return declarations.invalid(path.message,path.site) end
   return M.namespace(path)
 end)
 M.set_default_namespace=native.file_default(function(path,top_level,ns)
@@ -145,6 +141,7 @@ local function normalize(value,options)
   return {namespace=state.namespace,views=chain}
 end
 M.use=native.file_use(function(path,value,options)
+  if type(path)=='table' then return declarations.invalid(path.message,path.site) end
   path=require('typeql.paths').absolute(path)
   local imports=file_imports[path] or J.array();file_imports[path]=imports
   local fact,err=normalize(value,options)
