@@ -98,7 +98,7 @@ Bot._value = Bot.id
 
 shop.Actor = User | Bot
 local Actor = shop.Actor
-Actor.label = Actor:case{{User, User.id}, {Bot, Bot.id}}
+Actor.label = Actor:case{{Actor:is(User), User.id}, {Actor:is(Bot), Bot.id}}
 
 Order:declare("buyer", Actor | nil)
 Order:declare("email", shop.Email | nil)
@@ -139,7 +139,7 @@ local function buyer_day_cube(source)
   local subtotal = branch(tq.unit, false)
   local rows = tq.one_of{detail, subtotal}
   for _, name in ipairs{"buyer", "day", "level", "orders", "total"} do
-    rows[name] = rows:case{{detail, detail[name]}, {subtotal, subtotal[name]}}
+    rows[name] = rows:case{{rows:is(detail), detail[name]}, {rows:is(subtotal), subtotal[name]}}
   end
   return rows
 end

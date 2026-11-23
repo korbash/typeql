@@ -95,10 +95,11 @@ constructor cache.
   run in Rust. Lua records method calls and arguments; native capability selection
   resolves them. Tuple construction/projection can carry an explicit semantic
   target type, which inference checks.
-- `Receiver:case` records an ordinary method call. Rust decodes ordered direct
+- `Domain:case` records an ordinary method call. Rust decodes ordered direct
   receiver, condition, value and default Cell inputs into the same owned body
-  used for saved substitution. Set branches use membership and branch-local
-  application narrowing; the receiver retains its original domain and source.
+  used for saved substitution. The receiver is a dimension; conditions are Bool
+  expressions, and `e:is(S)` narrows `e` in its branch value (and `e` without `S`
+  in later branches). The receiver retains its original domain and source.
 - Duration constructors also emit literal syntax. Rust validates the integral
   count, applies the unit and creates the typed literal. This syntax can be used
   in independent projects without sharing their native metric handles.
