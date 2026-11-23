@@ -456,6 +456,21 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
         }
     }
     step!("workspace owners stopped", owners.finish());
+    // The merge queue names the exact commit it gates. Package the artifacts
+    // this run has just built; `sdk promote` publishes them once main moves.
+    // An empty value (a queue that does not name the commit) stages nothing.
+    if let Some(revision) = env::var(crate::sdk_store::STAGE_REVISION)
+        .ok()
+        .filter(|r| !r.is_empty())
+    {
+        if full {
+            details.push("sdk store: staging runs only in gate, not check".into());
+        } else if failed {
+            rows.push(("sdk store staging".into(), std::time::Duration::ZERO, "SKIP"));
+        } else {
+            step!("sdk store staging", crate::sdk_store::stage(sdk, &revision));
+        }
+    }
     eprintln!("\nGate summary ({:.2}s)", started.elapsed().as_secs_f64());
     for (name, elapsed, status) in rows {
         eprintln!("{} | {:.2}s | {}", name, elapsed.as_secs_f64(), status);

@@ -222,9 +222,12 @@ Local checks are optional; cargo check for affected crates is the recommended
 minimum to avoid queueing compilation errors. The server runs typeql-dev gate
 before normal integration into main, including matching release binaries and the
 Zed extension. Only an explicit user instruction recorded in force_reason skips
-that gate. Full typeql-dev check and make zed-check are required before SDK
-installation in StarPets. Install matching bin/typeql, bin/typeql-check and
-editors/zed/extension.wasm only after source hashes match the integrated SDK.
+that gate. A passing gate stages its own build of the gated commit; once the queue
+moves main, `typeql-dev sdk promote` publishes it in the local SDK store
+(README "Local SDK store"). Consumers on this machine, including StarPets, install
+the revision in their typeql.lock from that store with its install.sh and never
+rebuild a gated main revision. A missing revision is an error, not a reason to
+build. Full typeql-dev check and make zed-check remain the nightly checks.
 The release LSP under app/target/release must be current for source checks.
 Never restart user services, reload Zed or perform editor UI checks.
 Documentation-only changes need no local rebuild. Do not copy binaries into a parent.

@@ -290,9 +290,56 @@ they are never a dependency of this repository's normal checks.
 An optional external Rust HTTP contract is selected at build time with
 TYPEQL_HTTP_CONTRACT and at runtime with TYPEQL_TEST_PROJECT.
 
+### Local SDK store
+
+On a machine whose merge queue runs `typeql-dev gate`, every gated `main`
+revision is already packaged; consumers install it instead of building it.
+The store root is `TYPEQL_SDK_STORE`, else `$XDG_DATA_HOME/typeql/sdk`, else
+`~/.local/share/typeql/sdk`:
+
+```text
+install.sh            consumer installer (sh, cp, sha256sum; no Cargo or npm)
+main -> REVISION      last promoted revision
+consumers             typeql.lock files registered by install.sh
+.staging/REVISION/    built by a passing gate, not yet on main
+REVISION/             immutable: store.json, SHA256SUMS, sdk/ (the package)
+```
+
+The queue runs the gate with `TYPEQL_SDK_STAGE_REVISION` set to the exact
+commit being gated; with the jj MCP queue, its `gates.json` entry is:
+
+```json
+"command": "TYPEQL_SDK_STAGE_REVISION=\"$JJ_MCP_GATE_COMMIT\" cargo run --manifest-path tools/typeql-dev/Cargo.toml -- gate",
+"publish_command": "cargo run --manifest-path tools/typeql-dev/Cargo.toml -- sdk promote \"$JJ_MCP_MERGED_COMMIT\""
+```
+
+An empty or unset value stages nothing. After all gate steps pass, the gate packages the artifacts it
+has just built (it checks that `bin/` equals the release build and that the
+Angular assets are current) into `.staging/REVISION` through a temporary
+directory and a rename. After the queue moves `main` to that commit it runs
+`typeql-dev sdk promote REVISION`, which verifies the staged entry, renames it
+into place, points `main` at it and prunes. A revision directory therefore
+always names a commit that reached `main`.
+
+Pruning keeps `main`, the five most recently promoted revisions (`--keep N`)
+and every revision pinned by a registered `typeql.lock`; stale staging entries
+are removed after a day. `typeql-dev sdk list`, `verify REVISION` and `prune`
+inspect and maintain the store.
+
+Install the revision pinned by a consumer:
+
+```sh
+~/.local/share/typeql/sdk/install.sh --lock typeql.lock .typeql/sdk-main
+```
+
+The installer verifies every file against `SHA256SUMS` and that nothing is
+unlisted, copies the package next to the destination and renames it into place,
+then registers the lock file so pruning keeps its revision. It builds nothing:
+a revision that is not in the store is an error listing the revisions that are.
+
 ### Install a pinned source revision
 
-Read the consumer's `typeql.lock`. Clone its `source` into a new SDK directory
+Elsewhere, build the package from source. Read the consumer's `typeql.lock`. Clone its `source` into a new SDK directory
 using your version-control client, and check out its exact `revision` (a full
 commit ID). With Jujutsu, for example:
 

@@ -4,6 +4,7 @@ mod command;
 mod diagnostics;
 mod gate;
 mod metrics;
+mod sdk_store;
 use command::{cargo_environment, run};
 use std::{
     env, fs,
@@ -148,7 +149,8 @@ fn main() -> ExitCode {
             Some("gate") => gate::check(sdk, false),
             Some("check") => gate::check(sdk, true),
             Some("cache") => cache::prune(sdk).map_err(Into::into),
-            _ => Err("usage: cargo run --manifest-path tools/typeql-dev/Cargo.toml -- debug|build|zed|gate|check|package|cache|metrics".into()),
+            Some("sdk") => sdk_store::run(sdk, &env::args().skip(2).collect::<Vec<_>>()),
+            _ => Err("usage: cargo run --manifest-path tools/typeql-dev/Cargo.toml -- debug|build|zed|gate|check|package|sdk|cache|metrics".into()),
         }
     })();
     match result {
@@ -161,9 +163,11 @@ fn main() -> ExitCode {
 }
 fn package(sdk: &Path) -> Result<()> {
     zed(sdk)?;
-    if !sdk.join("web/dist/explorer/browser/index.html").is_file() {
-        return Err("Build Angular assets before packaging".into());
-    }
+    let revision = env::var("TYPEQL_SOURCE_REVISION")
+        .or_else(|_| env::var("TANGLED_COMMIT_SHA"))
+        .map_err(|_| {
+            "Set TYPEQL_SOURCE_REVISION to the exact published source commit when packaging"
+        })?;
     let dest = sdk.join(format!(
         "dist/typeql-{}-{}",
         env::consts::OS,
@@ -172,7 +176,17 @@ fn package(sdk: &Path) -> Result<()> {
     if dest.exists() {
         fs::remove_dir_all(&dest)?;
     }
-    fs::create_dir_all(&dest)?;
+    write_package(sdk, &dest, &revision)?;
+    println!("{}", dest.display());
+    Ok(())
+}
+/// Copies already-built artifacts into `dest` (which must not exist) and
+/// writes the stamped `sdk.json` and `checksums.json`. Builds nothing.
+fn write_package(sdk: &Path, dest: &Path, revision: &str) -> Result<()> {
+    if !sdk.join("web/dist/explorer/browser/index.html").is_file() {
+        return Err("Build Angular assets before packaging".into());
+    }
+    fs::create_dir_all(dest)?;
     // Keep package manifests independent of directory enumeration order.
     let mut manifest = std::collections::BTreeMap::new();
     use sha2::{Digest, Sha256};
@@ -206,11 +220,7 @@ fn package(sdk: &Path) -> Result<()> {
     let mut metadata: serde_json::Value =
         serde_json::from_slice(&fs::read(dest.join("sdk.json"))?)?;
     metadata["development"] = serde_json::json!(false);
-    metadata["revision"] = serde_json::json!(env::var("TYPEQL_SOURCE_REVISION")
-        .or_else(|_| env::var("TANGLED_COMMIT_SHA"))
-        .map_err(|_| {
-            "Set TYPEQL_SOURCE_REVISION to the exact published source commit when packaging"
-        })?);
+    metadata["revision"] = serde_json::json!(revision);
     metadata["platform"] = serde_json::json!(format!("{}-{}", env::consts::OS, env::consts::ARCH));
     metadata["dependencies"] =
         serde_json::json!(["platform dynamic libraries (inspect with ldd/otool/dumpbin)"]);
@@ -227,7 +237,6 @@ fn package(sdk: &Path) -> Result<()> {
         dest.join("checksums.json"),
         serde_json::to_vec_pretty(&manifest)?,
     )?;
-    println!("{}", dest.display());
     Ok(())
 }
 

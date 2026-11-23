@@ -11,3 +11,8 @@ serde_json = "1"
 typeql-frontend-assets = { path = "../frontend-assets" }
 syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
+
+# The SDK store hashes whole packages; keep it fast in the dev build that
+# `cargo run` uses for gate and promote.
+[profile.dev.package.sha2]
+opt-level = 3
