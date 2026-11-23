@@ -1642,10 +1642,15 @@ return true
         "demo/provider.lua",
         &provider.replace("ns.Items|ns.Archive", "ns.Items"),
     );
-    assert!(
-        has_error(&narrowed, "metric amount is not applicable to receiver domain"),
-        "{}",
-        narrowed["errors"]
+    // The Archive branch is unreachable on Items, but its value is still
+    // checked: Archive.raw_amount is not applicable to Items.
+    crate::diagnostic_messages::assert_errors(
+        &narrowed,
+        &[
+            "metric amount is not applicable to receiver domain",
+            "selected metric is not applicable to receiver domain",
+            "selected metric is not applicable to receiver domain",
+        ],
     );
     let restored = model.save("demo/provider.lua", provider);
     assert_eq!(restored["errors"], json!([]));

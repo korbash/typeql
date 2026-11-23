@@ -47,10 +47,12 @@ fn restrict(dtype: &Type, bound: &Type) -> Result<Type> {
     if dtype.disjoint(bound)? {
         return Ok(Type::empty());
     }
-    if let Type::Set(node) = dtype {
-        if let Node::Union { parts } = node.as_ref() {
+    // Distribute over the alternatives of either side, so a finite bound or
+    // value reduces to its possible alternatives instead of an intersection.
+    for (alternatives, other) in [(dtype, bound), (bound, dtype)] {
+        if let Some(Node::Union { parts }) = alternatives.set_node() {
             return parts.iter().try_fold(Type::empty(), |acc, part| {
-                either(&acc, &restrict(part, bound)?)
+                either(&acc, &restrict(part, other)?)
             });
         }
     }
@@ -175,6 +177,75 @@ fn covers_any(domains: &[Source], source: &Source) -> Result<bool> {
     Ok(false)
 }
 
+/// Whether an operation reads this input on the same fact as its own value.
+/// Only such inputs inherit a branch's narrowing. Windows, aggregates, images,
+/// top, lookups, filters and every operation not listed here read other facts
+/// or change the source, so their inputs keep their unnarrowed types.
+fn current_fact_input(formula: &CellFormula, input: &CellId) -> bool {
+    let first = matches!(formula.inputs.first(), Some(CellInput::Cell(cell)) if cell == input);
+    let receiver = application_inputs(formula).is_some_and(|(receiver, _)| receiver == input);
+    match &formula.operation {
+        // The first input is the declaration domain, not a value on the fact.
+        Operation::Formula { .. } | Operation::DisplayFormula | Operation::LiftLiteral => !first,
+        // The selected function is evaluated on the receiver's value.
+        Operation::Member(member) if !member.projection => receiver,
+        Operation::Member(_)
+        | Operation::Binary { .. }
+        | Operation::Unary(_)
+        | Operation::Product { .. }
+        | Operation::Case => true,
+        Operation::Call { method, .. } => match method {
+            Method::At => receiver,
+            // Membership targets are populations, not values on the fact.
+            Method::Is | Method::IsNot => first,
+            Method::Literal
+            | Method::AsType
+            | Method::Contains
+            | Method::Coalesce
+            | Method::Choose
+            | Method::Eq
+            | Method::Ne
+            | Method::Lt
+            | Method::Lte
+            | Method::Gt
+            | Method::Gte
+            | Method::And
+            | Method::Or
+            | Method::Not
+            | Method::Round
+            | Method::Lower
+            | Method::Upper
+            | Method::Floor
+            | Method::Ceil
+            | Method::Abs
+            | Method::Substring
+            | Method::RegexpLike
+            | Method::SplitPart
+            | Method::Strip
+            | Method::ToString
+            | Method::ToNumber
+            | Method::ToBoolean
+            | Method::ToDatetime
+            | Method::ToDate
+            | Method::ToTime
+            | Method::ToSecond
+            | Method::ToMinute
+            | Method::ToHour
+            | Method::ToDay
+            | Method::ToWeek
+            | Method::ToMonth
+            | Method::ToQuarter
+            | Method::ToYear
+            | Method::ToTimezone
+            | Method::Diff
+            | Method::InSeconds
+            | Method::InMonths => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn application_inputs(formula: &CellFormula) -> Option<(&CellId, &CellId)> {
     let [CellInput::Cell(first), CellInput::Cell(second), ..] = formula.inputs.as_slice() else {
         return None;
@@ -203,34 +274,17 @@ impl Evaluator {
         }
         let (formula, mut value) = fetch(id)?;
         let mut changed = false;
-        let declared_domain = match (&formula.operation, formula.inputs.first()) {
-            (
-                Operation::Formula { .. } | Operation::DisplayFormula | Operation::LiftLiteral,
-                Some(CellInput::Cell(domain)),
-            ) => Some(domain),
-            _ => None,
-        };
-        // Branch facts describe the application argument. The selected
-        // declaration can also be evaluated on an unrelated fact.
-        let function_input = application_inputs(&formula).map(|(_, function)| function);
-        let fixed_input =
-            |input: &CellId| Some(input) == declared_domain || Some(input) == function_input;
         if let Value::Metric(plan) = &value.value {
-            if !matches!(
-                formula.operation,
-                Operation::SourceField { .. } | Operation::ImplementationColumn(_)
-            ) {
-                plan.expression.visit_inputs(&mut |input| {
-                    if !fixed_input(input) {
-                        changed |= self.branch_cell(input, bounds, memo, fetch)?;
-                    }
-                    Ok(())
-                })?;
-            }
+            plan.expression.visit_inputs(&mut |input| {
+                if current_fact_input(&formula, input) {
+                    changed |= self.branch_cell(input, bounds, memo, fetch)?;
+                }
+                Ok(())
+            })?;
         }
         if changed {
             let mut scoped = |input: &CellId| {
-                if !fixed_input(input) {
+                if current_fact_input(&formula, input) {
                     if let Some((formula, value, _)) = memo.get(input) {
                         return Ok((formula.clone(), value.clone()));
                     }
@@ -427,6 +481,9 @@ impl Evaluator {
         let null = self.builtins.require("Null")?.clone();
         let boolean_or_null = boolean.union(&null)?;
         let truth = boolean.literal(&true.into())?;
+        // Unreachable values are still checked on the whole receiver, but
+        // contribute neither a type nor an expression to the result.
+        let unrestricted = BranchBounds::new(receiver.cell, source.clone(), true);
         let mut remaining = BranchBounds::new(receiver.cell, source, !domain.is_empty()?);
         let mut returns = Type::empty();
         let mut branches = Vec::new();
@@ -445,6 +502,7 @@ impl Evaluator {
             {
                 self.case_value(receiver, condition, &remaining, fetch)?
             } else {
+                self.case_value(receiver, condition, &unrestricted, fetch)?;
                 (null_value(), null.clone())
             };
             let mut branch = remaining.clone();
@@ -461,6 +519,7 @@ impl Evaluator {
                 returns = either(&returns, &dtype)?;
                 value
             } else {
+                self.case_value(receiver, &pair[1], &unrestricted, fetch)?;
                 null_value()
             };
             branches.push(Branch { when, then_value });
@@ -471,6 +530,7 @@ impl Evaluator {
             returns = either(&returns, &dtype)?;
             value
         } else {
+            self.case_value(receiver, inputs.last().unwrap(), &unrestricted, fetch)?;
             null_value()
         };
         let nullable = !returns.disjoint(&null)?;
