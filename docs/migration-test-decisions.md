@@ -48,19 +48,19 @@ Helper/fixture без it сохраняется с владельцем даль
 
 ## Активная приёмка namespace после базы 71f73095
 
-Старые тела D.1/D.2/D.3/D.6 удалены из target_acceptance.rs и перенесены в существующий
-[file_visibility.rs](../app/tests/file_visibility.rs), без второго harness:
+Старые тела D.1/D.2/D.3/D.6 заменены при переходе на целевой API.
+Покрытие находится в [declarations_api.rs](../app/tests/declarations_api.rs),
+[domain_selection.rs](../app/tests/support/domain_selection.rs) и
+[file_visibility.rs](../app/tests/file_visibility.rs).
 
 | Активный тест | Сохранённый целевой контракт |
 |---|---|
-| `d1_assignment_exports_and_unassigned_declarations_stay_local` | Экспорт присваиванием; обычные локальные метрика и выражение не вводят имя для точки. Старое разрешение named-local в блоке удалено. |
-| `d2_namespaces_span_files_and_files_span_namespaces` | Общее пространство из разных файлов и несколько пространств одного файла. |
-| `d3_import_views_chains_and_explicit_reexport_without_transitivity` | Исторически шесть view-опций (map теперь удаляется), цепочки, явный include через два пространства, отсутствие неявного реэкспорта tq.use, конфликт переименованного имени с обоими местами и его устранение. Блочная видимость удалена. |
-| `d6_a_new_metric_in_an_imported_namespace_reselects_without_running_consumers` | missing → present → removed → repair → module error → repair; точные CellId и счётчики, сохранение независимых имён, один запуск consumer Lua. В этой порции narrower-wins был удалён; теперь требуется новая приёмка по §7.5. |
+| `d1_named_bases_are_independent_and_computed_formulas_share`, `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls` | Именованные базовые объявления независимы, эквивалентные вычисляемые формулы разделяют ячейку. Проверяются запреты на прежние имена и способы применения. |
+| `d2_file_namespaces_defaults_and_definition_file`, `file_namespace_is_an_ordinary_global_namespace_with_dynamic_exports` | Пространства файлов, приоритет мест объявления и обычный доступ к объектам по опубликованному имени. |
+| `d3_use_options_only_transform_metrics_and_include_is_explicit`, `saved_namespace_diagnostics_preserve_the_declaration_locations` | Пять преобразований имён метрик, явный include, независимость объектов от фильтра и отсутствие неявного реэкспорта. Диагностики сохраняют места объявлений. |
+| `d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_lua`, `namespace_saved_provider_substitution_repairs_original_errors_without_consumer_lua` | Появление и удаление более узкой метрики, повторный выбор и восстановление исходной ошибки без исполнения потребителя. |
 | `namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change` | Перенос смешанного warmup-теста: новые exports, переключение include, появление имени и изменение определения обновляют сохранённые reads без consumer Lua. Старое тело с import_index/captured context удалено. |
 
-Пять тестов активны и проходят. Это не полная приёмка шага 4 или редактора: D.7,
-examples/editor и physical-зависимые fixtures остаются в очереди.
 Прежний блокирующий вопрос об анонимном базовом объявлении решён пользователем:
 цель — именованный declare, а не использование анонимной заготовки до экспорта.
 Анонимные computed-формулы остаются допустимыми. Старые D.1 и сообщение
@@ -162,7 +162,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 | Решение | Тесты |
 |---|---|
 | сохранить проверку корректной правки, переписать восстановление на консервативную публикацию ошибки всего модуля (5.5) | `another_declaration_in_the_changed_file_is_current_after_saved_rebuild`, `a_broken_constructor_invalidates_the_whole_module_without_replay` |
-| удалить отсрочку. Проверки нулевого выполнения и исходной причины у алиаса и вызывающего модуля перенесены в активную проверку повреждённого конструктора | `broken_constructor_rebuild_executes_only_the_changed_module` |
+| удалить отсрочку. Проверки нулевого выполнения и исходной причины у алиаса и вызывающего модуля перенесены в `a_broken_constructor_invalidates_the_whole_module_without_replay` | `broken_constructor_rebuild_executes_only_the_changed_module` |
 | включить с целевым контрактом. Незакрытый комментарий аннулирует прежний результат модуля без выполнения | `an_unclosed_comment_replaces_the_previous_module_result_with_an_error` |
 
 ### `app/src/web/address.rs`
@@ -1315,7 +1315,7 @@ C.1 переименован в `independent_runs_and_positions_preserve_cell_id
 
 | Активные тесты | Сохранённое покрытие |
 |---|---|
-| `syntax_propagation_tests::a_broken_constructor_keeps_other_constructors_and_their_consumers_current` | независимый конструктор после синтаксической ошибки; тип, область и счётчики сохранены |
+| `syntax_propagation_tests::a_broken_constructor_invalidates_the_whole_module_without_replay` | При синтаксической ошибке модуль и его зависимые обращения получают исходную диагностику без исполнения повреждённого файла. Исправление восстанавливает новый тип. |
 | `worker::tests::a_failed_generation_is_not_retained_after_the_dependency_is_repaired`, `cached_hover_rejects_a_lock_changed_without_the_manifest`, `cancellation_kills_only_the_request_and_preserves_the_saved_engine`, `consumer_edits_and_unrelated_lua_changes_do_not_rebuild_the_saved_model`, `modules_loaded_before_the_model_keep_their_dependency_in_the_registry`, `ready_declarations_and_dependency_edits_invalidate_presentations`, `repaired_disk_module_is_not_poisoned_by_previous_wave_failure`, `reuses_transport_and_module_functions_without_rebuilding_model`, `reuses_project_and_invalidates_disk_dependencies_even_at_the_same_length` | сохранённый движок, отмена, зависимости, исправление ошибок, lock и отсутствие лишнего Lua; исходные assertions сохранены |
 | `worker::tests::change_propagation_one_module` | исторический генератор и пороги сохранены; только синтаксис объявлений и адрес hover перенесены; локальный performance-запуск не выполняется, проверка остаётся в gate |
 | `case::case_narrowing_keeps_the_receiver_domain_and_repairs_saved_names_without_consumer_lua` | ветвь, исходная область, nullable и восстановление сохранённых пользователей; исходная case-формула проверяется под узлом публикации |
@@ -4897,3 +4897,36 @@ SQL-фикстура constants показывает компоненты кор�
   после ошибки в каждом случае. Динамический чанк не становится файлом для
   `tq.use` или экспорта функции при совпадении имени чанка с именем файла.
   Отдельно проверен вызов `coroutine.wrap(tq.use)`.
+
+### Повторная проверка диагностик и эталонов редактора
+
+- `typed_literals_keep_their_saved_carrier_and_sql_representation` связывает пять
+  диагностик с опубликованными CellId метрик `stamp`, `same`, `same_day`,
+  `named` и `classification`. Шестая диагностика указывает на исходный
+  литерал `Time`.
+- `name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections`
+  проверяет диагностики `cycle.a`, `cycle.b` и `dependent.value` с обоими
+  связанными объявлениями. На родителе `58e0e3ad` тест получил два лишних
+  сообщения. Проверки самоссылки, цепочки, разветвлённого цикла и D.7 также
+  сверяют точные имена и продолжают проверять исправление после правки.
+- `direct_alias_deletion_error_and_cycle_repair_preserve_independent_cells_and_metadata`
+  различает пять затронутых имён. Пара `raw.a` и `out.c` может разделять
+  CellId и при этом сохраняет две диагностики разных объявлений.
+- `h_named_table_and_catalog_handles_keep_false_and_null_and_selected_column_names`
+  проверяет исходную диагностику каталога, два самостоятельных каталога с
+  одинаковой ошибкой и восстановление. На `58e0e3ad` вместо одной исходной
+  диагностики получены шесть копий и ещё две ошибки типа получателя.
+- `h_two_named_catalogs_with_one_schema_keep_distinct_stable_physical_keys`
+  по-прежнему проверяет раздельные ключи, SQL и изменение строк без новых
+  логических ячеек. Для повторного объявления ожидается исходная диагностика
+  занятого ключа у второго каталога.
+- `inverse_recovery_keeps_firm_ambiguity_after_a_second_lookup` повторно
+  запущен на `1e60438` в совпадающей debug-сборке с одним добавленным телом
+  теста. `cargo test --locked --manifest-path app/Cargo.toml --features sql-check
+  --test integration declarations_api::recovery_rebuild::inverse_recovery_keeps_firm_ambiguity_after_a_second_lookup
+  -- --exact --nocapture` завершился кодом 101. Вместо одной диагностики выданы
+  две `ambiguous physical implementations for inverse lookup` в
+  `demo/a_both.lua:8` и `demo/b_uses_a.lua:7`.
+- Генератор эталонов записывает в каталог `TYPEQL_EDITOR_SNAPSHOT` файлы
+  `<model>.json` в том же формате, который читает строгое сравнение.
+  На `58e0e3ad` проверка формы обнаружила внешнюю обёртку `project`.

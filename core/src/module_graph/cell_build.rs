@@ -83,6 +83,23 @@ pub(super) fn complete_at(
     } else {
         String::new()
     };
+    complete_at_subject(
+        formula,
+        location,
+        related,
+        crate::storage::DiagnosticSubject::Site {
+            scope,
+            name: name.into(),
+        },
+    )
+}
+
+pub(super) fn complete_at_subject(
+    formula: CellFormula,
+    location: &DeclarationLocation,
+    related: Vec<RelatedLocation>,
+    subject: crate::storage::DiagnosticSubject,
+) -> Result<CellId> {
     let selection = formula.operation.is_lookup().then(|| formula.clone());
     let cell = complete(formula)?;
     let mut diagnostic = DiagnosticSite::from(location.clone());
@@ -119,7 +136,7 @@ pub(super) fn complete_at(
     }
     crate::context::with(|c| {
         c.store
-            .cell_publish_error_at(&cell, diagnostic, None, &scope, name)
+            .cell_publish_error_subject_at(&cell, diagnostic, None, subject)
     })?;
     Ok(cell)
 }

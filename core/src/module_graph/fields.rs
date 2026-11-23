@@ -71,7 +71,7 @@ impl Graph {
             CellInput::Name(key) => AddressValue::Published { key, cell: domain },
             CellInput::Cell(cell) => AddressValue::Cell(cell),
         };
-        if matches!(crate::context::with(|c| c.store.cell_formula(&domain))?.map(|formula| formula.operation), Some(Operation::Error(_))) {
+        if self.error_message(&domain)?.is_some() {
             self.values.insert(reference, preserve.clone());
             self.values.insert(next, preserve);
             return Ok(());
@@ -221,11 +221,11 @@ impl Graph {
                 }
                 return Err(error);
             }
-            let cell = complete_at(
+            let cell = complete_at_subject(
                 build(self, &key, domain)?,
                 &location,
                 domain_location.into_iter().map(Into::into).collect(),
-                &name,
+                crate::storage::DiagnosticSubject::Name(key.name_key()),
             )?;
             crate::context::with(|c| {
                 let metadata = NameMetadata::new(

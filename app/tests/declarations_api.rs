@@ -476,10 +476,45 @@ return out
         "demo/model.lua",
         &source.replace("tq.Time,'2026-06-01'", "tq.Time,'2026-02-30'"),
     );
-    crate::diagnostic_messages::assert_errors(
-        &invalid,
-        &["invalid literal for Time: \"2026-02-30\""; 6],
+    let affected = [
+        ("stamp", 5),
+        ("same", 8),
+        ("same_day", 9),
+        ("named", 10),
+        ("classification", 11),
+    ];
+    let cause = "invalid literal for Time: \"2026-02-30\"";
+    assert_errors(&invalid, &vec![cause; affected.len() + 1]);
+    assert_eq!(
+        invalid["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|site| site["line"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [4, 5, 8, 9, 10, 11]
     );
+    let names = invalid["names"].as_array().unwrap();
+    let diagnostics = names.iter().filter(|row| row[0]["kind"] == "diagnostic");
+    assert!(
+        diagnostics.clone().any(|row| {
+            let metadata = &row[2]["metadata"];
+            metadata["name"] == "value" && metadata["diagnostic"]["line"] == 4
+        }),
+        "the original typed literal must still be reported"
+    );
+    for (name, line) in affected {
+        let cell = metric(&invalid, "typed_outputs", name);
+        assert!(
+            diagnostics.clone().any(|row| {
+                let metadata = &row[2]["metadata"];
+                row[2]["cell"] == cell
+                    && metadata["name"] == name
+                    && metadata["diagnostic"]["line"] == line
+            }),
+            "diagnostic for {name} at line {line} must refer to its published metric"
+        );
+    }
     let fixed = model.save("demo/model.lua", source);
     assert_eq!(fixed["errors"], json!([]), "{fixed}");
 }
@@ -2466,13 +2501,17 @@ end,{identity='id'});return item"#;
     let bad = source.replace("{code=3}", "{id=3}");
     let report = model.save("demo/model.lua", &bad);
     let missing = "catalog column id is absent from the selected schema view";
-    let receiver = "metric receiver must be a dimension";
-    assert_errors(
-        &report,
-        &[
-            missing, missing, missing, missing, missing, receiver, missing, receiver,
-        ],
+    assert_errors(&report, &[missing]);
+    assert_eq!(report["errors"][0]["line"], 4);
+    let another = bad.replace(
+        "local decoded=",
+        "local unrelated=tq.catalog{schema=ns.Item:with_namespace(ns:rename{id='code'}),rows={{id=3}}}\nlocal decoded=",
     );
+    let report = model.save("demo/model.lua", &another);
+    assert_errors(&report, &[missing, missing]);
+    assert_eq!(report["errors"][0]["line"], 4);
+    assert_eq!(report["errors"][1]["line"], 5);
+    assert_eq!(model.save("demo/model.lua", source)["errors"], json!([]));
 }
 
 #[test]
@@ -2523,14 +2562,8 @@ end,{identity='id'});return item"#;
         .collect::<Vec<_>>();
     assert_eq!(keys.len(), 1, "{failed}");
     let duplicate = format!("duplicate export binding {}", keys[0]);
-    let duplicate = duplicate.as_str();
-    let receiver = "metric receiver must be a dimension";
-    assert_errors(
-        &failed,
-        &[
-            duplicate, duplicate, duplicate, duplicate, receiver, duplicate, receiver,
-        ],
-    );
+    assert_errors(&failed, &[&duplicate]);
+    assert_eq!(failed["errors"][0]["line"], 4);
 }
 
 #[test]

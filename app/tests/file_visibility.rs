@@ -436,65 +436,93 @@ fn same_namespace_virtual_dimensions_conflict_and_distinct_namespaces_remain_nom
         named(&report, "other", "Alias")
     );
 }
-fn cycle_names(report: &Value, names: &[&str], cause: &str, expected_errors: usize) {
+fn cycle_names(report: &Value, names: &[&str], cause: &str) {
     let errors = &report["errors"];
-    crate::diagnostic_messages::assert_errors(report, &vec![cause; expected_errors]);
-    for name in names {
+    crate::diagnostic_messages::assert_errors(report, &vec![cause; names.len()]);
+    let mut subjects = errors
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["metric"].as_str().unwrap_or("<unlabelled>"))
+        .collect::<Vec<_>>();
+    subjects.sort_unstable();
+    let mut names = names.to_vec();
+    names.sort_unstable();
+    assert_eq!(subjects, names, "{errors}");
+    for label in names {
+        let (namespace, name) = label.rsplit_once('.').unwrap();
+        let cell = named(report, namespace, name);
         assert!(
-            report["names"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|row| row[0]["kind"] == "diagnostic" && row[2]["metadata"]["name"] == *name),
-            "no original metric diagnostic {name}: {errors}"
+            report["names"].as_array().unwrap().iter().any(|row| {
+                row[0]["kind"] == "diagnostic"
+                    && row[2]["cell"] == cell
+                    && row[2]["metadata"]["name"] == name
+            }),
+            "no original metric diagnostic {label}: {errors}"
         );
     }
 }
 #[test]
 fn name_cycle_self_and_pair_are_original_operations_with_closed_chains_and_stable_cutoff() {
-    for (body, names, cause, expected_errors) in [
+    for (body, names, cause) in [
         (
             "Item:with_namespace(ns).a=Item.a+1",
-            &["a"][..],
+            &["demo.a"][..],
             "cyclic metric names: demo.a -> demo.a",
-            2,
         ),
         (
             "Item:with_namespace(ns).a=Item.b+1;Item:with_namespace(ns).b=Item.a+1;Item:with_namespace(ns).dependent=Item.a+2",
-            &["a", "b"][..],
+            &["demo.a", "demo.b", "demo.dependent"][..],
             "cyclic metric names: demo.a -> demo.b -> demo.a",
-            3,
         ),
     ] {
-        let source=format!("{BASE}tq.use('demo');{body}");
+        let source = format!("{BASE}tq.use('demo');{body}");
         // BASE.a is removed: independent virtual declarations may not be silently
         // replaced by an expression while constructing a recursive definition.
-        let source=source.replace("(Item):with_namespace(ns):declare('a',tq.Number);","");
-        let model=Model::new(&[("demo/model.lua",&source)]);let first=model.rebuild();cycle_names(&first,names,cause,expected_errors);
-        let original=published_body(&model,model.rpc("typeql/inspect",json!({"cell":named(&first,"demo",names[0])})));assert_eq!(original["formula"]["operation"],"binary","{original}");
-        let second=model.rebuild();assert_eq!(first["revision"],second["revision"]);for name in names {assert_eq!(named(&first,"demo",name),named(&second,"demo",name));}
-        assert_eq!(second["attempt"]["modules_executed"],0,"{}",second["attempt"]);
+        let source = source.replace("(Item):with_namespace(ns):declare('a',tq.Number);", "");
+        let model = Model::new(&[("demo/model.lua", &source)]);
+        let first = model.rebuild();
+        cycle_names(&first, names, cause);
+        let first_name = names[0].strip_prefix("demo.").unwrap();
+        let original = published_body(
+            &model,
+            model.rpc("typeql/inspect", json!({"cell":named(&first,"demo",first_name)})),
+        );
+        assert_eq!(original["formula"]["operation"], "binary", "{original}");
+        let second = model.rebuild();
+        assert_eq!(first["revision"], second["revision"]);
+        for name in names {
+            let name = name.strip_prefix("demo.").unwrap();
+            assert_eq!(named(&first, "demo", name), named(&second, "demo", name));
+        }
+        assert_eq!(second["attempt"]["modules_executed"], 0, "{}", second["attempt"]);
     }
 }
 #[test]
 fn name_cycle_long_and_fanout_components_diagnose_every_metric() {
-    for (body, names, cause, expected_errors) in [
+    for (body, names, cause) in [
         (
             "Item:with_namespace(ns).a=Item.b+1;Item:with_namespace(ns).b=Item.c+1;Item:with_namespace(ns).c=Item.a+1",
-            &["a", "b", "c"][..],
+            &["demo.a", "demo.b", "demo.c"][..],
             "cyclic metric names: demo.a -> demo.b -> demo.c -> demo.a",
-            4,
         ),
         (
             "Item:with_namespace(ns).a=Item.b+Item.c;Item:with_namespace(ns).b=Item.d+1;Item:with_namespace(ns).c=Item.d+2;Item:with_namespace(ns).d=Item.a+1",
-            &["a", "b", "c", "d"][..],
+            &["demo.a", "demo.b", "demo.c", "demo.d"][..],
             "cyclic metric names: demo.a -> demo.b -> demo.d -> demo.a; demo.a -> demo.c -> demo.d -> demo.a",
-            5,
         ),
     ] {
-        let source=format!("{BASE}tq.use('demo');{body}").replace("(Item):with_namespace(ns):declare('a',tq.Number);","");
-        let report=Model::new(&[("demo/model.lua",&source)]).rebuild();cycle_names(&report,names,cause,expected_errors);
-        assert!(report["errors"].as_array().unwrap().iter().any(|error|error["related"].as_array().is_some_and(|places|places.len()>=names.len())),"{}",report["errors"]);
+        let source = format!("{BASE}tq.use('demo');{body}")
+            .replace("(Item):with_namespace(ns):declare('a',tq.Number);", "");
+        let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
+        cycle_names(&report, names, cause);
+        assert!(
+            report["errors"].as_array().unwrap().iter().any(|error| {
+                error["related"].as_array().is_some_and(|places| places.len() >= names.len())
+            }),
+            "{}",
+            report["errors"]
+        );
     }
 }
 
@@ -507,7 +535,21 @@ fn name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections
     let dependent="local tq=require('typeql');local Input=tq.namespace('core').Input;local ns=tq.namespace('dependent');tq.use('cycle');Input:with_namespace(ns).value=Input.a+2;return true";
     let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.left');require('demo.right');require('demo.dependent');return true"),("demo/common.lua",common),("demo/left.lua",left),("demo/right.lua",right),("demo/dependent.lua",dependent)]);
     let first = model.rebuild();
-    cycle_names(&first, &["a", "b"], "cyclic metric names: cycle.a -> cycle.b -> cycle.a", 5);
+    cycle_names(
+        &first,
+        &["cycle.a", "cycle.b", "dependent.value"],
+        "cyclic metric names: cycle.a -> cycle.b -> cycle.a",
+    );
+    for diagnostic in first["errors"].as_array().unwrap() {
+        let related = diagnostic["related"].as_array().unwrap();
+        let members = related
+            .iter()
+            .map(|place| place["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(members, ["cycle.a", "cycle.b"]);
+        assert!(related[0]["path"].as_str().unwrap().ends_with("/demo/left.lua"));
+        assert!(related[1]["path"].as_str().unwrap().ends_with("/demo/right.lua"));
+    }
     for module in ["demo.left", "demo.right", "demo.dependent"] {
         assert!(
             first["names"]
@@ -1798,7 +1840,11 @@ return true";
             } else {
                 "cyclic metric names: out.b -> raw.a -> out.b"
             };
-            crate::diagnostic_messages::assert_errors(&broken, &[cause; 5]);
+            cycle_names(
+                &broken,
+                &["raw.a", "out.b", "out.c", "out.derived", "out.applied"],
+                cause,
+            );
         }
         let repaired = model.save("demo/provider.lua", provider);
         assert_eq!(repaired["errors"], json!([]));

@@ -189,7 +189,7 @@ fn write_snapshot(path: &Path, snapshot: &mut Value) {
     fs::write(path, bytes).unwrap();
 }
 
-fn editor_semantics(mut snapshot: Value) -> Value {
+fn editor_semantics(model: &mut Value) {
     fn functions(value: &mut Value) {
         match value {
             Value::String(text) => *text = canonical_sdk_function(text, None),
@@ -198,25 +198,22 @@ fn editor_semantics(mut snapshot: Value) -> Value {
             _ => {}
         }
     }
-    functions(&mut snapshot);
-    for model in snapshot.as_object_mut().unwrap().values_mut() {
-        model
-            .as_object_mut()
-            .unwrap()
-            .retain(|key, _| key == "diagnostics" || key == "requests");
-        for request in model["requests"].as_array_mut().unwrap() {
-            if request.is_object() {
-                *request = json!([
-                    request["path"],
-                    request["operation"],
-                    request["position"]["line"],
-                    request["position"]["character"],
-                    request["response"]["result"]
-                ]);
-            }
+    functions(model);
+    model
+        .as_object_mut()
+        .unwrap()
+        .retain(|key, _| key == "diagnostics" || key == "requests");
+    for request in model["requests"].as_array_mut().unwrap() {
+        if request.is_object() {
+            *request = json!([
+                request["path"],
+                request["operation"],
+                request["position"]["line"],
+                request["position"]["character"],
+                request["response"]["result"]
+            ]);
         }
     }
-    snapshot
 }
 struct Editor {
     stream: std::net::TcpStream,
@@ -435,7 +432,7 @@ fn public_examples_editor_snapshot_equivalence() {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             std::env::temp_dir().join(format!(
-                "typeql-editor-snapshot-{}-{}.json",
+                "typeql-editor-snapshot-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -449,7 +446,6 @@ fn public_examples_editor_snapshot_equivalence() {
         !output.starts_with(repository),
         "Snapshot artifacts belong outside the public SDK"
     );
-    let artifacts = output.parent().unwrap();
     let fixture_id = format!(
         "{}-{}",
         std::process::id(),
@@ -458,12 +454,12 @@ fn public_examples_editor_snapshot_equivalence() {
             .unwrap()
             .as_nanos()
     );
-    let root = artifacts.join(format!("workspace-{fixture_id}"));
-    fs::create_dir_all(artifacts).unwrap();
+    let root = output.join(format!("workspace-{fixture_id}"));
+    fs::create_dir_all(&output).unwrap();
     fs::create_dir(&root).unwrap();
     let workspaces = SnapshotWorkspaces {
         root,
-        logs: artifacts.join(format!("typeql-editor-logs-{fixture_id}")),
+        logs: output.join(format!("typeql-editor-logs-{fixture_id}")),
     };
     // Each workspace has one entrypoint. Independent example projects must
     // not be evaluated as buffers belonging to examples.project's model.
@@ -551,21 +547,17 @@ fn public_examples_editor_snapshot_equivalence() {
                     })
                     .count();
                 eprintln!("editor-snapshot: {name} nonempty hover/completion {actual_hover}/{actual_completion}");
-                canonical_snapshot(&mut model, &crate::platform::normalized(&root));
-                write_snapshot(
-                    &output.with_extension(format!("{name}.json")),
-                    &mut json!({(name):model.clone()}),
-                );
                 assert!(actual_hover>=hover && actual_completion>=completion,"{name}: nonempty hover/completion {actual_hover}/{actual_completion}, baseline minimum {hover}/{completion}");
             }
         }
         canonical_snapshot(&mut model, &crate::platform::normalized(&root));
+        editor_semantics(&mut model);
+        write_snapshot(&output.join(format!("{name}.json")), &mut model);
         snapshot.insert(name.into(), model);
     }
     assert!(!snapshot.is_empty(), "No selected example model");
-    let mut snapshot = Value::Object(snapshot);
-    write_snapshot(&output, &mut snapshot);
-    eprintln!("editor snapshot written to {}", output.display());
+    let actual = Value::Object(snapshot);
+    eprintln!("editor goldens written to {}", output.display());
     let baseline = std::env::var_os("TYPEQL_EDITOR_BASELINE")
         .map(PathBuf::from)
         .unwrap_or_else(|| repository.join("spec/golden/editor"));
@@ -573,7 +565,7 @@ fn public_examples_editor_snapshot_equivalence() {
         Value::Object(
             models
                 .iter()
-                .filter(|(name, _, _, _)| snapshot.get(*name).is_some())
+                .filter(|(name, _, _, _)| actual.get(*name).is_some())
                 .map(|(name, _, _, _)| {
                     let value = serde_json::from_slice(
                         &fs::read(baseline.join(format!("{name}.json"))).unwrap(),
@@ -588,17 +580,20 @@ fn public_examples_editor_snapshot_equivalence() {
     };
     // TYPEQL_EDITOR_MODEL/FILE select a subset (the gate compares models in
     // parallel); compare only the captured models against their baselines.
-    let baseline = match baseline {
+    let mut baseline = match baseline {
         Value::Object(models) => Value::Object(
             models
                 .into_iter()
-                .filter(|(name, _)| snapshot.get(name).is_some())
+                .filter(|(name, _)| actual.get(name).is_some())
                 .collect(),
         ),
         other => other,
     };
-    let baseline = editor_semantics(baseline);
-    let actual = editor_semantics(snapshot);
+    baseline
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .for_each(editor_semantics);
     assert!(
         baseline == actual,
         "Editor snapshot differs at {}",

@@ -14,6 +14,23 @@ fn binding_key(value: &impl serde::Serialize) -> Result<String> {
     ))
 }
 impl Graph {
+    pub(in crate::module_graph) fn forward_physical_failure(
+        &mut self,
+        site: &ExpressionSite,
+        input: &PhysicalInput,
+    ) -> Result<bool> {
+        if let PhysicalInput::Address(address) = input {
+            if let AddressValue::Cell(cell) = self.address_value(address)? {
+                if self.error_message(cell)?.is_some() {
+                    self.values
+                        .insert(site.reference.clone(), AddressValue::Cell(*cell));
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn physical_binding_key(
         &self,
         reference: crate::lua_boundary::PhysicalInput,
@@ -268,6 +285,9 @@ impl Graph {
         site: &ExpressionSite,
         input: PhysicalInput,
     ) -> Result<()> {
+        if self.forward_physical_failure(site, &input)? {
+            return Ok(());
+        }
         let key = self.physical_binding_key(input)?;
         let binding = crate::context::with(|c| c.store.checked_physical_binding(&key))?
             .ok_or("selected physical source no longer exists")?;
@@ -300,18 +320,24 @@ impl Graph {
         if target_scope.namespace.is_none() {
             return Err("from requires an explicit target namespace/view".into());
         }
-        let sources = sources
-            .into_iter()
-            .map(|source| {
-                let name = source.name.filter(|name| !name.is_empty())
-                    .ok_or("from sources require nonempty string names")?;
-                let value = source.value.ok_or_else(|| {
-                    format!("from source {name} must be an explicitly selected source handle or finite catalog")
-                })?;
-                Ok((name, self.physical_binding_key(value)?))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        if sources.is_empty() {
+        let mut bindings = BTreeMap::new();
+        let mut failed_source = false;
+        for source in sources {
+            let name = source.name.filter(|name| !name.is_empty())
+                .ok_or("from sources require nonempty string names")?;
+            let value = source.value.ok_or_else(|| {
+                format!("from source {name} must be an explicitly selected source handle or finite catalog")
+            })?;
+            if self.forward_physical_failure(site, &value)? {
+                failed_source = true;
+            } else {
+                bindings.insert(name, self.physical_binding_key(value)?);
+            }
+        }
+        if failed_source {
+            return Ok(());
+        }
+        if bindings.is_empty() {
             return Err("from requires at least one explicitly selected source".into());
         }
         let builder_message =
@@ -329,7 +355,7 @@ impl Graph {
             &origin.declared_by,
             &target,
             &target_view,
-            &sources,
+            &bindings,
         ))?;
         let declaration = Recovery {
             target: BindingCell::named(&key, "target"),
@@ -339,7 +365,7 @@ impl Graph {
             decoded: BindingCell::named(&key, "decoded"),
             decoded_selection: BindingCell::named(&key, "decoded_selection"),
             decoded_view,
-            sources,
+            sources: bindings,
         };
         let name = declaration.name(&key);
         let store = &crate::context::current().store;

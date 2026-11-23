@@ -4203,7 +4203,7 @@
             "sortText": "3_as_type"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "case",
             "sortText": "3_case"
@@ -4950,7 +4950,7 @@
             "sortText": "3_as_type"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "case",
             "sortText": "3_case"
@@ -5709,7 +5709,7 @@
             "sortText": "3_as_type"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "case",
             "sortText": "3_case"
@@ -6468,7 +6468,7 @@
             "sortText": "3_as_type"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "case",
             "sortText": "3_case"
@@ -7235,7 +7235,7 @@
             "sortText": "3_as_type"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "case",
             "sortText": "3_case"
@@ -7994,7 +7994,7 @@
             "sortText": "3_as_type"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "case",
             "sortText": "3_case"
@@ -8678,7 +8678,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Binding:** [`core.display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Binding:** [`core.display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -9055,7 +9055,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -9803,7 +9803,7 @@
             "sortText": "3_as_type"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "case",
             "sortText": "3_case"
@@ -10200,7 +10200,7 @@
             "sortText": "3_as_type"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "case",
             "sortText": "3_case"
@@ -10959,7 +10959,7 @@
             "sortText": "3_as_type"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "case",
             "sortText": "3_case"
@@ -11327,7 +11327,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -11641,7 +11641,7 @@
             "sortText": "3_as_type"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "case",
             "sortText": "3_case"
@@ -12009,7 +12009,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -12309,12 +12309,6 @@
             "sortText": "3_at"
           },
           {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "case",
-            "sortText": "3_case"
-          },
-          {
             "detail": "Common function · Nullable",
             "kind": 2,
             "label": "coalesce",
@@ -12593,7 +12587,7 @@
             "sortText": "3_as_type"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "case",
             "sortText": "3_case"
@@ -13340,7 +13334,7 @@
             "sortText": "3_as_type"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "case",
             "sortText": "3_case"
@@ -13662,7 +13656,7 @@
             "sortText": "3_as_type"
           },
           {
-            "detail": "Common function · Symbol",
+            "detail": "Common function · Dimensions",
             "kind": 2,
             "label": "case",
             "sortText": "3_case"

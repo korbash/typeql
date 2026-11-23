@@ -8,6 +8,11 @@ impl Graph {
             if record.name == "_value" {
                 return Err("no metric _value".into());
             }
+            if let Some(source) = &record.scope.source {
+                if self.forward_physical_failure(&record.site, source)? {
+                    return Ok(());
+                }
+            }
             let receiver = self.syntax_cell(record.receiver)?;
             let decision = self.lookup_decision_for(
                 Some(&record.name),

@@ -527,26 +527,26 @@ fn saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings() {
     let locator = json!({"locator":{"uri":"file:///old.lua","position":{"line":0,"character":0},"anchor":"0000000000000000"}});
     let old =
         json!({"args":["--explorer",json!({"method":"open","selector":locator}).to_string()]});
-    assert!(
+    assert_eq!(
         crate::requests::evaluate_explorer(&mut worker, &fixture.root, &old)
             .unwrap_err()
-            .message
-            .contains(crate::requests::EXPLORER_NEEDS_SAVED)
+            .message,
+        crate::requests::EXPLORER_NEEDS_SAVED
     );
     let ambiguous = json!({"args":["--explorer",json!({"method":"open","selector":{"saved":addresses[0],"path":"fixture.first"}}).to_string()]});
-    assert!(
+    assert_eq!(
         crate::requests::evaluate_explorer(&mut worker, &fixture.root, &ambiguous)
             .unwrap_err()
-            .message
-            .contains("Неоднозначная ссылка")
+            .message,
+        "Неоднозначная ссылка на сохранённое имя"
     );
     let compile =
         json!({"args":["--compile",json!({"selector":{"saved":addresses[0]}}).to_string()]});
-    assert!(
+    assert_eq!(
         crate::requests::evaluate_explorer(&mut worker, &fixture.root, &compile)
             .unwrap_err()
-            .message
-            .contains("SQL")
+            .message,
+        "SQL: dimension display requires the request file scope"
     );
     fs::write(fixture.root.join("consumer.lua"), source).unwrap();
     assert!(fixture
@@ -562,11 +562,11 @@ fn saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings() {
     let edited = source.replace(".first=metric", ".first=true");
     fs::write(fixture.root.join(file), edited).unwrap();
     publish_saved_change(&worker, &fixture.root.join(file)).unwrap();
-    assert!(
+    assert_eq!(
         crate::requests::evaluate_explorer(&mut worker, &fixture.root, &open(&addresses[0]))
             .unwrap_err()
-            .message
-            .contains("удалено или изменено")
+            .message,
+        "Сохранённое имя удалено или изменено. Откройте новую ссылку из редактора."
     );
     assert_eq!(
         crate::requests::evaluate_explorer(&mut worker, &fixture.root, &open(&addresses[1]))
@@ -806,10 +806,14 @@ fn repaired_disk_module_is_not_poisoned_by_previous_wave_failure() {
     let path = fixture.root.join("external.lua");
     fs::write(&path, "error('broken module')").unwrap();
     publish_saved_change(&worker, &path).unwrap();
-    assert!(
-        worker.runtime.as_ref().unwrap().rebuild(|| false).unwrap()["errors"]
-            .to_string()
-            .contains("broken module")
+    let rebuilt = worker.runtime.as_ref().unwrap().rebuild(|| false).unwrap();
+    assert_eq!(
+        rebuilt["errors"],
+        json!([
+            {"code":"module_failure","line":1,"message":"broken module","path":crate::platform::normalized(&path)},
+            {"code":"module_failure","line":1,"message":"broken module","path":crate::platform::normalized(&fixture.root.join("lua/sample/project.lua"))}
+        ]),
+        "{rebuilt}"
     );
     let independent = fixture.root.join("independent.lua");
     fs::write(&independent, "local value=1\nreturn value").unwrap();
@@ -857,19 +861,21 @@ fn dynamic_require_failure_tracks_the_current_cause_while_other_modules_advance(
     );
     assert!(hover.to_string().contains("String"), "{hover}");
 
-    for (cause, previous, dtype) in [
-        ("first failure", "", "Number"),
-        ("second failure", "first failure", "Bool"),
-    ] {
+    for (cause, dtype) in [("first failure", "Number"), ("second failure", "Bool")] {
         fs::write(&child, format!("error('{cause}')")).unwrap();
         fs::write(&independent, independent_source(dtype)).unwrap();
         for path in [&child, &independent] {
             publish_saved_change(&worker, path).unwrap();
         }
-        let diagnostics = diagnostic(&mut worker, &fixture.root, &consumer).to_string();
-        assert!(diagnostics.contains(cause), "{diagnostics}");
-        assert!(
-            previous.is_empty() || !diagnostics.contains(previous),
+        let diagnostics = diagnostic(&mut worker, &fixture.root, &consumer);
+        assert_eq!(
+            diagnostics["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["message"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [cause],
             "{diagnostics}"
         );
         let hover = fixture.hover_at(

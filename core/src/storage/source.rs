@@ -399,9 +399,11 @@ impl Store {
             .zip(next)
             .and_then(|(before, after)| typeql_protocol::lua::token_edits_recover(before, after))
             .unwrap_or_default();
-        let map = |byte, end, empty| next.map_or(byte, |source| {
-            map_source_byte(&edits, source, byte, false, end, empty)
-        });
+        let map = |byte, end, empty| {
+            next.map_or(byte, |source| {
+                map_source_byte(&edits, source, byte, false, end, empty)
+            })
+        };
         self.write(|tx| {
             let mut table = tx
                 .open_table(REGIONS)
@@ -491,17 +493,20 @@ mod propagation_tests {
         std::fs::remove_file(path).unwrap();
     }
 
-
     #[test]
     fn source_regions_follow_utf8_trivia_and_token_edits() -> Result<()> {
         let original = "local tq = require(\"typeql\")\nlocal p = tq.namespace(\"probe\")\np.Row = tq.dimension()\nlocal Row = p.Row:with_namespace(p)\n--- baseline\nRow:declare(\"a\", tq.String)\nRow:declare(\"b\", tq.String)\nRow:declare(\"c\", tq.String)\nreturn Row\n";
-        let changed = original.replace("--- baseline", "--- жжжжж").replace("c\", tq.String", "c\", tq.Integer");
+        let changed = original
+            .replace("--- baseline", "--- жжжжж")
+            .replace("c\", tq.String", "c\", tq.Integer");
         let pairs = [
             (original.to_owned(), changed.clone()),
             (changed, original.to_owned()),
             (
-                "-- Привет 🐾\nlocal label = 'русский'\nstate.answer = label\nreturn label\n".into(),
-                "-- Привёт🦊!\nlocal label = 'русский!'\nstate.answer = label\nreturn label\n".into(),
+                "-- Привет 🐾\nlocal label = 'русский'\nstate.answer = label\nreturn label\n"
+                    .into(),
+                "-- Привёт🦊!\nlocal label = 'русский!'\nstate.answer = label\nreturn label\n"
+                    .into(),
             ),
             (
                 "-- ASCII\nlocal имя = 'a'\nstate.answer = имя\nreturn имя\n".into(),
@@ -522,7 +527,10 @@ mod propagation_tests {
                 for byte in 0..=source.len() {
                     for end in [false, true] {
                         let mapped = map_source_byte(&edits, target, byte, reverse, end, false);
-                        assert!(target.is_char_boundary(mapped), "{source} → {target}: {byte} → {mapped}");
+                        assert!(
+                            target.is_char_boundary(mapped),
+                            "{source} → {target}: {byte} → {mapped}"
+                        );
                     }
                 }
             }
@@ -543,7 +551,10 @@ mod propagation_tests {
                 if !line.starts_with("Row:declare") && !line.starts_with("state.answer") {
                     continue;
                 }
-                let start = before_lines[..index].iter().map(|line| line.len()).sum::<usize>();
+                let start = before_lines[..index]
+                    .iter()
+                    .map(|line| line.len())
+                    .sum::<usize>();
                 let id = (index as u64).to_be_bytes();
                 let data = rmp_serde::to_vec(&Region {
                     file: path.clone(),
@@ -551,10 +562,17 @@ mod propagation_tests {
                     end: start + line.trim_end().len(),
                     line: index as u64 + 1,
                     location_byte: Some(start),
-                }).unwrap();
+                })
+                .unwrap();
                 db.write(|tx| {
-                    tx.open_table(REGIONS).unwrap().insert(id.as_slice(), data.as_slice()).unwrap();
-                    tx.open_multimap_table(REGION_FILES).unwrap().insert(path.as_str(), id.as_slice()).unwrap();
+                    tx.open_table(REGIONS)
+                        .unwrap()
+                        .insert(id.as_slice(), data.as_slice())
+                        .unwrap();
+                    tx.open_multimap_table(REGION_FILES)
+                        .unwrap()
+                        .insert(path.as_str(), id.as_slice())
+                        .unwrap();
                     Ok(())
                 })?;
             }
@@ -563,8 +581,14 @@ mod propagation_tests {
                 let line = region.line as usize;
                 let lines = after.split_inclusive('\n').collect::<Vec<_>>();
                 let expected = lines[line - 1].trim_end();
-                assert!(expected.starts_with("Row:declare") || expected.starts_with("state.answer"), "{after}");
-                assert!(after.is_char_boundary(region.location_byte.unwrap()), "{after}");
+                assert!(
+                    expected.starts_with("Row:declare") || expected.starts_with("state.answer"),
+                    "{after}"
+                );
+                assert!(
+                    after.is_char_boundary(region.location_byte.unwrap()),
+                    "{after}"
+                );
                 assert!(after.is_char_boundary(region.start), "{after}");
                 assert!(after.is_char_boundary(region.end), "{after}");
                 assert_eq!(&after[region.start..region.end], expected);

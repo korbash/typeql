@@ -108,7 +108,10 @@ fn panicking_owner_handler_does_not_stop_later_requests_or_rebuilds() {
     connection.unwrap().unwrap();
     let failure = operation_result(failed.unwrap()).unwrap_err();
     assert_eq!(failure.reason, crate::saved::FailureReason::Internal);
-    assert!(failure.message.contains("injected owner request panic"));
+    assert_eq!(
+        failure.message,
+        "Owner request panicked: injected owner request panic"
+    );
     assert_eq!(report.unwrap()["result"]["revision"], baseline["revision"]);
 
     let path = fixture.root.join("project.lua");

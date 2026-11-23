@@ -917,6 +917,24 @@ impl Store {
         scope: &str,
         name: &str,
     ) -> Result<Option<NameKey>> {
+        self.cell_publish_error_subject_at(
+            cell,
+            site,
+            origin,
+            DiagnosticSubject::Site {
+                scope: scope.into(),
+                name: name.into(),
+            },
+        )
+    }
+
+    pub(crate) fn cell_publish_error_subject_at(
+        &self,
+        cell: &CellId,
+        site: DiagnosticSite,
+        origin: Option<NameOwner>,
+        subject: DiagnosticSubject,
+    ) -> Result<Option<NameKey>> {
         if !matches!(
             self.cell_result_required(cell)?.value,
             crate::semantic_plan::values::Value::Error(_)
@@ -928,14 +946,7 @@ impl Store {
             None => self.diagnostic_owner(cell, &site)?,
         };
         let metadata = NameMetadata::diagnostic_name(origin, site, DiagnosticSubject::default());
-        self.cell_publish_error(
-            cell,
-            &metadata,
-            DiagnosticSubject::Site {
-                scope: scope.into(),
-                name: name.into(),
-            },
-        )
+        self.cell_publish_error(cell, &metadata, subject)
     }
 
     fn cell_dimension_construction(&self, key: &NameKey) -> Result<Option<DeclarationLocation>> {
@@ -1033,6 +1044,14 @@ impl Store {
         }
         if !cycle_metrics.is_empty() {
             let mut places = Vec::new();
+            if let DiagnosticSubject::Name(NameKey::Metric {
+                namespace: NameNamespace::Public(namespace),
+                name,
+                ..
+            }) = &subject
+            {
+                diagnostic.metric = Some(format!("{namespace}.{name}"));
+            }
             for key in &cycle_metrics {
                 for (binding, candidate) in self.cell_metric_family(&key.namespace, &key.name)? {
                     let domain = match binding.domain() {
@@ -1062,11 +1081,6 @@ impl Store {
                             .metadata
                             .related(Some(format!("{}.{}", key.namespace, key.name))),
                     );
-                }
-                if subject.member().is_some_and(|(scope, name)| {
-                    key.namespace.public() == Some(scope) && key.name == name
-                }) {
-                    diagnostic.metric = Some(format!("{}.{}", key.namespace, key.name));
                 }
             }
             diagnostic.related = places;
@@ -1144,20 +1158,92 @@ impl Store {
     }
 
     pub(crate) fn cell_errors(&self, path: Option<&str>) -> Result<Vec<CellDiagnostic>> {
+        fn physical_origin(binding: &Name) -> bool {
+            matches!(
+                binding.metadata.diagnostic_subject(),
+                Some(DiagnosticSubject::Site { name, .. })
+                    if matches!(name.as_str(), "binding_catalog" | "binding_source")
+            )
+        }
+
+        let names = self.cell_diagnostic_names(None)?;
+        let mut physical_errors = BTreeMap::<_, BTreeSet<_>>::new();
+        for (_, binding) in &names {
+            if physical_origin(binding) {
+                physical_errors
+                    .entry(binding.metadata.owner())
+                    .or_default()
+                    .insert(binding.cell);
+            }
+        }
         let mut diagnostics = BTreeSet::new();
-        for (_, binding) in self.cell_diagnostic_names(None)? {
+        for (_, binding) in &names {
             let Some(site) = binding.metadata.diagnostic().cloned() else {
                 continue;
             };
             if path.is_some_and(|path| site.location.path != path) {
                 continue;
             }
+            if !physical_origin(binding)
+                && !matches!(
+                    binding.metadata.diagnostic_subject(),
+                    Some(DiagnosticSubject::Name(_))
+                )
+            {
+                if let Some(origins) = physical_errors.get(binding.metadata.owner()) {
+                    if self.cell_inherits_physical_error(&binding.cell, origins)? {
+                        continue;
+                    }
+                }
+            }
             diagnostics.insert(CellDiagnostic {
                 site,
-                message: self.cell_error_message(&binding)?,
+                message: self.cell_error_message(binding)?,
             });
         }
+        // A cycle lookup and its rejected declaration can report the same
+        // cause, related locations and site. Keep the named occurrence.
+        let labelled = diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.site.metric.is_some())
+            .cloned()
+            .map(|mut diagnostic| {
+                diagnostic.site.metric = None;
+                diagnostic
+            })
+            .collect::<BTreeSet<_>>();
+        diagnostics.retain(|row| row.site.metric.is_some() || !labelled.contains(row));
         Ok(diagnostics.into_iter().collect())
+    }
+
+    fn cell_inherits_physical_error(
+        &self,
+        cell: &CellId,
+        origins: &BTreeSet<CellId>,
+    ) -> Result<bool> {
+        use crate::semantic_plan::values::Value;
+        let Value::Error(cause) = self.cell_result_required(cell)?.value else {
+            return Ok(false);
+        };
+        let mut pending = vec![*cell];
+        let mut seen = BTreeSet::new();
+        while let Some(input) = pending.pop() {
+            if !seen.insert(input) {
+                continue;
+            }
+            if input != *cell && origins.contains(&input) {
+                return Ok(true);
+            }
+            let formula = self.cell_formula(&input)?.ok_or("diagnostic without an original formula")?;
+            for dependency in formula.inputs {
+                if let Input::Cell(id) = dependency {
+                    if matches!(self.cell_result_required(&id)?.value, Value::Error(ref prev) if prev == &cause) {
+                        pending.push(id);
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Read an exact key or its typed range through the same names table.

@@ -274,7 +274,8 @@ fn set_union_fact_identity_survives_saved_plan_and_result_restarts() {
         "{sql}"
     );
     assert_eq!(
-        sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(").count(),
+        sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(")
+            .count(),
         1,
         "{sql}"
     );
@@ -467,7 +468,6 @@ fn compiled_engine_change_preserves_model_with_the_same_storage_and_semantics() 
     assert_eq!(fixture.runs(), 1);
 }
 
-
 #[test]
 fn utf8_comment_and_type_change_are_visible_on_the_same_owner() {
     let fixture = Fixture::new();
@@ -485,8 +485,15 @@ return Row
     let inspect = || {
         let mut command = fixture.command();
         command.env("TYPEQL_STORE_FILE", ":memory:");
-        let output = command.args(["inspect", "probe.Row", "--json"]).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let output = command
+            .args(["inspect", "probe.Row", "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         report["columns"]
             .as_array()
@@ -496,9 +503,29 @@ return Row
             .collect::<Vec<_>>()
     };
     fs::write(&path, source).unwrap();
-    assert_eq!(inspect(), [(json!("a"), json!("String")), (json!("b"), json!("String")), (json!("c"), json!("String"))]);
-    fs::write(&path, source.replace("--- baseline", "--- жжжжж").replace("c\", tq.String", "c\", tq.Integer")).unwrap();
-    assert_eq!(inspect(), [(json!("a"), json!("String")), (json!("b"), json!("String")), (json!("c"), json!("Integer"))]);
+    assert_eq!(
+        inspect(),
+        [
+            (json!("a"), json!("String")),
+            (json!("b"), json!("String")),
+            (json!("c"), json!("String"))
+        ]
+    );
+    fs::write(
+        &path,
+        source
+            .replace("--- baseline", "--- жжжжж")
+            .replace("c\", tq.String", "c\", tq.Integer"),
+    )
+    .unwrap();
+    assert_eq!(
+        inspect(),
+        [
+            (json!("a"), json!("String")),
+            (json!("b"), json!("String")),
+            (json!("c"), json!("Integer"))
+        ]
+    );
 }
 
 #[test]
@@ -528,5 +555,8 @@ fn public_cli_uses_an_unrelated_project() {
         .output()
         .unwrap();
     assert!(!obsolete.status.success());
-    assert_eq!(String::from_utf8_lossy(&obsolete.stderr), "typeql-lsp: usage: typeql sql [--json]\n");
+    assert_eq!(
+        String::from_utf8_lossy(&obsolete.stderr),
+        "typeql-lsp: usage: typeql sql [--json]\n"
+    );
 }

@@ -399,7 +399,20 @@ fn d7_selected_name_cycles_keep_the_original_cause_and_repair_without_consumer_l
         ("demo/consumer.lua", consumer),
     ]);
     let bad = model.rebuild();
-    crate::diagnostic_messages::assert_errors(&bad, &["cyclic metric names: core.x -> core.y -> core.x"; 4]);
+    crate::diagnostic_messages::assert_errors(
+        &bad,
+        &["cyclic metric names: core.x -> core.y -> core.x"; 3],
+    );
+    let subjects = bad["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["metric"].as_str().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        subjects,
+        std::collections::BTreeSet::from(["core.x", "core.y", "out.dependent"])
+    );
     let x = read_metric(&model, &bad, "core", "x");
     let dependent = read_metric(&model, &bad, "out", "dependent");
     assert_eq!(

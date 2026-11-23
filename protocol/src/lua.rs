@@ -36,12 +36,30 @@ impl Tokens {
         if !tolerant && tree.root_node().has_error() {
             return None;
         }
-        fn visit(node: Node<'_>, source: &str, hash: &mut Sha256, spans: &mut Vec<(usize, usize)>, comments: &mut std::collections::BTreeMap<usize, String>) {
+        fn visit(
+            node: Node<'_>,
+            source: &str,
+            hash: &mut Sha256,
+            spans: &mut Vec<(usize, usize)>,
+            comments: &mut std::collections::BTreeMap<usize, String>,
+        ) {
             if node.kind() == "comment" {
                 let text = &source[node.byte_range()];
                 if let Some(doc) = text.strip_prefix("---").filter(|doc| !doc.contains('\n')) {
-                    if source[..node.start_byte()].rsplit('\n').next().unwrap_or("").trim().is_empty() {
-                        comments.insert(node.start_position().row + 1, doc.strip_prefix(' ').unwrap_or(doc).trim_end_matches('\r').into());
+                    if source[..node.start_byte()]
+                        .rsplit('\n')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .is_empty()
+                    {
+                        comments.insert(
+                            node.start_position().row + 1,
+                            doc.strip_prefix(' ')
+                                .unwrap_or(doc)
+                                .trim_end_matches('\r')
+                                .into(),
+                        );
                     }
                 }
             }
@@ -69,12 +87,20 @@ impl Tokens {
         hash.update(b"typeql-lua-tokens-v1");
         let mut spans = Vec::new();
         let mut comments = std::collections::BTreeMap::new();
-        visit(tree.root_node(), source, &mut hash, &mut spans, &mut comments);
+        visit(
+            tree.root_node(),
+            source,
+            &mut hash,
+            &mut spans,
+            &mut comments,
+        );
         let mut documentation = std::collections::BTreeMap::new();
         let mut block = Vec::new();
         let mut previous = 0;
         for (line, text) in &comments {
-            if *line != previous + 1 { block.clear(); }
+            if *line != previous + 1 {
+                block.clear();
+            }
             block.push(text.as_str());
             if !comments.contains_key(&(line + 1)) {
                 documentation.insert(line + 1, block.join("\n"));
@@ -84,16 +110,26 @@ impl Tokens {
         // Lua can report a multiline assignment at its closing expression.
         // Both boundaries address the same saved declaration, never a local
         // value or a different statement elsewhere in the file.
-        fn declarations(node: Node<'_>, adjacent: &std::collections::BTreeMap<usize, String>, output: &mut std::collections::BTreeMap<usize, String>) {
-            if (node.kind() == "field" || node.parent().is_some_and(|p| matches!(p.kind(), "chunk" | "block")))
-                && !matches!(node.kind(), "comment" | "hash_bang_line") {
+        fn declarations(
+            node: Node<'_>,
+            adjacent: &std::collections::BTreeMap<usize, String>,
+            output: &mut std::collections::BTreeMap<usize, String>,
+        ) {
+            if (node.kind() == "field"
+                || node
+                    .parent()
+                    .is_some_and(|p| matches!(p.kind(), "chunk" | "block")))
+                && !matches!(node.kind(), "comment" | "hash_bang_line")
+            {
                 if let Some(doc) = adjacent.get(&(node.start_position().row + 1)) {
                     output.insert(node.start_position().row + 1, doc.clone());
                     output.insert(node.end_position().row + 1, doc.clone());
                 }
             }
             let mut cursor = node.walk();
-            for child in node.named_children(&mut cursor) { declarations(child, adjacent, output); }
+            for child in node.named_children(&mut cursor) {
+                declarations(child, adjacent, output);
+            }
         }
         let mut declarations_docs = std::collections::BTreeMap::new();
         declarations(tree.root_node(), &documentation, &mut declarations_docs);
@@ -136,14 +172,27 @@ mod tests {
     fn documentation_is_adjacent_contiguous_and_lexical() {
         let source = "--- Привет 🐾\n--- second line\nns.first=value\n--- separated\n\nns.second=value\nlocal text=[[\n--- string content\n]]\nns.third=value\nns.fourth=value -- trailing\n--- final\nns.fifth=value\n";
         let tokens = Tokens::parse(source).unwrap();
-        assert_eq!(tokens.documentation.get(&3).map(String::as_str), Some("Привет 🐾\nsecond line"));
+        assert_eq!(
+            tokens.documentation.get(&3).map(String::as_str),
+            Some("Привет 🐾\nsecond line")
+        );
         assert!(!tokens.documentation.contains_key(&6));
         assert!(!tokens.documentation.contains_key(&10));
-        assert_eq!(tokens.documentation.get(&13).map(String::as_str), Some("final"));
+        assert_eq!(
+            tokens.documentation.get(&13).map(String::as_str),
+            Some("final")
+        );
         assert!(equivalent(source, &source.replace("Привет 🐾", "changed")));
-        let multiline = Tokens::parse("--- Multiline\nns.value=tq.metric(\n Row,\n String\n)\n").unwrap();
-        assert_eq!(multiline.documentation.get(&2).map(String::as_str), Some("Multiline"));
-        assert_eq!(multiline.documentation.get(&5).map(String::as_str), Some("Multiline"));
+        let multiline =
+            Tokens::parse("--- Multiline\nns.value=tq.metric(\n Row,\n String\n)\n").unwrap();
+        assert_eq!(
+            multiline.documentation.get(&2).map(String::as_str),
+            Some("Multiline")
+        );
+        assert_eq!(
+            multiline.documentation.get(&5).map(String::as_str),
+            Some("Multiline")
+        );
     }
     #[test]
     fn modules_with_untracked_inputs_or_mutations_are_conservative() {
@@ -198,16 +247,29 @@ impl Tokens {
         let mut edits = Vec::new();
         let mut start = (0, 0);
         let mut token = (0, 0);
-        for (i, j) in pairs.into_iter().chain([(self.spans.len(), next.spans.len())]) {
-            let a = self.spans.get(i).copied().unwrap_or((before.len(), before.len()));
-            let b = next.spans.get(j).copied().unwrap_or((after.len(), after.len()));
+        for (i, j) in pairs
+            .into_iter()
+            .chain([(self.spans.len(), next.spans.len())])
+        {
+            let a = self
+                .spans
+                .get(i)
+                .copied()
+                .unwrap_or((before.len(), before.len()));
+            let b = next
+                .spans
+                .get(j)
+                .copied()
+                .unwrap_or((after.len(), after.len()));
             let replaced_a = &self.spans[token.0..i];
             let replaced_b = &next.spans[token.1..j];
             let prefix = replaced_a.first().map_or(a.0, |s| s.0) - start.0;
             let suffix = a.0 - replaced_a.last().map_or(start.0, |s| s.1);
             let prefix = prefix.min(replaced_b.first().map_or(b.0, |s| s.0) - start.1);
             let suffix = suffix.min(b.0 - replaced_b.last().map_or(start.1, |s| s.1));
-            if let Some(edit) = position_edit(before, start.0..a.0, after, start.1..b.0, prefix, suffix) {
+            if let Some(edit) =
+                position_edit(before, start.0..a.0, after, start.1..b.0, prefix, suffix)
+            {
                 edits.push(edit);
             }
             start = (a.1, b.1);
@@ -232,7 +294,12 @@ fn position_edit(
     if first == second {
         return None;
     }
-    let prefix = first.iter().zip(second).take(prefix).take_while(|(x, y)| x == y).count();
+    let prefix = first
+        .iter()
+        .zip(second)
+        .take(prefix)
+        .take_while(|(x, y)| x == y)
+        .count();
     let prefix = before.floor_char_boundary(a.start + prefix) - a.start;
     a.start += prefix;
     b.start += prefix;
@@ -246,7 +313,10 @@ fn position_edit(
     let suffix = a.end - before.ceil_char_boundary(a.end - suffix);
     a.end -= suffix;
     b.end -= suffix;
-    Some(TokenEdit { before: a, after: b })
+    Some(TokenEdit {
+        before: a,
+        after: b,
+    })
 }
 
 fn matching_tokens(a: &Tokens, b: &Tokens, before: &str, after: &str) -> Vec<(usize, usize)> {
@@ -388,14 +458,21 @@ mod edit_tests {
         let before = "local a=1\nlocal b=2\nlocal c=3\nreturn a+b+c";
         let after = "-- shifted\nlocal a=9\nlocal b = 2\nlocal c=7\nreturn a+b+c";
         let edits = token_edits_recover(before, after).unwrap();
-        let replacements: Vec<_> = edits.iter()
+        let replacements: Vec<_> = edits
+            .iter()
             .filter(|edit| !edit.before.is_empty())
             .map(|edit| (&before[edit.before.clone()], &after[edit.after.clone()]))
             .collect();
         assert_eq!(replacements, [("1", "9"), ("3", "7")]);
         let prefixed = format!("-- привет\n{before}");
         let edits = token_edits_recover(before, &prefixed).unwrap();
-        assert_eq!(edits, [TokenEdit { before: 0..0, after: 0.."-- привет\n".len() }]);
+        assert_eq!(
+            edits,
+            [TokenEdit {
+                before: 0..0,
+                after: 0.."-- привет\n".len()
+            }]
+        );
         assert!(equivalent(before, &prefixed));
         assert!(!token_edits_recover(before, "local a=").unwrap().is_empty());
     }

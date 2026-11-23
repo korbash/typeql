@@ -343,7 +343,11 @@ mod tests {
         fs::write(root.join("typeql.local.json"), r#"{"library":"."}"#).unwrap();
         fs::write(root.join("sdk.json"), include_bytes!("../../sdk.json")).unwrap();
         let workspace = Workspace::load(&root).unwrap();
-        assert!(workspace.verify().unwrap_err().contains("typeql lock"));
+        let missing = fs::read(root.join("typeql.lock")).unwrap_err();
+        assert_eq!(
+            workspace.verify().unwrap_err(),
+            format!("typeql.lock: {missing}; run typeql lock")
+        );
         let lock = workspace.lock(false).unwrap();
         let bytes = fs::read(root.join("typeql.lock")).unwrap();
         assert_eq!(lock["source"], config["sdk"]["source"]);
@@ -359,7 +363,10 @@ mod tests {
         assert_eq!(bytes, fs::read(root.join("typeql.lock")).unwrap());
         config["sdk"]["source"] = "https://other.test/typeql".into();
         fs::write(root.join("typeql.json"), config.to_string()).unwrap();
-        assert!(workspace.verify().unwrap_err().contains("does not match"));
+        assert_eq!(
+            workspace.verify().unwrap_err(),
+            "typeql.lock does not match the SDK dependency in typeql.json; run typeql lock"
+        );
         assert!(workspace.lock(true).is_err());
         assert_eq!(bytes, fs::read(root.join("typeql.lock")).unwrap());
         workspace.lock(false).unwrap();
@@ -372,10 +379,10 @@ mod tests {
         workspace.lock(false).unwrap();
         config.as_object_mut().unwrap().remove("sdk");
         fs::write(root.join("typeql.json"), config.to_string()).unwrap();
-        assert!(workspace
-            .verify()
-            .unwrap_err()
-            .contains("requires an sdk declaration"));
+        assert_eq!(
+            workspace.verify().unwrap_err(),
+            "Generated typeql.lock requires an sdk declaration in typeql.json"
+        );
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -395,17 +402,20 @@ mod tests {
         let workspace = Workspace::load(&root).unwrap();
         workspace.verify().unwrap();
         fs::write(root.join("model.lua"), b"mixed version").unwrap();
-        assert!(workspace
-            .verify()
-            .unwrap_err()
-            .contains("checksum mismatch"));
+        assert_eq!(
+            workspace.verify().unwrap_err(),
+            "SDK model.lua checksum mismatch; reinstall the complete package"
+        );
         fs::write(root.join("model.lua"), b"original").unwrap();
         fs::write(
             root.join("typeql.lock"),
             json!({"version":env!("CARGO_PKG_VERSION"),"revision":"other"}).to_string(),
         )
         .unwrap();
-        assert!(workspace.verify().unwrap_err().contains("typeql.lock"));
+        assert_eq!(
+            workspace.verify().unwrap_err(),
+            "Installed SDK does not match typeql.lock; install its pinned revision or select a development checkout in typeql.local.json"
+        );
         fs::write(root.join("typeql.local.json"), r#"{"library":"."}"#).unwrap();
         workspace.verify().unwrap();
         fs::remove_dir_all(root).unwrap();
