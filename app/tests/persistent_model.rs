@@ -467,6 +467,40 @@ fn compiled_engine_change_preserves_model_with_the_same_storage_and_semantics() 
     assert_eq!(fixture.runs(), 1);
 }
 
+
+#[test]
+fn utf8_comment_and_type_change_are_visible_on_the_same_owner() {
+    let fixture = Fixture::new();
+    let source = r#"local tq = require("typeql")
+local p = tq.namespace("probe")
+p.Row = tq.dimension()
+local Row = p.Row:with_namespace(p)
+--- baseline
+Row:declare("a", tq.String)
+Row:declare("b", tq.String)
+Row:declare("c", tq.String)
+return Row
+"#;
+    let path = fixture.0.join("lua/demo/model.lua");
+    let inspect = || {
+        let mut command = fixture.command();
+        command.env("TYPEQL_STORE_FILE", ":memory:");
+        let output = command.args(["inspect", "probe.Row", "--json"]).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        report["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|column| (column["name"].clone(), column["type"]["name"].clone()))
+            .collect::<Vec<_>>()
+    };
+    fs::write(&path, source).unwrap();
+    assert_eq!(inspect(), [(json!("a"), json!("String")), (json!("b"), json!("String")), (json!("c"), json!("String"))]);
+    fs::write(&path, source.replace("--- baseline", "--- жжжжж").replace("c\", tq.String", "c\", tq.Integer")).unwrap();
+    assert_eq!(inspect(), [(json!("a"), json!("String")), (json!("b"), json!("String")), (json!("c"), json!("Integer"))]);
+}
+
 #[test]
 fn public_cli_uses_an_unrelated_project() {
     let fixture = Fixture::new();

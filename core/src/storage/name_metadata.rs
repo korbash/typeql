@@ -209,7 +209,7 @@ pub(crate) enum NameProvenance {
     ModuleReturn(DeclarationLocation),
     Composition,
     DisplayValue(DeclarationLocation),
-    PhysicalBinding,
+    PhysicalBinding(super::bindings::BindingKind),
     RecoveryDeclaration(Option<DeclarationLocation>),
     ImplementationColumn,
     ImplementationInput,
@@ -285,7 +285,7 @@ impl NameMetadata {
                 })
             }
             NameProvenance::CallResult { .. } => Some("call-output"),
-            NameProvenance::PhysicalBinding => Some("physical-binding"),
+            NameProvenance::PhysicalBinding(_) => Some("physical-binding"),
             NameProvenance::ImplementationColumn => Some("implementation-column"),
             NameProvenance::ImplementationInput => Some("implementation-input"),
             _ => None,

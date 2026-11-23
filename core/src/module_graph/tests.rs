@@ -39,21 +39,47 @@ fn invalid_materialized_columns_leave_the_saved_schema_readable() {
                     )
                 };
                 source(&mut graph, "@typeql:d", "valid")?;
-                graph.reject_module(
-                    Some("@typeql:bad"),
-                    site.clone(),
-                    None,
-                    None,
-                    "no metric missing",
+                let domain = graph.syntax_cell(DimensionInput::Address("@typeql:d".into()))?;
+                let broken = complete(CellFormula {
+                    operation: Operation::Error("invalid declaration".into()),
+                    inputs: vec![],
+                })?;
+                let column = complete(CellFormula {
+                    operation: Operation::Formula { unique: false },
+                    inputs: vec![
+                        crate::storage::CellInput::Cell(domain),
+                        crate::storage::CellInput::Cell(broken),
+                    ],
+                })?;
+                let key = crate::storage::CellNameKey::metric(
+                    "fixture",
+                    "bad",
+                    context.store.cell_dimension_domain(&domain)?.unwrap().key()?,
+                );
+                context.store.cell_put_name(
+                    &key,
+                    &CellName {
+                        cell: column,
+                        source: None,
+                        metadata: NameMetadata::fixture("model", None, None),
+                    },
                 )?;
-                let error = source(&mut graph, "@typeql:bad", "invalid").unwrap_err();
+                let error = graph.binding_source(
+                    &ExpressionSite {
+                        reference: "@typeql:invalid".into(),
+                        location: Some(site),
+                    },
+                    DimensionInput::Address("@typeql:d".into()),
+                    TableBinding { database: "main".into(), table: "invalid".into() },
+                    &DisplayScope { namespace: Some("fixture".into()), ..Default::default() },
+                ).unwrap_err();
                 drop(graph);
                 let schema = serde_json::to_value(crate::read_model::inspect_schema(&context.store)?).unwrap();
                 assert_eq!(
                     schema,
                     json!([{"schema":"main","table":"valid","name":"Row","fields":[]}])
                 );
-                assert_eq!(error.to_string(), "no metric missing");
+                assert_eq!(error.to_string(), "stored column must represent a metric");
                 Ok::<_, CoreError>(())
             })
         })
@@ -61,6 +87,52 @@ fn invalid_materialized_columns_leave_the_saved_schema_readable() {
     engine.saved_names_finish().unwrap();
     engine.command(crate::Transaction::Commit).unwrap();
 }
+
+#[test]
+fn failed_module_discards_new_binding_before_schema_reads() {
+    use crate::lua_boundary::{DimensionInput, DisplayScope, ExpressionSite, TableBinding};
+
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command(crate::Transaction::Begin).unwrap();
+    engine.saved_names_begin("valid").unwrap();
+    append_fixture(
+        &engine,
+        super::identity_tests::proven_fixture(json!({"records":[
+            {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0}
+        ]})),
+    )
+    .unwrap();
+    let materialize = |table: &str| {
+        engine.with(|| crate::context::with(|context| {
+            context.module_graph.borrow_mut().binding_source(
+                &ExpressionSite {
+                    reference: format!("@typeql:{table}"),
+                    location: None,
+                },
+                DimensionInput::Address("@typeql:d".into()),
+                TableBinding { database: "main".into(), table: table.into() },
+                &DisplayScope::default(),
+            )
+        })).unwrap();
+    };
+    materialize("valid");
+    engine.saved_name_scope_finish("valid", false).unwrap();
+    engine.saved_name_scope("failed", false, true).unwrap();
+    materialize("discarded");
+    // The owner receives this failure immediately after the module's Lua error.
+    engine.saved_name_failure("failed", false).unwrap();
+    engine.saved_names_finish().unwrap();
+    engine.command(crate::Transaction::Commit).unwrap();
+    engine.with(|| crate::context::with(|context| {
+        let schema = crate::read_model::inspect_schema(&context.store).unwrap();
+        assert_eq!(
+            serde_json::to_value(schema).unwrap(),
+            json!([{"schema":"main","table":"valid","name":"Row","fields":[]}]),
+        );
+        assert_eq!(context.store.physical_bindings().unwrap().len(), 1);
+    }));
+}
+
 #[test]
 fn lua_catalog_registration_is_retired() {
     let error = serde_json::from_value::<crate::lua_boundary::LuaRequest>(json!({
@@ -231,7 +303,9 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
                     database: "main".into(),
                     table: "updated".into(),
                 };
-                c.store.physical_put(&key, &binding)?;
+                let domain = source.domain.cell(&c.store)?;
+                let origin = NameOwner::from_module(binding.owner.clone());
+                c.store.stage_physical_binding(&key, domain, binding.contract, origin)?;
                 assert_eq!(c.store.stats().cells_created, before);
                 Ok(())
             })

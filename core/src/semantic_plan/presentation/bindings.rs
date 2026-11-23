@@ -1,7 +1,10 @@
 //! Request-local lowering of canonical physical contracts.
 use super::*;
 use crate::formula::ExpressionKind;
-use crate::storage::bindings::{columns, table_column_names, Contract, InverseBinding, Recovery, Storage};
+use crate::storage::bindings::{
+    columns, table_column_names, validate_direct_column_type, BindingKind, Contract, InverseBinding,
+    Recovery, Storage,
+};
 
 fn set_source(value: Value) -> Option<Source> {
     match value {
@@ -64,6 +67,10 @@ impl View<'_> {
         else {
             return Err("physical column must be a metric".into());
         };
+        if expression.is_none() {
+            // The selected view may have changed since the handle was published.
+            validate_direct_column_type(&name, &dtype.result)?;
+        }
         let kind = dtype.result.storage_kind()?;
         Ok(model::Column {
             name: name.clone(),
@@ -265,7 +272,7 @@ impl View<'_> {
         }
         let store = self.physical;
         let mut candidates = Vec::new();
-        for (key, binding) in store.physical_bindings()? {
+        for (key, binding) in store.published_bindings(BindingKind::Recovery)? {
             if let Contract::Recovery(recovery) = binding.contract {
                 let (target_formula, target) = self.load(&recovery.target.cell(store)?)?;
                 if let Some(source) = set_source(target.value) {

@@ -23,9 +23,11 @@ pub struct SyntaxPosition {
 }
 
 fn position(source: &str, byte: usize, point: Point) -> SyntaxPosition {
+    let start = source.floor_char_boundary(byte.saturating_sub(point.column));
+    let end = source.floor_char_boundary(byte);
     SyntaxPosition {
         line: point.row,
-        character: source[byte - point.column..byte].encode_utf16().count(),
+        character: source[start..end].encode_utf16().count(),
     }
 }
 

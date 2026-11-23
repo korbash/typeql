@@ -125,11 +125,11 @@ fn text(source: &str, node: Node<'_>) -> String {
 }
 
 fn utf16_position(source: &str, byte_offset: usize) -> Position {
-    let prefix = &source[..byte_offset.min(source.len())];
+    let prefix = &source[..source.floor_char_boundary(byte_offset)];
     let line_start = prefix.rfind('\n').map_or(0, |index| index + 1);
     Position {
         line: prefix.bytes().filter(|byte| *byte == b'\n').count(),
-        character: source[line_start..byte_offset.min(source.len())]
+        character: prefix[line_start..]
             .encode_utf16()
             .count(),
     }

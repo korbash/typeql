@@ -80,24 +80,7 @@ impl Graph {
                 &CellNameKey::Project(ProjectName::Binding(key.into())),
                 None,
             )?;
-            let owner = origin.declared_by.clone();
-            let factory = origin.is_factory();
-            c.store.physical_put(
-                key,
-                &PhysicalBinding {
-                    owner,
-                    factory,
-                    contract,
-                },
-            )?;
-            c.store.cell_put_name(
-                &CellNameKey::Project(ProjectName::Binding(key.into())),
-                &CellName {
-                    source: None,
-                    cell: domain.clone(),
-                    metadata: NameMetadata::new(origin, NameProvenance::PhysicalBinding),
-                },
-            )
+            c.store.stage_physical_binding(key, *domain, contract, origin)
         })
     }
     pub(super) fn binding_source(
@@ -160,6 +143,10 @@ impl Graph {
         self.require_binding_dimension(&domain, "catalog requires a dimension schema")?;
         let (selection, scope) = self.physical_selection(&domain, scope)?;
         let members = crate::context::with(|c| columns(&c.store, &selection))?;
+        let origin = crate::context::with(|c| c.store.name_owner(site.location.as_ref()))?;
+        // Row literals are physical data. They never participate in cell identity.
+        let key = binding_key(&("catalog", &origin.declared_by, &domain, &scope, &label))?;
+        let fields = self.prepare_binding_columns(&key, domain, selection, &members)?;
         let mut types = BTreeMap::new();
         for (name, cell) in &members {
             let result = crate::context::with(|c| c.store.cell_result_required(cell))?;
@@ -187,10 +174,6 @@ impl Graph {
                 }
             }
         }
-        let origin = crate::context::with(|c| c.store.name_owner(site.location.as_ref()))?;
-        // Row literals are physical data. They never participate in cell identity.
-        let key = binding_key(&("catalog", &origin.declared_by, &domain, &scope, &label))?;
-        let fields = self.prepare_binding_columns(&key, domain, selection, &members)?;
         let (domain_ref, selection_ref) = crate::context::with(|c| {
             Ok::<_, CoreError>((
                 c.store
@@ -237,7 +220,11 @@ impl Graph {
         };
         columns
             .iter()
-            .map(|(name, _)| {
+            .map(|(name, declared)| {
+                let value = crate::context::with(|c| c.store.cell_result_required(declared))?;
+                if let crate::semantic_plan::values::StaticType::Metric(dtype) = value.r#type {
+                    validate_direct_column_type(name, &dtype.result)?;
+                }
                 let field = complete(CellFormula {
                     operation: Operation::ImplementationColumn(name.clone()),
                     inputs: vec![CellInput::Cell(read), CellInput::Cell(selection)],
@@ -377,13 +364,21 @@ impl Graph {
             ))));
             inputs.push(CellInput::Name(Recovery::source_name(source)));
         }
-        let cell = complete(CellFormula {
-            operation: Operation::ImplementationRecovery {
-                binding: key,
-                recovery: Box::new(declaration),
-            },
-            inputs,
-        })?;
+        let operation = Operation::ImplementationRecovery {
+            binding: key.clone(),
+            recovery: Box::new(declaration),
+        };
+        let previous = store.cell_get_name(&name)?;
+        if let Some(root) = &previous {
+            if let Some(formula) = store.cell_formula(&root.cell)? {
+                if formula.operation == operation && formula.inputs.starts_with(&inputs) {
+                    // Keep the validated lookup dependencies through re-execution.
+                    // Changes to those names will still wake the ordinary users.
+                    inputs = formula.inputs;
+                }
+            }
+        }
+        let cell = complete(CellFormula { operation, inputs })?;
         store.cell_put_name(
             &name,
             &CellName {
@@ -395,6 +390,14 @@ impl Graph {
                 ),
             },
         )?;
+        if previous.is_some_and(|root| root.cell == cell) {
+            let binding = CellNameKey::Project(ProjectName::Binding(key));
+            if let Some(candidate) = store.cell_get_name(&binding)? {
+                // Reclaim this unchanged publication from the retiring module.
+                store.cell_put_name(&binding, &candidate)?;
+                return Ok(());
+            }
+        }
         self.affected_recoveries.insert(name);
         Ok(())
     }
@@ -470,12 +473,15 @@ impl Graph {
             let mut dependencies = BTreeMap::new();
             for key in &candidates {
                 match store.physical_validate_decoder(key, &declarations[key].2, available) {
-                    Ok(selected) => {
-                        dependencies.insert(key.clone(), selected);
+                    Ok(check) if check.ambiguities.is_empty() => {
+                        dependencies.insert(key.clone(), check.dependencies);
+                    }
+                    Ok(check) => {
+                        failures.insert(key.clone(), check.ambiguities);
                     }
                     Err(error) if error.invalidates_command() => return Err(error),
                     Err(error) => {
-                        failures.insert(key.clone(), error);
+                        failures.insert(key.clone(), vec![error]);
                     }
                 }
             }
@@ -485,33 +491,39 @@ impl Graph {
             // Missing or cyclic lookup dependencies may eliminate an apparent
             // ambiguity. Even when all failures are ambiguous, exclude those
             // whose ambiguity relies on valid candidates before their users.
-            let hard_failure = failures.values().any(|error| inverse_ambiguity(error).is_none());
-            let rejected_now = failures
-                .iter()
-                .filter_map(|(key, error)| match inverse_ambiguity(error) {
-                    None => Some(key.clone()),
-                    Some((binding, candidates))
-                        if !hard_failure
+            let hard_failure = failures
+                .values()
+                .flatten()
+                .any(|error| inverse_ambiguity(error).is_none());
+            let mut rejected_now = BTreeMap::new();
+            for (key, errors) in &failures {
+                let cause = errors.iter().find(|error| match inverse_ambiguity(error) {
+                    None => true,
+                    Some((binding, ambiguous)) => {
+                        !hard_failure
                             && binding == key
-                            && candidates
+                            && ambiguous
                                 .iter()
                                 .filter(|candidate| {
                                     *candidate == key || !failures.contains_key(*candidate)
                                 })
                                 .count()
-                                >= 2 =>
-                    {
-                        Some(key.clone())
+                                >= 2
                     }
-                    _ => None,
-                })
-                .collect::<BTreeSet<_>>();
-            // Mutually ambiguous selections have no unique provider.
-            for (key, error) in failures {
-                if rejected_now.is_empty() || rejected_now.contains(&key) {
-                    candidates.remove(&key);
-                    rejected.insert(key, error);
+                });
+                if let Some(cause) = cause {
+                    rejected_now.insert(key.clone(), cause.clone());
                 }
+            }
+            // Mutually ambiguous selections have no unique provider.
+            if rejected_now.is_empty() {
+                rejected_now.extend(failures.into_iter().map(|(key, errors)| {
+                    (key, errors.into_iter().next().expect("at least one lookup failure"))
+                }));
+            }
+            for (key, error) in rejected_now {
+                candidates.remove(&key);
+                rejected.insert(key, error);
             }
         };
         for (key, column_error) in column_failures {
@@ -522,10 +534,11 @@ impl Graph {
                     store.physical_is_published(key)
                 }
             };
-            let error = store
-                .physical_validate_decoder(&key, &declarations[&key].2, available)
-                .err()
-                .unwrap_or(column_error);
+            let error = match store.physical_validate_decoder(&key, &declarations[&key].2, available) {
+                Ok(check) => check.ambiguities.into_iter().next().unwrap_or(column_error),
+                Err(error) if error.invalidates_command() => return Err(error),
+                Err(error) => error,
+            };
             rejected.insert(key, error);
         }
         for (key, (name, mut root, recovery)) in declarations {

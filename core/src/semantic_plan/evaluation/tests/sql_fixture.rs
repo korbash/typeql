@@ -2,7 +2,7 @@ use super::*;
 use crate::semantic_plan::{identity::BuiltinKind, presentation};
 use crate::storage::{
     bindings::{
-        BindingCell, Contract, PhysicalBinding, Recovery, Representation, Storage,
+        BindingCell, Contract, Recovery, Representation, Storage,
     },
     CellName, NameMetadata, NameOwner, NameProvenance, Store,
 };
@@ -111,7 +111,7 @@ fn bind(
     let key = format!("fixture:{}", domain.hash()?);
     let read_key = format!("{key}:read");
     let scope = crate::scope::FileScope { imports: vec![] };
-    let owner = "sql_fixture".to_owned();
+    let owner = NameOwner::from_module("sql_fixture");
     let read = synthetic(
         store,
         &read_key,
@@ -293,35 +293,31 @@ fn bind(
     let target_selection = selection(store, &format!("{key}:target"), &target_fields)?;
     let decoded_selection = selection(store, &format!("{key}:decoded"), &decoded)?;
     let represented_selection = selection(store, &format!("{read_key}:represented"), &represented)?;
-    store.physical_put(
+    store.stage_physical_binding(
         &read_key,
-        &PhysicalBinding {
-            owner: owner.clone(),
-            factory: false,
-            contract: Contract::Representation(Representation {
-                domain: named(store, &read_key, "domain", target)?,
-                selection: named(store, &read_key, "selection", represented_selection)?,
-                scope: scope.clone(),
-                storage,
-            }),
-        },
+        target,
+        Contract::Representation(Representation {
+            domain: named(store, &read_key, "domain", target)?,
+            selection: named(store, &read_key, "selection", represented_selection)?,
+            scope: scope.clone(),
+            storage,
+        }),
+        owner.clone(),
     )?;
-    store.physical_put(
+    store.stage_physical_binding(
         &key,
-        &PhysicalBinding {
-            owner,
-            factory: false,
-            contract: Contract::Recovery(Recovery {
-                target: named(store, &key, "target", target)?,
-                target_selection: named(store, &key, "target_selection", target_selection)?,
-                target_view: scope.clone(),
-                identity: identity.into(),
-                decoded: named(store, &key, "decoded", read)?,
-                decoded_selection: named(store, &key, "decoded_selection", decoded_selection)?,
-                decoded_view: scope,
-                sources: [("rows".into(), read_key)].into(),
-            }),
-        },
+        target,
+        Contract::Recovery(Recovery {
+            target: named(store, &key, "target", target)?,
+            target_selection: named(store, &key, "target_selection", target_selection)?,
+            target_view: scope.clone(),
+            identity: identity.into(),
+            decoded: named(store, &key, "decoded", read)?,
+            decoded_selection: named(store, &key, "decoded_selection", decoded_selection)?,
+            decoded_view: scope,
+            sources: [("rows".into(), read_key)].into(),
+        }),
+        owner,
     )
 }
 

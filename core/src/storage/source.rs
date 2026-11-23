@@ -10,8 +10,6 @@ pub(super) struct Analysis {
 pub(super) struct PositionMap {
     from: String,
     to: String,
-    a: Tokens,
-    b: Tokens,
     edits: Vec<typeql_protocol::lua::TokenEdit>,
 }
 impl Store {
@@ -74,6 +72,7 @@ impl Store {
         if a.hash != b.hash {
             return Ok(());
         }
+        let edits = a.position_edits(b, before, after);
         let starts = std::iter::once(0)
             .chain(before.match_indices('\n').map(|(i, _)| i + 1))
             .collect::<Vec<_>>();
@@ -93,7 +92,7 @@ impl Store {
             let Some(byte) = starts.get(location.line.saturating_sub(1) as usize) else {
                 continue;
             };
-            let byte = a.map_byte(b, *byte).min(after.len());
+            let byte = map_source_byte(&edits, after, *byte, false, false, false);
             let line = next_starts.partition_point(|start| *start <= byte);
             let doc = candidate
                 .metadata
@@ -180,19 +179,8 @@ impl Store {
             Ok(file.locations_source.zip(current).filter(|(a, b)| a != b))
         })?;
         let map = sources.and_then(|(from, to)| {
-            let a = Tokens::recovering(&from)?;
-            let b = Tokens::recovering(&to)?;
-            {
-                let edits =
-                    typeql_protocol::lua::token_edits_recover(&from, &to).unwrap_or_default();
-                Some(std::sync::Arc::new(PositionMap {
-                    from,
-                    to,
-                    a,
-                    b,
-                    edits,
-                }))
-            }
+            let edits = typeql_protocol::lua::token_edits_recover(&from, &to)?;
+            Some(std::sync::Arc::new(PositionMap { from, to, edits }))
         });
         self.position_cache.borrow_mut().insert(path, map.clone());
         Ok(map)
@@ -409,59 +397,20 @@ impl Store {
         file: &FileRecord,
         next: Option<&str>,
     ) -> Result<()> {
-        let mut regions = self.regions_for_file(&file.path)?;
-        if let Some((a, b)) = file
-            .locations_source
-            .as_deref()
-            .zip(file.source.as_deref())
-            .filter(|(a, b)| a != b)
-            .and_then(|(a, b)| Tokens::parse(a).zip(Tokens::parse(b)))
-            .filter(|(a, b)| a.hash == b.hash)
-        {
-            for (_, region) in &mut regions {
-                region.start = a.map_byte(&b, region.start);
-                region.end = a.map_end_byte(&b, region.end);
-                region.location_byte = region.location_byte.map(|byte| a.map_byte(&b, byte));
-            }
+        let regions = self.regions_for_file(&file.path)?;
+        if regions.is_empty() {
+            return Ok(());
         }
         let edits = file
-            .source
+            .locations_source
             .as_deref()
+            .or(file.source.as_deref())
             .zip(next)
-            .and_then(|(before, after)| typeql_protocol::lua::token_edits_recover(before, after));
-        let map = |byte: usize, end: bool, empty: bool| {
-            let mut delta = 0isize;
-            for edit in edits.iter().flatten() {
-                if byte < edit.before.start {
-                    break;
-                }
-                if edit.before.is_empty() && byte == edit.before.start {
-                    return if empty {
-                        if end {
-                            edit.after.end
-                        } else {
-                            edit.after.start
-                        }
-                    } else if end {
-                        edit.after.start
-                    } else {
-                        edit.after.end
-                    };
-                }
-                if byte == edit.before.end {
-                    return edit.after.end;
-                }
-                if byte < edit.before.end {
-                    return if end {
-                        edit.after.end
-                    } else {
-                        edit.after.start
-                    };
-                }
-                delta += edit.after.len() as isize - edit.before.len() as isize;
-            }
-            byte.saturating_add_signed(delta)
-        };
+            .and_then(|(before, after)| typeql_protocol::lua::token_edits_recover(before, after))
+            .unwrap_or_default();
+        let map = |byte, end, empty| next.map_or(byte, |source| {
+            map_source_byte(&edits, source, byte, false, end, empty)
+        });
         self.write(|tx| {
             let mut table = tx
                 .open_table(REGIONS)
@@ -470,12 +419,12 @@ impl Store {
                 let empty = region.start == region.end;
                 let location = map(region.location_byte.unwrap_or(region.start), false, false);
                 region.start = map(region.start, false, empty);
-                region.end = map(region.end, true, empty);
+                region.end = map(region.end, true, empty).max(region.start);
                 region.location_byte = Some(location);
                 region.line = next.map_or(region.line, |source| {
-                    source[..location.min(source.len())]
-                        .bytes()
-                        .filter(|b| *b == b'\n')
+                    source.as_bytes()[..location]
+                        .iter()
+                        .filter(|b| **b == b'\n')
                         .count() as u64
                         + 1
                 });
@@ -549,6 +498,88 @@ mod propagation_tests {
         assert_eq!((code.line, code.last), (2, 4));
         assert_eq!(db.stats().object_writes, 0);
         std::fs::remove_file(path).unwrap();
+    }
+
+
+    #[test]
+    fn source_regions_follow_utf8_trivia_and_token_edits() -> Result<()> {
+        let original = "local tq = require(\"typeql\")\nlocal p = tq.namespace(\"probe\")\np.Row = tq.dimension()\nlocal Row = p.Row:with_namespace(p)\n--- baseline\nRow:declare(\"a\", tq.String)\nRow:declare(\"b\", tq.String)\nRow:declare(\"c\", tq.String)\nreturn Row\n";
+        let changed = original.replace("--- baseline", "--- жжжжж").replace("c\", tq.String", "c\", tq.Integer");
+        let pairs = [
+            (original.to_owned(), changed.clone()),
+            (changed, original.to_owned()),
+            (
+                "-- Привет 🐾\nlocal label = 'русский'\nstate.answer = label\nreturn label\n".into(),
+                "-- Привёт🦊!\nlocal label = 'русский!'\nstate.answer = label\nreturn label\n".into(),
+            ),
+            (
+                "-- ASCII\nlocal имя = 'a'\nstate.answer = имя\nreturn имя\n".into(),
+                "-- кириллица\nlocal имя2 = 'ж'\nstate.answer = имя2\nreturn имя2\n".into(),
+            ),
+            (
+                "-- notice\nlocal label = 'ascii'\nstate.answer = label\nreturn label\n".into(),
+                "-- заметка\nlocal метка = 'привет'\nstate.answer = метка\nreturn метка\n".into(),
+            ),
+            (
+                "-- заметка\nlocal метка = 'привет'\nstate.answer = метка\nreturn метка\n".into(),
+                "-- notice\nlocal label = 'ascii'\nstate.answer = label\nreturn label\n".into(),
+            ),
+        ];
+        for (before, after) in pairs {
+            let edits = typeql_protocol::lua::token_edits_recover(&before, &after).unwrap();
+            for (source, target, reverse) in [(&before, &after, false), (&after, &before, true)] {
+                for byte in 0..=source.len() {
+                    for end in [false, true] {
+                        let mapped = map_source_byte(&edits, target, byte, reverse, end, false);
+                        assert!(target.is_char_boundary(mapped), "{source} → {target}: {byte} → {mapped}");
+                    }
+                }
+            }
+            let db = Store::memory().unwrap();
+            let path = "/virtual/positions.lua".to_owned();
+            let file = FileRecord {
+                path: path.clone(),
+                source: Some(before.clone()),
+                locations_source: Some(before.clone()),
+                disk_hash: None,
+                active_hash: None,
+                semantic_hash: None,
+                constructor: None,
+                syntax: Vec::new(),
+            };
+            let before_lines = before.split_inclusive('\n').collect::<Vec<_>>();
+            for (index, line) in before_lines.iter().enumerate() {
+                if !line.starts_with("Row:declare") && !line.starts_with("state.answer") {
+                    continue;
+                }
+                let start = before_lines[..index].iter().map(|line| line.len()).sum::<usize>();
+                let id = (index as u64).to_be_bytes();
+                let data = rmp_serde::to_vec(&Region {
+                    file: path.clone(),
+                    start,
+                    end: start + line.trim_end().len(),
+                    line: index as u64 + 1,
+                    location_byte: Some(start),
+                }).unwrap();
+                db.write(|tx| {
+                    tx.open_table(REGIONS).unwrap().insert(id.as_slice(), data.as_slice()).unwrap();
+                    tx.open_multimap_table(REGION_FILES).unwrap().insert(path.as_str(), id.as_slice()).unwrap();
+                    Ok(())
+                })?;
+            }
+            db.update_source_regions(&file, Some(&after))?;
+            for (_, region) in db.regions_for_file(&path)? {
+                let line = region.line as usize;
+                let lines = after.split_inclusive('\n').collect::<Vec<_>>();
+                let expected = lines[line - 1].trim_end();
+                assert!(expected.starts_with("Row:declare") || expected.starts_with("state.answer"), "{after}");
+                assert!(after.is_char_boundary(region.location_byte.unwrap()), "{after}");
+                assert!(after.is_char_boundary(region.start), "{after}");
+                assert!(after.is_char_boundary(region.end), "{after}");
+                assert_eq!(&after[region.start..region.end], expected);
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -675,41 +706,52 @@ mod propagation_tests {
 
 impl Store {}
 
-impl PositionMap {
-    fn offset(&self, byte: usize, reverse: bool, end: bool) -> usize {
-        let (a, b) = if reverse {
-            (&self.b, &self.a)
+fn map_source_byte(
+    edits: &[typeql_protocol::lua::TokenEdit],
+    target: &str,
+    byte: usize,
+    reverse: bool,
+    end: bool,
+    empty: bool,
+) -> usize {
+    let ranges = |edit: &typeql_protocol::lua::TokenEdit| {
+        if reverse {
+            (edit.after.clone(), edit.before.clone())
         } else {
-            (&self.a, &self.b)
-        };
-        if a.hash == b.hash {
-            return if end {
-                a.map_end_byte(b, byte)
-            } else {
-                a.map_byte(b, byte)
-            };
+            (edit.before.clone(), edit.after.clone())
         }
-        let mut delta = 0isize;
-        for edit in &self.edits {
-            let (from, to) = if reverse {
-                (&edit.after, &edit.before)
-            } else {
-                (&edit.before, &edit.after)
-            };
-            if byte < from.start {
-                break;
-            }
-            if byte <= from.end {
-                return if end || byte == from.end {
-                    to.end
-                } else {
-                    to.start
-                };
-            }
-            delta += to.len() as isize - from.len() as isize;
+    };
+    let index = edits.partition_point(|edit| ranges(edit).0.end < byte);
+    if let Some(edit) = edits.get(index) {
+        let (from, to) = ranges(edit);
+        if from.is_empty() && byte == from.start {
+            // Ends stay left of insertions. An empty original region spans the
+            // insertion so neither end crosses the other.
+            return if end == empty { to.end } else { to.start };
         }
-        byte.saturating_add_signed(delta)
+        if byte == from.start {
+            return to.start;
+        }
+        if byte == from.end {
+            return to.end;
+        }
+        if from.contains(&byte) {
+            return if end { to.end } else { to.start };
+        }
     }
+    let delta = index.checked_sub(1).map_or(0, |previous| {
+        let (from, to) = ranges(&edits[previous]);
+        to.end as isize - from.end as isize
+    });
+    let mapped = byte.saturating_add_signed(delta).min(target.len());
+    if end {
+        target.ceil_char_boundary(mapped)
+    } else {
+        target.floor_char_boundary(mapped)
+    }
+}
+
+impl PositionMap {
     fn line(&self, line: u64, reverse: bool) -> u64 {
         let (from, to) = if reverse {
             (&self.to, &self.from)
@@ -721,7 +763,7 @@ impl PositionMap {
             .take(line.saturating_sub(1) as usize)
             .map(str::len)
             .sum();
-        to.as_bytes()[..self.offset(byte, reverse, false).min(to.len())]
+        to.as_bytes()[..map_source_byte(&self.edits, to, byte, reverse, false, false)]
             .iter()
             .filter(|&&b| b == b'\n')
             .count() as u64

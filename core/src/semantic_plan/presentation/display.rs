@@ -203,7 +203,7 @@ impl View<'_> {
     }
 
     pub(super) fn reference_kind(&self, mut dtype: &Type) -> Result<Option<StorageKind>> {
-        let contracts = self.physical.physical_bindings()?;
+        let contracts = self.physical.published_bindings(crate::storage::bindings::BindingKind::Recovery)?;
         loop {
             let requested = Domain::typed(dtype.clone());
             let mut kind = None;

@@ -7,7 +7,7 @@ mod saved_types;
 mod recovery_rebuild;
 #[path = "../examples/support/sql.rs"]
 mod sql_execution;
-use crate::diagnostic_messages::has_error;
+use crate::diagnostic_messages::{has_error, messages};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -708,6 +708,68 @@ fn d9_saved_inspection_is_the_display_path() {
         assert_eq!(report["errors"].as_array().unwrap().len(), 1);
         assert_eq!(report["errors"][0]["message"], format!("tq.{removed} is not part of the API"));
     }
+}
+
+
+
+#[test]
+fn direct_binding_columns_with_two_nominal_bases_require_a_discriminator() {
+    let model = Model::new(&[("demo/model.lua", r#"
+local tq = require('typeql')
+local ns = tq.namespace('direct')
+ns.User = tq.dimension()
+ns.Bot = tq.dimension()
+ns.Row = tq.dimension()
+local row = ns.Row:with_namespace(ns)
+row:declare('actor', ns.User | ns.Bot)
+row:materialized_as{database='main',table='actors'}
+tq.catalog{schema=row, rows={}}
+return row
+"#)]);
+    let report = model.rebuild();
+    assert_eq!(
+        messages(&report["errors"]).collect::<Vec<_>>(),
+        [
+            "physical column actor needs a discriminator for facts from multiple nominal bases",
+            "physical column actor needs a discriminator for facts from multiple nominal bases",
+        ],
+        "{}", report["errors"]
+    );
+}
+
+
+#[test]
+fn published_table_revalidates_a_column_that_gains_a_second_nominal_base() {
+    let schema = r#"
+local tq = require('typeql')
+local ns = tq.namespace('hot')
+ns.Row = tq.dimension()
+ns.User = tq.dimension()
+ns.Bot = tq.dimension()
+ns.Row:with_namespace(ns):declare('actor', ns.User)
+return true
+"#;
+    let model = Model::new(&[
+        ("demo/model.lua", "require('demo.schema'); require('demo.storage'); return true"),
+        ("demo/schema.lua", schema),
+        ("demo/storage.lua", r#"
+local schema = require('typeql').namespace('hot')
+return schema.Row:with_namespace(schema):materialized_as{database='main',table='source'}
+"#),
+    ]);
+    let baseline = model.command(&["schema"]);
+    assert!(baseline.status.success(), "{baseline:?}");
+    let baseline: Value = serde_json::from_slice(&baseline.stdout).unwrap();
+    assert_eq!(baseline[0]["fields"][0]["returns"], "User");
+    let view = schema.replace(":declare('actor', ns.User)", ":declare('actor', ns.User | ns.Bot)");
+    let edit = model.save("demo/schema.lua", &view);
+    assert_eq!(edit["attempt"]["modules"], json!(["demo.schema"]));
+    let changed = model.command(&["schema"]);
+    assert_eq!(changed.status.code(), Some(1), "{changed:?}");
+    assert_eq!(
+        String::from_utf8(changed.stderr).unwrap(),
+        "typeql-lsp: physical column actor needs a discriminator for facts from multiple nominal bases\n"
+    );
 }
 
 #[test]

@@ -403,13 +403,13 @@ pub(crate) fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreErro
             values::{StaticType, Value as OwnedValue},
             Type,
         },
-        storage::bindings::{columns, Contract},
+        storage::bindings::{columns, validate_direct_column_type, BindingKind, Contract},
         type_presentation,
     };
     let null = Type::builtin(BuiltinKind::Null);
     let mut tables = Vec::new();
     let mut evaluator = crate::module_graph::cell_evaluator()?;
-    for (_, binding) in store.physical_bindings()? {
+    for (_, binding) in store.published_bindings(BindingKind::Table)? {
         let Contract::Representation(rep) = binding.contract else {
             continue;
         };
@@ -451,6 +451,7 @@ pub(crate) fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreErro
             else {
                 return Err("physical column must be a metric".into());
             };
+            validate_direct_column_type(&name, &dtype.result)?;
             let data_type = crate::semantics::scalar(&dtype.result, &null, false)?.dtype;
             fields.push(SchemaField {
                 column: name.to_uppercase(),

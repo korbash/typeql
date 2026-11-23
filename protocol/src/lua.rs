@@ -107,31 +107,6 @@ impl Tokens {
     pub fn boundary(&self, byte: usize) -> usize {
         self.spans.partition_point(|(_, end)| *end <= byte)
     }
-    pub fn map_byte(&self, next: &Self, byte: usize) -> usize {
-        self.map_boundary(next, byte, false)
-    }
-    /// Exclusive range ends stay attached to the preceding token.
-    pub fn map_end_byte(&self, next: &Self, byte: usize) -> usize {
-        self.map_boundary(next, byte, true)
-    }
-    fn map_boundary(&self, next: &Self, byte: usize, end_boundary: bool) -> usize {
-        let i = self.spans.partition_point(|(_, end)| {
-            if end_boundary {
-                *end < byte
-            } else {
-                *end <= byte
-            }
-        });
-        match (self.spans.get(i), next.spans.get(i)) {
-            (Some(&(start, end)), Some(&(new_start, new_end))) => {
-                new_start
-                    + byte
-                        .saturating_sub(start)
-                        .min((end - start).min(new_end - new_start))
-            }
-            _ => next.spans.last().map_or(0, |s| s.1),
-        }
-    }
 }
 pub fn fingerprint(source: &str) -> String {
     Tokens::parse(source)
@@ -199,30 +174,84 @@ mod tests {
         assert!(!equivalent("local x=", "local x= "));
         assert!(!equivalent("return a.b", "return ab"));
         assert!(!equivalent("return [[a b]]", "return [[a  b]]"));
-        let old = Tokens::parse(a).unwrap();
-        let new = Tokens::parse(b).unwrap();
-        assert_eq!(&b[old.map_byte(&new, a.rfind('x').unwrap())..], "x");
-        let old = Tokens::parse("local x=1\nreturn x").unwrap();
-        let next = Tokens::parse("-- heading\nlocal x = 1\nreturn x").unwrap();
-        assert_eq!(old.map_end_byte(&next, 9), 22);
     }
 }
 
-/// A token edit, with byte ranges in both versions. Trivia has no edits.
+/// A positional edit with UTF-8 boundaries in both versions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TokenEdit {
     pub before: std::ops::Range<usize>,
     pub after: std::ops::Range<usize>,
 }
-/// Compare token streams with a bounded Myers diff. Small edits cost O(ND),
-/// independent edits stay independent, and a large rewrite falls back to one
-/// conservative range instead of spending quadratic time in the editor.
+/// Align tokens with a bounded Myers diff, then map changes between aligned
+/// tokens, including trivia. Source identity is still determined by the token
+/// hash. Large rewrites use the common tokens at either end as anchors.
 pub fn token_edits_recover(before: &str, after: &str) -> Option<Vec<TokenEdit>> {
     let a = Tokens::parse_mode(before, true)?;
     let b = Tokens::parse_mode(after, true)?;
-    if a.hash == b.hash {
-        return Some(Vec::new());
+    Some(a.position_edits(&b, before, after))
+}
+
+impl Tokens {
+    pub fn position_edits(&self, next: &Self, before: &str, after: &str) -> Vec<TokenEdit> {
+        let pairs = matching_tokens(self, next, before, after);
+        let mut edits = Vec::new();
+        let mut start = (0, 0);
+        let mut token = (0, 0);
+        for (i, j) in pairs.into_iter().chain([(self.spans.len(), next.spans.len())]) {
+            let a = self.spans.get(i).copied().unwrap_or((before.len(), before.len()));
+            let b = next.spans.get(j).copied().unwrap_or((after.len(), after.len()));
+            let replaced_a = &self.spans[token.0..i];
+            let replaced_b = &next.spans[token.1..j];
+            let prefix = replaced_a.first().map_or(a.0, |s| s.0) - start.0;
+            let suffix = a.0 - replaced_a.last().map_or(start.0, |s| s.1);
+            let prefix = prefix.min(replaced_b.first().map_or(b.0, |s| s.0) - start.1);
+            let suffix = suffix.min(b.0 - replaced_b.last().map_or(start.1, |s| s.1));
+            if let Some(edit) = position_edit(before, start.0..a.0, after, start.1..b.0, prefix, suffix) {
+                edits.push(edit);
+            }
+            start = (a.1, b.1);
+            token = (i + 1, j + 1);
+        }
+        edits
     }
+}
+
+fn position_edit(
+    before: &str,
+    mut a: std::ops::Range<usize>,
+    after: &str,
+    mut b: std::ops::Range<usize>,
+    prefix: usize,
+    suffix: usize,
+) -> Option<TokenEdit> {
+    // Keep replacements whole when the changed text is inside a token.
+    // The start and end of that token must map to the new token boundaries.
+    let first = &before.as_bytes()[a.clone()];
+    let second = &after.as_bytes()[b.clone()];
+    if first == second {
+        return None;
+    }
+    let prefix = first.iter().zip(second).take(prefix).take_while(|(x, y)| x == y).count();
+    let prefix = before.floor_char_boundary(a.start + prefix) - a.start;
+    a.start += prefix;
+    b.start += prefix;
+    let suffix = first[prefix..]
+        .iter()
+        .rev()
+        .zip(second[prefix..].iter().rev())
+        .take(suffix)
+        .take_while(|(x, y)| x == y)
+        .count();
+    let suffix = a.end - before.ceil_char_boundary(a.end - suffix);
+    a.end -= suffix;
+    b.end -= suffix;
+    Some(TokenEdit { before: a, after: b })
+}
+
+fn matching_tokens(a: &Tokens, b: &Tokens, before: &str, after: &str) -> Vec<(usize, usize)> {
+    let before = before.as_bytes();
+    let after = after.as_bytes();
     let eq = |i: usize, j: usize| {
         before[a.spans[i].0..a.spans[i].1] == after[b.spans[j].0..b.spans[j].1]
     };
@@ -294,31 +323,7 @@ pub fn token_edits_recover(before: &str, after: &str) -> Option<Vec<TokenEdit>> 
         pairs.extend(tail);
     }
     pairs.extend((0..suffix).map(|i| (a.spans.len() - suffix + i, b.spans.len() - suffix + i)));
-    pairs.push((a.spans.len(), b.spans.len()));
-    let bytes = |spans: &[(usize, usize)], start: usize, end: usize, len: usize| {
-        let from = spans.get(start).map_or(len, |s| s.0);
-        let to = if start == end { from } else { spans[end - 1].1 };
-        from..to
-    };
-    let (mut i, mut j) = (0, 0);
-    let mut edits = Vec::new();
-    for (x, y) in pairs {
-        if x > i || y > j {
-            edits.push(TokenEdit {
-                before: bytes(&a.spans, i, x, before.len()),
-                after: bytes(&b.spans, j, y, after.len()),
-            });
-        }
-        i = x + 1;
-        j = y + 1;
-    }
-    if edits.is_empty() {
-        edits.push(TokenEdit {
-            before: 0..before.len(),
-            after: 0..after.len(),
-        });
-    }
-    Some(edits)
+    pairs
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -379,17 +384,19 @@ pub fn statements(source: &str) -> Option<Vec<Statement>> {
 mod edit_tests {
     use super::*;
     #[test]
-    fn token_diff_keeps_independent_changes_separate_and_ignores_trivia() {
+    fn token_diff_keeps_independent_changes_and_tracks_trivia() {
         let before = "local a=1\nlocal b=2\nlocal c=3\nreturn a+b+c";
         let after = "-- shifted\nlocal a=9\nlocal b = 2\nlocal c=7\nreturn a+b+c";
         let edits = token_edits_recover(before, after).unwrap();
-        assert_eq!(edits.len(), 2);
-        assert_eq!(&before[edits[0].before.clone()], "1");
-        assert_eq!(&after[edits[0].after.clone()], "9");
-        assert_eq!(&before[edits[1].before.clone()], "3");
-        assert!(token_edits_recover(before, &format!("-- hello\n{before}"))
-            .unwrap()
-            .is_empty());
+        let replacements: Vec<_> = edits.iter()
+            .filter(|edit| !edit.before.is_empty())
+            .map(|edit| (&before[edit.before.clone()], &after[edit.after.clone()]))
+            .collect();
+        assert_eq!(replacements, [("1", "9"), ("3", "7")]);
+        let prefixed = format!("-- привет\n{before}");
+        let edits = token_edits_recover(before, &prefixed).unwrap();
+        assert_eq!(edits, [TokenEdit { before: 0..0, after: 0.."-- привет\n".len() }]);
+        assert!(equivalent(before, &prefixed));
         assert!(!token_edits_recover(before, "local a=").unwrap().is_empty());
     }
     #[test]

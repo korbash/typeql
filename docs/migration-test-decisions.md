@@ -4784,3 +4784,15 @@ SQL-фикстура constants показывает компоненты кор�
   ошибок. Непустых hover и completion 382/1317, 400/1376 и 192/610 для
   builtins, dimensions и reverse соответственно. Строгое сравнение остаётся
   в серверном гейте с прежними порогами 258/54, 244/69 и 105/29.
+
+### Ревью снимка 1e60438
+
+- `token_diff_keeps_independent_changes_separate_and_ignores_trivia` перенесён в
+  `token_diff_keeps_independent_changes_and_tracks_trivia`. Соседние правки
+  по-прежнему различаются, комментарии и пробелы учитываются в карте координат.
+  Независимость семантического хеша от форматирования проверяется отдельно.
+- `invalid_materialized_columns_leave_the_saved_schema_readable` теперь передаёт
+  валидный dimension с выбранным столбцом, у которого формула завершилась
+  ошибкой. Проверяется полная диагностика столбца; отдельный
+  `failed_module_discards_new_binding_before_schema_reads` покрывает отказ
+  Lua после объявления физического источника.

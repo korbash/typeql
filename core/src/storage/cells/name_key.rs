@@ -230,6 +230,7 @@ impl NameKey {
         key
     }
 
+    pub(super) const BINDING_PREFIX: &'static [u8] = &[8];
     pub(super) const DISPLAY_PREFIX: &'static [u8] = &[6];
 
     pub(super) fn recovery_prefix(source: &str) -> Vec<u8> {
@@ -261,6 +262,7 @@ impl NameKey {
             Self::Project(ProjectName::LocalDimension { path, .. }) => Self::local_dimension_prefix(path),
             Self::Project(ProjectName::DisplayValue(_)) => Self::DISPLAY_PREFIX.to_vec(),
             Self::Project(ProjectName::Recovery { source, .. }) => Self::recovery_prefix(source),
+            Self::Project(ProjectName::Binding(_)) => Self::BINDING_PREFIX.to_vec(),
             _ => vec![4],
         }
     }

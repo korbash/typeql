@@ -5,7 +5,7 @@ use crate::datum::Datum;
 use crate::semantic_plan::{
     domains::Domain,
     values::{StaticType, Value},
-    Expr, Lookup,
+    Expr, Lookup, Type,
 };
 use cell_operation::{Method, Operation};
 use std::collections::BTreeMap;
@@ -96,34 +96,20 @@ mod tests {
                         NameOwner::from_module("storage"),
                     )
                     .unwrap();
-                store
-                    .physical_put(
-                        &key,
-                        &PhysicalBinding {
-                            owner: "storage".into(),
-                            factory: false,
-                            contract: Contract::Representation(Representation {
-                                domain,
-                                selection,
-                                scope: Default::default(),
-                                storage: Storage::Table {
-                                    database: "db".into(),
-                                    table: version.to_string(),
-                                },
-                            }),
+                store.stage_physical_binding(
+                    &key,
+                    logical,
+                    Contract::Representation(Representation {
+                        domain,
+                        selection,
+                        scope: Default::default(),
+                        storage: Storage::Table {
+                            database: "db".into(),
+                            table: version.to_string(),
                         },
-                    )
-                    .unwrap();
-                store
-                    .cell_put_name(
-                        &CellNameKey::Project(ProjectName::Binding(key.clone())),
-                        &CellName {
-                            source: None,
-                            cell: logical.clone(),
-                            metadata: crate::storage::NameMetadata::fixture("storage", None, None),
-                        },
-                    )
-                    .unwrap();
+                    }),
+                    NameOwner::from_module("storage"),
+                ).unwrap();
                 Some((key, implementation))
             } else {
                 None
@@ -199,7 +185,7 @@ mod tests {
                 },
             }),
         };
-        store.physical_put("source", &binding).unwrap();
+        store.stage_physical_binding("source", cell, binding.contract.clone(), NameOwner::from_module("storage")).unwrap();
         let before = store.stats().cells_created;
         let Contract::Representation(ref mut source) = binding.contract else {
             unreachable!()
@@ -208,7 +194,7 @@ mod tests {
             database: "db".into(),
             table: "second".into(),
         };
-        store.physical_put("source", &binding).unwrap();
+        store.stage_physical_binding("source", cell, binding.contract.clone(), NameOwner::from_module("storage")).unwrap();
         assert_eq!(store.stats().cells_created, before);
         let loaded = store.physical_binding("source").unwrap().unwrap();
         assert!(
@@ -224,7 +210,7 @@ mod tests {
                 ("enabled".into(), Datum::Boolean(false)),
             ])],
         };
-        store.physical_put("source", &binding).unwrap();
+        store.stage_physical_binding("source", cell, binding.contract.clone(), NameOwner::from_module("storage")).unwrap();
         let Contract::Representation(ref mut source) = binding.contract else {
             unreachable!()
         };
@@ -235,14 +221,15 @@ mod tests {
                 ("enabled".into(), Datum::Null),
             ])],
         };
-        store.physical_put("source", &binding).unwrap();
+        store.stage_physical_binding("source", cell, binding.contract.clone(), NameOwner::from_module("storage")).unwrap();
         assert_eq!(store.stats().cells_created, before);
         assert!(
             matches!(store.physical_binding("source").unwrap().unwrap().contract, Contract::Representation(Representation{storage:Storage::Finite{rows},..}) if rows[0]["title"].as_str() == Some("changed"))
         );
         store.cell_collect_garbage().unwrap();
         assert!(store.cell_formula(&cell).unwrap().is_some());
-        store.physical_remove("source").unwrap();
+        store.cell_delete_name(&CellNameKey::Project(ProjectName::Binding("source".into()))).unwrap();
+        assert!(store.physical_binding("source").unwrap().is_none());
         for input in [domain, selection] {
             store.cell_delete_name(&input.0).unwrap();
         }
@@ -312,6 +299,12 @@ impl Recovery {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct RecoveryCheck {
+    pub(crate) dependencies: BTreeSet<String>,
+    pub(crate) ambiguities: Vec<crate::CoreError>,
+}
+
 pub(crate) struct InverseBinding {
     pub binding: String,
     pub recovery: Recovery,
@@ -339,6 +332,23 @@ pub(crate) enum Contract {
     Representation(Representation),
     Recovery(Recovery),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum BindingKind {
+    Table,
+    Catalog,
+    Recovery,
+}
+
+impl Contract {
+    pub(crate) fn kind(&self) -> BindingKind {
+        match self {
+            Self::Representation(Representation { storage: Storage::Table { .. }, .. }) => BindingKind::Table,
+            Self::Representation(Representation { storage: Storage::Finite { .. }, .. }) => BindingKind::Catalog,
+            Self::Recovery(_) => BindingKind::Recovery,
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct PhysicalBinding {
     pub owner: String,
@@ -359,6 +369,38 @@ pub(crate) fn columns(store: &Store, selection: &CellId) -> Result<Vec<(String, 
         Value::Error(cause) => Err(cause.into()),
         _ => Err("physical contract has no selected metric view".into()),
     }
+}
+
+pub(crate) fn validate_direct_column_type(name: &str, dtype: &Type) -> Result<()> {
+    fn has_multiple_bases<'a>(
+        dtype: &'a Type,
+        first: &mut Option<&'a crate::semantic_plan::identity::BaseIdentity>,
+    ) -> bool {
+        use crate::{semantic_plan::identity::BaseIdentity, sets::Node};
+        match dtype.carrier() {
+            Type::Base(base @ BaseIdentity::Declared(_)) => match first {
+                Some(first) => *first != base,
+                None => {
+                    *first = Some(base);
+                    false
+                }
+            },
+            Type::Set(node) => match node.as_ref() {
+                Node::Literal { primitive, .. } => has_multiple_bases(primitive, first),
+                Node::Union { parts } => parts.iter().any(|part| has_multiple_bases(part, first)),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    if has_multiple_bases(dtype, &mut None) {
+        return Err(format!(
+            "physical column {name} needs a discriminator for facts from multiple nominal bases"
+        )
+        .into());
+    }
+    Ok(())
 }
 
 pub(crate) fn table_column_names(columns: &[(String, CellId)]) -> Result<Vec<String>> {
@@ -396,6 +438,9 @@ impl Store {
     }
 
     pub(crate) fn physical_binding(&self, key: &str) -> Result<Option<PhysicalBinding>> {
+        if let Some(binding) = self.draft_physical_binding(key) {
+            return Ok(binding);
+        }
         read!(self, tx, {
             let table = tx
                 .open_table(BINDINGS)
@@ -407,6 +452,22 @@ impl Store {
                 .transpose()
         })
     }
+    pub(crate) fn published_bindings(
+        &self,
+        kind: BindingKind,
+    ) -> Result<Vec<(String, PhysicalBinding)>> {
+        self.published_binding_keys(kind)?
+            .into_iter()
+            .map(|key| {
+                let binding = self
+                    .physical_binding(&key)?
+                    .ok_or("published binding has no physical contract")?;
+                Ok((key, binding))
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn physical_bindings(&self) -> Result<Vec<(String, PhysicalBinding)>> {
         read!(self, tx, {
             tx.open_table(BINDINGS)
@@ -438,18 +499,24 @@ impl Store {
         )?;
         Ok(name)
     }
-    pub(crate) fn physical_put(&self, key: &str, value: &PhysicalBinding) -> Result<()> {
+    pub(in crate::storage) fn physical_put(&self, key: &str, value: &PhysicalBinding) -> Result<()> {
         let bytes = encode(value)?;
         self.write(|tx| {
-            tx.open_table(BINDINGS)
+            let mut table = tx.open_table(BINDINGS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            if table.get(key)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .insert(key, bytes.as_slice())
+                .is_some_and(|old| old.value() == bytes)
+            {
+                return Ok(());
+            }
+            table.insert(key, bytes.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             self.changed.set(true);
             Ok(())
         })
     }
-    pub(crate) fn physical_remove(&self, key: &str) -> Result<()> {
+    pub(in crate::storage) fn physical_remove(&self, key: &str) -> Result<()> {
         self.write(|tx| {
             tx.open_table(BINDINGS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -637,19 +704,18 @@ impl Store {
         available: &impl Fn(&str) -> Result<bool>,
         active: &mut BTreeSet<(String, CellId)>,
         validated: &mut BTreeSet<(String, CellId)>,
-    ) -> Result<BTreeSet<String>> {
-        let mut ambiguity = None;
-        let mut dependencies = BTreeSet::new();
+    ) -> Result<RecoveryCheck> {
+        let mut check = RecoveryCheck::default();
         for function in functions {
             let selected = match self.physical_inverse_among(binding, scope, &function, available) {
                 Err(error) if inverse_ambiguity(&error).is_some() => {
-                    ambiguity = Some(error);
+                    check.ambiguities.push(error);
                     continue;
                 }
                 result => result?,
             };
             if selected.binding != binding {
-                dependencies.insert(selected.binding.clone());
+                check.dependencies.insert(selected.binding.clone());
             }
             let request = (selected.binding.clone(), selected.metric.decoded);
             if validated.contains(&request) {
@@ -675,19 +741,13 @@ impl Store {
                 validated,
             );
             active.remove(&request);
-            match result {
-                Err(error) if inverse_ambiguity(&error).is_some() => {
-                    if ambiguity.is_none() {
-                        ambiguity = Some(error);
-                    }
-                }
-                result => {
-                    result?;
-                    validated.insert(request);
-                }
+            let nested = result?;
+            if nested.ambiguities.is_empty() {
+                validated.insert(request);
             }
+            check.ambiguities.extend(nested.ambiguities);
         }
-        ambiguity.map_or(Ok(dependencies), Err)
+        Ok(check)
     }
 
     fn recovery_decoder_cells(&self, recovery: &Recovery) -> Result<Vec<CellId>> {
@@ -709,7 +769,7 @@ impl Store {
         binding: &str,
         recovery: &Recovery,
         available: impl Fn(&str) -> Result<bool>,
-    ) -> Result<BTreeSet<String>> {
+    ) -> Result<RecoveryCheck> {
         let functions =
             self.physical_decoder_lookups(recovery, self.recovery_decoder_cells(recovery)?)?;
         self.physical_validate_lookups(

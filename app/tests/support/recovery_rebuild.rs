@@ -177,3 +177,138 @@ fn inverse_recovery_excludes_invalid_candidate_regardless_of_rebuild_history() {
     assert_eq!(together["sql"], separate["sql"]);
     assert_eq!(together["parameters"], separate["parameters"]);
 }
+
+#[test]
+fn inverse_recovery_excludes_candidate_whose_own_lookup_lacks_a_provider() {
+    let invalid = RECOVERY
+        .replace("tables.people", "tables.archive")
+        .replace(
+            "local out=read:with_namespace(decoded)",
+            "local unrelated=ns.Unrelated:with_namespace(ns)
+             local out=read:filter(unrelated.email:inverse(raw.email):is(nil)):with_namespace(decoded)",
+        );
+    let together = model(ENTRY, RECOVERY, &invalid);
+    let invalid_first = model("require('demo.r3'); require('demo.c'); return require('demo.a')", RECOVERY, &invalid);
+    for model in [together, invalid_first] {
+        let report = model.rebuild();
+        assert_eq!(errors(&report), [MISSING], "{}", report["errors"]);
+        assert!(published_lookup(&report));
+        query(&model);
+    }
+}
+
+#[test]
+fn unchanged_reexecution_keeps_selected_recovery_dependencies() {
+    let model = model(ENTRY, RECOVERY, NO_RECOVERY);
+    let initial = model.rebuild();
+    assert_eq!(errors(&initial), Vec::<&str>::new());
+    let original = query(&model);
+    let reexecuted = model.save("demo/a.lua", &LOOKUP.replace("return order:", "local unrelated_lua_value = 17; return order:"));
+    assert_eq!(errors(&reexecuted), Vec::<&str>::new());
+    assert_eq!(reexecuted["attempt"]["modules_executed"], 1);
+    assert_eq!(reexecuted["attempt"]["new_cells"], 0, "{}", reexecuted["attempt"]);
+    assert_eq!(query(&model), original);
+}
+
+#[test]
+fn inverse_recovery_keeps_firm_ambiguity_after_a_second_lookup() {
+    let storage = r#"
+local tq=require('typeql')
+local schema=tq.namespace('mutual')
+schema.A=tq.dimension(); schema.B=tq.dimension(); schema.Firm=tq.dimension()
+local a=schema.A:with_namespace(schema)
+local b=schema.B:with_namespace(schema)
+local firm=schema.Firm:with_namespace(schema)
+a:declare('id',tq.String,{inverse=true})
+a:declare('a_soft',schema.B|nil)
+a:declare('z_firm',schema.Firm|nil)
+b:declare('id',tq.String,{inverse=true})
+b:declare('uses_a',schema.A|nil)
+firm:declare('id',tq.String,{inverse=true})
+local ids=schema:only{'id'}
+return {
+  a=schema.A:with_namespace(ids):materialized_as{database='main',table='a'},
+  b=schema.B:with_namespace(ids):materialized_as{database='main',table='b'},
+  firm=schema.Firm:with_namespace(ids):materialized_as{database='main',table='firm'},
+}
+"#;
+    let provider = |role: &str, dimension: &str| {
+        format!(r#"
+local tq=require('typeql')
+local tables=require('demo.storage')
+local schema=tq.namespace('mutual')
+schema.{dimension}:with_namespace(schema:only{{'id'}}):from(tables,function(read)
+  local raw=read.{role}:with_namespace(tables.{role}.columns)
+  local out=read.{role}:with_namespace(tq.file_namespace('provider'))
+  out.id=raw.id
+  return out
+end,{{identity='id'}})
+return true
+"#)
+    };
+    let firm = provider("firm", "Firm");
+    let a_provider = provider("a", "A");
+    let b_provider = provider("b", "B");
+    let a_soft_and_firm = r#"
+local tq=require('typeql')
+local tables=require('demo.storage')
+local schema=tq.namespace('mutual')
+local a=schema.A:with_namespace(schema)
+local b=schema.B:with_namespace(schema)
+local firm=schema.Firm:with_namespace(schema)
+a:from(tables,function(read)
+  local raw=read.a:with_namespace(tables.a.columns)
+  local out=read.a:with_namespace(tq.file_namespace('decoder'))
+  out.id=raw.id
+  out.a_soft=b.id:inverse(raw.id)
+  out.z_firm=firm.id:inverse(raw.id)
+  return out
+end,{identity='id'})
+return true
+"#;
+    let b_uses_a = r#"
+local tq=require('typeql')
+local tables=require('demo.storage')
+local schema=tq.namespace('mutual')
+local a=schema.A:with_namespace(schema)
+local b=schema.B:with_namespace(schema)
+b:from(tables,function(read)
+  local raw=read.b:with_namespace(tables.b.columns)
+  local out=read.b:with_namespace(tq.file_namespace('decoder'))
+  out.id=raw.id
+  out.uses_a=a.id:inverse(raw.id)
+  return out
+end,{identity='id'})
+return true
+"#;
+    let entry = r#"
+require('demo.firm_one'); require('demo.firm_two')
+require('demo.a_base'); require('demo.b_base')
+require('demo.a_both'); require('demo.b_uses_a')
+return true
+"#;
+    let model = Model::new(&[
+        ("demo/model.lua", entry),
+        ("demo/storage.lua", storage),
+        ("demo/firm_one.lua", &firm),
+        ("demo/firm_two.lua", &firm),
+        ("demo/a_base.lua", &a_provider),
+        ("demo/b_base.lua", &b_provider),
+        ("demo/a_both.lua", a_soft_and_firm),
+        ("demo/b_uses_a.lua", b_uses_a),
+    ]);
+    let report = model.rebuild();
+    // A's Firm lookup has two valid providers. A's B lookup is ambiguous
+    // only while B's dependent implementation is considered. After A is
+    // excluded, B's lookup can select A's other implementation.
+    assert_eq!(
+        errors(&report),
+        ["ambiguous physical implementations for inverse lookup"],
+        "{}",
+        report["errors"]
+    );
+    assert!(report["names"].as_array().unwrap().iter().any(|row| {
+        row[0]["value"]["kind"] == "binding"
+            && row[2]["metadata"]["declared_by"] == "demo.b_uses_a"
+    }));
+}

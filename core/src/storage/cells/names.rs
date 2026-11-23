@@ -1,5 +1,6 @@
 //! One mutable candidate at each exact address. Draft rows use the same keys.
 use super::*;
+use crate::storage::bindings::{BindingKind, Contract, PhysicalBinding};
 #[cfg(test)]
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -16,6 +17,7 @@ pub(in crate::storage) struct Draft {
     modules_replaced: std::collections::HashSet<String>,
     factories_replaced: std::collections::HashSet<String>,
     names: BTreeMap<NameKey, Option<Name>>,
+    bindings: BTreeMap<String, PhysicalBinding>,
     exports: BTreeMap<String, BTreeSet<NameKey>>,
     changes: BTreeSet<NameKey>,
 }
@@ -364,7 +366,7 @@ impl Store {
             return Ok(());
         };
         for key in &draft.changes {
-            self.store_name(key, draft.names.get(key).and_then(Option::as_ref))?;
+            self.store_draft_name(draft, key)?;
         }
         Ok(())
     }
@@ -375,8 +377,8 @@ impl Store {
             return Ok(());
         };
         for key in keys {
-            if let Some(value) = draft.names.get(key) {
-                self.store_name(key, value.as_ref())?;
+            if draft.names.contains_key(key) {
+                self.store_draft_name(draft, key)?;
             }
         }
         Ok(())
@@ -478,7 +480,7 @@ impl Store {
             current.take().unwrap()
         };
         for key in &draft.changes {
-            self.store_name(key, draft.names.get(key).and_then(Option::as_ref))?;
+            self.store_draft_name(&draft, key)?;
         }
         for (module, keys) in draft.exports {
             let mut published = self
@@ -489,6 +491,75 @@ impl Store {
             self.module_save_exports(&module, self.owned_keys(published, &module)?)?;
         }
         Ok(())
+    }
+
+    fn store_draft_name(&self, draft: &Draft, key: &NameKey) -> Result<()> {
+        let value = draft.names.get(key).and_then(Option::as_ref);
+        self.store_name(key, value)?;
+        if let (Some(_), NameKey::Project(ProjectName::Binding(key))) = (value, key) {
+            if let Some(binding) = draft.bindings.get(key) {
+                self.physical_put(key, binding)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn stage_physical_binding(
+        &self,
+        key: &str,
+        domain: CellId,
+        contract: Contract,
+        origin: NameOwner,
+    ) -> Result<()> {
+        let address = NameKey::Project(ProjectName::Binding(key.into()));
+        let kind = contract.kind();
+        let binding = PhysicalBinding {
+            owner: origin.declared_by.clone(),
+            factory: origin.is_factory(),
+            contract,
+        };
+        let name = Name {
+            source: None,
+            cell: domain,
+            metadata: NameMetadata::new(origin, NameProvenance::PhysicalBinding(kind)),
+        };
+        self.cell_put_name(&address, &name)?;
+        if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+            draft.names.insert(address.clone(), Some(name));
+            draft.changes.insert(address);
+            draft.bindings.insert(key.into(), binding);
+            return Ok(());
+        }
+        self.physical_put(key, &binding)
+    }
+
+    pub(in crate::storage) fn draft_physical_binding(
+        &self,
+        key: &str,
+    ) -> Option<Option<PhysicalBinding>> {
+        let current = self.name_draft.borrow();
+        let draft = current.as_ref()?;
+        match draft.names.get(&NameKey::Project(ProjectName::Binding(key.into())))? {
+            Some(_) => draft.bindings.get(key).cloned().map(Some),
+            None => Some(None),
+        }
+    }
+
+    pub(in crate::storage) fn published_binding_keys(&self, kind: BindingKind) -> Result<Vec<String>> {
+        Ok(self.cell_name_prefix(NameKey::BINDING_PREFIX)?
+            .into_iter()
+            .filter_map(|(address, name)| {
+                if !matches!(name.metadata.provenance, NameProvenance::PhysicalBinding(actual) if kind == actual)
+                    || self.cell_declaration_retiring(name.metadata.owner(), &address)
+                {
+                    return None;
+                }
+                match address {
+                    NameKey::Project(ProjectName::Binding(key)) => Some(key),
+                    _ => None,
+                }
+            })
+            .collect())
     }
 
     pub(crate) fn cell_put_name(&self, key: &NameKey, value: &Name) -> Result<()> {
@@ -579,6 +650,11 @@ impl Store {
         if !key.builtin() {
             if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
                 draft.changes.insert(key.clone());
+                if value.is_none() {
+                    if let NameKey::Project(ProjectName::Binding(binding)) = key {
+                        draft.bindings.remove(binding);
+                    }
+                }
                 draft.names.insert(key.clone(), value);
                 return Ok(());
             }
