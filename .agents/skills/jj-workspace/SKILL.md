@@ -16,8 +16,11 @@ Call `jj.workspace_lock`. If busy, use `wait_seconds` up to 30 or `parallel: tru
 The primary checkout is the user's view of `main`: the lock returns a managed
 copy started from `main` (an idle one is reused). Use its returned workspace for
 every write and test. Revalidate the inspected base, instructions and files. Do not provision a permanent copy per task or use
-the historical `jj-workspace-owner` helper. Each child acquires under its own
-integration identity; never pass a model-managed lease token.
+the historical `jj-workspace-owner` helper. Each Codex child acquires under its
+own integration identity; never pass a model-managed lease token. A Claude Code
+session is one executor: its subagents share the session's identity and lease,
+work in its leased copy on disjoint files, and leave unlock and submit to the
+orchestrator.
 
 Keep the lease until edits, checks, background processes and saving are complete.
 Use `describe` to snapshot an authorized checkpoint; read-only status/diff do not
@@ -37,7 +40,10 @@ jj-workspace-exec --repo /absolute/assigned/workspace -- command argument
 
 The helpers resolve the current executor from explicitly supplied integration
 context (native Codex per-executor environment, verified against the lease, or an
-integration-owned identity file). They manage the generation themselves. Missing
+integration-owned identity file). Claude Code Bash is identified by
+`CLAUDE_CODE_SESSION_ID` (the session's executor `main`), identically in the main
+conversation and every subagent; run Claude builds and tests through
+`jj-workspace-exec` so unlock waits for them. They manage the generation themselves. Missing
 or foreign identity blocks the helper. They are coordination, not a filesystem
 sandbox: ensure all touched paths belong to your assigned workspace. Do not run
 background work through the synchronous exec helper. A crashed activity remains

@@ -108,8 +108,9 @@ or bypass ownership with shell git/jj, scripts, libraries or metadata edits.
 If the MCP is unavailable, report the failure. User instructions take precedence.
 
 The server persists task leases outside source trees. Call `workspace_identity`
-when verifying a client integration: each session and child must have its own
-reliable executor identity. The integration forwards identity and any lease
+when verifying a client integration: each Codex session and child must have its
+own reliable executor identity. A Claude Code session is one executor: its main
+conversation and all its subagents share that identity and its leases. The integration forwards identity and any lease
 generation; the model must not invent IDs or copy lease tokens. Missing identity
 requires an integration fix. A session name is optional display metadata.
 
@@ -132,7 +133,10 @@ Keep the lease throughout all edits, checks and saving. Its duration is an
 estimate, never permission to take another writer's workspace. Acquisition
 retries return the same assignment. Sequential tasks reuse a prepared copy;
 additional copies are for concurrent work. Each executor acquires its own lock;
-a coordinator does not lend its identity or lease to a worker.
+a coordinator does not lend its identity or lease to a worker. Claude subagents
+are not separate executors: they work in the session's leased copy under its
+lease, the orchestrator assigns them disjoint work and alone unlocks and submits
+once for the batch.
 
 MCP ownership does not intercept filesystem tools. Use the participating client
 hooks for Edit/Write/apply_patch and shell/build/test activity. Where automatic
@@ -140,6 +144,10 @@ hooks are unavailable, bracket file edits with `jj-workspace-activity begin/end`
 and run checks through `jj-workspace-exec`; see the project `jj-workspace` skill.
 Keep background processes registered until they have actually stopped. These
 helpers coordinate cooperating clients and do not sandbox arbitrary commands.
+Claude Code hooks check Edit/Write only; run every Claude build, test or other
+long command in a leased copy, from the main conversation or a subagent, as
+`jj-workspace-exec --repo <assigned workspace> -- command`. It takes the identity
+from `CLAUDE_CODE_SESSION_ID`, so unlock waits for the command.
 
 Read tools inspect saved snapshots without capturing live files. Use explicit
 commit IDs for consistent handoffs. To capture an authorized checkpoint, use
