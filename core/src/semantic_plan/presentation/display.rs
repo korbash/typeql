@@ -19,7 +19,9 @@ impl View<'_> {
         if let Some(receiver) = receiver {
             if let Some(domain) = self.physical.cell_dimension_domain(receiver)? {
                 if let Some(setting) = self.physical.cell_display_value(&domain)? {
-                    return self.display_label(carrier, &setting.cell, Some(receiver));
+                    return self
+                        .display_label(carrier, &setting.cell, Some(receiver))
+                        .map(|(label, _)| label);
                 }
             }
         }
@@ -32,7 +34,9 @@ impl View<'_> {
             return Ok(carrier);
         }
         if let Some(setting) = self.physical.cell_display_value_for_type(&dtype)? {
-            return self.display_label(carrier, &setting, None);
+            return self
+                .display_label(carrier, &setting, None)
+                .map(|(label, _)| label);
         }
 
         let unit = Type::builtin(BuiltinKind::Unit);
@@ -100,18 +104,7 @@ impl View<'_> {
                 .unwrap_or(&root);
             let (value, kind) =
                 if let Some(setting) = self.physical.cell_display_value_for_type(common)? {
-                    let (_, label) = self.load(&setting)?;
-                    let StaticType::Metric(dtype) = label.r#type else {
-                        if let Value::Error(cause) = label.value {
-                            return Err(cause.into());
-                        }
-                        return Err("invalid _value display formula".into());
-                    };
-                    let kind = dtype
-                        .result
-                        .display_scalar_kind(self.day.as_ref())?
-                        .ok_or(DISPLAY_TYPE_ERROR)?;
-                    (self.display_label(carrier, &setting, None)?, kind)
+                    self.display_label(carrier, &setting, None)?
                 } else {
                     (
                         carrier,
@@ -203,7 +196,9 @@ impl View<'_> {
     }
 
     pub(super) fn reference_kind(&self, mut dtype: &Type) -> Result<Option<StorageKind>> {
-        let contracts = self.physical.published_bindings(crate::storage::bindings::BindingKind::Recovery)?;
+        let contracts = self
+            .physical
+            .published_bindings(crate::storage::bindings::BindingKind::Recovery)?;
         loop {
             let requested = Domain::typed(dtype.clone());
             let mut kind = None;
@@ -253,11 +248,11 @@ impl View<'_> {
         carrier: usize,
         setting: &CellId,
         receiver: Option<&CellId>,
-    ) -> Result<usize> {
+    ) -> Result<(usize, StorageKind)> {
         let (formula, value) = self.load(setting)?;
-        let metric = match value.value {
-            Value::Metric(metric) => metric,
-            Value::Error(cause) => return Err(cause.into()),
+        let (metric, dtype) = match (value.value, value.r#type) {
+            (Value::Metric(metric), StaticType::Metric(dtype)) => (metric, dtype.result),
+            (Value::Error(cause), _) => return Err(cause.into()),
             _ => return Err("invalid _value display formula".into()),
         };
         let label = if let Some(receiver) = receiver {
@@ -278,6 +273,18 @@ impl View<'_> {
             self.pullbacks.pop();
             label?
         };
+        let (label, kind) = match dtype.display_scalar_kind(self.day.as_ref())? {
+            None => (
+                self.display_call("display_scalar_text", label)?,
+                dtype
+                    .display_formula_kind(self.day.as_ref())?
+                    .ok_or(DISPLAY_TYPE_ERROR)?,
+            ),
+            Some(StorageKind::Date) => {
+                (self.display_call("display_date", label)?, StorageKind::Date)
+            }
+            Some(kind) => (label, kind),
+        };
         // A null source value is an absent reference. A null label of an
         // existing fact stays in the output row as a null presentation.
         let when = self.allocate(Expression {
@@ -288,7 +295,7 @@ impl View<'_> {
             meta: Default::default(),
             kind: ExpressionKind::Null {},
         })?;
-        self.allocate(Expression {
+        let label = self.allocate(Expression {
             meta: Default::default(),
             kind: ExpressionKind::Case {
                 branches: vec![Branch {
@@ -297,7 +304,8 @@ impl View<'_> {
                 }],
                 default: label,
             },
-        })
+        })?;
+        Ok((label, kind))
     }
 }
 

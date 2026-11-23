@@ -264,10 +264,18 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
         "TO_JSON" => Json::String(a[0].to_string()),
         "PARSE_JSON" => serde_json::from_str(text(0)?).map_err(|e| e.to_string())?,
         "FLOOR" => json!(a[0].as_f64().ok_or("FLOOR value")?.floor()),
-        "TO_DOUBLE" => json!(a[0]
-            .as_f64()
-            .or_else(|| a[0].as_str()?.parse().ok())
-            .ok_or_else(|| format!("TO_DOUBLE cannot convert {}", a[0]))?),
+        "TO_DOUBLE" => {
+            // JSON and SQLite do not share Snowflake's nonfinite FLOAT
+            // values. Preserve the sentinel spellings for these comparisons.
+            if matches!(a[0].as_str(), Some("NaN" | "inf" | "-inf")) {
+                a[0].clone()
+            } else {
+                json!(a[0]
+                    .as_f64()
+                    .or_else(|| a[0].as_str()?.parse().ok())
+                    .ok_or_else(|| format!("TO_DOUBLE cannot convert {}", a[0]))?)
+            }
+        }
         "TO_TIMESTAMP_TZ" => stamp(date(0)?.with_timezone(&Utc).fixed_offset()),
         "TO_DATE" => stamp(
             date(0)?

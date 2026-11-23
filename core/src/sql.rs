@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod facts;
-use facts::{has_fact_domain, FACT, KEY};
+use facts::{has_fact_domain, KeyShape, FACT, KEY};
 
 type Id = usize;
 type Result<T> = std::result::Result<T, crate::CoreError>;
@@ -73,16 +73,25 @@ fn sql_type(kind: StorageKind) -> Result<&'static str> {
 
 fn decimal_double(value: &str) -> String {
     // Snowflake's positional format can round small DOUBLEs to zero and can
-    // switch to scientific notation for large ones. Move the decimal point
-    // of its precision-preserving scientific format instead.
-    let scientific = format!("TO_CHAR(TO_DOUBLE({value}), 'TME')");
+    // switch to scientific notation for large ones. TME is its text-minimal
+    // scientific format. Move the decimal point without rounding its digits.
+    let value = format!("TO_DOUBLE({value})");
+    let scientific = format!("TO_CHAR({value}, 'TME')");
     let mantissa = format!("SPLIT_PART({scientific}, 'E', 1)");
     let digits = format!("REPLACE(LTRIM({mantissa}, '-'), '.', '')");
     let point = format!("(1 + CAST(SPLIT_PART({scientific}, 'E', 2) AS INTEGER))");
-    let sign = format!("CASE WHEN TO_DOUBLE({value}) < 0 THEN '-' ELSE '' END");
+    let sign = format!("CASE WHEN {value} < 0 THEN '-' ELSE '' END");
     format!(
-        "({sign} || CASE WHEN {point} <= 0 THEN '0.' || REPEAT('0', -{point}) || {digits} WHEN {point} >= LENGTH({digits}) THEN {digits} || REPEAT('0', {point} - LENGTH({digits})) ELSE SUBSTR({digits}, 1, {point}) || '.' || SUBSTR({digits}, {point} + 1) END)"
+        "CASE {value} WHEN TO_DOUBLE('NaN') THEN 'NaN' WHEN TO_DOUBLE('inf') THEN 'inf' WHEN TO_DOUBLE('-inf') THEN '-inf' ELSE ({sign} || CASE WHEN {point} <= 0 THEN '0.' || REPEAT('0', -{point}) || {digits} WHEN {point} >= LENGTH({digits}) THEN {digits} || REPEAT('0', {point} - LENGTH({digits})) ELSE SUBSTR({digits}, 1, {point}) || '.' || SUBSTR({digits}, {point} + 1) END) END"
     )
+}
+
+fn decimal_fixed(value: &str) -> String {
+    // Snowflake keeps the scale of NUMBER when converting to VARCHAR, e.g.
+    // 42.00::NUMBER(10,2) displays as 42.00 and AVG may display 1.500000.
+    // Strip the fractional padding while preserving integers such as 420.
+    let text = format!("TO_VARCHAR({value})");
+    format!("CASE WHEN {text} LIKE '%.%' THEN RTRIM(RTRIM({text}, '0'), '.') ELSE {text} END")
 }
 
 fn display_date(value: &str) -> String {
@@ -98,8 +107,9 @@ fn display_text(value: &str, kind: StorageKind) -> Result<String> {
     Ok(match kind {
         StorageKind::String => format!("TO_VARCHAR({value})"),
         StorageKind::Number => format!(
-            "CASE WHEN TYPEOF(TO_VARIANT({value})) = 'DOUBLE' THEN {} ELSE TO_VARCHAR({value}) END",
-            decimal_double(value)
+            "CASE TYPEOF(TO_VARIANT({value})) WHEN 'DOUBLE' THEN {} WHEN 'DECIMAL' THEN {} ELSE TO_VARCHAR({value}) END",
+            decimal_double(value),
+            decimal_fixed(value)
         ),
         StorageKind::Boolean => format!("CASE WHEN {value} IS NULL THEN NULL WHEN CAST({value} AS BOOLEAN) THEN 'true' ELSE 'false' END"),
         StorageKind::Date => format!("TO_CHAR({}, 'YYYY-MM-DD')", display_date(value)),
@@ -114,7 +124,7 @@ fn display_text(value: &str, kind: StorageKind) -> Result<String> {
 fn scalar_display_text(value: &str) -> Result<String> {
     let kind = format!("TYPEOF(TO_VARIANT({value}))");
     Ok(format!(
-        "CASE {kind} WHEN 'BOOLEAN' THEN {} WHEN 'DATE' THEN {} WHEN 'TIME' THEN {} WHEN 'TIMESTAMP_NTZ' THEN {} WHEN 'TIMESTAMP_LTZ' THEN {} WHEN 'TIMESTAMP_TZ' THEN {} WHEN 'DOUBLE' THEN {} ELSE TO_VARCHAR({value}) END",
+        "CASE {kind} WHEN 'BOOLEAN' THEN {} WHEN 'DATE' THEN {} WHEN 'TIME' THEN {} WHEN 'TIMESTAMP_NTZ' THEN {} WHEN 'TIMESTAMP_LTZ' THEN {} WHEN 'TIMESTAMP_TZ' THEN {} WHEN 'DOUBLE' THEN {} WHEN 'DECIMAL' THEN {} ELSE TO_VARCHAR({value}) END",
         display_text(value, StorageKind::Boolean)?,
         display_text(value, StorageKind::Date)?,
         display_text(value, StorageKind::Time)?,
@@ -122,6 +132,7 @@ fn scalar_display_text(value: &str) -> Result<String> {
         display_text(value, StorageKind::DateTime)?,
         display_text(value, StorageKind::DateTime)?,
         decimal_double(value),
+        decimal_fixed(value),
     ))
 }
 fn indent(sql: &str) -> String {
@@ -188,6 +199,7 @@ struct Compiler {
     compiling: HashSet<(Id, String)>,
     fact_domains: HashMap<FactDomain, String>,
     fact_dependencies: HashMap<Id, BTreeSet<String>>,
+    fact_shapes: HashMap<Id, Option<KeyShape>>,
     unit_plan: Option<Id>,
 }
 impl Compiler {
@@ -208,6 +220,7 @@ impl Compiler {
             compiling: HashSet::new(),
             fact_domains: HashMap::new(),
             fact_dependencies: HashMap::new(),
+            fact_shapes: HashMap::new(),
             unit_plan: None,
         }
     }

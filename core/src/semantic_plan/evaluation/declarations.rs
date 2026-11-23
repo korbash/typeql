@@ -484,7 +484,7 @@ impl Evaluator {
                 let body_type = set_type(&body)?;
                 if matches!(formula.operation, DisplayFormula)
                     && (matches!(body.r#type, StaticType::Set(_))
-                        || returns.display_scalar_kind(self.builtins.get("Day"))?.is_none())
+                        || returns.display_formula_kind(self.builtins.get("Day"))?.is_none())
                 {
                     return Err("_value requires a formula with one SQL scalar type".into());
                 }

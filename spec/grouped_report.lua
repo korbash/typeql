@@ -15,14 +15,24 @@ return function(source, namespace, keys, roles, levels, measures)
     local included = {}
     for _, role in ipairs(level) do included[role] = true end
     local function key_at(input)
-      local values = keys(view(input))
+      local values = input ~= nil and keys(view(input))
       local components = {level = table.concat(level, ',')}
       for _, role in ipairs(roles) do
-        components[role] = included[role] and values[role] or tq.unit
+        if included[role] then
+          components[role] = values[role]
+        else
+          components[role] = tq.unit
+        end
       end
       return tq.tuple(components)
     end
-    local key = key_at(observations)
+    local key
+    if #level == 0 then
+      -- Each key component is constant on the singleton Unit population.
+      key = key_at()
+    else
+      key = key_at(observations)
+    end
     local rows = key:image()
     for name, measure in pairs(measures) do
       if #level == 0 then

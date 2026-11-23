@@ -29,6 +29,34 @@ fn fact_field(plan: Id) -> Expression {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeyShape {
+    Null,
+    Scalar(StorageKind),
+    Array,
+    Variant,
+}
+
+impl KeyShape {
+    fn scalar(kind: StorageKind) -> Self {
+        match kind {
+            StorageKind::Null => Self::Null,
+            StorageKind::Any => Self::Variant,
+            kind => Self::Scalar(kind),
+        }
+    }
+
+    fn common(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Null, shape) | (shape, Self::Null) => shape,
+            (Self::Scalar(StorageKind::Unknown), shape @ Self::Scalar(_))
+            | (shape @ Self::Scalar(_), Self::Scalar(StorageKind::Unknown)) => shape,
+            (left, right) if left == right => left,
+            _ => Self::Variant,
+        }
+    }
+}
+
 impl Compiler {
     /// Build the key of a typed fact without changing its projected value.
     pub(super) fn fact_key(&mut self, id: Id) -> Result<Option<Id>> {
@@ -41,6 +69,10 @@ impl Compiler {
                 meta: Default::default(),
                 kind: ExpressionKind::TopKey { ranked: id },
             },
+            Expression {
+                kind: ExpressionKind::Unit {},
+                ..
+            } => return Ok(Some(id)),
             Expression {
                 kind: ExpressionKind::KeyedValue { key, .. },
                 ..
@@ -142,7 +174,7 @@ impl Compiler {
                 };
             }
             Expression {
-                meta,
+                mut meta,
                 kind:
                     ExpressionKind::Case {
                         mut branches,
@@ -152,17 +184,19 @@ impl Compiler {
                 let mut typed = false;
                 for branch in &mut branches {
                     if let Some(key) = self.fact_key(branch.then_value)? {
+                        typed |= branch.then_value != key;
                         branch.then_value = key;
-                        typed = true;
                     }
                 }
                 if let Some(key) = self.fact_key(default)? {
+                    typed |= default != key;
                     default = key;
-                    typed = true;
                 }
                 if !typed {
                     return Ok(None);
                 }
+                let values = branches.iter().map(|b| b.then_value).chain([default]);
+                meta.value_kind = self.variant_key_kind(values)?;
                 Expression {
                     meta,
                     kind: ExpressionKind::Case { branches, default },
@@ -192,21 +226,26 @@ impl Compiler {
                 }
             }
             Expression {
-                meta,
+                mut meta,
                 kind: ExpressionKind::Coalesce { ref arguments },
             } => {
                 let keys = arguments
                     .iter()
                     .map(|id| self.fact_key(*id))
                     .collect::<Result<Vec<_>>>()?;
-                if keys.iter().all(Option::is_none) {
+                if keys
+                    .iter()
+                    .zip(arguments)
+                    .all(|(key, value)| key.unwrap_or(*value) == *value)
+                {
                     return Ok(None);
                 }
-                let arguments = keys
+                let arguments: Vec<_> = keys
                     .into_iter()
                     .zip(arguments)
                     .map(|(key, value)| key.unwrap_or(*value))
                     .collect();
+                meta.value_kind = self.variant_key_kind(arguments.iter().copied())?;
                 Expression {
                     meta,
                     kind: ExpressionKind::Coalesce { arguments },
@@ -242,6 +281,143 @@ impl Compiler {
         Ok(Some(self.graph.expressions.add(expression)?))
     }
 
+    fn variant_key_kind(
+        &mut self,
+        values: impl IntoIterator<Item = Id>,
+    ) -> Result<Option<StorageKind>> {
+        let mut shape = KeyShape::Null;
+        for value in values {
+            shape = shape.common(self.key_shape(value)?);
+        }
+        Ok((shape == KeyShape::Variant).then_some(StorageKind::Any))
+    }
+
+    fn key_shape(&mut self, value: Id) -> Result<KeyShape> {
+        use crate::datum::Datum;
+        use ExpressionKind::*;
+        let Expression { kind, meta } = self.expr(value)?;
+        let shape = match kind {
+            Null {} | Literal { value: Datum::Null } => KeyShape::Null,
+            Unit {}
+            | Literal {
+                value: Datum::List(_),
+            } => KeyShape::Array,
+            Literal {
+                value: Datum::Boolean(_),
+            } => KeyShape::scalar(StorageKind::Boolean),
+            Literal {
+                value: Datum::String(_),
+            } => KeyShape::scalar(StorageKind::String),
+            Literal {
+                value: Datum::Integer(_) | Datum::Unsigned(_) | Datum::Number(_),
+            } => KeyShape::scalar(StorageKind::Number),
+            Field { plan, name } if name == KEY => self.population_key_shape(plan)?,
+            Field { plan, name } => self.column_key_shape(plan, &name)?,
+            Property { name, .. } if meta.target_plan.is_some() => {
+                self.column_key_shape(meta.target_plan.unwrap(), &name)?
+            }
+            ExactKey { value } => {
+                let key = self.fact_key(value)?.unwrap_or(value);
+                self.key_shape(key)?
+            }
+            MetricRelation { value, .. }
+            | Window {
+                name: crate::formula::Window::Lag,
+                metric: value,
+                ..
+            } => self.key_shape(value)?,
+            Call { name, .. } if name == KEY || name == "tuple" => KeyShape::Array,
+            Call { name, .. }
+                if name == "to_variant"
+                    || name == "tuple_left_any"
+                    || name == "tuple_right_any" =>
+            {
+                KeyShape::Variant
+            }
+            Case { branches, default } if meta.value_kind != Some(StorageKind::Any) => {
+                let mut shape = self.key_shape(default)?;
+                for branch in branches {
+                    shape = shape.common(self.key_shape(branch.then_value)?);
+                }
+                shape
+            }
+            Coalesce { arguments } if meta.value_kind != Some(StorageKind::Any) => {
+                let mut shape = KeyShape::Null;
+                for value in arguments {
+                    shape = shape.common(self.key_shape(value)?);
+                }
+                shape
+            }
+            _ => KeyShape::scalar(meta.value_kind.unwrap_or_default()),
+        };
+        Ok(shape)
+    }
+
+    fn column_key_shape(&mut self, plan: Id, name: &str) -> Result<KeyShape> {
+        let relation = self.plan(plan)?;
+        let name = if name == FACT {
+            relation.identity.as_deref().unwrap_or(name)
+        } else {
+            name
+        };
+        let Some(column) = relation.schema.iter().find(|column| column.name == name) else {
+            return Ok(KeyShape::scalar(StorageKind::Unknown));
+        };
+        if let Some(value) = column.expression {
+            let shape = self.key_shape(value)?;
+            if shape != KeyShape::scalar(StorageKind::Unknown) {
+                return Ok(shape);
+            }
+        }
+        Ok(KeyShape::scalar(column.kind))
+    }
+
+    fn population_key_shape(&mut self, plan: Id) -> Result<KeyShape> {
+        if let Some(shape) = self.fact_shapes.get(&plan) {
+            return shape.ok_or_else(|| "cyclic fact identity".into());
+        }
+        self.fact_shapes.insert(plan, None);
+        let shape = self.infer_population_key_shape(plan)?;
+        self.fact_shapes.insert(plan, Some(shape));
+        Ok(shape)
+    }
+
+    fn infer_population_key_shape(&mut self, plan: Id) -> Result<KeyShape> {
+        let relation = self.plan(plan)?;
+        if relation.fact_domain.is_some() {
+            return Ok(KeyShape::Array);
+        }
+        match relation.plan {
+            Plan::Result { .. } | Plan::Image { .. } => {
+                let identity = relation
+                    .schema
+                    .iter()
+                    .find(|column| Some(&column.name) == relation.identity.as_ref())
+                    .ok_or("population has no fact identity column")?;
+                let value = identity
+                    .expression
+                    .ok_or("population has no fact identity expression")?;
+                let key = self.fact_key(value)?.unwrap_or(value);
+                let shape = self.key_shape(key)?;
+                Ok(if shape == KeyShape::scalar(StorageKind::Unknown) {
+                    KeyShape::scalar(identity.kind)
+                } else {
+                    shape
+                })
+            }
+            Plan::Cross { .. } => Ok(KeyShape::Array),
+            Plan::Project { input, .. } => self.population_key_shape(input),
+            Plan::Union { branches } => {
+                let mut shape = KeyShape::Null;
+                for branch in branches {
+                    shape = shape.common(self.population_key_shape(branch)?);
+                }
+                Ok(shape)
+            }
+            _ => Err(format!("cannot recover fact identity for {}", relation.plan.name()).into()),
+        }
+    }
+
     fn column_fact_key(&mut self, plan: Id, name: &str, value: Id) -> Result<Option<Id>> {
         let Some(column) = self
             .plan(plan)?
@@ -275,8 +451,21 @@ impl Compiler {
 
     pub(super) fn fact_keys(&mut self, left: Id, right: Id) -> Result<(Id, Id)> {
         match (self.fact_key(left)?, self.fact_key(right)?) {
+            (Some(left), Some(right))
+                if (matches!(self.expr(left)?.kind, ExpressionKind::Unit {})
+                    || matches!(self.expr(right)?.kind, ExpressionKind::Unit {}))
+                    && self.key_shape(left)? != self.key_shape(right)? =>
+            {
+                self.variant_keys(left, right)
+            }
             (Some(left), Some(right)) => Ok((left, right)),
             (None, None) => Ok((left, right)),
+            (Some(key), None) if matches!(self.expr(key)?.kind, ExpressionKind::Unit {}) => {
+                self.variant_keys(key, right)
+            }
+            (None, Some(key)) if matches!(self.expr(key)?.kind, ExpressionKind::Unit {}) => {
+                self.variant_keys(left, key)
+            }
             _ => Err("cannot compare a fact with an untyped value".into()),
         }
     }
@@ -556,11 +745,7 @@ impl Compiler {
         keep_fact: bool,
     ) -> Result<String> {
         let mut branches = Vec::new();
-        let variant = self
-            .plan(plan)?
-            .schema
-            .first()
-            .is_some_and(|column| column.kind == StorageKind::Any);
+        let variant = self.population_key_shape(plan)? == KeyShape::Variant;
         for id in inputs {
             let branch = self.plan(*id)?;
             let wanted = selected.iter().map(|c| c.name.clone()).collect();

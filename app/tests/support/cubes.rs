@@ -448,7 +448,6 @@ return out
     for label in [
         "User.id:inverse(User.id)",
         "tq.tuple(User.label, User.id)",
-        "User:case{{User.id:eq(1), User.label}, default=User.id}",
     ] {
         let invalid = source.replace("schema.User._value=User.label", &format!("schema.User._value={label}"));
         let report = model.save("demo/model.lua", &invalid);
@@ -456,6 +455,21 @@ return out
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0]["message"], "_value requires a formula with one SQL scalar type");
     }
+    let mixed = source.replace(
+        "schema.User._value=User.label",
+        "schema.User._value=User:case{{User.id:eq(1), User.label}, default=User.id}",
+    );
+    assert_eq!(model.save("demo/model.lua", &mixed)["errors"], json!([]));
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({
+        "tables":cube_tables(),
+        "queries":[{"name":"mixed inherited label","sql":query["sql"],
+                    "parameters":query["parameters"],
+                    "expected":[{"row":10,"seller":"Ivan"},{"row":11,"seller":"2"},
+                                {"row":12,"seller":"2"},{"row":13,"seller":"Ivan"},
+                                {"row":14,"seller":"Ivan"},{"row":15,"seller":null}]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
 #[test]

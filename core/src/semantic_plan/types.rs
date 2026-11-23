@@ -110,6 +110,12 @@ impl Serialize for Type {
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
+#[derive(PartialEq, Eq)]
+enum DisplayScalar {
+    Uniform(crate::model::StorageKind),
+    Mixed,
+}
+
 impl Type {
     pub(crate) fn storage_kind(&self) -> Result<crate::storage_kind::StorageKind> {
         use crate::storage_kind::StorageKind as Kind;
@@ -238,6 +244,24 @@ impl Type {
         &self,
         day: Option<&Self>,
     ) -> Result<Option<crate::model::StorageKind>> {
+        Ok(match self.display_scalar(day)? {
+            Some(DisplayScalar::Uniform(kind)) => Some(kind),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn display_formula_kind(
+        &self,
+        day: Option<&Self>,
+    ) -> Result<Option<crate::model::StorageKind>> {
+        use crate::model::StorageKind;
+        Ok(self.display_scalar(day)?.map(|scalar| match scalar {
+            DisplayScalar::Uniform(kind) => kind,
+            DisplayScalar::Mixed => StorageKind::String,
+        }))
+    }
+
+    fn display_scalar(&self, day: Option<&Self>) -> Result<Option<DisplayScalar>> {
         use crate::model::StorageKind as Kind;
         let dtype = self.without_null(&Self::builtin(BuiltinKind::Null))?;
         if dtype.is_empty()? {
@@ -245,28 +269,28 @@ impl Type {
         }
         if let Some(day) = day {
             if dtype.subtype(day)? {
-                return Ok(Some(Kind::Date));
+                return Ok(Some(DisplayScalar::Uniform(Kind::Date)));
             }
         }
         if let Some(Node::Union { parts }) = dtype.set_node() {
-            let mut kind = None;
+            let mut result = None;
             for part in parts {
-                let Some(part_kind) = part.display_scalar_kind(day)? else {
+                let Some(scalar) = part.display_scalar(day)? else {
                     return Ok(None);
                 };
-                if kind.is_some_and(|kind| kind != part_kind) {
-                    return Ok(None);
-                }
-                kind = Some(part_kind);
+                result = Some(match result {
+                    Some(current) if current != scalar => DisplayScalar::Mixed,
+                    _ => scalar,
+                });
             }
-            return Ok(kind);
+            return Ok(result);
         }
         let kind = dtype.storage_kind()?;
         Ok(matches!(
             kind,
             Kind::String | Kind::Number | Kind::Boolean | Kind::Date | Kind::DateTime | Kind::Time
         )
-        .then_some(kind))
+        .then_some(DisplayScalar::Uniform(kind)))
     }
 
     pub(crate) fn has_product_type(&self) -> bool {

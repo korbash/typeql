@@ -4796,3 +4796,7 @@ SQL-фикстура constants показывает компоненты кор�
   ошибкой. Проверяется полная диагностика столбца; отдельный
   `failed_module_discards_new_binding_before_schema_reads` покрывает отказ
   Lua после объявления физического источника.
+- В `reference_display_inherits_a_bound_parent_label_and_rejects_a_nominal_result`
+  смешанная скалярная формула `String | Number` проверяется по точным строкам
+  SQL-результата согласно §7.8. Проверки полных сообщений для номинальной ссылки
+  и кортежа сохранены.
