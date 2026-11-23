@@ -95,9 +95,10 @@ fn c4_graph_only_invalid_result_is_diagnostic_and_cli_failure() {
     );
     assert_cli_model_error(
         &lsp,
-        observed["result"]["value"]["Error"]["message"]
-            .as_str()
-            .unwrap(),
+        &[
+            observed["result"]["value"]["Error"]["message"].as_str().unwrap(),
+            "stored column is absent from the current representation view",
+        ],
     );
     lsp.saved("demo/provider.lua", provider);
     assert_clean_rebuild(&lsp);
@@ -172,7 +173,8 @@ fn c4_provider_name_repair_rebuilds_errors_without_consumer_lua() {
         }
     }
     let unrelated_errors = lsp.inspect(203, json!({"module":"demo.unrelated"}));
-    assert_cli_model_error(&lsp, original.as_deref().unwrap());
+    let cause = original.as_deref().unwrap();
+    assert_cli_model_error(&lsp, &[cause, cause, "no metric other_missing"]);
     let repaired = provider.replace(
         "return {namespace",
         "Item:declare('missing_metric',tq.Number)\nreturn {namespace",
@@ -242,8 +244,8 @@ fn assert_current_safe_interface(lsp: &mut Lsp) {
     assert!(result["result"]["value"]["Metric"].is_object(), "{result}");
 }
 
-fn assert_cli_model_error(lsp: &Lsp, cause: &str) {
-    crate::diagnostic_messages::assert_cli_model_error(lsp.run(&["check"]), lsp.run(&["sql"]), cause);
+fn assert_cli_model_error(lsp: &Lsp, expected: &[&str]) {
+    crate::diagnostic_messages::assert_cli_model_error(lsp.run(&["check"]), lsp.run(&["sql"]), expected);
 }
 
 // A changed provider and unchanged consumer distinguish graph propagation from
@@ -1029,7 +1031,7 @@ fn assert_saved_scalar_type_error(expression: &str, expected_cause: &str) {
         &uses["result"]["value"]["Error"]["message"], cause,
         "dependent must preserve primary cause"
     );
-    assert_cli_model_error(&lsp, cause.as_str().unwrap());
+    assert_cli_model_error(&lsp, &[expected_cause; 2]);
     let errors = lsp.inspect(227, json!({"module":"demo.consumer"}));
     assert!(!errors.as_object().unwrap().is_empty());
     let old_errors = errors
@@ -1250,7 +1252,8 @@ fn c4_saved_products_preserve_original_errors_and_repair_independently_without_l
         json!({"cell":module_cell(&report,"demo.consumer","uses")}),
     );
     assert_eq!(uses["result"]["value"]["Error"]["message"], cause);
-    assert_cli_model_error(&lsp, cause.as_str().unwrap());
+    let expected = cause.as_str().unwrap();
+    assert_cli_model_error(&lsp, &[expected, "unary - is not available for metric type string", expected]);
     let independent = lsp.inspect(
         283,
         json!({"cell":module_cell(&report,"demo.consumer","independent")}),

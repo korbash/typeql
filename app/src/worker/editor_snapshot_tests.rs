@@ -136,7 +136,7 @@ fn canonical_sdk_function(text: &str, root: Option<&str>) -> String {
             let source = fs::read_to_string(Path::new(root).join(&capture[2])).unwrap();
             let line = capture[3].parse::<usize>().unwrap();
             assert!(
-                syntax::function_starts_on_line(&source, line).unwrap(),
+                syntax::tests::function_starts_on_line(&source, line).unwrap(),
                 "SDK function link is not a callable start: {capture:?}"
             );
         }
@@ -181,6 +181,13 @@ fn canonical_snapshot(value: &mut Value, root: &str) {
         _ => {}
     }
 }
+fn write_snapshot(path: &Path, snapshot: &mut Value) {
+    snapshot.sort_all_objects();
+    let mut bytes = serde_json::to_vec_pretty(snapshot).unwrap();
+    bytes.push(b'\n');
+    fs::write(path, bytes).unwrap();
+}
+
 fn editor_semantics(mut snapshot: Value) -> Value {
     fn functions(value: &mut Value) {
         match value {
@@ -544,11 +551,10 @@ fn public_examples_editor_snapshot_equivalence() {
                     .count();
                 eprintln!("editor-snapshot: {name} nonempty hover/completion {actual_hover}/{actual_completion}");
                 canonical_snapshot(&mut model, &crate::platform::normalized(&root));
-                fs::write(
-                    output.with_extension(format!("{name}.json")),
-                    serde_json::to_vec(&json!({(name):model.clone()})).unwrap(),
-                )
-                .unwrap();
+                write_snapshot(
+                    &output.with_extension(format!("{name}.json")),
+                    &mut json!({(name):model.clone()}),
+                );
                 assert!(actual_hover>=hover && actual_completion>=completion,"{name}: nonempty hover/completion {actual_hover}/{actual_completion}, baseline minimum {hover}/{completion}");
             }
         }
@@ -556,8 +562,8 @@ fn public_examples_editor_snapshot_equivalence() {
         snapshot.insert(name.into(), model);
     }
     assert!(!snapshot.is_empty(), "No selected example model");
-    let snapshot = Value::Object(snapshot);
-    fs::write(&output, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+    let mut snapshot = Value::Object(snapshot);
+    write_snapshot(&output, &mut snapshot);
     eprintln!("editor snapshot written to {}", output.display());
     let baseline = std::env::var_os("TYPEQL_EDITOR_BASELINE")
         .map(PathBuf::from)

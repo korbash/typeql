@@ -37,8 +37,8 @@ Helper/fixture без it сохраняется с владельцем даль
 | `spec/warmup_spec.lua: retains formula declarations in the project directory after symbolic members are published` | удалить, шаг 4. Чистый project facade directory; в цели нет project. Экспорт формулы в Names: `independent_virtual_declarations_conflict_but_alias_and_structural_cse_survive`. |
 | `spec/warmup_spec.lua: includes lexical declarations on an unowned built-in type interface` | удалить, шаг 4. Позиция и captured local больше не вводят имён; `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls` проверяет отсутствие named-local API; `top_level_use_checks_the_actual_frame_including_tail_calls_and_aliases` — область файла. |
 | `spec/warmup_spec.lua: keeps local declaration identities separate from cached namespace imports` | удалить, шаг 4. Чистая идентичность Lua import-index и origin=local; замена cache identity не нужна. Прежний namespace contract проверял `same_namespace_different_domains_are_rejected_and_first_binding_survives`; он подлежит переписи по таблице уточнений. |
-| `spec/warmup_spec.lua: preserves a local metric name when the same declaration is imported under another name` | удалить, шаг 4. Локальное имя не конкурирует с импортом и не имеет приоритета. Явные alias/import views: `explicit_views_and_include_preserve_the_chosen_object`; конфликты: `nested_domains_conflict_until_import_names_are_distinct`. |
-| `app/tests/target_acceptance.rs: d5_selection_specificity_conflicts_and_locals_over_imports` | удалить, шаг 4: на момент порции «narrower wins», «full before partial», «local over import» противоречили тогдашнему §7.5; теперь первые два контракта возвращаются по таблице уточнений, local priority остаётся удалённым. Активны `nested_domains_conflict_until_import_names_are_distinct`, `incomparable_domains_conflict_with_both_declaration_places`, `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls` в file_visibility.rs. |
+| `spec/warmup_spec.lua: preserves a local metric name when the same declaration is imported under another name` | удалить, шаг 4. Локальное имя не конкурирует с импортом и не имеет приоритета. Явные alias/import views: `explicit_views_and_include_preserve_the_chosen_object`; конфликты: `d5_crossing_and_unknown_domains_fail_registration_even_when_hidden`. |
+| `app/tests/target_acceptance.rs: d5_selection_specificity_conflicts_and_locals_over_imports` | удалить, шаг 4: на момент порции «narrower wins», «full before partial», «local over import» противоречили тогдашнему §7.5; теперь первые два контракта возвращаются по таблице уточнений, local priority остаётся удалённым. Полное покрытие и выбор областей проверяют `hidden_specific_declaration_cannot_shadow_visible_general_declaration` и другие тесты core/src/module_graph/tests.rs. Диагностики конкурентов и точечный API проверяют `editor_completion_reports_ambiguity_with_declarations_and_import_scope` и `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls` в file_visibility.rs. |
 
 Все названные эквиваленты находятся в [file_visibility.rs](../app/tests/file_visibility.rs).
 Они заменяют только указанный целевой контракт, не внутренние cache/capture asserts.
@@ -112,11 +112,11 @@ examples/editor и physical-зависимые fixtures остаются в оч
 |---|---|
 | оставить на месте; полный semantic audit не выполнен | `descriptor_contract_and_sdk_precedence`, `dependency_requires_an_exact_complete_declaration` |
 
-### `app/src/engine_host.rs`
+### `app/src/engine_host/tests.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `repeated_binding_preserves_references_but_executor_rebind_resets_them`, `disconnected_writer_aborts_and_unblocks_another_session_without_reopening`, `batches_preserve_order_and_session_ownership`, `failed_write_is_reported_at_its_boundary_and_rolls_back_the_callback`, `writes_and_module_reads_require_an_explicit_begin_after_connect_and_abort`, `oversized_reply_returns_an_error_instead_of_holding_the_session`, `external_sigkill_rolls_back_without_reopening_the_saved_database` |
+| перенесены в отдельный модуль | `repeated_binding_preserves_references_but_executor_rebind_resets_them`, `disconnected_writer_aborts_and_unblocks_another_session`, `batches_preserve_order_and_session_ownership`, `failed_write_is_reported_at_its_boundary_and_rolls_back_the_callback`, `writes_and_module_reads_require_an_explicit_begin_after_connect_and_abort`, `oversized_reply_returns_an_error_instead_of_holding_the_session`, `external_sigkill_rolls_back_an_uncommitted_module_result` |
 
 ### `app/src/input_provider.rs`
 
@@ -220,7 +220,8 @@ examples/editor и physical-зависимые fixtures остаются в оч
 | Решение | Тесты |
 |---|---|
 | Сохранены чтение по точному сохранённому адресу и отказ для неподдерживаемых селекторов. | `saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings` |
-| оставить на месте; полный semantic audit не выполнен | `saved_name_documentation_refreshes_without_executing_modules`, `completed_reply_wins_at_the_deadline_and_cancellation_is_explicit`, `restricted_background_model_times_out_and_the_queue_can_continue`, `saved_failure_before_late_import_keeps_original_cause_and_repairs`, `repaired_disk_module_is_not_poisoned_by_previous_wave_failure`, `ready_declarations_and_dependency_edits_invalidate_presentations`, `cancellation_kills_only_the_request_and_preserves_the_saved_engine`, `reuses_transport_and_module_functions_without_rebuilding_model`, `consumer_edits_and_unrelated_lua_changes_do_not_rebuild_the_saved_model`, `modules_loaded_before_the_model_keep_their_dependency_in_the_registry`, `cached_hover_rejects_a_lock_changed_without_the_manifest`, `reuses_project_and_invalidates_disk_dependencies_even_at_the_same_length`, `a_saved_constructor_binding_is_read_without_executing_modules`, `change_propagation_one_module`, `module_change_runs_the_project_factory_with_cached_imports`, `unchanged_module_constructors_reuse_saved_cell_outputs`, `a_failed_generation_is_not_retained_after_the_dependency_is_repaired` |
+| оставить на месте; полный semantic audit не выполнен | `saved_name_documentation_refreshes_without_executing_modules`, `completed_reply_wins_at_the_deadline_and_cancellation_is_explicit`, `restricted_background_model_times_out_and_the_queue_can_continue`, `saved_failure_before_late_import_keeps_original_cause_and_repairs`, `repaired_disk_module_is_not_poisoned_by_previous_wave_failure`, `ready_declarations_and_dependency_edits_invalidate_presentations`, `cancellation_kills_only_the_request_and_preserves_the_saved_engine`, `reuses_transport_and_module_functions_without_rebuilding_model`, `consumer_edits_and_unrelated_lua_changes_do_not_rebuild_the_saved_model`, `modules_loaded_before_the_model_keep_their_dependency_in_the_registry`, `cached_hover_rejects_a_lock_changed_without_the_manifest`, `reuses_project_and_invalidates_disk_dependencies_even_at_the_same_length`, `a_saved_constructor_binding_is_read_without_executing_modules`, `change_propagation_one_module`, `unchanged_module_constructors_reuse_saved_cell_outputs`, `a_failed_generation_is_not_retained_after_the_dependency_is_repaired` |
+| Удалён сценарий старой фабрики проекта. Повтор обычного Lua и сохранённую фабрику покрывают `f1_ordinary_require_values_and_code_reexecute_the_dependent_module` и `f1_saved_namespace_callable_reopens_and_tracks_ordinary_code`. | `module_change_runs_the_project_factory_with_cached_imports` |
 | переписать/включить: step 5: derived presentation fixture requires row-field which has no saved evaluator | `saved_editor_roles_and_derived_provenance_use_declarations` |
 | разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `explorer_snapshot_matches_the_lua_publication_and_the_catalog_golden`, `opening_and_closing_saved_builders_preserves_the_graph_and_captured_scopes` |
 | переписать/включить: step 2: changed byte input leaves the field String instead of Number; restore byte-read module scheduling through users | `saved_user_byte_reads_invalidate_after_function_metadata_scans` |
@@ -293,7 +294,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `embedded_runtime_preserves_data_debug_and_pure_lua_without_external_tools`, `script_exit_code_and_stdout_pass_through_the_host`, `explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces`, `semantic_commands_keep_their_protected_call_after_global_replacement`, `engine_identity_is_a_stable_build_constant`, `cli_run_reads_from_its_foreground_terminal`, `restricted_protected_calls_preserve_tracebacks_and_coroutine_yields`, `cli_commands_isolate_user_modules_globals_files_and_specs` |
+| оставить на месте; полный semantic audit не выполнен | `embedded_runtime_preserves_data_debug_and_pure_lua_without_external_tools`, `script_exit_code_and_stdout_pass_through_the_host`, `explicit_scripts_keep_independent_namespaces_and_check_reports_semantic_errors`, `semantic_commands_keep_their_protected_call_after_global_replacement`, `engine_identity_is_a_stable_build_constant`, `cli_run_reads_from_its_foreground_terminal`, `restricted_protected_calls_preserve_tracebacks_and_coroutine_yields`, `cli_spec_commands_isolate_modules_and_globals_and_reject_stale_indices` |
 | Оставить проверки Lua-маркеров и недопустимых таблиц при переходе IPC на MessagePack. | `transport_rejects_lossy_lua_values_and_preserves_json_markers` |
 | Старый сценарий снят ранее. Независимые ошибки скриптов проверяет explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces. | `explicit_script_binary_barriers_keep_owner_only_namespaces_outside_the_model_user_graph` |
 
@@ -309,7 +310,8 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `whole_file_use_before_and_after_expression_has_the_same_cell`, `own_export_without_use_is_not_visible_and_equal_domains_have_no_priority`, `independent_virtual_declarations_conflict_but_alias_and_structural_cse_survive`, `top_level_use_checks_the_actual_frame_including_tail_calls_and_aliases`, `file_namespace_is_an_ordinary_global_namespace_with_dynamic_exports`, `explicit_views_and_include_preserve_the_chosen_object`, `namespace_import_does_not_require_a_file_and_mutual_use_is_not_a_loading_cycle`, `a_helper_uses_its_definition_file_scope_including_tail_returns`, `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls`, `nested_domains_conflict_until_import_names_are_distinct`, `incomparable_domains_conflict_with_both_declaration_places`, `same_namespace_virtual_dimensions_conflict_and_distinct_namespaces_remain_nominal`, `name_cycle_self_and_pair_are_original_operations_with_closed_chains_and_stable_cutoff`, `name_cycle_long_and_fanout_components_diagnose_every_metric`, `hiding_a_nested_domain_collision_preserves_the_unique_broad_read`, `namespace_map_receives_rust_transformed_names_after_only_hide_rename_prefix_suffix`, `name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections`, `namespace_memo_canonical_arguments_recreate_collected_nominal_results`, `namespace_memo_structural_cse_keeps_both_caller_roots_until_last_removal`, `namespace_memo_retained_second_caller_does_not_retain_the_first_nominal`, `namespace_memo_presentation_tracks_current_source_without_changing_identity`, `namespace_saved_provider_substitution_repairs_original_errors_without_consumer_lua`, `namespace_disjoint_own_publication_keeps_the_same_observed_read_without_lua_replay`, `same_namespace_different_domains_are_rejected_and_first_binding_survives`, `shared_unused_scope_conflicts_belong_to_both_readers_and_repair_without_replay`, `saved_type_alias_views_and_provider_edits_read_current_names_without_lua_on_requests`, `saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports`, `saved_type_aliases_format_exact_nullable_and_shortest_union_covers`, `saved_type_aliases_use_executed_include_and_map_views`, `selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata`, `namespace_export_reexecution_replaces_own_candidates_and_updates_saved_consumers`, `compound_metric_domains_publish_and_rebind_saved_consumers`, `direct_namespace_aliases_follow_saved_rebinding_without_consumer_lua`, `direct_alias_deletion_error_and_cycle_repair_preserve_independent_cells_and_metadata`, `memo_returned_actual_namespace_reference_keeps_its_source_after_replay`, `failed_module_before_late_use_keeps_its_cause_after_owner_reopen` |
+| оставить на месте; полный semantic audit не выполнен | `whole_file_use_before_and_after_expression_has_the_same_cell`, `own_export_without_use_is_not_visible_and_equal_domains_have_no_priority`, `independent_virtual_declarations_conflict_but_alias_and_structural_cse_survive`, `top_level_use_checks_the_actual_frame_including_tail_calls_and_aliases`, `file_namespace_is_an_ordinary_global_namespace_with_dynamic_exports`, `explicit_views_and_include_preserve_the_chosen_object`, `namespace_import_does_not_require_a_file_and_mutual_use_is_not_a_loading_cycle`, `a_helper_uses_its_definition_file_scope_including_tail_returns`, `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls`, `same_namespace_virtual_dimensions_conflict_and_distinct_namespaces_remain_nominal`, `name_cycle_self_and_pair_are_original_operations_with_closed_chains_and_stable_cutoff`, `name_cycle_long_and_fanout_components_diagnose_every_metric`, `name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections`, `namespace_memo_canonical_arguments_recreate_collected_nominal_results`, `namespace_memo_structural_cse_keeps_both_caller_roots_until_last_removal`, `namespace_memo_retained_second_caller_does_not_retain_the_first_nominal`, `namespace_memo_presentation_tracks_current_source_without_changing_identity`, `namespace_saved_provider_substitution_repairs_original_errors_without_consumer_lua`, `saved_type_alias_views_and_provider_edits_read_current_names_without_lua_on_requests`, `saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports`, `saved_type_aliases_format_exact_nullable_and_shortest_union_covers`, `saved_type_aliases_use_executed_include_and_metric_views`, `selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata`, `namespace_export_reexecution_replaces_own_candidates_and_updates_saved_consumers`, `compound_metric_domains_publish_and_rebind_saved_consumers`, `direct_namespace_aliases_follow_saved_rebinding_without_consumer_lua`, `direct_alias_deletion_error_and_cycle_repair_preserve_independent_cells_and_metadata`, `memo_returned_actual_namespace_reference_keeps_its_source_after_replay`, `failed_module_before_late_use_keeps_its_cause_after_owner_reopen` |
+| Удалены прежние сценарии регистрации областей, наблюдателей собственного namespace и Lua-callback map. Действующие правила проверяют `d5_crossing_and_unknown_domains_fail_registration_even_when_hidden`, `hidden_specific_declaration_cannot_shadow_visible_general_declaration`, `editor_completion_reports_ambiguity_with_declarations_and_import_scope` и `d3_use_options_only_transform_metrics_and_include_is_explicit`. | `nested_domains_conflict_until_import_names_are_distinct`, `incomparable_domains_conflict_with_both_declaration_places`, `hiding_a_nested_domain_collision_preserves_the_unique_broad_read`, `namespace_map_receives_rust_transformed_names_after_only_hide_rename_prefix_suffix`, `namespace_disjoint_own_publication_keeps_the_same_observed_read_without_lua_replay`, `same_namespace_different_domains_are_rejected_and_first_binding_survives`, `shared_unused_scope_conflicts_belong_to_both_readers_and_repair_without_replay` |
 | переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `module_barrier_own_unnamed_binary_fails_atomically_and_code_edit_recovers`, `module_barrier_foreign_reexport_requires_a_free_key`, `module_barrier_mixed_structural_outputs_cycle_and_break_edge_recover_without_replay`, `module_barrier_single_closing_read_diagnoses_the_whole_fanout_component`, `module_barrier_consumed_retiring_own_metric_is_not_erased_by_cleanup`, `module_barrier_same_read_external_candidate_change_recovers_and_late_writer_reexecutes`, `owner_only_raw_binary_barrier_remains_supported`, `late_file_use_after_actual_barrier_cannot_replay_a_stale_lua_branch`, `namespace_barrier_null_metadata_and_nil_return_slots_keep_the_nonnull_type`, `namespace_mid_module_foreign_barrier_keeps_early_published_and_not_yet_republished_outputs`, `namespace_memo_replayed_helper_declaration_still_causes_its_actual_owners_barrier_cycle` |
 | разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_context` |
 
@@ -376,7 +378,8 @@ examples/editor и physical-зависимые fixtures остаются в оч
 | Решение | Тесты |
 |---|---|
 | Проверки результата, изменения ключа и выполнения потребителя сохранены. Счётчик барьеров удалён. | `aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execution` |
-| оставить на месте; полный semantic audit не выполнен | `owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover`, `expression_export_comments_are_authoritative_in_sdk_inspection`, `logical_namespace_expression_documentation_spec`, `logical_interface_operations_keep_the_symbolic_receiver` |
+| оставить на месте; полный semantic audit не выполнен | `owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover`, `expression_export_comments_are_authoritative_in_saved_inspection` |
+| Удалены тесты старого логического интерфейса и документации прежней формы. Документацию сохранённого объявления проверяет `expression_export_comments_are_authoritative_in_saved_inspection`. | `logical_namespace_expression_documentation_spec`, `logical_interface_operations_keep_the_symbolic_receiver` |
 
 ### `app/tests/support/application.rs`
 
@@ -440,31 +443,31 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `identical_nodes_share_handles_and_queries_keep_sparse_ids`, `compile_closes_persistent_formulas_without_lua_nodes`, `transformations_return_handles_and_keep_original_nodes_immutable`, `registered_plans_close_transitively_and_preserve_explicit_reverse_updates`, `registered_runtime_targets_close_their_plan_without_lua_discovery`, `runtime_sources_are_closed_and_missing_declarations_are_rejected` |
+| Удалены проверки handles Arena и закрытия нативного плана. Активные тесты графа проверяют сохранённые CellId и прямые зависимости. | `identical_nodes_share_handles_and_queries_keep_sparse_ids`, `compile_closes_persistent_formulas_without_lua_nodes`, `transformations_return_handles_and_keep_original_nodes_immutable`, `registered_plans_close_transitively_and_preserve_explicit_reverse_updates`, `registered_runtime_targets_close_their_plan_without_lua_discovery`, `runtime_sources_are_closed_and_missing_declarations_are_rejected` |
 
 ### `core/src/arena_transform_tests.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `shared_roots_reuse_unchanged_nodes_and_process_each_dag_node_once`, `pullback_projection_precedes_identity_and_visits_nested_candidates`, `rebase_preserves_nested_source_boundaries_and_source_metadata`, `registered_keys_match_legacy_keys_for_formula_variants_and_renamed_fields`, `current_runtime_sources_targets_and_plan_identity_are_seen_after_updates`, `malformed_handles_cycles_and_runtime_sources_return_errors_without_borrow_panics`, `external_adapter_keeps_origin_metadata_and_matches_the_legacy_algorithm` |
+| Удалены проверки обхода Arena, переименования нативных handles и сравнения двух сериализаторов. См. раздел «Живые нативные пути шага 5». | `shared_roots_reuse_unchanged_nodes_and_process_each_dag_node_once`, `pullback_projection_precedes_identity_and_visits_nested_candidates`, `rebase_preserves_nested_source_boundaries_and_source_metadata`, `registered_keys_match_legacy_keys_for_formula_variants_and_renamed_fields`, `current_runtime_sources_targets_and_plan_identity_are_seen_after_updates`, `malformed_handles_cycles_and_runtime_sources_return_errors_without_borrow_panics`, `external_adapter_keeps_origin_metadata_and_matches_the_legacy_algorithm` |
 
 ### `core/src/catalog.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `membership_source_survives_a_fresh_owner_without_lua_runtime_aliases` |
+| Удалён тест восстановления нативного каталога. Явные каталоги и декодеры проверяют app/tests/declarations_api.rs и SQL-манифесты. | `membership_source_survives_a_fresh_owner_without_lua_runtime_aliases` |
 
 ### `core/src/context.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `persisted_formula_dag_reopens_in_a_fresh_owner_and_keeps_shared_arguments`, `isolated_contexts_are_released_and_nested_calls_restore_the_owner` |
+| Удалены проверки контекста Arena и переоткрытия её формул. Сохранённая модель и публикация проверяются на Cells и Names. | `persisted_formula_dag_reopens_in_a_fresh_owner_and_keeps_shared_arguments`, `isolated_contexts_are_released_and_nested_calls_restore_the_owner` |
 
 ### `core/src/dependencies.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `reads_current_canonical_metrics_through_cycles_and_filter_conditions` |
+| Удалён старый API поиска нативной метрики по зависимостям. Циклы проверяются на сохранённом графе. | `reads_current_canonical_metrics_through_cycles_and_filter_conditions` |
 
 ### `core/src/error.rs`
 
@@ -511,26 +514,26 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `creation_reads_current_parents_and_honors_explicit_nullability` |
+| Удалён тест нативного конструктора с изменяемым родителем. Действующие декларации и наследование проверяются в core/src/semantic_plan/evaluation и app/tests/declarations_api.rs. | `creation_reads_current_parents_and_honors_explicit_nullability` |
 
 ### `core/src/module_graph/executor.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `module_work_enumeration_retains_unstarted_rows_and_a_later_external_event`, `module_errors_keep_semantic_causes_without_source_prefixes_or_tracebacks` |
+| Удалены тесты очереди module_work и старого executor. Точные причины сохранённых ошибок и восстановление проверяет `saved_failure_before_late_import_keeps_original_cause_and_repairs`, устойчивость к сдвигу строк — `saved_rethrown_lua_error_has_one_cell_after_shifting_both_files`. | `module_work_enumeration_retains_unstarted_rows_and_a_later_external_event`, `module_errors_keep_semantic_causes_without_source_prefixes_or_tracebacks` |
 
 ### `core/src/module_graph/identity_tests.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbacks`, `independent_runs_and_positions_preserve_cell_identity`, `nominal_type_hash_uses_namespace_and_not_a_native_key`, `inference_shape_reuses_input_types_after_formula_changes`, `shared_error_cells_preserve_each_references_original_cause`, `error_results_distinguish_causes_and_ignore_declaration_locations`, `changed_binary_formulas_keep_the_descendants_type_hash`, `namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue` |
+| оставить на месте; полный semantic audit не выполнен | `conditional_members_keep_contracts_and_exact_literal_fallbacks`, `independent_runs_and_positions_preserve_cell_identity`, `nominal_type_hash_uses_namespace_and_not_a_native_key`, `inference_shape_reuses_input_types_after_formula_changes`, `shared_error_cells_preserve_each_references_original_cause`, `error_results_distinguish_causes_and_ignore_declaration_locations`, `changed_binary_formulas_keep_the_descendants_type_hash`, `namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue` |
 | переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `a_memory_engine_with_its_own_saved_module_frame_diagnoses_a_real_barrier_cycle` |
 
 ### `core/src/module_graph/native_view.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `projected_metric_and_type_survive_scratch_and_next_decode_without_saved_writes` |
+| Удалена проверка нативной проекции и её повторного декодирования. Сохранённые проекции вычисляются по CellId. | `projected_metric_and_type_survive_scratch_and_next_decode_without_saved_writes` |
 
 ### `core/src/module_graph/restored_domains.rs`
 
@@ -543,7 +546,8 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `lua_catalog_registration_is_retired`, `rejected_records_without_project_keep_the_cause_and_clear_after_repair`, `cold_type_metadata_copy_uses_the_saved_declaration_cell`, `changing_realization_does_not_invalidate_a_logical_member`, `cold_product_construction_publishes_owned_cells_and_survives_view_reset` |
+| оставить на месте; полный semantic audit не выполнен | `lua_catalog_registration_is_retired`, `rejected_records_without_project_keep_the_cause_and_clear_after_repair`, `changing_realization_does_not_invalidate_a_logical_member`, `cold_product_construction_retains_owned_cells_across_commit` |
+| Удалена проверка копирования метаданных нативного типа. Имена и CellId сохранённых типов читаются непосредственно. | `cold_type_metadata_copy_uses_the_saved_declaration_cell` |
 | переписать/включить: step 5: retire restored native declaration handle equality; owned immutable declaration identity is covered separately | `restored_identity_members_keep_their_declaration_and_formula` |
 | переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `anonymous_type_projection_is_identical_at_construction_and_read_barriers` |
 | переписать/включить: step 5: retire distinct native alias facade handles; recover name origins through owned names | `native_type_aliases_preserve_each_name_origin_and_store` |
@@ -565,44 +569,45 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `owned_terminal_metric_reads_need_no_native_binding_and_preserve_current_names_without_writes` |
+| оставить на месте; полный semantic audit не выполнен | `terminal_metric_reads_preserve_current_names_without_writes_or_bindings` |
 
 ### `core/src/semantic_plan.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `binary_plan_has_only_its_formal_cell_inputs_and_nested_owned_nodes`, `saved_cell_operands_use_binary_semantics_without_catalog_or_arena` |
+| Удалены тесты пути бинарных операций через закрытый граф нативных узлов. Действующие операции используют прямые Cell inputs. | `binary_plan_has_only_its_formal_cell_inputs_and_nested_owned_nodes`, `saved_cell_operands_use_binary_semantics_without_catalog_or_arena` |
 
 ### `core/src/semantic_plan/basic.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `comparison_boolean_and_null_guards_and_source_validation_use_one_body` |
+| Удалена проверка прежней обвязки арифметики, сравнений и источников. Действующие операции проверяет `saved_basic_operations_share_types_plans_and_primary_errors_with_local_inputs`. | `comparison_boolean_and_null_guards_and_source_validation_use_one_body` |
 
 ### `core/src/semantic_plan/inference.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `ordered_fallback_keeps_false_zero_empty_string_and_only_reachable_types`, `declared_source_worlds_preserve_correlated_missing_fields`, `existing_case_guard_assumptions_and_unknown_default_feed_coalesce` |
+| оставить на месте; полный semantic audit не выполнен | `ordered_fallback_keeps_false_zero_empty_string_and_only_reachable_types`, `existing_case_guard_assumptions_and_unknown_default_feed_coalesce` |
+| Удалён тест прежнего представления связанных исходов типизации. Действующие coalesce и case тестируются через сохранённые планы. | `declared_source_worlds_preserve_correlated_missing_fields` |
 
 ### `core/src/semantic_plan/saved.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `saved_product_error_without_an_explicit_return_type_remains_selectable`, `saved_product_source_guards_and_error_repair_keep_the_original_formula`, `saved_product_preserves_exact_literals_and_ordered_shape`, `coalesce_null_fallback_retains_domain_and_distinct_formula_hashes`, `saved_conditionals_preserve_false_zero_empty_and_null_else_paths`, `saved_coalesce_uses_ordered_inference_without_native_state`, `saved_chain_recomputes_values_with_stable_types_and_direct_input_leaves`, `literal_operands_are_owned_nodes_without_synthetic_cell_edges`, `unsupported_and_internal_failures_never_become_completed_model_errors`, `saved_dependents_keep_the_original_error_without_calling_semantics_again`, `a_checked_name_miss_repairs_the_saved_member_without_lua_and_losers_can_become_ambiguous`, `direct_input_saved_chain_compiles_like_the_flat_owned_plan_without_native_state`, `lookup_conflicts_precede_domains_and_conflict_body_edits_keep_identity`, `universal_literal_formulas_are_source_free_and_nominal_formulas_retain_their_population`, `saved_basic_operations_share_types_plans_and_primary_errors_without_native_state` |
+| оставить на месте; полный semantic audit не выполнен | `saved_product_error_without_an_explicit_return_type_remains_selectable`, `saved_product_source_guards_and_error_repair_keep_the_original_formula`, `saved_product_preserves_exact_literals_and_ordered_shape`, `coalesce_null_fallback_retains_domain_and_distinct_formula_hashes`, `saved_conditionals_preserve_false_zero_empty_and_null_else_paths`, `saved_coalesce_uses_ordered_inference_with_local_inputs`, `saved_chain_recomputes_values_with_stable_types_and_direct_input_leaves`, `literal_operands_are_owned_nodes_without_synthetic_cell_edges`, `unsupported_and_internal_failures_never_become_completed_model_errors`, `saved_dependents_keep_the_original_error_without_calling_semantics_again`, `a_checked_name_miss_repairs_the_saved_member_without_lua_and_losers_can_become_ambiguous`, `direct_input_saved_chain_compiles_like_the_flat_owned_plan_with_local_inputs`, `lookup_checks_domains_and_unselected_body_edits_keep_identity`, `universal_literal_formulas_are_source_free_and_nominal_formulas_retain_their_population`, `saved_basic_operations_share_types_plans_and_primary_errors_with_local_inputs` |
 | переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `barrier_cycles_follow_selected_names_and_transitive_cells_without_cse_false_ownership` |
 
 ### `core/src/semantic_plan/saved/scopes.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `unused_collision_and_sparse_repair_keep_valid_scope_identity`, `include_leaf_dependencies_support_sparse_checks_and_view_repair` |
+| Удалены тесты прежнего индексирования scope. Изменение view и зависимых имён проверяет `namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change`. | `unused_collision_and_sparse_repair_keep_valid_scope_identity`, `include_leaf_dependencies_support_sparse_checks_and_view_repair` |
 
 ### `core/src/semantic_plan/saved/tests/aggregate.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inputs`, `saved_aggregate_family_empty_keys_fact_count_and_original_error_repair`, `saved_aggregate_nullable_values_empty_key_domain_and_nonnull_false_zero_empty_string`, `saved_aggregate_duration_rules_reuse_temporal_typing`, `owned_aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_counts` |
+| оставить на месте; полный semantic audit не выполнен | `saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_tuple_inputs`, `saved_aggregate_family_empty_keys_fact_count_and_original_error_repair`, `saved_aggregate_nullable_values_empty_key_domain_and_nonnull_false_zero_empty_string`, `saved_aggregate_duration_rules_reuse_temporal_typing`, `aggregate_presentation_preserves_pre_group_filters_and_fact_counts` |
 
 ### `core/src/semantic_plan/saved/tests/application.rs`
 
@@ -644,13 +649,14 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `union_preserves_disjoint_nominal_facts_and_deduplicates_type_without_new_base`, `variants_validate_nullable_contracts_and_recompute_after_input_substitution`, `metric_union_uses_defined_input_facts_and_keeps_falsy_values` |
+| оставить на месте; полный semantic audit не выполнен | `union_preserves_disjoint_nominal_facts_and_deduplicates_type_without_new_base`, `metric_union_uses_defined_input_facts_and_keeps_falsy_values` |
+| Удалён тест прежней формы variants. Действующие объединения проверяют `union_preserves_disjoint_nominal_facts_and_deduplicates_type_without_new_base` и `metric_union_uses_defined_input_facts_and_keeps_falsy_values`. | `variants_validate_nullable_contracts_and_recompute_after_input_substitution` |
 
 ### `core/src/semantic_plan/types.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `normal_form_and_hash_ignore_native_keys_and_roundtrip_through_another_engine`, `an_unknown_atom_is_not_identified_by_its_name_or_carrier`, `owned_literal_sets_accept_their_value_and_reject_another_after_restore`, `sdk_number_and_owned_number_have_the_same_proven_base_in_both_directions`, `distinct_declared_bases_with_the_same_carrier_remain_disjoint`, `structural_refinement_names_do_not_change_identity_and_unions_restore_structurally` |
+| Удалены проверки нативных атомов и их восстановления. Актуальные типы, базовые идентичности и точные значения проверяются через неизменяемые декларации и ячейки. | `normal_form_and_hash_ignore_native_keys_and_roundtrip_through_another_engine`, `an_unknown_atom_is_not_identified_by_its_name_or_carrier`, `owned_literal_sets_accept_their_value_and_reject_another_after_restore`, `sdk_number_and_owned_number_have_the_same_proven_base_in_both_directions`, `distinct_declared_bases_with_the_same_carrier_remain_disjoint`, `structural_refinement_names_do_not_change_identity_and_unions_restore_structurally` |
 
 ### `core/src/semantic_plan/values.rs`
 
@@ -662,25 +668,27 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `storage_representation_does_not_create_semantic_inheritance`, `nullable_storage_keeps_the_declared_scalar_kind` |
+| оставить на месте; полный semantic audit не выполнен | `nullable_storage_keeps_the_declared_scalar_kind` |
+| В порции 1 заменён тест старого носителя. Целевая проверка фиксирует непересечение номинального корня с Number и наследование числовой базы объявленным подмножеством. | `storage_representation_does_not_create_semantic_inheritance` |
 
 ### `core/src/sets.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `lattice_scratch_is_discarded_and_escaping_types_are_promoted_transitively`, `compact_keys_and_product_shortcuts_match_the_general_evaluator` |
+| Удалены тесты scratch-арены и её ключей. Алгебра множеств проверяется в core/src/sets.rs и приёмке типов. | `lattice_scratch_is_discarded_and_escaping_types_are_promoted_transitively`, `compact_keys_and_product_shortcuts_match_the_general_evaluator` |
 
 ### `core/src/sources.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `aliases_and_nested_sources_share_records_and_preserve_metadata`, `cyclic_source_expansion_returns_an_error`, `runtime_groups_keep_native_source_links_without_lua_revisions`, `versioned_handles_require_current_canonical_records_and_fresh_contexts` |
+| Удалены тесты нативных source links, handle version и отдельной таблицы источников. Точные источники вычисляются из сохранённых формул. | `aliases_and_nested_sources_share_records_and_preserve_metadata`, `cyclic_source_expansion_returns_an_error`, `runtime_groups_keep_native_source_links_without_lua_revisions`, `versioned_handles_require_current_canonical_records_and_fresh_contexts` |
 
 ### `core/src/storage.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `typed_map_reports_corrupt_records_without_unwinding`, `storage_preserves_nonfinite_and_binary_bodies_verbatim`, `audit_does_not_promote_a_read_only_owner`, `incompatible_schema_discards_unregistered_cache_tables`, `fresh_shared_store_survives_first_command_abort`, `abandoned_empty_database_is_repaired_on_shared_open`, `workspace_database_stays_open_between_commands_and_rejects_a_second_owner`, `scratch_ids_do_not_modify_the_persisted_allocator`, `ready_rows_use_read_transactions_and_writes_upgrade_only_when_needed`, `unrelated_added_modules_preserve_results_but_observed_mid_command_edits_cannot_publish`, `native_handles_are_canonical_across_commands_and_reopening`, `caught_input_errors_cannot_commit_a_stale_graph`, `literal_json_and_column_names_are_data_but_source_slots_reject_runtime_handles`, `changed_code_refreshes_policy_and_an_incompatible_engine_resets_the_cache`, `dimension_columns_store_ids_and_round_trip_the_existing_engine_api`, `aliases_and_ambiguous_names_share_the_object_table_and_roll_back_together`, `changed_namespace_imports_preserve_explicit_local_bindings`, `command_commit_reloads_typed_nodes_without_retaining_decoded_records`, `repeated_reads_go_to_redb_without_retaining_records_or_index_keys`, `rollback_removes_rows_formulas_names_users_and_refcounts`, `reopening_the_file_preserves_ids_and_typed_record_codecs`, `flattened_metadata_preserves_the_existing_transport_field_precedence` |
+| оставить на месте; полный semantic audit не выполнен | `incompatible_schema_discards_unregistered_cache_tables`, `fresh_shared_store_survives_first_command_abort`, `abandoned_empty_database_is_repaired_on_shared_open`, `workspace_database_stays_open_between_commands_and_rejects_a_second_owner`, `ready_cells_use_read_transactions_and_writes_upgrade_only_when_needed`, `unrelated_added_modules_preserve_results_but_observed_mid_command_edits_cannot_publish`, `caught_input_errors_cannot_commit_a_stale_graph`, `changed_code_refreshes_policy_and_an_incompatible_engine_resets_the_cache`, `changed_file_imports_preserve_explicit_local_bindings`, `rollback_removes_formulas_names_users_and_refcounts`, `flattened_metadata_preserves_the_existing_transport_field_precedence` |
+| Удалены тесты старых ObjectMap, native handle, повторного декодирования и транспортных форм. Транзакции и повторное открытие проверяются в core/src/storage/cells/storage_tests.rs и core/src/storage/tests.rs. | `typed_map_reports_corrupt_records_without_unwinding`, `storage_preserves_nonfinite_and_binary_bodies_verbatim`, `audit_does_not_promote_a_read_only_owner`, `scratch_ids_do_not_modify_the_persisted_allocator`, `native_handles_are_canonical_across_commands_and_reopening`, `literal_json_and_column_names_are_data_but_source_slots_reject_runtime_handles`, `dimension_columns_store_ids_and_round_trip_the_existing_engine_api`, `aliases_and_ambiguous_names_share_the_object_table_and_roll_back_together`, `command_commit_reloads_typed_nodes_without_retaining_decoded_records`, `repeated_reads_go_to_redb_without_retaining_records_or_index_keys`, `reopening_the_file_preserves_ids_and_typed_record_codecs` |
 | переписать/включить: step 2: file-as-data observations no longer invalidate unported native records; restore through explicit module observations | `retargeting_a_file_link_invalidates_the_logical_file_dependency` |
 | переписать/включить: step 2: native record dependency recomputation removed; port this saved import scenario to Cell/Name users | `changed_lua_inputs_invalidate_only_their_dependents_and_preserve_the_registry` |
 
@@ -688,7 +696,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `rollback_discards_observed_frames_before_the_next_call` |
+| Удалена проверка прежнего frame-механизма. Незавершённую команду проверяет откат сохранённого графа. | `rollback_discards_observed_frames_before_the_next_call` |
 | переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `an_actual_inner_barrier_prevents_memo_for_every_active_outer_call` |
 
 ### `core/src/storage/calls/code.rs`
@@ -719,13 +727,14 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `project_catalogues_follow_current_names_without_republishing_a_descriptor` |
+| Удалён тест каталога объектов старого project descriptor. Публичные объекты читаются из Names. | `project_catalogues_follow_current_names_without_republishing_a_descriptor` |
 
 ### `core/src/storage/cells/users.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `owner_only_commands_have_no_orphan_module_user_and_local_model_frames_do`, `one_name_keeps_one_owner_and_reference_on_idempotent_assignment`, `rejected_replacement_preserves_users_and_retarget_releases_old_cell`, `candidate_retarget_and_cascade_rollback_restore_names_and_user_edges`, `indexes_include_misses_and_count_users_not_repeated_input_slots`, `rebinding_one_alias_keeps_the_other_then_collects_the_whole_unrooted_chain`, `actual_module_reads_replace_by_phase_and_rollback_with_the_outer_transaction`, `aborted_rebinding_and_collection_restore_names_results_and_indexes`, `direct_alias_source_edges_replace_atomically_without_an_extra_cell_reference` |
+| оставить на месте; полный semantic audit не выполнен | `one_name_keeps_one_owner_and_reference_on_idempotent_assignment`, `rejected_replacement_preserves_users_and_retarget_releases_old_cell`, `candidate_retarget_and_cascade_rollback_restore_names_and_user_edges`, `indexes_include_misses_and_count_users_not_repeated_input_slots`, `rebinding_one_alias_keeps_the_other_then_collects_the_whole_unrooted_chain`, `aborted_rebinding_and_collection_restore_names_results_and_indexes`, `direct_alias_source_edges_replace_atomically_without_an_extra_cell_reference` |
+| Удалены тесты native ModuleUser и фаз отдельного индекса. Актуальные обратные рёбра проверяются на cells.users и names.users. | `owner_only_commands_have_no_orphan_module_user_and_local_model_frames_do`, `actual_module_reads_replace_by_phase_and_rollback_with_the_outer_transaction` |
 | переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `a_module_barrier_keeps_its_input_until_that_execution_is_replaced` |
 
 ### `core/src/storage/cells/wave.rs`
@@ -739,7 +748,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `rebasing_a_declaration_carrier_keeps_its_payload` |
+| Удалена проверка rebasing нативного carrier. Номинальный носитель определяется из декларации и логического типа. | `rebasing_a_declaration_carrier_keeps_its_payload` |
 
 ### `core/src/storage/facade.rs`
 
@@ -751,19 +760,22 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `first_failed_module_preserves_direct_reads_and_repeated_get_is_noop`, `cell_exports_do_not_change_consumer_executable_version`, `scalar_import_changes_consumer_executable_version`, `callable_import_changes_consumer_executable_version`, `absent_export_descriptor_is_not_a_cell_export` |
+| оставить на месте; полный semantic audit не выполнен | `cell_exports_do_not_change_consumer_executable_version`, `scalar_import_changes_consumer_executable_version`, `callable_import_changes_consumer_executable_version` |
+| Удалены тесты прежнего export descriptor и direct-read fallback после ошибки. Noop повторного чтения проверяет `repeated_module_get_is_noop`. | `first_failed_module_preserves_direct_reads_and_repeated_get_is_noop`, `absent_export_descriptor_is_not_a_cell_export` |
 
 ### `core/src/storage/source.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `trivia_updates_native_binding_bytes_and_function_line_ranges_without_model_writes`, `table_field_tokens_select_the_observed_named_declaration`, `name_source_anchors_follow_retarget_relocation_aliases_and_trivia_without_cell_roots`, `a_broken_operator_is_localized_without_rewriting_other_payloads` |
+| оставить на месте; полный semantic audit не выполнен | `name_source_anchors_follow_retarget_relocation_aliases_and_trivia_without_cell_roots` |
+| Удалены проверки байтов нативной привязки и восстановления старых фрагментов декларации. Актуальные позиции проверяют `trivia_updates_callable_positions_without_a_model_write` и `name_source_anchors_follow_retarget_relocation_aliases_and_trivia_without_cell_roots`. Ошибку текущего модуля проверяет `a_broken_constructor_invalidates_the_whole_module_without_replay`. | `trivia_updates_native_binding_bytes_and_function_line_ranges_without_model_writes`, `table_field_tokens_select_the_observed_named_declaration`, `a_broken_operator_is_localized_without_rewriting_other_payloads` |
 
 ### `core/src/storage/transaction.rs`
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `sparse_insert_does_not_inspect_untouched_payloads`, `sparse_insert_preserves_nonfinite_payloads_without_json_conversion`, `identical_objects_drop_build_stamps_and_encoding_copies`, `sparse_multimap_keeps_membership_order_and_tombstones_at_high_fanout` |
+| оставить на месте; полный semantic audit не выполнен | `sparse_insert_does_not_inspect_untouched_payloads`, `sparse_multimap_keeps_membership_order_and_tombstones_at_high_fanout` |
+| Удалены тесты прежнего кодека транзакций с отметками сборки и копиями объектов. Текущий формат и откат проверяются в core/src/storage/cells/storage_tests.rs. | `sparse_insert_preserves_nonfinite_payloads_without_json_conversion`, `identical_objects_drop_build_stamps_and_encoding_copies` |
 | переписать/включить: isolated release timing check: typeql-dev check | `one_record_commit_scaling_stays_within_twenty_percent` |
 | разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `one_record_units_keep_snapshots_and_incremental_accounting_at_both_scales` |
 
@@ -777,7 +789,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `source_epoch_changes_for_semantic_updates_and_runtime_rebinding` |
+| Удалён epoch нативного движка. Изменения опираются на сохранённые Names и неизменяемые CellId. | `source_epoch_changes_for_semantic_updates_and_runtime_rebinding` |
 
 ### `core/tests/engine_lock.rs`
 
@@ -801,7 +813,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `trivia_preserves_semantics_and_maps_saved_locations`, `repeated_loaded_source_validation_still_rejects_a_changed_payload`, `cached_registry_reads_still_guard_their_original_file_inputs_at_commit` |
+| оставить на месте; полный semantic audit не выполнен | `trivia_preserves_semantics_and_maps_saved_locations`, `repeated_loaded_source_validation_still_rejects_a_changed_payload`, `cached_module_returns_still_guard_their_original_file_inputs_at_commit` |
 | переписать/включить: step 2: replace legacy module readiness cutoff with Cell/Name user scheduling | `module_output_cutoff_preserves_consumers_but_changed_output_does_not` |
 | переписать/включить: step 2: restore byte-input module scheduling through owned Cell/Name users after old graph deletion | `byte_reads_of_lua_files_do_not_use_the_source_semantic_fingerprint` |
 
@@ -816,7 +828,8 @@ examples/editor и physical-зависимые fixtures остаются в оч
 | Решение | Тесты |
 |---|---|
 | перенесён в `d9_same_name_metrics_on_disjoint_domains_preserve_bindings_and_nullability` | `matrix_keeps_same_name_declarations_and_null_for_inapplicability` |
-| оставить на месте; полный semantic audit не выполнен | `hidden_specific_declaration_cannot_shadow_visible_general_declaration`, `product_projection_is_access_not_set_inclusion`, `sql_compilation_accepts_closed_graph_without_lua`, `set_refinement_preserves_null_only_when_requested`, `literal_identity_normalizes_float_integers_without_rounding_large_integers`, `finite_lookups_preserve_false_and_validate_exact_integer_uniqueness`, `pullback_transforms_only_the_selected_domain_fields`, `unary_empty_results_never_reference_an_absent_right_operand`, `canonical_scalar_results_preserve_null_without_nominal_declarations`, `rebase_preserves_a_renamed_projection_by_formula_identity`, `sql_rejects_cyclic_expression_graphs` |
+| оставить на месте; полный semantic audit не выполнен | `hidden_specific_declaration_cannot_shadow_visible_general_declaration`, `sql_rejects_cyclic_expression_graphs` |
+| Удалена интеграционная обвязка нативных handles и закрытого графа. Действующие проекции и типизацию проверяют core/src/semantic_plan/evaluation/tests и SQL-фикстуры. Тесты паритета со старым API не перенесены. | `product_projection_is_access_not_set_inclusion`, `sql_compilation_accepts_closed_graph_without_lua`, `set_refinement_preserves_null_only_when_requested`, `literal_identity_normalizes_float_integers_without_rounding_large_integers`, `finite_lookups_preserve_false_and_validate_exact_integer_uniqueness`, `pullback_transforms_only_the_selected_domain_fields`, `unary_empty_results_never_reference_an_absent_right_operand`, `canonical_scalar_results_preserve_null_without_nominal_declarations`, `rebase_preserves_a_renamed_projection_by_formula_identity` |
 
 ### `editors/zed/src/lib.rs`
 
@@ -849,7 +862,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 | Решение | Тесты |
 |---|---|
 | разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `documentation_is_adjacent_contiguous_and_lexical` |
-| оставить на месте; полный semantic audit не выполнен | `modules_with_untracked_inputs_or_mutations_are_conservative`, `trivia_is_ignored_but_literals_and_invalid_syntax_are_not`, `token_diff_keeps_independent_changes_separate_and_ignores_trivia`, `token_diff_handles_insertions_deletions_empty_streams_and_large_rewrites` |
+| оставить на месте; полный semantic audit не выполнен | `modules_with_untracked_inputs_or_mutations_are_conservative`, `trivia_is_ignored_but_literals_and_invalid_syntax_are_not`, `token_diff_keeps_independent_changes_and_tracks_trivia`, `token_diff_handles_insertions_deletions_empty_streams_and_large_rewrites` |
 
 ### `protocol/src/lua_module_policy.rs`
 
@@ -861,7 +874,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `restores_whole_broken_assignment_and_executes_other_edits`, `separate_errors_restore_separate_operators`, `bracket_text_in_short_strings_and_comments_does_not_block_recovery`, `new_broken_operator_is_skipped_and_an_extra_end_is_not_guessed`, `open_comment_or_function_does_not_execute_the_module` |
+| Удалены тесты подстановки исправленных фрагментов в прежний текст. Текущий контракт проверяет диагностику в UTF-16 и позволяет сохранить только доказанно независимые декларации. | `restores_whole_broken_assignment_and_executes_other_edits`, `separate_errors_restore_separate_operators`, `bracket_text_in_short_strings_and_comments_does_not_block_recovery`, `new_broken_operator_is_skipped_and_an_extra_end_is_not_guessed`, `open_comment_or_function_does_not_execute_the_module` |
 
 ### `protocol/src/protocol.rs`
 
@@ -885,14 +898,14 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `stops_both_fixture_owners_and_accepts_already_stopped_roots`, `failed_stop_is_fatal_if_owner_remains_but_still_cleans_the_other_root`, `numbered_deferral_applies_only_to_the_adjacent_exact_test`, `general_unrelated_and_malformed_ignores_do_not_defer_editor_gate` |
+| оставить на месте; полный semantic audit не выполнен | `stops_fixture_owners_and_accepts_already_stopped_roots`, `failed_stop_is_fatal_if_owner_remains_but_still_cleans_the_other_root`, `numbered_deferral_applies_only_to_the_adjacent_exact_test`, `general_unrelated_and_malformed_ignores_do_not_defer_editor_gate` |
 
 ### `tools/typeql-dev/src/main.rs`
 
 | Решение | Тесты |
 |---|---|
 | переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `only_observed_examples_in_check_or_barrier_phases_are_deferred` |
-| оставить на месте; полный semantic audit не выполнен | `unlisted_examples_suites_and_phases_are_not_deferred`, `only_the_two_observed_fixture_setup_failures_are_deferred`, `supported_kernels_other_fixtures_and_commands_are_not_deferred` |
+| Удалены прежние исключения для отдельных fixtures. Правила запуска действующих проверок определены в gate.rs. | `unlisted_examples_suites_and_phases_are_not_deferred`, `only_the_two_observed_fixture_setup_failures_are_deferred`, `supported_kernels_other_fixtures_and_commands_are_not_deferred` |
 
 ## Полный spec/*.lua inventory
 
@@ -4817,3 +4830,28 @@ SQL-фикстура constants показывает компоненты кор�
 - `top_level_use_checks_the_actual_frame_including_tail_calls_and_aliases`
   сравнивает полные диагностики сохранённого модуля вместо перехвата Lua-ошибки.
   Прямой вызов, вызов через алиас и хвостовые позиции сохраняют покрытие.
+
+#### Алиасы, диагностики и эталоны редактора
+
+- Ранее эталон `dimensions/main.lua` допустил `Null | false | true` для
+  `confirmed.confirmed` после перехода на `exports.confirmed`. Тест
+  `published_alias_of_defined_dimension_preserves_exact_member_type`
+  проверяет исходный `Bool | Null`, сужение на локальном `Defined(f)` и
+  сохранение `Bool` через второе опубликованное имя. Hover и completion
+  снова показывают `false | true`.
+- `exact_diagnostics_reject_additional_errors` ловит дополнительную
+  диагностику. Тесты сравнивают полные сообщения, включая списки ошибок
+  публикации и ошибки CLI.
+- Lua-тест «rejects a missing role on a named tuple metric» заменён на
+  «projects named and positional tuple components». Он сохраняет проверку
+  отсутствующей роли и проверяет чтение именованных и позиционных проекций.
+  Точные строки с разными значениями и порядком компонентов проверяют
+  `sql.products.named_tuple_projections` и `sql.products.positional_tuple_projections`.
+- `panicking_owner_handler_does_not_stop_later_requests_or_rebuilds` перенесён
+  в `app/src/workspace_owner/tests.rs`.
+- В Rust inventory 21 отсутствующее имя заменено действующим, 93 отмечены
+  как удалённые. Исторические записи о прежних телах сохранены.
+- В эталоне изменились 15 ответов алиаса и пять hover с сигнатурой
+  `product(fields)` после изменения границы Lua. Набор из 6 965 запросов
+  сохранился. JSON записан с отступами и сортировкой ключей. Манифест
+  semantic-goldens.json хранит хеш эталонов для семантической версии 32.

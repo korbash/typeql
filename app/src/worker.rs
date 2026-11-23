@@ -31,10 +31,7 @@ use crate::saved::{
 use typeql_core::read_model::{ExpressionRead, Namespace, Reference};
 use typeql_core::{ModulePath, ModuleStep};
 
-fn read_editor(
-    host: &Host,
-    request: EditorRead,
-) -> Result<Value, RequestFailure> {
+fn read_editor(host: &Host, request: EditorRead) -> Result<Value, RequestFailure> {
     let EditorRead {
         path,
         presentation,
@@ -53,7 +50,8 @@ fn read_editor(
         }) => publication.sdk.entries(),
         _ => (Vec::new(), Vec::new()),
     };
-    let view = publication.model
+    let view = publication
+        .model
         .expression(ExpressionRead {
             path,
             expression: probe.expression,
@@ -616,9 +614,7 @@ impl Worker {
             .clone();
         let core_error = RequestFailure::from;
         match request {
-            SavedRequest::Editor(request) => {
-                read_editor(&host, request).map(SavedReply::Editor)
-            }
+            SavedRequest::Editor(request) => read_editor(&host, request).map(SavedReply::Editor),
             SavedRequest::Diagnostic { path } => {
                 let (source, errors) = host
                     .published()?

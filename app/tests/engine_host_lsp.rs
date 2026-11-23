@@ -166,10 +166,10 @@ fn root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it() {
     )
     .unwrap();
     let rejection = read_message(&mut BufReader::new(socket)).unwrap().unwrap();
-    assert!(rejection["error"]
-        .as_str()
-        .unwrap()
-        .contains("Incompatible"));
+    assert_eq!(
+        rejection["error"],
+        "Incompatible workspace owner protocol, engine or SDK. Close clients and stop the owner explicitly before upgrading."
+    );
     string_hover(&first.hover_ready(3));
     first.stop();
     second.stop();

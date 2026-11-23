@@ -132,10 +132,7 @@ fn d5_full_coverage_then_specificity_and_partial_nullable_application() {
     let source=format!("{DOMAINS}A.value=10;Bot.value='bot';B.value=false;local out=tq.namespace('out');A:with_namespace(out).wide=A.value;Bot:with_namespace(out).narrow=Bot.value;ns.Union=A|B;ns.Union:with_namespace(out).union=ns.Union.value;return true");
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
-    assert!(
-        has_error(&report, "ambiguous metric value"),
-        "{report}"
-    );
+    crate::diagnostic_messages::assert_errors(&report, &["ambiguous metric value"; 2]);
     let wide = selected_read(&model, &report, "wide");
     let narrow = selected_read(&model, &report, "narrow");
     assert_ne!(wide["formula"]["inputs"][1], narrow["formula"]["inputs"][1]);
@@ -183,10 +180,7 @@ fn d5_null_does_not_fall_back_and_namespaces_have_no_priority() {
     ] {
         let source=format!("{DOMAINS}local left=tq.namespace('left');local right=tq.namespace('right');A:with_namespace(left).value=1;A:with_namespace(right).value=2;{imports};local value='Lua local cannot rank metrics';local out=tq.namespace('out');A:with_namespace(out).answer=A.value;return true");
         let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
-        assert!(
-            has_error(&report, "ambiguous metric value"),
-            "{report}"
-        );
+        crate::diagnostic_messages::assert_errors(&report, &["ambiguous metric value"; 2]);
         let places = report["errors"]
             .as_array()
             .unwrap()
@@ -207,10 +201,7 @@ fn d5_import_diagnostic_sites_move_and_reopen_without_changing_scope_identity() 
     let source=format!("{DOMAINS}\nlocal left=tq.namespace('left')\nlocal right=tq.namespace('right')\nA:with_namespace(left).value=1\nA:with_namespace(right).value=2\ntq.use(left)\ntq.use(right)\nlocal out=tq.namespace('out')\nA:with_namespace(out).answer=A.value\nreturn true\n");
     let model = Model::new(&[("demo/model.lua", &source)]);
     let check = |report: &Value, shift: u64| {
-        assert!(
-            has_error(report, "ambiguous metric value"),
-            "{report}"
-        );
+        crate::diagnostic_messages::assert_errors(report, &["ambiguous metric value"; 2]);
         let places = report["errors"]
             .as_array()
             .unwrap()
@@ -373,10 +364,7 @@ fn d6_domain_changes_repeat_registration_and_reselect_without_consumer_lua() {
         "demo/extra.lua",
         &provider.replace("core.Subject=core.C", "core.Subject=core.B|core.C"),
     );
-    assert!(
-        has_error(&changed, "incompatible metric domains extra.value: overlap without nesting"),
-        "{changed}"
-    );
+    crate::diagnostic_messages::assert_errors(&changed, &["incompatible metric domains extra.value: overlap without nesting"; 2]);
     let repaired = model.save("demo/extra.lua", provider);
     assert_eq!(repaired["errors"], json!([]), "{repaired}");
     assert_eq!(
@@ -411,11 +399,7 @@ fn d7_selected_name_cycles_keep_the_original_cause_and_repair_without_consumer_l
         ("demo/consumer.lua", consumer),
     ]);
     let bad = model.rebuild();
-    assert!(
-        has_error(&bad, "cyclic metric names: core.x -> core.y -> core.x"),
-        "{}",
-        bad["errors"]
-    );
+    crate::diagnostic_messages::assert_errors(&bad, &["cyclic metric names: core.x -> core.y -> core.x"; 4]);
     let x = read_metric(&model, &bad, "core", "x");
     let dependent = read_metric(&model, &bad, "out", "dependent");
     assert_eq!(
@@ -512,11 +496,7 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
         "ns.Subject=B;B:with_namespace(tq.namespace('out')).value=2",
     );
     let collision = model.save("demo/provider.lua", &collision_source);
-    assert!(
-        has_error(&collision, "duplicate metric domain out.value"),
-        "{}",
-        collision["errors"]
-    );
+    crate::diagnostic_messages::assert_errors(&collision, &["duplicate metric domain out.value", "duplicate metric domain out.value", "ambiguous metric value"]);
     let fixed = model.save("demo/provider.lua", &provider);
     assert_eq!(fixed["errors"], json!([]), "{}", fixed["errors"]);
     assert_eq!(
@@ -789,11 +769,7 @@ return true
     assert_eq!(first["errors"], json!([]), "{}", first["errors"]);
     let changed_source = provider.replace("core.Subject = core.Other", "core.Subject = Phone");
     let changed = model.save("demo/provider.lua", &changed_source);
-    assert!(
-        has_error(&changed, "incompatible metric domains slots.value: compatibility is not proved"),
-        "{}",
-        changed["errors"]
-    );
+    crate::diagnostic_messages::assert_errors(&changed, &["incompatible metric domains slots.value: compatibility is not proved"; 2]);
     assert_eq!(metric_cells(&changed, "slots", "value").len(), 2);
 
     let repaired_source = provider.replace(
@@ -878,11 +854,11 @@ return true
 
     let collision_source = provider.replace("core.Subject = core.Other", "core.Subject = Email");
     let collision = model.save("demo/provider.lua", &collision_source);
-    assert!(
-        has_error(&collision, "duplicate metric domain slots.value"),
-        "{}",
-        collision["errors"]
-    );
+    crate::diagnostic_messages::assert_errors(&collision, &[
+        "duplicate metric domain slots.value",
+        "duplicate metric domain slots.value",
+        "ambiguous metric value",
+    ]);
     let freed_source = collision_source.replace("Email:with_namespace(slots).value = 1\n", "");
     let freed = model.save("demo/provider.lua", &freed_source);
     assert_eq!(freed["errors"], json!([]), "{}", freed["errors"]);

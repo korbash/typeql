@@ -164,8 +164,16 @@ fn a_broken_constructor_invalidates_the_whole_module_without_replay() {
             })
             .unwrap();
         let errors = serde_json::to_value(errors).unwrap();
-        assert!(
-            errors.to_string().contains("in module sample.models"),
+        let messages = errors
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|group| group.as_array().unwrap())
+            .map(|error| error["message"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            messages,
+            ["Expected identifier in module sample.models"],
             "{name}: {errors}"
         );
     }

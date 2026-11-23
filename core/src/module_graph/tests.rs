@@ -591,3 +591,52 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
         "{sql}"
     );
 }
+
+#[test]
+fn published_alias_of_defined_dimension_preserves_exact_member_type() -> Result<()> {
+    use crate::semantic_plan::{values::StaticType, Type};
+    use crate::semantic_plan::identity::BuiltinKind;
+
+    let mut engine = crate::Engine::memory()?;
+    engine.command(crate::Transaction::Begin)?;
+    let view = |name| json!({"$typeql_name":{"kind":"object","value":{"namespace":"exports","name":name}}});
+    append_fixture(
+        &engine,
+        super::identity_tests::proven_fixture(json!({"records":[
+            {"kind":"namespace","ref":"@typeql:exports","name":"exports",
+                "location":{"path":"fixture.lua","line":1}},
+            {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":0},
+            {"kind":"field","ref":"@typeql:flag","domain":"@typeql:row","name":"confirmed",
+                "returns":{"$typeql_set":"public_union","left":"boolean","right":"null"}},
+            {"kind":"member","ref":"@typeql:observed","receiver":"@typeql:row","name":"confirmed",
+                "scope":{"namespace":"fixture"}},
+            {"kind":"call","ref":"@typeql:defined","callee":"@typeql:observed","method":"defined","arguments":[]},
+            {"kind":"export","ref":"@typeql:defined-export","namespace":"@typeql:exports","name":"Confirmed",
+                "value":"@typeql:defined","location":{"path":"fixture.lua","line":6}},
+            {"kind":"export","ref":"@typeql:alias-export","namespace":"@typeql:exports","name":"Alias",
+                "value":view("Confirmed"),"location":{"path":"fixture.lua","line":7}},
+            {"kind":"member","ref":"@typeql:direct","receiver":"@typeql:defined","name":"confirmed",
+                "scope":{"namespace":"fixture"}},
+            {"kind":"member","ref":"@typeql:alias","receiver":view("Alias"),"name":"confirmed",
+                "scope":{"namespace":"fixture"}},
+            {"kind":"member","ref":"@typeql:wide","receiver":"@typeql:row","name":"confirmed",
+                "scope":{"namespace":"fixture"}}
+        ]})),
+    )?;
+    engine.with(|| crate::context::with(|context| {
+        let graph = context.module_graph.borrow();
+        let result = |address| -> Result<Type> {
+            let cell = reference(&graph, &json!(address))?;
+            let result = context.store.cell_result_required(&cell)?;
+            let StaticType::Metric(dtype) = result.r#type else {
+                panic!("expected a metric at {address}, found {:?}", result.value);
+            };
+            Ok(dtype.result)
+        };
+        let boolean = Type::builtin(BuiltinKind::Bool);
+        assert_eq!(result("@typeql:wide")?, boolean.union(&Type::builtin(BuiltinKind::Null))?);
+        assert_eq!(result("@typeql:direct")?, boolean);
+        assert_eq!(result("@typeql:alias")?, boolean);
+        Ok(())
+    }))
+}

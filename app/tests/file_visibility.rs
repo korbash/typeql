@@ -188,11 +188,7 @@ fn own_export_without_use_is_not_visible_and_equal_domains_have_no_priority() {
     );
     let source=format!("{BASE}local other=tq.namespace('other');(Item):with_namespace(other):declare('a',tq.Number);tq.use('demo');tq.use('other');Item:with_namespace(ns).total=Item.a+1");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
-    assert!(
-        has_error(&report, "ambiguous metric a"),
-        "{}",
-        report["errors"]
-    );
+    crate::diagnostic_messages::assert_errors(&report, &["ambiguous metric a"; 2]);
     assert!(
         report["errors"]
             .as_array()
@@ -440,10 +436,9 @@ fn same_namespace_virtual_dimensions_conflict_and_distinct_namespaces_remain_nom
         named(&report, "other", "Alias")
     );
 }
-fn cycle_names(report: &Value, names: &[&str], cause: &str) {
+fn cycle_names(report: &Value, names: &[&str], cause: &str, expected_errors: usize) {
     let errors = &report["errors"];
-    assert!(has_error(report, cause), "{errors}");
-    assert!(messages(errors).all(|actual| actual == cause), "{errors}");
+    crate::diagnostic_messages::assert_errors(report, &vec![cause; expected_errors]);
     for name in names {
         assert!(
             report["names"]
@@ -457,23 +452,25 @@ fn cycle_names(report: &Value, names: &[&str], cause: &str) {
 }
 #[test]
 fn name_cycle_self_and_pair_are_original_operations_with_closed_chains_and_stable_cutoff() {
-    for (body, names, cause) in [
+    for (body, names, cause, expected_errors) in [
         (
             "Item:with_namespace(ns).a=Item.a+1",
             &["a"][..],
             "cyclic metric names: demo.a -> demo.a",
+            2,
         ),
         (
             "Item:with_namespace(ns).a=Item.b+1;Item:with_namespace(ns).b=Item.a+1;Item:with_namespace(ns).dependent=Item.a+2",
             &["a", "b"][..],
             "cyclic metric names: demo.a -> demo.b -> demo.a",
+            3,
         ),
     ] {
         let source=format!("{BASE}tq.use('demo');{body}");
         // BASE.a is removed: independent virtual declarations may not be silently
         // replaced by an expression while constructing a recursive definition.
         let source=source.replace("(Item):with_namespace(ns):declare('a',tq.Number);","");
-        let model=Model::new(&[("demo/model.lua",&source)]);let first=model.rebuild();cycle_names(&first,names,cause);
+        let model=Model::new(&[("demo/model.lua",&source)]);let first=model.rebuild();cycle_names(&first,names,cause,expected_errors);
         let original=published_body(&model,model.rpc("typeql/inspect",json!({"cell":named(&first,"demo",names[0])})));assert_eq!(original["formula"]["operation"],"binary","{original}");
         let second=model.rebuild();assert_eq!(first["revision"],second["revision"]);for name in names {assert_eq!(named(&first,"demo",name),named(&second,"demo",name));}
         assert_eq!(second["attempt"]["modules_executed"],0,"{}",second["attempt"]);
@@ -481,20 +478,22 @@ fn name_cycle_self_and_pair_are_original_operations_with_closed_chains_and_stabl
 }
 #[test]
 fn name_cycle_long_and_fanout_components_diagnose_every_metric() {
-    for (body, names, cause) in [
+    for (body, names, cause, expected_errors) in [
         (
             "Item:with_namespace(ns).a=Item.b+1;Item:with_namespace(ns).b=Item.c+1;Item:with_namespace(ns).c=Item.a+1",
             &["a", "b", "c"][..],
             "cyclic metric names: demo.a -> demo.b -> demo.c -> demo.a",
+            4,
         ),
         (
             "Item:with_namespace(ns).a=Item.b+Item.c;Item:with_namespace(ns).b=Item.d+1;Item:with_namespace(ns).c=Item.d+2;Item:with_namespace(ns).d=Item.a+1",
             &["a", "b", "c", "d"][..],
             "cyclic metric names: demo.a -> demo.b -> demo.d -> demo.a; demo.a -> demo.c -> demo.d -> demo.a",
+            5,
         ),
     ] {
         let source=format!("{BASE}tq.use('demo');{body}").replace("(Item):with_namespace(ns):declare('a',tq.Number);","");
-        let report=Model::new(&[("demo/model.lua",&source)]).rebuild();cycle_names(&report,names,cause);
+        let report=Model::new(&[("demo/model.lua",&source)]).rebuild();cycle_names(&report,names,cause,expected_errors);
         assert!(report["errors"].as_array().unwrap().iter().any(|error|error["related"].as_array().is_some_and(|places|places.len()>=names.len())),"{}",report["errors"]);
     }
 }
@@ -508,7 +507,7 @@ fn name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections
     let dependent="local tq=require('typeql');local Input=tq.namespace('core').Input;local ns=tq.namespace('dependent');tq.use('cycle');Input:with_namespace(ns).value=Input.a+2;return true";
     let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.left');require('demo.right');require('demo.dependent');return true"),("demo/common.lua",common),("demo/left.lua",left),("demo/right.lua",right),("demo/dependent.lua",dependent)]);
     let first = model.rebuild();
-    cycle_names(&first, &["a", "b"], "cyclic metric names: cycle.a -> cycle.b -> cycle.a");
+    cycle_names(&first, &["a", "b"], "cyclic metric names: cycle.a -> cycle.b -> cycle.a", 5);
     for module in ["demo.left", "demo.right", "demo.dependent"] {
         assert!(
             first["names"]
@@ -1799,7 +1798,7 @@ return true";
             } else {
                 "cyclic metric names: out.b -> raw.a -> out.b"
             };
-            assert!(has_error(&broken, cause), "{broken}");
+            crate::diagnostic_messages::assert_errors(&broken, &[cause; 5]);
         }
         let repaired = model.save("demo/provider.lua", provider);
         assert_eq!(repaired["errors"], json!([]));
@@ -1975,7 +1974,7 @@ fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change
         ("demo/consumer.lua", consumer),
     ]);
     let first = model.rebuild();
-    assert!(has_error(&first, "no metric two"));
+    assert_eq!(messages(&first["errors"]).collect::<Vec<_>>(), ["no metric three", "no metric two"], "{first}");
     let expanded = model.save(
         "demo/provider.lua",
         &provider.replace(
@@ -1983,16 +1982,10 @@ fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change
             "core.Row:with_namespace(first).two=core.Row:with_namespace(second).two;return true",
         ),
     );
-    assert!(
-        !has_error(&expanded, "no metric two"),
-        "{expanded}"
-    );
+    assert!(has_error(&expanded, "no metric three"), "{expanded}");
     assert_ne!(named(&first, "out", "two"), named(&expanded, "out", "two"));
     let switched = model.save("demo/bridge.lua", &bridge.replace("'first'", "'second'"));
-    assert!(
-        has_error(&switched, "no metric one"),
-        "{switched}"
-    );
+    assert_eq!(messages(&switched["errors"]).collect::<Vec<_>>(), ["no metric one", "no metric three"], "{switched}");
     assert_ne!(
         named(&expanded, "out", "two"),
         named(&switched, "out", "two")
@@ -2013,10 +2006,7 @@ fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change
         "{selected}"
     );
     let grown=model.save("demo/provider.lua",&provider.replace("return true","core.Row:with_namespace(second).three=core.Row:with_namespace(second).two+3;return true"));
-    assert!(
-        !has_error(&grown, "no metric three"),
-        "{grown}"
-    );
+    assert!(has_error(&grown, "no metric one"), "{grown}");
     assert_ne!(
         named(&switched, "out", "three"),
         named(&grown, "out", "three")

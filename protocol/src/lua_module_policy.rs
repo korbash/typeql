@@ -239,7 +239,10 @@ fn policy(source: &str, constructors: bool) -> ModulePolicy {
                 });
             match imported {
                 Some(name) => {
-                    if !call.and_then(|call| call.parent()).is_some_and(|parent| matches!(parent.kind(), "chunk" | "block")) {
+                    if !call
+                        .and_then(|call| call.parent())
+                        .is_some_and(|parent| matches!(parent.kind(), "chunk" | "block"))
+                    {
                         p.value_imports.push(name.clone());
                     }
                     p.imports.push(name);
@@ -275,13 +278,7 @@ fn policy(source: &str, constructors: bool) -> ModulePolicy {
                     && (target == "io.open"
                         || !target.contains('.')
                             && !target.rsplit_once(':').is_some_and(|(_, method)| {
-                                matches!(
-                                    method,
-                                    "dimension"
-                                        | "metric"
-                                        | "namespace"
-                                        | "export"
-                                )
+                                matches!(method, "dimension" | "namespace")
                             })
                             && !matches!(
                                 target,
@@ -336,6 +333,8 @@ mod tests {
     fn removed_colon_names_do_not_exempt_calls_from_effect_tracking() {
         for name in [
             "metrics",
+            "metric",
+            "export",
             "import_namespaces",
             "describe_namespaces",
             "derive",

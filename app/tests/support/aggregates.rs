@@ -103,7 +103,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     assert_consumer_unchanged(&model, &failed);
 
     eprintln!("aggregate invalid value: {}", failed["attempt"]);
-    assert!(has_error(&failed, "sum requires a numeric metric"));
+    crate::diagnostic_messages::assert_errors(&failed, &["sum requires a numeric metric", "sum requires a numeric metric", "avg requires a numeric metric", "sum requires a numeric metric"]);
     let rejected = inspect(&model, &failed, "total");
     assert_eq!(rejected["formula"]["operation"], "call");
     assert_eq!(rejected["formula"]["literals"]["method"], "sum");
@@ -398,7 +398,7 @@ return true
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
-    for name in ["keys", "nest", "assign", "drop", "describe", "alias"] {
-        assert!(has_error(&report, &format!("no method {name} for receiver")), "{report}");
-    }
+    let expected = ["keys", "nest", "assign", "drop", "describe", "alias"]
+        .map(|name| format!("no method {name} for receiver"));
+    assert_eq!(messages(&report["errors"]).collect::<Vec<_>>(), expected);
 }

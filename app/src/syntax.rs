@@ -66,21 +66,6 @@ pub struct CompletionSyntax {
     pub receiver_end: usize,
 }
 
-#[cfg(test)]
-pub(crate) fn function_starts_on_line(source: &str, line: usize) -> Result<bool, String> {
-    fn visit(node: Node<'_>, line: usize) -> bool {
-        if line < node.start_position().row + 1 || line > node.end_position().row + 1 {
-            return false;
-        }
-        (matches!(node.kind(), "function_definition" | "function_declaration")
-            && node.start_position().row + 1 == line)
-            || named_children(node)
-                .into_iter()
-                .any(|child| visit(child, line))
-    }
-    Ok(visit(parse(source)?.root_node(), line))
-}
-
 fn parser() -> Result<Parser, String> {
     let mut parser = Parser::new();
     parser
@@ -129,9 +114,7 @@ fn utf16_position(source: &str, byte_offset: usize) -> Position {
     let line_start = prefix.rfind('\n').map_or(0, |index| index + 1);
     Position {
         line: prefix.bytes().filter(|byte| *byte == b'\n').count(),
-        character: prefix[line_start..]
-            .encode_utf16()
-            .count(),
+        character: prefix[line_start..].encode_utf16().count(),
     }
 }
 
@@ -240,9 +223,7 @@ fn assignment_parts(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
     Some((variables, expressions))
 }
 
-fn assignment_target<'tree>(
-    identifier: Node<'tree>,
-) -> Option<(Node<'tree>, Node<'tree>, bool)> {
+fn assignment_target<'tree>(identifier: Node<'tree>) -> Option<(Node<'tree>, Node<'tree>, bool)> {
     let variable = identifier
         .parent()
         .filter(|parent| {
@@ -250,7 +231,9 @@ fn assignment_target<'tree>(
                 && parent.child_by_field_name("field") == Some(identifier)
         })
         .unwrap_or(identifier);
-    let variables = variable.parent().filter(|parent| parent.kind() == "variable_list")?;
+    let variables = variable
+        .parent()
+        .filter(|parent| parent.kind() == "variable_list")?;
     let assignment = variables.parent()?;
     let (variables, expressions) = assignment_parts(assignment)?;
     let variable_nodes = named_children(variables);
@@ -291,14 +274,18 @@ fn local_dimension(source: &str, mut expression: Node<'_>) -> Option<u64> {
     while expression.kind() == "parenthesized_expression" {
         expression = expression.named_child(0)?;
     }
-    if expression.kind() != "function_call" { return None; }
+    if expression.kind() != "function_call" {
+        return None;
+    }
     let callee = expression.child_by_field_name("name")?;
     let (name, constructor) = match callee.kind() {
         "method_index_expression" => (callee.child_by_field_name("method")?, "image"),
         "dot_index_expression" => (callee.child_by_field_name("field")?, "product"),
         _ => return None,
     };
-    if text(source, name) != constructor { return None; }
+    if text(source, name) != constructor {
+        return None;
+    }
     Some((name.start_position().row as u64) + 1)
 }
 
@@ -330,7 +317,10 @@ fn collect_bindings(
                             expression: text(source, *expression),
                             declaration_start_offset: node.start_byte() + 1,
                             local_dimension: local_dimension(source, *expression).map(|line| {
-                                (line, (utf16_position(source, before_offset).line as u64) + 1)
+                                (
+                                    line,
+                                    (utf16_position(source, before_offset).line as u64) + 1,
+                                )
                             }),
                         });
                     }
@@ -556,7 +546,10 @@ pub(crate) fn saved_namespace_reference(
                     .then_some(Reference::LuaGlobal(name));
                 };
                 if let Some((constructor_line, before_line)) = binding.local_dimension {
-                    return Some(Reference::LocalDimension { constructor_line, before_line });
+                    return Some(Reference::LocalDimension {
+                        constructor_line,
+                        before_line,
+                    });
                 }
                 walk(
                     source,
@@ -594,7 +587,8 @@ pub(crate) fn saved_namespace_reference(
                         return None;
                     }
                     if method == "with_namespace" {
-                        let mut reference = walk(source, tree, &text(&wrapped, receiver), bindings, depth + 1)?;
+                        let mut reference =
+                            walk(source, tree, &text(&wrapped, receiver), bindings, depth + 1)?;
                         let args = expr.child_by_field_name("arguments")?;
                         if args.named_child_count() != 1 {
                             return None;
@@ -742,7 +736,9 @@ pub fn hover(
             && parent
                 .child_by_field_name("method")
                 .is_some_and(|method| method.id() == identifier_node.id())
-            && parent.parent().is_some_and(|node| node.kind() == "function_call")
+            && parent
+                .parent()
+                .is_some_and(|node| node.kind() == "function_call")
         {
             role = HoverRole::Method;
             receiver = parent
@@ -770,11 +766,8 @@ pub fn hover(
         receiver,
         assigned_target: assignment.map(|(target, _, _)| text(source, target)),
         assigned_local: assignment.is_some_and(|(_, _, local)| local),
-        local_dimension: assignment.and_then(|(_, value, local)| {
-            local
-                .then(|| local_dimension(source, value))
-                .flatten()
-        }),
+        local_dimension: assignment
+            .and_then(|(_, value, local)| local.then(|| local_dimension(source, value)).flatten()),
         bindings: bindings(source, &tree, identifier_node, identifier_node.start_byte()),
         identifier_offset: identifier_node.start_byte(),
     }))
@@ -863,7 +856,7 @@ pub fn completion(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub fn document_symbols(source: &str) -> Result<serde_json::Value, String> {
     fn indexed_range(source: &str, lines: &[usize], n: Node<'_>) -> Range {

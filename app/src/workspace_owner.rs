@@ -719,69 +719,6 @@ fn handle(
     )
 }
 
-#[cfg(all(test, unix))]
-#[test]
-fn panicking_owner_handler_does_not_stop_later_requests_or_rebuilds() {
-    let fixture = crate::model_builder::tests::Fixture::new();
-    let workspace = Workspace::load(&fixture.root).unwrap();
-    let baseline = fixture.model.rebuild(|| false).unwrap();
-    let owners: Owners = Default::default();
-    owners
-        .lock()
-        .unwrap()
-        .insert("test-client".into(), Context::default());
-    let service = Arc::new(Service::default());
-    let request = |method: &str| {
-        let (client, server) = Stream::pair().unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(15)))
-            .unwrap();
-        write(
-            &client,
-            &json!({
-                "token":"test-token", "compatibility":compatibility(&workspace),
-                "owner":"test-client", "method":method
-            }),
-        )
-        .unwrap();
-        let (workspace, model, owners, service) = (
-            workspace.clone(),
-            fixture.model.clone(),
-            owners.clone(),
-            service.clone(),
-        );
-        let connection = std::thread::spawn(move || {
-            handle(server, "test-token", &workspace, model, owners, service)
-        });
-        (read(&client), connection.join())
-    };
-    service
-        .panic_in_request
-        .store(true, std::sync::atomic::Ordering::Release);
-    let (failed, connection) = request("wait");
-    assert!(!service
-        .panic_in_request
-        .load(std::sync::atomic::Ordering::Acquire));
-    let (report, report_connection) = request("report");
-    report_connection.unwrap().unwrap();
-    connection.unwrap().unwrap();
-    let failure = operation_result(failed.unwrap()).unwrap_err();
-    assert_eq!(failure.reason, crate::saved::FailureReason::Internal);
-    assert!(failure.message.contains("injected owner request panic"));
-    assert_eq!(report.unwrap()["result"]["revision"], baseline["revision"]);
-
-    let path = fixture.root.join("project.lua");
-    fs::write(
-        &path,
-        "local tq=require('typeql');tq.namespace('fixture').edited=tq.Number;return true",
-    )
-    .unwrap();
-    fixture.model.did_save(&path).unwrap();
-    let (rebuilt, connection) = request("rebuild");
-    connection.unwrap().unwrap();
-    assert!(rebuilt.unwrap()["result"]["revision"].as_u64() > baseline["revision"].as_u64());
-}
-
 fn socket_address(directory: &Path) -> Result<String, String> {
     #[cfg(unix)]
     {

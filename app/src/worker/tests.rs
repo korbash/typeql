@@ -704,24 +704,26 @@ fn saved_failure_before_late_import_keeps_original_cause_and_repairs() {
         publish_saved_change(&worker, &path).unwrap();
         let rebuilt = worker.runtime.as_ref().unwrap().rebuild(|| false).unwrap();
         assert_eq!(fixture.builds(), 2);
-        assert!(rebuilt["errors"].to_string().contains(cause), "{rebuilt}");
         let diagnostics = diagnostic(&mut worker, &fixture.root, &path);
-        assert!(diagnostics.to_string().contains(cause), "{diagnostics}");
+        let messages = |diagnostics: &Value| {
+            diagnostics
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["message"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(messages(&rebuilt["errors"]), [cause], "{rebuilt}");
+        assert_eq!(messages(&diagnostics["items"]), [cause], "{diagnostics}");
         let unavailable = fixture
             .request_at("lua/sample/project.lua", "applied=ns.Model.field")
             .evaluate(&mut worker, &fixture.root, EditorOperation::Hover, None);
         if failure.starts_with("error") {
-            let error = unavailable.unwrap_err();
-            assert!(error.contains(cause), "{error}");
+            assert_eq!(unavailable.unwrap_err(), cause);
             let saved = diagnostic(&mut worker, &fixture.root, &path);
-            assert!(saved.to_string().contains(cause), "{saved}");
+            assert_eq!(messages(&saved["items"]), [cause], "{saved}");
         } else {
             assert!(unavailable.unwrap().to_string().contains("String"));
-            assert_eq!(
-                diagnostics["items"].as_array().unwrap().len(),
-                1,
-                "{diagnostics}"
-            );
         }
         fs::write(
             &path,
@@ -857,7 +859,9 @@ fn saved_rethrown_lua_error_has_one_cell_after_shifting_both_files() {
         worker.runtime.as_ref().unwrap().rebuild(|| false).unwrap();
         let published = worker.read_handle().unwrap().published().unwrap();
         let Inspection::Names(names) = published
-            .inspect(InspectTarget::Diagnostics { module: "sample.project".into() })
+            .inspect(InspectTarget::Diagnostics {
+                module: "sample.project".into(),
+            })
             .unwrap()
         else {
             panic!("expected project diagnostics");
@@ -892,7 +896,10 @@ fn user_object_cannot_be_published_into_sdk_namespace() {
     let errors = diagnostic(&mut worker, &fixture.root, &path);
     let items = errors["items"].as_array().unwrap();
     assert_eq!(items.len(), 1, "{errors}");
-    assert_eq!(items[0]["message"], "namespace @sdk is reserved for the SDK");
+    assert_eq!(
+        items[0]["message"],
+        "namespace @sdk is reserved for the SDK"
+    );
 }
 
 #[test]
@@ -962,8 +969,15 @@ return base
             .wire()
             .unwrap();
         let methods = result["items"].as_array().unwrap();
-        assert!(methods.iter().any(|item| item["label"] == "with_namespace"), "{receiver}: {result}");
-        assert_eq!(methods.iter().any(|item| item["label"] == "declare"), has_declare, "{receiver}: {result}");
+        assert!(
+            methods.iter().any(|item| item["label"] == "with_namespace"),
+            "{receiver}: {result}"
+        );
+        assert_eq!(
+            methods.iter().any(|item| item["label"] == "declare"),
+            has_declare,
+            "{receiver}: {result}"
+        );
     }
 }
 

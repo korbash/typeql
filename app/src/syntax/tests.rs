@@ -261,3 +261,17 @@ fn converts_lsp_utf16_positions_without_losing_the_identifier_range() {
     )
     .is_err());
 }
+
+pub(crate) fn function_starts_on_line(source: &str, line: usize) -> Result<bool, String> {
+    fn visit(node: Node<'_>, line: usize) -> bool {
+        if line < node.start_position().row + 1 || line > node.end_position().row + 1 {
+            return false;
+        }
+        (matches!(node.kind(), "function_definition" | "function_declaration")
+            && node.start_position().row + 1 == line)
+            || named_children(node)
+                .into_iter()
+                .any(|child| visit(child, line))
+    }
+    Ok(visit(parse(source)?.root_node(), line))
+}

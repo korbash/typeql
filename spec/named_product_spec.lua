@@ -14,15 +14,21 @@ describe('Named Cartesian products',function()
     local record=tq.product{buyer=ns.A,seller=ns.A,details=tq.product{flag=tq.Bool,text=tq.String}}
     expect.raises('no metric',function() return record.absent end)
   end)
-  it('rejects a missing role on a named tuple metric',function()
+  it('projects named and positional tuple components',function()
     local ns=projection_ns
     ns.Item=tq.dimension()
-    ns.Other=tq.dimension()
     ns.Item:with_namespace(ns):declare('raw',tq.Number)
-    ns.Other:with_namespace(ns):declare('optional',ns.Item| nil)
     ns.Item:with_namespace(ns).payload=tq.tuple{buyer=ns.Item.raw,seller=ns.Item.raw+1,
       nested=tq.tuple{amount=ns.Item.raw,flag=false}}
     ns.Item:with_namespace(ns).paired=tq.tuple(ns.Item.raw,ns.Item.raw+2)
+    expect.raises_exact('no metric unknown',function()
+      local payload=ns.Item.payload
+      return (payload.buyer+payload.seller+payload.nested.amount):image().unknown
+    end)
+    expect.raises_exact('no metric unknown',function()
+      local positions=ns.Item.paired:image{'first','second'}
+      return (positions.first+positions.second):image().unknown
+    end)
     expect.raises_exact('no metric left',function() return ns.Item.payload.left end)
   end)
   it('publishes named record shapes',function()

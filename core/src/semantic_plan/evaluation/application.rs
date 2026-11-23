@@ -77,7 +77,13 @@ impl Evaluator {
             };
             let source =
                 super::super::values::resolve_source(&plan.source, &function_formula, &mut *fetch)?;
-            if !matches!(source, Source::Group { group_key: Some(_), .. }) {
+            if !matches!(
+                source,
+                Source::Group {
+                    group_key: Some(_),
+                    ..
+                }
+            ) {
                 return Err("asof requires exactly one grouping key".into());
             }
             let key = &dtype.domain;
@@ -217,23 +223,21 @@ impl Evaluator {
         // Defined(f) proves an observation for f. A known populated group
         // with identical input and keys also proves a non-null observation
         // for any aggregate whose input is non-null on every fact in that group.
-        if let Value::Set {
-            plan: domain,
-            source,
-            ..
-        } = &receiver.value
-        {
+        if let Value::Set { source, .. } = &receiver.value {
             let mut defined = false;
-            if let super::super::values::SetPlan::Defined(metric) = domain {
-                defined = metric == selected_id;
-                if !defined && plan.properties.nullable {
-                    let (_, observed) = fetch(metric)?;
-                    if let Value::Metric(observed) = observed.value {
-                        if let Expr::Apply { function, receiver } = observed.expression {
-                            // A direct dimension read observes this metric on the
-                            // displayed facts. A self-relation observes other facts.
-                            if function == *selected_id {
-                                defined = matches!(fetch(&receiver)?.1.value, Value::Set { .. });
+            if plan.properties.nullable {
+                if let Some(metric) = defined_observation(receiver, fetch)? {
+                    defined = metric == *selected_id;
+                    if !defined {
+                        let (_, observed) = fetch(&metric)?;
+                        if let Value::Metric(observed) = observed.value {
+                            if let Expr::Apply { function, receiver } = observed.expression {
+                                // A direct dimension read observes this metric on the
+                                // displayed facts. A self-relation observes other facts.
+                                if function == *selected_id {
+                                    defined =
+                                        matches!(fetch(&receiver)?.1.value, Value::Set { .. });
+                                }
                             }
                         }
                     }
@@ -241,7 +245,13 @@ impl Evaluator {
             }
             if !defined
                 && plan.properties.nullable
-                && matches!(&resolved, Source::Group { group_key: Some(_), .. })
+                && matches!(
+                    &resolved,
+                    Source::Group {
+                        group_key: Some(_),
+                        ..
+                    }
+                )
             {
                 if let (Some(source), Expr::Node(node)) = (source, &plan.expression) {
                     if let Expression {
@@ -279,8 +289,13 @@ impl Evaluator {
         // Aggregates already account for empty observations in their result.
         // A non-null value at the grain of populated groups (such as a row
         // number) can still be absent when applied to a key outside those rows.
-        let keyed_group =
-            matches!(&resolved, Source::Group { group_key: Some(_), .. });
+        let keyed_group = matches!(
+            &resolved,
+            Source::Group {
+                group_key: Some(_),
+                ..
+            }
+        );
         let mut dynamic =
             resolved.dynamic_population(false) || keyed_group && !plan.properties.nullable;
         if dynamic && matches!(&receiver.value, Value::Set { .. }) {
@@ -349,4 +364,33 @@ impl Evaluator {
             }),
         )
     }
+}
+
+fn defined_observation(
+    receiver: &Completed,
+    fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+) -> Result<Option<CellId>> {
+    use super::super::values::SetPlan;
+    // Named dimensions retain their exact population through their direct input.
+    // Follow the alias only for this proof and keep its CellId in the application.
+    let mut value = &receiver.value;
+    let mut selected;
+    while let Value::Set { plan, source } = value {
+        if let SetPlan::Defined(metric) = plan {
+            return Ok(Some(*metric));
+        }
+        let Some(Source::Input(input)) = source else {
+            break;
+        };
+        let (formula, result) = fetch(input)?;
+        if !matches!(
+            formula.operation,
+            Operation::NamedValue { .. } | Operation::Defined
+        ) {
+            break;
+        }
+        selected = result;
+        value = &selected.value;
+    }
+    Ok(None)
 }

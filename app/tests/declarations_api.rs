@@ -7,7 +7,7 @@ mod saved_types;
 mod recovery_rebuild;
 #[path = "../examples/support/sql.rs"]
 mod sql_execution;
-use crate::diagnostic_messages::{has_error, messages};
+use crate::diagnostic_messages::{assert_errors, has_error, messages};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -467,10 +467,7 @@ return out
         "demo/model.lua",
         &source.replace("tq.Time,'2026-06-01'", "tq.Time,'2026-02-30'"),
     );
-    assert!(
-        has_error(&invalid, "invalid literal for Time: \"2026-02-30\""),
-        "{invalid}"
-    );
+    crate::diagnostic_messages::assert_errors(&invalid, &["invalid literal for Time: \"2026-02-30\""; 6]);
     let fixed = model.save("demo/model.lua", source);
     assert_eq!(fixed["errors"], json!([]), "{fixed}");
 }
@@ -1664,11 +1661,7 @@ decode(source,decoded);decode(second,tq.file_namespace('second_decoder'));return
         &json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string(),
     ]);
     assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("ambiguous physical implementations"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "typeql-lsp: ambiguous physical implementations; select a single explicit from contract\n");
 }
 
 #[test]
@@ -1962,11 +1955,7 @@ return Item"#
     assert_eq!(bad["errors"], json!([]));
     let output = model.command(&["sql"]);
     assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("returned dimension"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "typeql-lsp: SQL: saved file has no returned dimension\n");
 }
 
 #[test]
@@ -1981,11 +1970,8 @@ return Item"#
     assert_eq!(model.rebuild()["errors"], json!([]));
     let output = model.command(&["sql"]);
     assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("ambiguous metric amount"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let path = typeql_lsp::platform::normalized(&model.0.join("demo/model.lua"));
+    assert_eq!(String::from_utf8_lossy(&output.stderr), format!("typeql-lsp: SQL: ambiguous metric amount in dimension display: alternative.amount ({path}:9), core.amount ({path}:4)\n"));
 }
 
 #[test]
@@ -2197,11 +2183,7 @@ fn h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings() {
             rows,
         );
         let report = model.save("demo/storage.lua", &bad);
-        assert!(
-            has_error(&report, cause),
-            "{cause}: {}",
-            report["errors"]
-        );
+        assert_errors(&report, &["no metric amount", "no metric enabled", "no metric id", "no metric title", cause, cause, cause]);
     }
     let empty = storage.replace(
         "{{id=0,title='',enabled=false,amount=0},{id=1,title='one',amount=5}}",
@@ -2365,11 +2347,9 @@ end,{identity='id'});return item"#;
     );
     let bad = source.replace("{code=3}", "{id=3}");
     let report = model.save("demo/model.lua", &bad);
-    assert!(
-        has_error(&report, "catalog column id is absent from the selected schema view"),
-        "{}",
-        report["errors"]
-    );
+    let missing = "catalog column id is absent from the selected schema view";
+    let receiver = "metric receiver must be a dimension";
+    assert_errors(&report, &[missing, missing, missing, missing, missing, receiver, missing, receiver]);
 }
 
 #[test]
@@ -2419,11 +2399,10 @@ end,{identity='id'});return item"#;
         .map(|row| row[0]["value"]["value"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(keys.len(), 1, "{failed}");
-    assert!(
-        has_error(&failed, &format!("duplicate export binding {}", keys[0])),
-        "{}",
-        failed["errors"]
-    );
+    let duplicate = format!("duplicate export binding {}", keys[0]);
+    let duplicate = duplicate.as_str();
+    let receiver = "metric receiver must be a dimension";
+    assert_errors(&failed, &[duplicate, duplicate, duplicate, duplicate, receiver, duplicate, receiver]);
 }
 
 #[test]

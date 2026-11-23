@@ -36,3 +36,8 @@ fixture.bind(Tag, {source=tags,namespace='sql.products.tags'}, function(out,raw)
 local nested = tq.product{grid=grid,tag=schema.Tag}
 schema:with_fields_in(tq.file_namespace('nested_projections')).Nested = nested
 query('nested', schema.Nested, {amount=nested.grid.event.amount,flag=nested.grid.flag.enabled,tag=nested.tag.id})
+
+local named = tq.tuple{amount=Event.amount,next_amount=Event.amount+1}:image()
+query('named_tuple_projections', named, {amount=named.amount,next_amount=named.next_amount}, true)
+local positional = tq.tuple(Event.amount+2, Event.amount):image{'first','second'}
+query('positional_tuple_projections', positional, {first=positional.first,second=positional.second}, true)

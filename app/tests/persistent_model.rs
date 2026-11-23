@@ -528,5 +528,5 @@ fn public_cli_uses_an_unrelated_project() {
         .output()
         .unwrap();
     assert!(!obsolete.status.success());
-    assert!(String::from_utf8_lossy(&obsolete.stderr).contains("usage: typeql sql"));
+    assert_eq!(String::from_utf8_lossy(&obsolete.stderr), "typeql-lsp: usage: typeql sql [--json]\n");
 }

@@ -66,7 +66,7 @@ fn nil_export_replacement_reopen_and_comparison_error_repair_rebuild_saved_users
     );
     let broken = model.save("demo/provider.lua", &provider("ns.Row.seed:eq(nil)"));
     unchanged_consumer(&model, &broken);
-    assert!(has_error(&broken, "comparison with literal nil is unsupported; use x:is()"), "{broken}");
+    crate::diagnostic_messages::assert_errors(&broken, &["comparison with literal nil is unsupported; use x:is()"; 2]);
     let cause =
         inspect(&model, &broken, "nil_out", "value")["result"]["value"]["Error"]["message"].clone();
     assert_eq!(cause, "comparison with literal nil is unsupported; use x:is()");
