@@ -9,6 +9,15 @@ fn cli_generates_and_checks_lock_without_loading_a_model_or_sdk() {
         "revision":"0123456789abcdef0123456789abcdef01234567"
     }});
     fs::write(root.join("typeql.json"), config.to_string()).unwrap();
+    fs::write(
+        root.join("sdk.json"),
+        serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "abi": serde_json::from_str::<serde_json::Value>(include_str!("../../sdk.json")).unwrap()["abi"],
+            "development": true,
+            "revision": config["sdk"]["revision"]
+        }).to_string(),
+    ).unwrap();
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
             .current_dir(&root)
@@ -28,7 +37,7 @@ fn cli_generates_and_checks_lock_without_loading_a_model_or_sdk() {
     let original = fs::read(root.join("typeql.lock")).unwrap();
     assert!(run(&["lock", "--check"]).status.success());
     assert!(run(&["doctor"]).status.success());
-    config["sdk"]["version"] = "0.4.0".into();
+    config["sdk"]["source"] = "https://other.example.test/typeql".into();
     fs::write(root.join("typeql.json"), config.to_string()).unwrap();
     assert!(!run(&["doctor"]).status.success());
     assert!(!run(&["lock", "--check"]).status.success());

@@ -59,3 +59,16 @@ test('runs a saved file query and displays the returned rows',async({page})=>{
   finally {await rm(root,{recursive:true,force:true});}
  }
 });
+
+test('the code browser retries editor.main after a failed load', async ({page}) => {
+ const root=process.env.TYPEQL_TEST_PROJECT || fileURLToPath(new URL('../../',import.meta.url));
+ const {token}=JSON.parse(await readFile(join(root,'.typeql/browser-test-'+(process.env.TYPEQL_E2E_PORT || '4311')+'.json'),'utf8'));
+ let attempts=0;
+ await page.route('**/monaco/vs/editor/editor.main.js', route => ++attempts === 1 ? route.abort() : route.continue());
+ await page.goto('/code?path=project.lua#typeql-token='+token);
+ const panel=page.getByRole('region',{name:'Редактор Lua'});
+ await expect(panel.getByRole('alert')).toBeVisible();
+ await page.getByRole('button',{name:'project.lua',exact:true}).click();
+ await expect(panel.locator('.monaco-editor')).toBeVisible();
+ expect(attempts).toBe(2);
+});

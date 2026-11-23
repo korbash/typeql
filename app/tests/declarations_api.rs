@@ -1,12 +1,12 @@
 //! Active file-scope/namespace acceptance against the matching executable.
-#[path = "support/saved_lua_contracts.rs"]
-mod saved_lua_contracts;
-#[path = "support/saved_types.rs"]
-mod saved_types;
 #[path = "support/dimension_case.rs"]
 mod dimension_case;
 #[path = "support/recovery_rebuild.rs"]
 mod recovery_rebuild;
+#[path = "support/saved_lua_contracts.rs"]
+mod saved_lua_contracts;
+#[path = "support/saved_types.rs"]
+mod saved_types;
 #[path = "../examples/support/sql.rs"]
 mod sql_execution;
 use crate::diagnostic_messages::{assert_errors, has_error, messages};
@@ -160,7 +160,10 @@ fn d1_named_bases_are_independent_and_computed_formulas_share() {
             &format!("{SETUP}local removed=tq.{removed};return true"),
         );
         assert_eq!(report["errors"].as_array().unwrap().len(), 1);
-        assert_eq!(report["errors"][0]["message"], format!("tq.{removed} is not part of the API"));
+        assert_eq!(
+            report["errors"][0]["message"],
+            format!("tq.{removed} is not part of the API")
+        );
     }
 }
 #[test]
@@ -174,7 +177,10 @@ fn d2_file_namespaces_defaults_and_definition_file() {
     let bad = format!("{SETUP}tq.set_default_namespace(ns);return true");
     let report = Model::new(&[("demo/model.lua", &bad)]).rebuild();
     assert!(
-        has_error(&report, "duplicate export Project(DefaultNamespace(\"demo/model.lua\"))"),
+        has_error(
+            &report,
+            "duplicate export Project(DefaultNamespace(\"demo/model.lua\"))"
+        ),
         "{report}"
     );
 }
@@ -229,7 +235,10 @@ fn d4_qualified_receivers_and_file_top_level_contract() {
     let bad="local tq=require('typeql');local function f() tq.set_default_namespace(tq.namespace('core')) end;f();return true";
     let report = Model::new(&[("demo/model.lua", bad)]).rebuild();
     assert!(
-        has_error(&report, "tq.set_default_namespace must be called at file top level"),
+        has_error(
+            &report,
+            "tq.set_default_namespace must be called at file top level"
+        ),
         "{report}"
     );
 }
@@ -251,9 +260,7 @@ fn d8_exact_publication_duplicates_and_owner_replacement() {
             "demo/model.lua",
             &source.replace("return true", &format!("{suffix};return true")),
         );
-        assert!(
-            has_error(&report, message), "{report}"
-        );
+        assert!(has_error(&report, message), "{report}");
     }
 }
 #[test]
@@ -469,7 +476,10 @@ return out
         "demo/model.lua",
         &source.replace("tq.Time,'2026-06-01'", "tq.Time,'2026-02-30'"),
     );
-    crate::diagnostic_messages::assert_errors(&invalid, &["invalid literal for Time: \"2026-02-30\""; 6]);
+    crate::diagnostic_messages::assert_errors(
+        &invalid,
+        &["invalid literal for Time: \"2026-02-30\""; 6],
+    );
     let fixed = model.save("demo/model.lua", source);
     assert_eq!(fixed["errors"], json!([]), "{fixed}");
 }
@@ -705,15 +715,18 @@ fn d9_saved_inspection_is_the_display_path() {
         let source = format!("local tq=require('typeql');local removed=tq.{removed};return true");
         let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
         assert_eq!(report["errors"].as_array().unwrap().len(), 1);
-        assert_eq!(report["errors"][0]["message"], format!("tq.{removed} is not part of the API"));
+        assert_eq!(
+            report["errors"][0]["message"],
+            format!("tq.{removed} is not part of the API")
+        );
     }
 }
 
-
-
 #[test]
 fn direct_binding_columns_with_two_nominal_bases_require_a_discriminator() {
-    let model = Model::new(&[("demo/model.lua", r#"
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
 local tq = require('typeql')
 local ns = tq.namespace('direct')
 ns.User = tq.dimension()
@@ -724,7 +737,8 @@ row:declare('actor', ns.User | ns.Bot)
 row:materialized_as{database='main',table='actors'}
 tq.catalog{schema=row, rows={}}
 return row
-"#)]);
+"#,
+    )]);
     let report = model.rebuild();
     assert_eq!(
         messages(&report["errors"]).collect::<Vec<_>>(),
@@ -732,13 +746,13 @@ return row
             "physical column actor needs a discriminator for facts from multiple nominal bases",
             "physical column actor needs a discriminator for facts from multiple nominal bases",
         ],
-        "{}", report["errors"]
+        "{}",
+        report["errors"]
     );
 }
 
-
 #[test]
-fn published_table_revalidates_a_column_that_gains_a_second_nominal_base() {
+fn invalid_physical_column_is_diagnosed_reactively_without_hiding_other_tables() {
     let schema = r#"
 local tq = require('typeql')
 local ns = tq.namespace('hot')
@@ -749,26 +763,79 @@ ns.Row:with_namespace(ns):declare('actor', ns.User)
 return true
 "#;
     let model = Model::new(&[
-        ("demo/model.lua", "require('demo.schema'); require('demo.storage'); return true"),
+        (
+            "demo/model.lua",
+            "require('demo.schema'); require('demo.storage'); return true",
+        ),
         ("demo/schema.lua", schema),
-        ("demo/storage.lua", r#"
+        (
+            "demo/storage.lua",
+            r#"
 local schema = require('typeql').namespace('hot')
+local tq = require('typeql')
+local stable = tq.namespace('stable')
+stable.Row = tq.dimension()
+local row = stable.Row:with_namespace(stable)
+row:declare('id', tq.Integer)
+row:materialized_as{database='main',table='unaffected'}
 return schema.Row:with_namespace(schema):materialized_as{database='main',table='source'}
-"#),
+"#,
+        ),
     ]);
     let baseline = model.command(&["schema"]);
     assert!(baseline.status.success(), "{baseline:?}");
     let baseline: Value = serde_json::from_slice(&baseline.stdout).unwrap();
     assert_eq!(baseline[0]["fields"][0]["returns"], "User");
-    let view = schema.replace(":declare('actor', ns.User)", ":declare('actor', ns.User | ns.Bot)");
+    let view = schema.replace(
+        ":declare('actor', ns.User)",
+        ":declare('actor', ns.User | ns.Bot)",
+    );
     let edit = model.save("demo/schema.lua", &view);
     assert_eq!(edit["attempt"]["modules"], json!(["demo.schema"]));
-    let changed = model.command(&["schema"]);
-    assert_eq!(changed.status.code(), Some(1), "{changed:?}");
-    assert_eq!(
-        String::from_utf8(changed.stderr).unwrap(),
-        "typeql-lsp: physical column actor needs a discriminator for facts from multiple nominal bases\n"
-    );
+    let cold = Model::new(&[
+        (
+            "demo/model.lua",
+            &fs::read_to_string(model.0.join("demo/model.lua")).unwrap(),
+        ),
+        ("demo/schema.lua", &view),
+        (
+            "demo/storage.lua",
+            &fs::read_to_string(model.0.join("demo/storage.lua")).unwrap(),
+        ),
+    ]);
+    let cold_report = cold.rebuild();
+    for report in [&edit, &cold_report] {
+        let errors = report["errors"].as_array().unwrap();
+        assert_eq!(
+            messages(&report["errors"]).collect::<Vec<_>>(),
+            ["physical column actor needs a discriminator for facts from multiple nominal bases",]
+        );
+        assert_eq!(
+            errors[0]["path"]
+                .as_str()
+                .map(std::path::Path::new)
+                .unwrap()
+                .file_name()
+                .unwrap(),
+            "storage.lua"
+        );
+    }
+    let read_schema = |model: &Model| {
+        let output = model.command(&["schema"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let changed = read_schema(&model);
+    assert_eq!(changed, read_schema(&cold));
+    assert_eq!(changed, json!([baseline[1].clone()]));
+    let repaired = model.save("demo/schema.lua", schema);
+    assert_eq!(repaired["attempt"]["modules"], json!(["demo.schema"]));
+    assert_eq!(repaired["errors"], json!([]));
+    assert_eq!(read_schema(&model), baseline);
 }
 
 #[test]
@@ -1475,7 +1542,8 @@ return Event:with_namespace(ns:only{'id','amount'})"#,
     let fixture = json!({"tables":[table("old_events",json!([{"native_id":"same","units":200},{"native_id":"other","units":0}])),table("current_events",json!([{"native_id":"same","units":3}]))],"queries":[{"name":"independent sources","sql":sql,"parameters":[],"expected":[{"id":"old/same","amount":2},{"id":"old/other","amount":0},{"id":"current/same","amount":3}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
     assert_eq!(
-        sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(").count(),
+        sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(")
+            .count(),
         2,
         "one CTE per explicit source: {sql}"
     );
@@ -1524,7 +1592,8 @@ return Item"#
     let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
     let sql = query["sql"].as_str().unwrap();
     assert_eq!(
-        sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(").count(),
+        sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(")
+            .count(),
         1,
         "{sql}"
     );
@@ -1663,7 +1732,10 @@ decode(source,decoded);decode(second,tq.file_namespace('second_decoder'));return
         &json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string(),
     ]);
     assert!(!output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stderr), "typeql-lsp: ambiguous physical implementations; select a single explicit from contract\n");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "typeql-lsp: ambiguous physical implementations; select a single explicit from contract\n"
+    );
 }
 
 #[test]
@@ -1808,7 +1880,12 @@ fn h_inverse_reader_uses_the_selected_key_implementation_and_keeps_missing_order
         let published_return = report["names"].as_array().unwrap().iter().find(|row| {
             row[0] == json!({"kind":"project","value":{"kind":"module_return","value":"demo.model"}})
         }).expect("saved module return");
-        returns.push(published_return[2]["cell"].as_str().expect("saved module return CellId").to_owned());
+        returns.push(
+            published_return[2]["cell"]
+                .as_str()
+                .expect("saved module return CellId")
+                .to_owned(),
+        );
         let query = model.rpc(
             "typeql/explorer",
             json!({"args":["--compile",json!({"selector":{"path": model.0.join("demo/model.lua")}}).to_string()]}),
@@ -1816,22 +1893,30 @@ fn h_inverse_reader_uses_the_selected_key_implementation_and_keeps_missing_order
         let sql = query["sql"].as_str().expect("lookup SQL");
         assert!(sql.contains("\"main\".\"people\""), "{sql}");
         assert!(!sql.contains("archived_people"), "{sql}");
-        queries.push(json!({"name": name,"sql":sql,"parameters":query["parameters"],
-                            "expected":[{"id":1,"buyer":"p1"},{"id":2,"buyer":null}]}));
+        queries.push(
+            json!({"name": name,"sql":sql,"parameters":query["parameters"],
+                            "expected":[{"id":1,"buyer":"p1"},{"id":2,"buyer":null}]}),
+        );
     }
     assert_eq!(buyers[0], buyers[1]);
     assert_eq!(returns[0], returns[1]);
     assert_eq!(queries[0]["sql"], queries[1]["sql"]);
     assert_eq!(queries[0]["parameters"], queries[1]["parameters"]);
-    assert_eq!(sql_execution::check(&json!({
-        "tables": [
-            {"database":"main","name":"people","fields":[{"name":"id","kind":"string"},{"name":"uid","kind":"string"}],
-             "rows":[{"id":"p1","uid":"P1"}]},
-            {"database":"main","name":"orders","fields":[{"name":"id","kind":"number"},{"name":"fk","kind":"string"}],
-             "rows":[{"id":1,"fk":"p1"},{"id":2,"fk":"missing"}]}
-        ],
-        "queries":queries
-    }), false), 2);
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+                "tables": [
+                    {"database":"main","name":"people","fields":[{"name":"id","kind":"string"},{"name":"uid","kind":"string"}],
+                     "rows":[{"id":"p1","uid":"P1"}]},
+                    {"database":"main","name":"orders","fields":[{"name":"id","kind":"number"},{"name":"fk","kind":"string"}],
+                     "rows":[{"id":1,"fk":"p1"},{"id":2,"fk":"missing"}]}
+                ],
+                "queries":queries
+            }),
+            false
+        ),
+        2
+    );
 }
 
 fn inverse_reader_error(source: &str, expected: &str, bindings: usize) {
@@ -1839,12 +1924,14 @@ fn inverse_reader_error(source: &str, expected: &str, bindings: usize) {
     let errors = report["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 1, "{}", report["errors"]);
     assert_eq!(errors[0]["message"], expected);
-    let published = report["names"].as_array().unwrap().iter().filter(|row| {
-        row[0]["kind"] == "project" && row[0]["value"]["kind"] == "binding"
-    }).count();
+    let published = report["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row[0]["kind"] == "project" && row[0]["value"]["kind"] == "binding")
+        .count();
     assert_eq!(
-        published,
-        bindings,
+        published, bindings,
         "invalid recovery must not be published"
     );
 }
@@ -1866,7 +1953,10 @@ fn h_inverse_reader_rejects_two_implementations_without_selection() {
         &format!("{ARCHIVE}return Order:filter(true)"),
     );
     inverse_reader_error(
-        &source.replace("{orders=orders,people=people}", "{orders=orders,people=people,archive=archive}"),
+        &source.replace(
+            "{orders=orders,people=people}",
+            "{orders=orders,people=people,archive=archive}",
+        ),
         "ambiguous physical implementations for inverse lookup",
         5,
     );
@@ -1917,12 +2007,18 @@ fn h_inverse_reader_can_use_its_own_anchored_key() {
         json!({"args":["--compile",json!({"selector":{"path": model.0.join("demo/model.lua")}}).to_string()]}),
     );
     let sql = query["sql"].as_str().expect("lookup SQL");
-    assert_eq!(sql_execution::check(&json!({
-        "tables":[{"database":"main","name":"people","fields":[{"name":"id","kind":"number"},{"name":"uid","kind":"string"}],
-                   "rows":[{"id":1,"uid":"p1"},{"id":2,"uid":"P1"},{"id":3,"uid":"P3"}]}],
-        "queries":[{"name":"same dimension inverse", "sql":sql,"parameters":query["parameters"],
-                    "expected":[{"id":1,"uid":"p1","manager":1},{"id":2,"uid":"P1","manager":1},{"id":3,"uid":"P3","manager":null}]}]
-    }), false), 1);
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+                "tables":[{"database":"main","name":"people","fields":[{"name":"id","kind":"number"},{"name":"uid","kind":"string"}],
+                           "rows":[{"id":1,"uid":"p1"},{"id":2,"uid":"P1"},{"id":3,"uid":"P3"}]}],
+                "queries":[{"name":"same dimension inverse", "sql":sql,"parameters":query["parameters"],
+                            "expected":[{"id":1,"uid":"p1","manager":1},{"id":2,"uid":"P1","manager":1},{"id":3,"uid":"P3","manager":null}]}]
+            }),
+            false
+        ),
+        1
+    );
 }
 
 #[test]
@@ -1957,7 +2053,10 @@ return Item"#
     assert_eq!(bad["errors"], json!([]));
     let output = model.command(&["sql"]);
     assert!(!output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stderr), "typeql-lsp: SQL: saved file has no returned dimension\n");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "typeql-lsp: SQL: saved file has no returned dimension\n"
+    );
 }
 
 #[test]
@@ -2065,20 +2164,18 @@ item:declare('id',Item,{inverse=true});item:declare('amount',tq.Number)
 local source=item:materialized_as{database='main',table='items'};local decoded=tq.file_namespace('decoded')
 item:from(source,function(read) local raw=read:with_namespace(source.columns);local out=read:with_namespace(decoded);out.id=read;out.amount=raw.amount;return out end,{identity='id'})
 return item"#;
-    for identity in [
-        "read",
-        "read:defined()",
-        "tq.one_of{read,read}",
-    ] {
+    for identity in ["read", "read:defined()", "tq.one_of{read,read}"] {
         let model = Model::new(&[(
             "demo/model.lua",
             &source.replace("out.id=read", &format!("out.id={identity}")),
         )]);
         let report = model.rebuild();
         assert!(
-            report["errors"].as_array().unwrap().iter().any(|diagnostic| {
-                diagnostic["message"] == NO_SCALAR_IDENTITY
-            }),
+            report["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|diagnostic| { diagnostic["message"] == NO_SCALAR_IDENTITY }),
             "{identity}: {}",
             report["errors"]
         );
@@ -2102,9 +2199,11 @@ return item
 "#;
     let report = Model::new(&[("demo/model.lua", structural)]).rebuild();
     assert!(
-        report["errors"].as_array().unwrap().iter().any(|diagnostic| {
-            diagnostic["message"] == NO_SCALAR_IDENTITY
-        }),
+        report["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| { diagnostic["message"] == NO_SCALAR_IDENTITY }),
         "structural row projection: {}",
         report["errors"]
     );
@@ -2177,15 +2276,32 @@ fn h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings() {
             "{{id=1,title='x',amount=1,unknown=false}}",
             "catalog column unknown is absent from the selected schema view",
         ),
-        ("{{id=1,title={},amount=1}}", "catalog values must be scalar literals"),
-        ("{{id=1,title='x',amount=math.huge}}", "catalog literals must be finite"),
+        (
+            "{{id=1,title={},amount=1}}",
+            "catalog values must be scalar literals",
+        ),
+        (
+            "{{id=1,title='x',amount=math.huge}}",
+            "catalog literals must be finite",
+        ),
     ] {
         let bad = storage.replace(
             "{{id=0,title='',enabled=false,amount=0},{id=1,title='one',amount=5}}",
             rows,
         );
         let report = model.save("demo/storage.lua", &bad);
-        assert_errors(&report, &["no metric amount", "no metric enabled", "no metric id", "no metric title", cause, cause, cause]);
+        assert_errors(
+            &report,
+            &[
+                "no metric amount",
+                "no metric enabled",
+                "no metric id",
+                "no metric title",
+                cause,
+                cause,
+                cause,
+            ],
+        );
     }
     let empty = storage.replace(
         "{{id=0,title='',enabled=false,amount=0},{id=1,title='one',amount=5}}",
@@ -2351,7 +2467,12 @@ end,{identity='id'});return item"#;
     let report = model.save("demo/model.lua", &bad);
     let missing = "catalog column id is absent from the selected schema view";
     let receiver = "metric receiver must be a dimension";
-    assert_errors(&report, &[missing, missing, missing, missing, missing, receiver, missing, receiver]);
+    assert_errors(
+        &report,
+        &[
+            missing, missing, missing, missing, missing, receiver, missing, receiver,
+        ],
+    );
 }
 
 #[test]
@@ -2404,7 +2525,12 @@ end,{identity='id'});return item"#;
     let duplicate = format!("duplicate export binding {}", keys[0]);
     let duplicate = duplicate.as_str();
     let receiver = "metric receiver must be a dimension";
-    assert_errors(&failed, &[duplicate, duplicate, duplicate, duplicate, receiver, duplicate, receiver]);
+    assert_errors(
+        &failed,
+        &[
+            duplicate, duplicate, duplicate, duplicate, receiver, duplicate, receiver,
+        ],
+    );
 }
 
 #[test]
@@ -2494,15 +2620,24 @@ fn model_code_cannot_read_inferred_types_or_semantic_proofs() {
     let typed = format!("{source} local measured=tq.type_of(Row.result);return Row");
     let model = Model::new(&[("demo/model.lua", &typed)]);
     let rejected = model.rebuild();
-    assert_eq!(rejected["errors"][0]["message"], "tq.type_of is not part of the API", "{rejected}");
+    assert_eq!(
+        rejected["errors"][0]["message"], "tq.type_of is not part of the API",
+        "{rejected}"
+    );
 
     let proof = format!("{source} local checked=tq.is_subtype(tq.Number,tq.Number);return Row");
     let rejected = model.save("demo/model.lua", &proof);
-    assert_eq!(rejected["errors"][0]["message"], "tq.is_subtype is not part of the API", "{rejected}");
+    assert_eq!(
+        rejected["errors"][0]["message"], "tq.is_subtype is not part of the API",
+        "{rejected}"
+    );
 
     let method = format!("{source} local measured=Row.result:returns();return Row");
     let rejected = model.save("demo/model.lua", &method);
-    assert_eq!(rejected["errors"][0]["message"], "no method returns for receiver", "{rejected}");
+    assert_eq!(
+        rejected["errors"][0]["message"], "no method returns for receiver",
+        "{rejected}"
+    );
 
     let current = model.save(
         "demo/model.lua",
@@ -2549,9 +2684,18 @@ return true
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
-    let messages: Vec<_> = report["errors"].as_array().unwrap().iter()
-        .map(|error| error["message"].as_str().unwrap()).collect();
-    assert_eq!(messages, ["metric x is not applicable to receiver domain"], "{}", report["errors"]);
+    let messages: Vec<_> = report["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|error| error["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        messages,
+        ["metric x is not applicable to receiver domain"],
+        "{}",
+        report["errors"]
+    );
 }
 
 #[test]
@@ -2567,8 +2711,12 @@ return true
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
-    let messages: Vec<_> = report["errors"].as_array().unwrap().iter()
-        .map(|error| error["message"].as_str().unwrap()).collect();
+    let messages: Vec<_> = report["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|error| error["message"].as_str().unwrap())
+        .collect();
     assert_eq!(messages, ["no metric absent"], "{}", report["errors"]);
 }
 
@@ -2590,7 +2738,10 @@ return out.include:with_namespace(out)
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
-    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["p_imported_s"]);
+    assert_eq!(
+        column_names(&display(&model, "demo/model.lua")),
+        ["p_imported_s"]
+    );
 }
 
 #[test]
@@ -2653,7 +2804,10 @@ return Item
 "#
     );
     let report = Model::new(&[("demo/model.lua", &invalid)]).rebuild();
-    assert!(has_error(&report, "decoder is missing target metric amount"), "{report}");
+    assert!(
+        has_error(&report, "decoder is missing target metric amount"),
+        "{report}"
+    );
 }
 
 #[test]
@@ -2842,7 +2996,13 @@ end, {identity='id'})
 return Row
 "#;
     let report = Model::new(&[("demo/model.lua", incomplete)]).rebuild();
-    assert!(has_error(&report, "decoder metric price has incompatible type or nullable result"), "{report}");
+    assert!(
+        has_error(
+            &report,
+            "decoder metric price has incompatible type or nullable result"
+        ),
+        "{report}"
+    );
 }
 
 #[test]
@@ -2910,10 +3070,7 @@ shop.A:declare('label',tq.String | nil)
             "{derived}: {report}"
         );
         for error in errors {
-            assert_eq!(
-                error["related"][0]["line"], 7,
-                "{derived}: {error}"
-            );
+            assert_eq!(error["related"][0]["line"], 7, "{derived}: {error}");
         }
     }
 }
@@ -2959,7 +3116,10 @@ shop.Subject:with_namespace(out):declare('label',tq.String)
 return true
 "#;
     let model = Model::new(&[
-        ("demo/model.lua", "require('demo.provider'); require('demo.consumer'); return true"),
+        (
+            "demo/model.lua",
+            "require('demo.provider'); require('demo.consumer'); return true",
+        ),
         ("demo/provider.lua", provider),
         ("demo/consumer.lua", consumer),
     ]);
@@ -2976,7 +3136,10 @@ return true
             .find(|error| error["message"] == message)
             .unwrap_or_else(|| panic!("{message}: {}", report["errors"]));
         assert_eq!(error["related"][0]["line"], 4, "{error}");
-        assert!(error["related"][0]["path"].as_str().unwrap().ends_with("/demo/provider.lua"));
+        assert!(error["related"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/demo/provider.lua"));
     }
     assert_eq!(report["attempt"]["modules"], json!(["demo.provider"]));
 
@@ -3002,10 +3165,7 @@ out.Child=tq.dimension(Derived)
 Derived:with_namespace(out):declare('label',tq.String)
 return true
 "#;
-    let model = Model::new(&[
-        ("demo/model.lua", initial),
-        ("demo/provider.lua", provider),
-    ]);
+    let model = Model::new(&[("demo/model.lua", initial), ("demo/provider.lua", provider)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let report = model.save("demo/model.lua", consumer);
     assert_eq!(report["attempt"]["modules"], json!(["demo.model"]));
@@ -3015,9 +3175,15 @@ return true
         "dimension parent must be a built-in or declared base dimension",
         "declare requires a declared base dimension",
     ] {
-        let error = errors.iter().find(|error| error["message"] == message).unwrap();
+        let error = errors
+            .iter()
+            .find(|error| error["message"] == message)
+            .unwrap();
         assert_eq!(error["related"][0]["line"], 4, "{error}");
-        assert!(error["related"][0]["path"].as_str().unwrap().ends_with("/demo/provider.lua"));
+        assert!(error["related"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/demo/provider.lua"));
     }
 }
 
@@ -3028,7 +3194,10 @@ mod images;
 fn invalid_lua_declaration_keeps_the_rest_of_the_module() {
     for (statement, message) in [
         ("local bad = tq.Numbr", "tq.Numbr is not part of the API"),
-        ("Item:declare('bad', tq.Numbr)", "tq.Numbr is not part of the API"),
+        (
+            "Item:declare('bad', tq.Numbr)",
+            "tq.Numbr is not part of the API",
+        ),
         (
             "Item:declare('bad', tq.Number, {nullable=true})",
             "unknown declare option nullable",
@@ -3060,31 +3229,64 @@ fn invalid_lua_declaration_keeps_the_rest_of_the_module() {
         ("local bad=Item.sum", "no metric sum"),
         ("local bad=Item:amount()", "no method amount for receiver"),
         ("Item.x = Item._value + 1", "no metric _value"),
-        ("local bad=ns:only{'amount'}.Item", "cannot read objects through a namespace view"),
-        ("local bad=ns:only{'amount'}.hide", "cannot read objects through a namespace view"),
-        ("local bad=ns:with_fields_in(ns).Item", "cannot read objects through with_fields_in"),
-        ("local bad=ns:only('id')", "only expects a list of metric names"),
-        ("local bad=ns:hide('id')", "hide expects a list of metric names"),
-        ("local bad=ns:rename('id')", "rename expects a map of metric names"),
+        (
+            "local bad=ns:only{'amount'}.Item",
+            "cannot read objects through a namespace view",
+        ),
+        (
+            "local bad=ns:only{'amount'}.hide",
+            "cannot read objects through a namespace view",
+        ),
+        (
+            "local bad=ns:with_fields_in(ns).Item",
+            "cannot read objects through with_fields_in",
+        ),
+        (
+            "local bad=ns:only('id')",
+            "only expects a list of metric names",
+        ),
+        (
+            "local bad=ns:hide('id')",
+            "hide expects a list of metric names",
+        ),
+        (
+            "local bad=ns:rename('id')",
+            "rename expects a map of metric names",
+        ),
         ("local bad=ns:prefix({})", "prefix expects a string"),
         ("local bad=ns:suffix({})", "suffix expects a string"),
-        ("local bad=tq.catalog{schema=Item,rows={{amount=math.huge}}}", "catalog literals must be finite"),
+        (
+            "local bad=tq.catalog{schema=Item,rows={{amount=math.huge}}}",
+            "catalog literals must be finite",
+        ),
         ("Item.amount.bad=1", "metric receiver must be a dimension"),
     ] {
-        let source = format!("{SETUP}Item:declare('amount',tq.Number)\n{statement}\nItem.after = 7\nreturn true");
+        let source = format!(
+            "{SETUP}Item:declare('amount',tq.Number)\n{statement}\nItem.after = 7\nreturn true"
+        );
         let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
         let errors = report["errors"].as_array().unwrap();
         assert_eq!(errors.len(), 1, "{statement}: {errors:?}");
         assert_eq!(errors[0]["message"], message, "{statement}");
-        assert!(errors[0]["path"].as_str().unwrap().ends_with("/demo/model.lua"));
+        assert!(errors[0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/demo/model.lua"));
         metric(&report, "core", "after");
     }
 }
 
 #[test]
 fn published_snapshot_does_not_change_when_local_dimension_gets_another_field() {
-    for source in ["Item.amount:image()", "Item | Item", "Item:filter(true)", "Item.amount:defined()", "Item * tq.Unit"] {
-        let source = format!(r#"{SETUP}
+    for source in [
+        "Item.amount:image()",
+        "Item | Item",
+        "Item:filter(true)",
+        "Item.amount:defined()",
+        "Item * tq.Unit",
+    ] {
+        let source = format!(
+            r#"{SETUP}
 Item:declare('amount',tq.Number)
 local fields=tq.namespace('report')
 local Daily={source}
@@ -3095,22 +3297,29 @@ local extra=Daily.extra
 local before=ns.Daily:with_namespace(fields).before
 local missing=ns.Daily:with_namespace(fields).extra
 return true
-"#);
+"#
+        );
         let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
         let errors = report["errors"].as_array().unwrap();
         assert_eq!(errors.len(), 1, "{source}: {errors:?}");
         assert_eq!(errors[0]["message"], "no metric extra", "{source}");
         assert_eq!(errors[0]["line"], 10, "{source}");
         metric(&report, "report", "before");
-        assert!(!report["names"].as_array().unwrap().iter().any(|row| {
-            row[1].as_str().is_some_and(|key| key.split('\0').next() == Some("extra"))
-        }), "{source}: {report}");
+        assert!(
+            !report["names"].as_array().unwrap().iter().any(|row| {
+                row[1]
+                    .as_str()
+                    .is_some_and(|key| key.split('\0').next() == Some("extra"))
+            }),
+            "{source}: {report}"
+        );
     }
 }
 
 #[test]
 fn qualified_metrics_keep_operators_and_filter_remains_a_distinct_method() {
-    let source = format!(r#"{SETUP}
+    let source = format!(
+        r#"{SETUP}
 Item:declare('amount',tq.Number)
 Item.filter=7
 Item.metric_filter=Item.filter+2
@@ -3118,7 +3327,8 @@ Item.scoped_op=Item.amount:with_namespace(ns)+1
 local filtered=Item:filter(Item.amount:is_not(nil))
 ns.Filtered=filtered
 return true
-"#);
+"#
+    );
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
     assert_eq!(report["errors"], json!([]));
     metric(&report, "core", "metric_filter");
@@ -3148,7 +3358,8 @@ return true"#;
         ("demo/model.lua", source),
         ("demo/provider.lua", provider),
         ("demo/inner.lua", inner),
-    ]).rebuild();
+    ])
+    .rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
 }
 

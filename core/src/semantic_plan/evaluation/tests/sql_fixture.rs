@@ -1,9 +1,7 @@
 use super::*;
 use crate::semantic_plan::{identity::BuiltinKind, presentation};
 use crate::storage::{
-    bindings::{
-        BindingCell, Contract, Recovery, Representation, Storage,
-    },
+    bindings::{BindingCell, Contract, Recovery, Representation, Storage},
     CellName, NameMetadata, NameOwner, NameProvenance, Store,
 };
 
@@ -187,9 +185,7 @@ fn bind(
                     name: identity.into(),
                 },
             })),
-            properties: Properties {
-                nullable: false,
-            },
+            properties: Properties { nullable: false },
             unique: true,
         };
         let cell = synthetic(
@@ -299,6 +295,7 @@ fn bind(
             storage,
         }),
         owner.clone(),
+        None,
     )?;
     store.stage_physical_binding(
         &key,
@@ -314,6 +311,7 @@ fn bind(
             sources: [("rows".into(), read_key)].into(),
         }),
         owner,
+        None,
     )
 }
 

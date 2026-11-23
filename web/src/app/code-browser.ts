@@ -39,15 +39,25 @@ export class CodeBrowser {
 let loaded:Promise<typeof Monaco>|undefined;
 export function loadMonaco():Promise<typeof Monaco> {
   if(loaded) return loaded;
-  loaded=new Promise((resolve,reject)=>{
-    const script=document.createElement('script');script.src='/monaco/vs/loader.js';
+  const script=document.createElement('script');script.src='/monaco/vs/loader.js';
+  loaded=new Promise<typeof Monaco>((resolve,reject)=>{
     script.onload=()=>{
-      const amd=(window as any).require;
-      amd.config({paths:{vs:'/monaco/vs'}});
-      amd(['vs/editor/editor.main'],()=>resolve((window as any).monaco),reject);
+      try {
+        const amd=(window as any).require;
+        amd.config({paths:{vs:'/monaco/vs'}});
+        amd(['vs/editor/editor.main'],()=>resolve((window as any).monaco),reject);
+      } catch (error) {
+        reject(error);
+      }
     };
-    script.onerror=()=>{loaded=undefined;reject(new Error('Не удалось загрузить редактор'));};
+    script.onerror=()=>reject(new Error('Не удалось загрузить редактор'));
     document.head.appendChild(script);
+  }).catch(error=>{
+    loaded=undefined;
+    script.remove();
+    // The AMD loader also remembers failed modules until its registry is reset.
+    (window as any).require?.reset?.();
+    throw error;
   });
   return loaded;
 }

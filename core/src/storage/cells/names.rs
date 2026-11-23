@@ -139,7 +139,9 @@ impl Store {
             if self.cell_declaration_retiring(value.metadata.owner(), &key) {
                 continue;
             }
-            let expected = self.cell_formula(&value.cell)?.ok_or("missing display formula")?;
+            let expected = self
+                .cell_formula(&value.cell)?
+                .ok_or("missing display formula")?;
             let Some(CellInput::Cell(receiver)) = expected.inputs.first() else {
                 return Err("display formula has no receiver".into());
             };
@@ -507,9 +509,10 @@ impl Store {
     pub(crate) fn stage_physical_binding(
         &self,
         key: &str,
-        domain: CellId,
+        root: CellId,
         contract: Contract,
         origin: NameOwner,
+        definition: Option<crate::lua_boundary::DeclarationLocation>,
     ) -> Result<()> {
         let address = NameKey::Project(ProjectName::Binding(key.into()));
         let kind = contract.kind();
@@ -520,10 +523,18 @@ impl Store {
         };
         let name = Name {
             source: None,
-            cell: domain,
-            metadata: NameMetadata::new(origin, NameProvenance::PhysicalBinding(kind)),
+            cell: root,
+            metadata: NameMetadata::new(
+                origin,
+                NameProvenance::PhysicalBinding { kind, definition },
+            ),
         };
         self.cell_put_name(&address, &name)?;
+        self.cell_publish_error(
+            &root,
+            &name.metadata,
+            DiagnosticSubject::Name(address.clone()),
+        )?;
         if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
             draft.names.insert(address.clone(), Some(name));
             draft.changes.insert(address);
@@ -539,27 +550,37 @@ impl Store {
     ) -> Option<Option<PhysicalBinding>> {
         let current = self.name_draft.borrow();
         let draft = current.as_ref()?;
-        match draft.names.get(&NameKey::Project(ProjectName::Binding(key.into())))? {
+        match draft
+            .names
+            .get(&NameKey::Project(ProjectName::Binding(key.into())))?
+        {
             Some(_) => draft.bindings.get(key).cloned().map(Some),
             None => Some(None),
         }
     }
 
-    pub(in crate::storage) fn published_binding_keys(&self, kind: BindingKind) -> Result<Vec<String>> {
-        Ok(self.cell_name_prefix(NameKey::BINDING_PREFIX)?
+    pub(in crate::storage) fn published_binding_keys(
+        &self,
+        kind: BindingKind,
+    ) -> Result<Vec<String>> {
+        self.cell_name_prefix(NameKey::BINDING_PREFIX)?
             .into_iter()
             .filter_map(|(address, name)| {
-                if !matches!(name.metadata.provenance, NameProvenance::PhysicalBinding(actual) if kind == actual)
+                if !matches!(name.metadata.provenance, NameProvenance::PhysicalBinding { kind: actual, .. } if kind == actual)
                     || self.cell_declaration_retiring(name.metadata.owner(), &address)
                 {
                     return None;
                 }
                 match address {
-                    NameKey::Project(ProjectName::Binding(key)) => Some(key),
+                    NameKey::Project(ProjectName::Binding(key)) => Some((key, name.cell)),
                     _ => None,
                 }
             })
-            .collect())
+            .filter_map(|(key, cell)| match self.cell_result_required(&cell) {
+                Ok(result) if matches!(result.value, crate::semantic_plan::values::Value::Error(_)) => None,
+                Ok(_) => Some(Ok(key)),
+                Err(error) => Some(Err(error)),
+            }).collect()
     }
 
     pub(crate) fn cell_put_name(&self, key: &NameKey, value: &Name) -> Result<()> {
@@ -665,8 +686,10 @@ impl Store {
     pub(super) fn cell_current_domain_key(&self, key: &NameKey, cell: &CellId) -> Result<NameKey> {
         if !matches!(
             key,
-            NameKey::Metric { namespace: NameNamespace::Public(_), .. }
-                | NameKey::Project(ProjectName::DisplayValue(_))
+            NameKey::Metric {
+                namespace: NameNamespace::Public(_),
+                ..
+            } | NameKey::Project(ProjectName::DisplayValue(_))
         ) {
             return Ok(key.clone());
         }
@@ -679,9 +702,12 @@ impl Store {
         let (formula, value) = fetch(cell)?;
         let domain = crate::semantic_plan::domains::Domain::metric(&formula, &value, &mut fetch)?;
         match (key, domain) {
-            (NameKey::Metric { namespace, name, .. }, Some(domain)) => {
-                Ok(NameKey::metric(namespace.clone(), name, domain.key()?))
-            }
+            (
+                NameKey::Metric {
+                    namespace, name, ..
+                },
+                Some(domain),
+            ) => Ok(NameKey::metric(namespace.clone(), name, domain.key()?)),
             (NameKey::Project(ProjectName::DisplayValue(_)), Some(domain)) => {
                 Ok(NameKey::Project(ProjectName::DisplayValue(domain.key()?)))
             }
@@ -912,10 +938,7 @@ impl Store {
         )
     }
 
-    fn cell_dimension_construction(
-        &self,
-        key: &NameKey,
-    ) -> Result<Option<DeclarationLocation>> {
+    fn cell_dimension_construction(&self, key: &NameKey) -> Result<Option<DeclarationLocation>> {
         let mut key = key.clone();
         while let Some(binding) = self.cell_get_name(&key)? {
             if let Some(source) = binding.source {
@@ -967,7 +990,8 @@ impl Store {
             if cause.kind == crate::error::SemanticErrorKind::InvalidBaseDimension
                 && matches!(
                     formula.operation,
-                    operation::Operation::Dimension { .. } | operation::Operation::SourceField { .. }
+                    operation::Operation::Dimension { .. }
+                        | operation::Operation::SourceField { .. }
                 )
             {
                 if let Some(Input::Cell(domain)) = formula.inputs.first() {

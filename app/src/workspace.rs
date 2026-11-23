@@ -119,12 +119,12 @@ impl Workspace {
     pub fn verify(&self) -> Result<(), String> {
         self.verify_manifest_lock()?;
         let path = self.library.join("sdk.json");
-        if !path.is_file() {
-            return Ok(());
-        } // compatibility with minimal test fixtures
-        let metadata: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
+        let bytes = fs::read(&path).map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => format!("SDK manifest is missing: {}", path.display()),
+            _ => format!("SDK manifest {}: {error}", path.display()),
+        })?;
+        let metadata: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("SDK manifest {}: {error}", path.display()))?;
         if metadata["version"] != env!("CARGO_PKG_VERSION")
             || metadata["abi"] != crate::lua_worker::ABI
         {
@@ -295,6 +295,42 @@ impl Workspace {
 mod tests {
     use super::*;
     #[test]
+    fn pinned_sdk_without_a_manifest_is_rejected_before_model_loading() {
+        let root =
+            std::env::temp_dir().join(format!("typeql-missing-sdk-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("installed")).unwrap();
+        fs::write(
+            root.join("typeql.json"),
+            serde_json::json!({
+                "library": "installed",
+                "sdk": {
+                    "source": "https://example.test/typeql",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "revision": "0123456789abcdef0123456789abcdef01234567"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(root.join("project.lua"), "error('model must not execute')").unwrap();
+        let workspace = Workspace::load(&root).unwrap();
+        workspace.lock(false).unwrap();
+        let failure = crate::model_builder::ModelBuilder::owned(workspace.clone())
+            .err()
+            .expect("model owner started with an incomplete SDK");
+        assert_eq!(
+            failure,
+            format!(
+                "SDK manifest is missing: {}",
+                workspace.library.join("sdk.json").display()
+            )
+        );
+        assert!(!root.join(".typeql/model.redb").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn generated_lock_tracks_dependency_changes_even_with_a_local_override() {
         use serde_json::json;
         let root = std::env::temp_dir().join(format!("typeql-lock-{}", uuid::Uuid::new_v4()));
@@ -305,6 +341,7 @@ mod tests {
         }});
         fs::write(root.join("typeql.json"), config.to_string()).unwrap();
         fs::write(root.join("typeql.local.json"), r#"{"library":"."}"#).unwrap();
+        fs::write(root.join("sdk.json"), include_bytes!("../../sdk.json")).unwrap();
         let workspace = Workspace::load(&root).unwrap();
         assert!(workspace.verify().unwrap_err().contains("typeql lock"));
         let lock = workspace.lock(false).unwrap();

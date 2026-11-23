@@ -148,6 +148,21 @@ struct OwnedEngine {
 }
 
 impl OwnedEngine {
+    fn command(&mut self, transaction: Transaction) -> Result<(), CoreError> {
+        self.with_engine(|engine| engine.command(transaction))
+    }
+
+    fn with_engine<T>(
+        &mut self,
+        run: impl FnOnce(&mut Engine) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        let (result, preserved) = self.engine.track_context(run);
+        if !preserved {
+            self.executor_session = None;
+        }
+        result
+    }
+
     fn restore_script_inputs(&mut self) {
         if let Some(inputs) = self.script_previous_inputs.take() {
             self.engine.replace_explicit_inputs(inputs);
@@ -283,7 +298,7 @@ impl State {
     ) -> Result<(), CoreError> {
         engine.owner = Some(session);
         engine.executor_session = Some(session);
-        engine.engine.command(Transaction::Begin)?;
+        engine.command(Transaction::Begin)?;
         engine.script_previous_inputs = Some(engine.engine.replace_explicit_inputs(None));
         engine.engine.configure_command(inputs, snapshot)
     }
@@ -516,7 +531,7 @@ impl State {
                         CoreError::Internal("Lua builder disconnected during saved rebuild".into())
                     });
                 } else {
-                    engine.engine.command(Transaction::Abort)?;
+                    engine.command(Transaction::Abort)?;
                     engine.restore_script_inputs();
                 }
                 engine.owner = None;
@@ -544,7 +559,7 @@ impl State {
         engine.restore_script_inputs();
         engine.owner = None;
         engine.executor_session = None;
-        if let Err(error) = guard(|| engine.engine.recover_command()) {
+        if let Err(error) = guard(|| engine.with_engine(Engine::recover_command)) {
             eprintln!("typeql: cannot recover interrupted engine command: {error}");
         }
     }
@@ -586,7 +601,6 @@ impl State {
         self.engines
             .get_mut(&1)
             .unwrap()
-            .engine
             .command(Transaction::Begin)?;
         #[cfg(all(test, unix))]
         tests::inject(&self.workspace.root, tests::PanicPoint::RebuildBegin);
@@ -717,8 +731,7 @@ impl State {
             storage
         } else {
             let attempted = saved.engine.storage_stats()?;
-            saved.engine.command(command)?;
-            saved.executor_session = None;
+            saved.command(command)?;
             attempted
         };
         Ok(RebuildOutcome {
@@ -757,8 +770,7 @@ impl State {
             self.engines
                 .get_mut(&1)
                 .unwrap()
-                .engine
-                .configure_snapshot(inputs, snapshot)?;
+                .with_engine(|engine| engine.configure_snapshot(inputs, snapshot))?;
         }
         Ok(())
     }
@@ -1031,9 +1043,6 @@ impl State {
             entry.aborted = false;
         }
         let engine = self.engines.get_mut(&engine_id).ok_or("unknown engine")?;
-        if engine.owner.is_none() && engine.executor_session != Some(session) {
-            engine.executor_session = Some(session);
-        }
         if let Some((command, script)) = transaction {
             if script.is_some() && entry.script.is_none() {
                 return Err("script execution context requires a script session".into());
@@ -1087,9 +1096,9 @@ impl State {
             let result = if let Some(inputs) = resumed_script {
                 Self::start_saved_script(engine, session, inputs, self.snapshot.clone())
             } else if finish_transient_command {
-                engine.engine.finish_script()
+                engine.with_engine(Engine::finish_script)
             } else {
-                engine.engine.command(command)
+                engine.command(command)
             }
             .and_then(|()| {
                 if let Some(path) = script {
@@ -1099,7 +1108,7 @@ impl State {
             });
             if command == Transaction::Begin {
                 if starting && result.is_err() {
-                    let _ = engine.engine.command(Transaction::Abort);
+                    let _ = engine.command(Transaction::Abort);
                     engine.restore_script_inputs();
                     engine.owner = None;
                     engine.executor_session = None;
@@ -1107,7 +1116,7 @@ impl State {
                 }
             } else {
                 if result.is_err() && !finish_transient_command {
-                    let _ = engine.engine.command(Transaction::Abort);
+                    let _ = engine.command(Transaction::Abort);
                 }
                 engine.restore_script_inputs();
                 engine.owner = None;

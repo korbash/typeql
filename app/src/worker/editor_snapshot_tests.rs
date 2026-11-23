@@ -24,6 +24,7 @@ fn copy_tree(from: &Path, to: &Path) {
 fn example_workspace(root: &Path) {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     copy_tree(&repository.join("lua/typeql"), &root.join("lua/typeql"));
+    fs::copy(repository.join("sdk.json"), root.join("sdk.json")).unwrap();
     copy_tree(&repository.join("examples"), &root.join("examples"));
     fs::create_dir_all(root.join("app/target/release")).unwrap();
     let binary = format!("typeql-lsp{}", std::env::consts::EXE_SUFFIX);

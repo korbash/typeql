@@ -96,20 +96,23 @@ mod tests {
                         NameOwner::from_module("storage"),
                     )
                     .unwrap();
-                store.stage_physical_binding(
-                    &key,
-                    logical,
-                    Contract::Representation(Representation {
-                        domain,
-                        selection,
-                        scope: Default::default(),
-                        storage: Storage::Table {
-                            database: "db".into(),
-                            table: version.to_string(),
-                        },
-                    }),
-                    NameOwner::from_module("storage"),
-                ).unwrap();
+                store
+                    .stage_physical_binding(
+                        &key,
+                        logical,
+                        Contract::Representation(Representation {
+                            domain,
+                            selection,
+                            scope: Default::default(),
+                            storage: Storage::Table {
+                                database: "db".into(),
+                                table: version.to_string(),
+                            },
+                        }),
+                        NameOwner::from_module("storage"),
+                        None,
+                    )
+                    .unwrap();
                 Some((key, implementation))
             } else {
                 None
@@ -185,7 +188,15 @@ mod tests {
                 },
             }),
         };
-        store.stage_physical_binding("source", cell, binding.contract.clone(), NameOwner::from_module("storage")).unwrap();
+        store
+            .stage_physical_binding(
+                "source",
+                cell,
+                binding.contract.clone(),
+                NameOwner::from_module("storage"),
+                None,
+            )
+            .unwrap();
         let before = store.stats().cells_created;
         let Contract::Representation(ref mut source) = binding.contract else {
             unreachable!()
@@ -194,7 +205,15 @@ mod tests {
             database: "db".into(),
             table: "second".into(),
         };
-        store.stage_physical_binding("source", cell, binding.contract.clone(), NameOwner::from_module("storage")).unwrap();
+        store
+            .stage_physical_binding(
+                "source",
+                cell,
+                binding.contract.clone(),
+                NameOwner::from_module("storage"),
+                None,
+            )
+            .unwrap();
         assert_eq!(store.stats().cells_created, before);
         let loaded = store.physical_binding("source").unwrap().unwrap();
         assert!(
@@ -210,7 +229,15 @@ mod tests {
                 ("enabled".into(), Datum::Boolean(false)),
             ])],
         };
-        store.stage_physical_binding("source", cell, binding.contract.clone(), NameOwner::from_module("storage")).unwrap();
+        store
+            .stage_physical_binding(
+                "source",
+                cell,
+                binding.contract.clone(),
+                NameOwner::from_module("storage"),
+                None,
+            )
+            .unwrap();
         let Contract::Representation(ref mut source) = binding.contract else {
             unreachable!()
         };
@@ -221,14 +248,24 @@ mod tests {
                 ("enabled".into(), Datum::Null),
             ])],
         };
-        store.stage_physical_binding("source", cell, binding.contract.clone(), NameOwner::from_module("storage")).unwrap();
+        store
+            .stage_physical_binding(
+                "source",
+                cell,
+                binding.contract.clone(),
+                NameOwner::from_module("storage"),
+                None,
+            )
+            .unwrap();
         assert_eq!(store.stats().cells_created, before);
         assert!(
             matches!(store.physical_binding("source").unwrap().unwrap().contract, Contract::Representation(Representation{storage:Storage::Finite{rows},..}) if rows[0]["title"].as_str() == Some("changed"))
         );
         store.cell_collect_garbage().unwrap();
         assert!(store.cell_formula(&cell).unwrap().is_some());
-        store.cell_delete_name(&CellNameKey::Project(ProjectName::Binding("source".into()))).unwrap();
+        store
+            .cell_delete_name(&CellNameKey::Project(ProjectName::Binding("source".into())))
+            .unwrap();
         assert!(store.physical_binding("source").unwrap().is_none());
         for input in [domain, selection] {
             store.cell_delete_name(&input.0).unwrap();
@@ -287,7 +324,11 @@ impl Recovery {
     pub(crate) fn name(&self, binding: &str) -> CellNameKey {
         // Every usable recovery has all of its inputs selected. Indexing by
         // just one of them therefore finds it without duplicating declarations.
-        let source = self.sources.values().min().expect("nonempty recovery sources");
+        let source = self
+            .sources
+            .values()
+            .min()
+            .expect("nonempty recovery sources");
         CellNameKey::Project(ProjectName::Recovery {
             source: source.clone(),
             binding: binding.into(),
@@ -321,7 +362,10 @@ pub(crate) fn inverse_ambiguity(error: &crate::CoreError) -> Option<(&str, &BTre
     use crate::error::SemanticErrorKind::AmbiguousPhysicalImplementation;
     match error {
         crate::CoreError::Semantic(error) => match &error.kind {
-            AmbiguousPhysicalImplementation { binding, candidates } => Some((binding, candidates)),
+            AmbiguousPhysicalImplementation {
+                binding,
+                candidates,
+            } => Some((binding, candidates)),
             _ => None,
         },
         _ => None,
@@ -343,8 +387,14 @@ pub(crate) enum BindingKind {
 impl Contract {
     pub(crate) fn kind(&self) -> BindingKind {
         match self {
-            Self::Representation(Representation { storage: Storage::Table { .. }, .. }) => BindingKind::Table,
-            Self::Representation(Representation { storage: Storage::Finite { .. }, .. }) => BindingKind::Catalog,
+            Self::Representation(Representation {
+                storage: Storage::Table { .. },
+                ..
+            }) => BindingKind::Table,
+            Self::Representation(Representation {
+                storage: Storage::Finite { .. },
+                ..
+            }) => BindingKind::Catalog,
             Self::Recovery(_) => BindingKind::Recovery,
         }
     }
@@ -424,17 +474,41 @@ impl Store {
         let Some(CellFormula {
             operation: Operation::ImplementationRecovery { recovery, .. },
             ..
-        }) = self.cell_formula(cell)? else {
-            return Err(crate::CoreError::Internal("missing recovery declaration".into()));
+        }) = self.cell_formula(cell)?
+        else {
+            return Err(crate::CoreError::Internal(
+                "missing recovery declaration".into(),
+            ));
         };
         Ok(*recovery)
     }
 
     pub(crate) fn physical_is_published(&self, binding: &str) -> Result<bool> {
         let key = CellNameKey::Project(ProjectName::Binding(binding.into()));
-        Ok(self.cell_get_name(&key)?.is_some_and(|candidate| {
+        let Some(candidate) = self.cell_get_name(&key)? else {
+            return Ok(false);
+        };
+        Ok(
             !self.cell_declaration_retiring(candidate.metadata.owner(), &key)
-        }))
+                && !matches!(
+                    self.cell_result_required(&candidate.cell)?.value,
+                    Value::Error(_)
+                ),
+        )
+    }
+
+    pub(crate) fn checked_physical_binding(
+        &self,
+        binding: &str,
+    ) -> Result<Option<PhysicalBinding>> {
+        let key = CellNameKey::Project(ProjectName::Binding(binding.into()));
+        let Some(candidate) = self.cell_get_name(&key)? else {
+            return Ok(None);
+        };
+        if let Value::Error(cause) = self.cell_result_required(&candidate.cell)?.value {
+            return Err(cause.into());
+        }
+        self.physical_binding(binding)
     }
 
     pub(crate) fn physical_binding(&self, key: &str) -> Result<Option<PhysicalBinding>> {
@@ -499,18 +573,25 @@ impl Store {
         )?;
         Ok(name)
     }
-    pub(in crate::storage) fn physical_put(&self, key: &str, value: &PhysicalBinding) -> Result<()> {
+    pub(in crate::storage) fn physical_put(
+        &self,
+        key: &str,
+        value: &PhysicalBinding,
+    ) -> Result<()> {
         let bytes = encode(value)?;
         self.write(|tx| {
-            let mut table = tx.open_table(BINDINGS)
+            let mut table = tx
+                .open_table(BINDINGS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            if table.get(key)
+            if table
+                .get(key)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .is_some_and(|old| old.value() == bytes)
             {
                 return Ok(());
             }
-            table.insert(key, bytes.as_slice())
+            table
+                .insert(key, bytes.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             self.changed.set(true);
             Ok(())
@@ -532,7 +613,9 @@ impl Store {
         scope: &Recovery,
         function: &CellId,
     ) -> Result<InverseBinding> {
-        self.physical_inverse_among(binding, scope, function, |key| self.physical_is_published(key))
+        self.physical_inverse_among(binding, scope, function, |key| {
+            self.physical_is_published(key)
+        })
     }
 
     fn physical_inverse_among(
@@ -544,7 +627,8 @@ impl Store {
     ) -> Result<InverseBinding> {
         let mut fetch = |id: &CellId| {
             Ok((
-                self.cell_formula(id)?.ok_or("missing inverse key formula")?,
+                self.cell_formula(id)?
+                    .ok_or("missing inverse key formula")?,
                 self.cell_result_required(id)?,
             ))
         };
@@ -564,7 +648,12 @@ impl Store {
             }
             match (formula.operation, plan.expression) {
                 (Operation::NamedValue { .. }, Expr::Input(input))
-                | (Operation::Member(_), Expr::Apply { function: input, .. }) => metric = input,
+                | (
+                    Operation::Member(_),
+                    Expr::Apply {
+                        function: input, ..
+                    },
+                ) => metric = input,
                 _ => break,
             }
         }
@@ -573,7 +662,9 @@ impl Store {
         let mut candidates = vec![(binding.into(), scope.clone())];
         for source in sources {
             for (name, entry) in self.recovery_names(source)? {
-                let CellNameKey::Project(ProjectName::Recovery { binding: candidate, .. }) = &name
+                let CellNameKey::Project(ProjectName::Recovery {
+                    binding: candidate, ..
+                }) = &name
                 else {
                     continue;
                 };
@@ -594,8 +685,7 @@ impl Store {
             {
                 continue;
             }
-            let Some(candidate) = self.cell_dimension_domain(&recovery.target.cell(self)?)?
-            else {
+            let Some(candidate) = self.cell_dimension_domain(&recovery.target.cell(self)?)? else {
                 continue;
             };
             if !domain.equivalent(&candidate)? {
@@ -635,10 +725,14 @@ impl Store {
             _ => Err(crate::error::SemanticError::new(
                 crate::error::SemanticErrorKind::AmbiguousPhysicalImplementation {
                     binding: binding.into(),
-                    candidates: selected.into_iter().map(|implementation| implementation.binding).collect(),
+                    candidates: selected
+                        .into_iter()
+                        .map(|implementation| implementation.binding)
+                        .collect(),
                 },
                 "ambiguous physical implementations for inverse lookup".into(),
-            ).into()),
+            )
+            .into()),
         }
     }
 
@@ -688,8 +782,8 @@ impl Store {
                 }
                 Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_) => {}
                 _ => pending.extend(formula.inputs.into_iter().filter_map(|input| match input {
-                        CellInput::Cell(cell) => Some(cell),
-                        CellInput::Name(_) => None,
+                    CellInput::Cell(cell) => Some(cell),
+                    CellInput::Name(_) => None,
                 })),
             }
         }
@@ -751,7 +845,10 @@ impl Store {
     }
 
     fn recovery_decoder_cells(&self, recovery: &Recovery) -> Result<Vec<CellId>> {
-        Ok(vec![recovery.decoded.cell(self)?, recovery.decoded_selection.cell(self)?])
+        Ok(vec![
+            recovery.decoded.cell(self)?,
+            recovery.decoded_selection.cell(self)?,
+        ])
     }
 
     pub(crate) fn physical_validate_decoder_inputs(&self, recovery: &Recovery) -> Result<()> {

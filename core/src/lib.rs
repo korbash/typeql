@@ -304,6 +304,13 @@ impl Engine {
     pub fn reset_session(&mut self) {
         self.0 = std::rc::Rc::new(context::CoreContext::new(self.0.store.clone()));
     }
+
+    /// Run a host operation and report whether its Lua references remain valid.
+    pub fn track_context<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> (T, bool) {
+        let previous = self.0.clone();
+        let result = run(self);
+        (result, std::rc::Rc::ptr_eq(&self.0, &previous))
+    }
     /// End a failed Lua unit's name staging without aborting the outer writer.
     pub fn abort_unit_names(&self) {
         self.0.store.abort_unit_names();

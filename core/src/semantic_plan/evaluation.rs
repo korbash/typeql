@@ -21,9 +21,9 @@ mod application;
 mod basic;
 mod case;
 mod declarations;
+mod images;
 mod implementation;
 mod inference;
-mod images;
 mod membership;
 mod metric_family;
 mod name_cycles;
@@ -35,10 +35,10 @@ mod top;
 mod union;
 mod window;
 
+pub(crate) use declarations::is_base_declaration;
 #[cfg(test)]
 pub(crate) use selection::NameConflict;
 pub(crate) use selection::{NameBinding, Selection, SelectionCondition};
-pub(crate) use declarations::is_base_declaration;
 pub(crate) struct Evaluator {
     builtins: crate::temporal::Types,
 }
@@ -74,17 +74,15 @@ impl Evaluator {
             Image => self.image(formula, &mut fetch),
             PreparedProjection(path) => self.prepare_projection(formula, path, &mut fetch),
             PreparedFields(_) => self.prepared_fields(formula, &mut fetch),
-            ImplementationRead(_) | ImplementationColumn(_) | ImplementationRecovery { .. } => {
-                self.implementation(formula, &mut fetch)
-            }
+            ImplementationRead(_)
+            | ImplementationRepresentation { .. }
+            | ImplementationColumn(_)
+            | ImplementationRecovery { .. } => self.implementation(formula, &mut fetch),
             Error(cause) => Completed::new(Value::Error(cause.clone().into()), StaticType::Error),
             OneOf => self.union(formula, &mut fetch),
             Case => self.case(formula, &mut fetch),
             Binary { operator, operands } => self.binary(formula, *operator, operands, &mut fetch),
-            Product {
-                named,
-                fields,
-            } => self.product(formula, *named, fields, &mut fetch),
+            Product { named, fields } => self.product(formula, *named, fields, &mut fetch),
             Call { method, arguments } => match method.evaluator() {
                 Evaluation::Aggregate => self.aggregate(formula, *method, arguments, &mut fetch),
                 Evaluation::Membership => {
@@ -230,7 +228,9 @@ impl Evaluator {
             .clone(),
             None => first_type.domain.clone(),
         };
-        let properties = crate::metric_properties::Properties { nullable: scalar.nullable };
+        let properties = crate::metric_properties::Properties {
+            nullable: scalar.nullable,
+        };
         let value = MetricPlan {
             shape: crate::model::MetricShape::Scalar,
             source: result.source,

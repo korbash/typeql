@@ -15,6 +15,7 @@ const freshness = pathToFileURL(fileURLToPath(new URL('./build-support.ts', impo
 async function fixture(t: any) {
   const root = await mkdtemp(join(tmpdir(), 'typeql-rust-freshness-'));
   await writeFile(join(root,'typeql.json'),JSON.stringify({library:'.'}));
+  await writeFile(join(root,'sdk.json'),await readFile(new URL('../../sdk.json',import.meta.url)));
   const web = join(root, 'web'), bin = join(root, 'bin');
   await mkdir(join(web, 'src'), { recursive: true }); await mkdir(bin);
   await writeFile(join(web, 'src/main.ts'), 'initial');

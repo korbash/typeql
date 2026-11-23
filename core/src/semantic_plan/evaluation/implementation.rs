@@ -31,6 +31,36 @@ impl Evaluator {
             value.validate_inputs(&formula)?;
             Ok((cell.clone(), value))
         };
+        if let Operation::ImplementationRepresentation { table } = formula.operation {
+            let (_, selection) = input(0, fetch)?;
+            let Value::Composition { members, .. } = &selection.value else {
+                return match selection.value {
+                    Value::Error(cause) => Err(cause.into()),
+                    _ => Err("physical contract has no selected metric view".into()),
+                };
+            };
+            let mut names = std::collections::BTreeSet::new();
+            for (name, cell) in members {
+                if !names.insert(name) {
+                    return Err(format!("ambiguous metric {name} in physical contract").into());
+                }
+                let (_, value) = fetch(cell)?;
+                let StaticType::Metric(dtype) = value.r#type else {
+                    return Err("stored column must represent a metric".into());
+                };
+                crate::storage::bindings::validate_direct_column_type(name, &dtype.result)?;
+            }
+            if table {
+                crate::storage::bindings::table_column_names(members)?;
+            }
+            return Completed::new(
+                Value::Composition {
+                    members: vec![],
+                    constraints: vec![],
+                },
+                StaticType::Composition(vec![]),
+            );
+        }
         let (domain_id, domain) = input(0, fetch)?;
         let StaticType::Set(domain) = domain.r#type else {
             return Err("implementation read requires a represented dimension".into());
@@ -62,6 +92,7 @@ impl Evaluator {
         else {
             return Err("stored column must represent a metric".into());
         };
+        crate::storage::bindings::validate_direct_column_type(name, &dtype.result)?;
         let source = Source::Input(domain_id);
         let expression = Expr::Node(Box::new(Expression {
             meta: Default::default(),

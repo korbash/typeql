@@ -93,6 +93,7 @@ impl Fixture {
         ));
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         copy_tree(&repository.join("lua/typeql"), &root.join("lua/typeql"));
+        fs::copy(repository.join("sdk.json"), root.join("sdk.json")).unwrap();
         // Use the matching debug helper prepared for app tests.
         // Copy it only into this fixture's isolated SDK.
         fs::create_dir_all(root.join("app/target/debug")).unwrap();
@@ -644,6 +645,60 @@ fn completed_reply_wins_at_the_deadline_and_cancellation_is_explicit() {
 }
 
 #[test]
+fn live_lua_worker_rebuilds_after_a_transient_cli_command() {
+    let fixture = Fixture::new();
+    let workspace = Workspace {
+        library: Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .into(),
+        ..Workspace::load(&fixture.root).unwrap()
+    };
+    let project = fixture.root.join("lua/sample/project.lua");
+    let cli = fixture.root.join("lua/sample/transient.lua");
+    let observe = "local f=assert(io.open('generations','a')); f:write(require('typeql.native').reference_generation(),'\\n'); f:close()\n";
+    fs::write(&cli, format!("{observe} return true")).unwrap();
+    fs::write(&project, format!("{observe} return true")).unwrap();
+    let host = Host::start_owned(workspace.clone()).unwrap();
+    let files = host.saved_files().unwrap();
+    let mut worker = Worker::builder(host.clone());
+    let rebuild = |worker: &mut Worker| {
+        files.record(&project, None).unwrap();
+        host.rebuild_begin().unwrap();
+        host.refresh(workspace.clone()).recv().unwrap().unwrap();
+        worker.build_model(&workspace).unwrap();
+        assert!(
+            host.rebuild_finish(true, files.pending().unwrap())
+                .unwrap()
+                .committed
+        );
+    };
+    rebuild(&mut worker);
+    let executor = worker.process.as_ref().unwrap().session;
+    worker
+        .run_cli(
+            &workspace,
+            &host,
+            CliRequest::Request {
+                client: "transient-between-rebuilds".into(),
+                request: json!({"op":"spec_load","module":"sample.transient"}),
+            },
+        )
+        .unwrap();
+    fs::write(&project, format!("{observe} return false")).unwrap();
+    rebuild(&mut worker);
+    assert_eq!(worker.process.as_ref().unwrap().session, executor);
+    let generations = fs::read_to_string(fixture.root.join("generations")).unwrap();
+    let generations = generations
+        .lines()
+        .map(|line| line.parse::<u64>().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(generations.len(), 3, "{generations:?}");
+    assert_eq!(generations[0], generations[1]);
+    assert_eq!(generations[2], generations[1] + 1);
+}
+
+#[test]
 fn restricted_background_model_times_out_and_the_queue_can_continue() {
     let fixture = Fixture::new();
     fs::write(
@@ -1169,12 +1224,17 @@ fn modules_loaded_before_the_model_keep_their_dependency_in_the_registry() {
 #[test]
 fn cached_hover_rejects_a_lock_changed_without_the_manifest() {
     let fixture = Fixture::new();
+    let revision = "0123456789abcdef0123456789abcdef01234567";
+    let manifest_path = fixture.root.join("sdk.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["revision"] = revision.into();
+    fs::write(&manifest_path, manifest.to_string()).unwrap();
     fs::write(
         fixture.root.join("typeql.json"),
         json!({
             "entrypoint":"sample.project", "sdk": {
                 "source":"https://example.test/typeql", "version":"0.3.0",
-                "revision":"0123456789abcdef0123456789abcdef01234567"
+                "revision":revision
             }
         })
         .to_string(),
@@ -1197,7 +1257,10 @@ fn cached_hover_rejects_a_lock_changed_without_the_manifest() {
     let error = request
         .evaluate(&mut worker, &fixture.root, EditorOperation::Hover, None)
         .unwrap_err();
-    assert!(error.contains("typeql.lock does not match"), "{error}");
+    assert_eq!(
+        error,
+        "typeql.lock does not match the SDK dependency in typeql.json; run typeql lock"
+    );
     assert_eq!(fixture.builds(), 1);
     workspace.lock(false).unwrap();
     let restored = fixture.hover(&mut worker, SOURCE, json!([]));

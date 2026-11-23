@@ -21,9 +21,6 @@ pub enum ReadFailure {
         context: AmbiguityContext,
         candidates: Vec<crate::read_model::BindingView>,
     },
-    SchemaDiagnostics {
-        diagnostics: Vec<crate::CellDiagnostic>,
-    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -107,15 +104,6 @@ impl fmt::Display for ReadFailure {
                     if let Some(location) = &candidate.definition {
                         write!(f, " ({}:{})", location.path, location.line)?;
                     }
-                }
-                Ok(())
-            }
-            Self::SchemaDiagnostics { diagnostics } => {
-                for (index, diagnostic) in diagnostics.iter().enumerate() {
-                    if index > 0 {
-                        f.write_str("\n")?;
-                    }
-                    write!(f, "{diagnostic}")?;
                 }
                 Ok(())
             }

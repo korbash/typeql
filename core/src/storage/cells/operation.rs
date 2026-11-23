@@ -79,6 +79,9 @@ pub(crate) enum Operation {
     PreparedFields(Vec<String>),
     Witness,
     ImplementationRead(String),
+    ImplementationRepresentation {
+        table: bool,
+    },
     ImplementationColumn(String),
     ImplementationRecovery {
         binding: String,
@@ -268,12 +271,13 @@ pub(crate) fn prepared_fields(
     let super::Input::Cell(domain) = formula.inputs.first()? else {
         return None;
     };
-    let fields = names.iter().zip(formula.inputs.iter().skip(1)).filter_map(
-        |(name, input)| match input {
+    let fields = names
+        .iter()
+        .zip(formula.inputs.iter().skip(1))
+        .filter_map(|(name, input)| match input {
             super::Input::Cell(cell) => Some((name.as_str(), cell)),
             super::Input::Name(_) => None,
-        },
-    );
+        });
     Some((domain, fields))
 }
 
@@ -289,7 +293,13 @@ pub(crate) fn prepared_descriptor(
         };
         formula = fetch(selected)?;
     }
-    let value = prepared_fields(&formula)
-        .map(|(domain, fields)| (*domain, fields.map(|(name, cell)| (name.to_owned(), *cell)).collect()));
+    let value = prepared_fields(&formula).map(|(domain, fields)| {
+        (
+            *domain,
+            fields
+                .map(|(name, cell)| (name.to_owned(), *cell))
+                .collect(),
+        )
+    });
     Ok(value)
 }

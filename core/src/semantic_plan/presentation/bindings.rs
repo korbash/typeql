@@ -2,16 +2,19 @@
 use super::*;
 use crate::formula::ExpressionKind;
 use crate::storage::bindings::{
-    columns, table_column_names, validate_direct_column_type, BindingKind, Contract, InverseBinding,
-    Recovery, Storage,
+    columns, table_column_names, BindingKind, Contract, InverseBinding, Recovery, Storage,
 };
 
 fn set_source(value: Value) -> Option<Source> {
     match value {
-        Value::Set { source: Some(source), .. } => Some(source),
-        Value::Set { plan: super::super::values::SetPlan::Static(domain), .. } => {
-            Some(Source::Nominal { domain })
-        }
+        Value::Set {
+            source: Some(source),
+            ..
+        } => Some(source),
+        Value::Set {
+            plan: super::super::values::SetPlan::Static(domain),
+            ..
+        } => Some(Source::Nominal { domain }),
         _ => None,
     }
 }
@@ -36,7 +39,10 @@ impl View<'_> {
             .map(|pullback| (pullback.parent, pullback.row, pullback.source.clone()))
         {
             #[cfg(test)]
-            if fixture_identity && !row && self.plans[plan - 1].identity.as_deref() == Some(name.as_str()) {
+            if fixture_identity
+                && !row
+                && self.plans[plan - 1].identity.as_deref() == Some(name.as_str())
+            {
                 return Ok(parent);
             }
             if !row || source.plan() != Some(plan) {
@@ -67,10 +73,6 @@ impl View<'_> {
         else {
             return Err("physical column must be a metric".into());
         };
-        if expression.is_none() {
-            // The selected view may have changed since the handle was published.
-            validate_direct_column_type(&name, &dtype.result)?;
-        }
         let kind = dtype.result.storage_kind()?;
         Ok(model::Column {
             name: name.clone(),
@@ -117,7 +119,7 @@ impl View<'_> {
         }
         let store = self.physical;
         let binding = store
-            .physical_binding(key)?
+            .checked_physical_binding(key)?
             .ok_or("selected physical source no longer exists")?;
         let Contract::Representation(source) = binding.contract else {
             return Err("implementation read is not a representation".into());
@@ -128,14 +130,19 @@ impl View<'_> {
             .table()
             .map(|(database, table)| format!("{database}.{table}"));
         let names = if table.is_some() {
-            table_column_names(&members)?.into_iter().map(Some).collect()
+            table_column_names(&members)?
+                .into_iter()
+                .map(Some)
+                .collect()
         } else {
             vec![None; members.len()]
         };
         let mut schema = members
             .iter()
             .zip(names)
-            .map(|((name, cell), physical)| self.physical_column(name.clone(), cell, None, physical))
+            .map(|((name, cell), physical)| {
+                self.physical_column(name.clone(), cell, None, physical)
+            })
             .collect::<Result<Vec<_>>>()?;
         let identity = Some(crate::model::READ_IDENTITY.into());
         schema.push(model::Column {
@@ -174,7 +181,9 @@ impl View<'_> {
         recovery: &Recovery,
         lower: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
-        let outer = self.decoder_scope.replace((binding.into(), recovery.clone()));
+        let outer = self
+            .decoder_scope
+            .replace((binding.into(), recovery.clone()));
         let result = lower(self);
         self.decoder_scope = outer;
         result
@@ -183,7 +192,11 @@ impl View<'_> {
     fn decoded_source(&mut self, recovery: &Recovery) -> Result<model::Source> {
         let id = recovery.decoded.cell(self.physical)?;
         let (formula, decoded) = self.load(&id)?;
-        let Value::Set { source: Some(source), .. } = decoded.value else {
+        let Value::Set {
+            source: Some(source),
+            ..
+        } = decoded.value
+        else {
             return Err("decoder does not return a dimension population".into());
         };
         self.source(&id, &formula, &source)
@@ -222,20 +235,27 @@ impl View<'_> {
                 return Err("cycle in physical implementation without a terminal read".into());
             }
             let (formula, target) = self.load(&selected.recovery.target.cell(self.physical)?)?;
-            let source = set_source(target.value).ok_or("inverse binding target is not a dimension")?;
+            let source =
+                set_source(target.value).ok_or("inverse binding target is not a dimension")?;
             let target_key = self.source_key(&source, &formula)?;
             let fact_domain = self.recovered_fact_domain(&source, &formula, target_key)?;
             // The logical key and identity may be recoverable even if an
             // unrelated column of the same dimension uses this very lookup.
-            let (result_source, schema) = self.with_decoder(&selected.binding, &selected.recovery, |view| {
-                let result_source = view.decoded_source(&selected.recovery)?;
-                let key = view.cell(&selected.metric.decoded)?;
-                let identity = view.cell(&selected.identity.decoded)?;
-                let mut schema = Vec::new();
-                view.decoded_columns(KEY.into(), &selected.metric.declared, key, &mut schema)?;
-                view.decoded_columns(IDENTITY.into(), &selected.identity.declared, identity, &mut schema)?;
-                Ok((result_source, schema))
-            })?;
+            let (result_source, schema) =
+                self.with_decoder(&selected.binding, &selected.recovery, |view| {
+                    let result_source = view.decoded_source(&selected.recovery)?;
+                    let key = view.cell(&selected.metric.decoded)?;
+                    let identity = view.cell(&selected.identity.decoded)?;
+                    let mut schema = Vec::new();
+                    view.decoded_columns(KEY.into(), &selected.metric.declared, key, &mut schema)?;
+                    view.decoded_columns(
+                        IDENTITY.into(),
+                        &selected.identity.declared,
+                        identity,
+                        &mut schema,
+                    )?;
+                    Ok((result_source, schema))
+                })?;
             let id = self.plans.len() + 1;
             self.plans.push(model::Relation {
                 id,
@@ -258,7 +278,11 @@ impl View<'_> {
                 },
             })
         };
-        Ok((model::Source::relation(plan), field(KEY)?, field(model::FACT_IDENTITY)?))
+        Ok((
+            model::Source::relation(plan),
+            field(KEY)?,
+            field(model::FACT_IDENTITY)?,
+        ))
     }
 
     pub(super) fn physical_population(
@@ -299,24 +323,27 @@ impl View<'_> {
         let decoded = columns(store, &recovery.decoded_selection.cell(store)?)?
             .into_iter()
             .collect::<BTreeMap<_, _>>();
-        let (source, schema, projections, identity) = self.with_decoder(&key, &recovery, |view| {
-            let source = view.decoded_source(&recovery)?;
-            let mut schema = Vec::new();
-            let mut projections = Vec::new();
-            let mut identity = None;
-            for (name, cell) in target {
-                let result = view.cell(
-                    decoded.get(&name).ok_or("decoder is missing a selected target metric")?,
-                )?;
-                let column = format!("metric_{cell}");
-                if name == recovery.identity {
-                    identity = Some(column.clone());
+        let (source, schema, projections, identity) =
+            self.with_decoder(&key, &recovery, |view| {
+                let source = view.decoded_source(&recovery)?;
+                let mut schema = Vec::new();
+                let mut projections = Vec::new();
+                let mut identity = None;
+                for (name, cell) in target {
+                    let result = view.cell(
+                        decoded
+                            .get(&name)
+                            .ok_or("decoder is missing a selected target metric")?,
+                    )?;
+                    let column = format!("metric_{cell}");
+                    if name == recovery.identity {
+                        identity = Some(column.clone());
+                    }
+                    view.decoded_columns(column.clone(), &cell, result, &mut schema)?;
+                    projections.push((cell, column));
                 }
-                view.decoded_columns(column.clone(), &cell, result, &mut schema)?;
-                projections.push((cell, column));
-            }
-            Ok((source, schema, projections, identity))
-        })?;
+                Ok((source, schema, projections, identity))
+            })?;
         let id = self.plans.len() + 1;
         self.plans.push(model::Relation {
             id,
@@ -366,4 +393,3 @@ pub(super) fn nominal_domain(dtype: &Type) -> Result<Option<super::super::identi
         _ => None,
     })
 }
-

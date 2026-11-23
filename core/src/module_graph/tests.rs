@@ -54,7 +54,11 @@ fn invalid_materialized_columns_leave_the_saved_schema_readable() {
                 let key = crate::storage::CellNameKey::metric(
                     "fixture",
                     "bad",
-                    context.store.cell_dimension_domain(&domain)?.unwrap().key()?,
+                    context
+                        .store
+                        .cell_dimension_domain(&domain)?
+                        .unwrap()
+                        .key()?,
                 );
                 context.store.cell_put_name(
                     &key,
@@ -64,22 +68,38 @@ fn invalid_materialized_columns_leave_the_saved_schema_readable() {
                         metadata: NameMetadata::fixture("model", None, None),
                     },
                 )?;
-                let error = graph.binding_source(
+                graph.binding_source(
                     &ExpressionSite {
                         reference: "@typeql:invalid".into(),
                         location: Some(site),
                     },
                     DimensionInput::Address("@typeql:d".into()),
-                    TableBinding { database: "main".into(), table: "invalid".into() },
-                    &DisplayScope { namespace: Some("fixture".into()), ..Default::default() },
-                ).unwrap_err();
+                    TableBinding {
+                        database: "main".into(),
+                        table: "invalid".into(),
+                    },
+                    &DisplayScope {
+                        namespace: Some("fixture".into()),
+                        ..Default::default()
+                    },
+                )?;
                 drop(graph);
-                let schema = serde_json::to_value(crate::read_model::inspect_schema(&context.store)?).unwrap();
+                let schema =
+                    serde_json::to_value(crate::read_model::inspect_schema(&context.store)?)
+                        .unwrap();
                 assert_eq!(
                     schema,
                     json!([{"schema":"main","table":"valid","name":"Row","fields":[]}])
                 );
-                assert_eq!(error.to_string(), "stored column must represent a metric");
+                assert_eq!(
+                    context
+                        .store
+                        .cell_errors(Some("/model.lua"))?
+                        .into_iter()
+                        .map(|error| error.message)
+                        .collect::<Vec<_>>(),
+                    ["stored column must represent a metric"]
+                );
                 Ok::<_, CoreError>(())
             })
         })
@@ -103,17 +123,24 @@ fn failed_module_discards_new_binding_before_schema_reads() {
     )
     .unwrap();
     let materialize = |table: &str| {
-        engine.with(|| crate::context::with(|context| {
-            context.module_graph.borrow_mut().binding_source(
-                &ExpressionSite {
-                    reference: format!("@typeql:{table}"),
-                    location: None,
-                },
-                DimensionInput::Address("@typeql:d".into()),
-                TableBinding { database: "main".into(), table: table.into() },
-                &DisplayScope::default(),
-            )
-        })).unwrap();
+        engine
+            .with(|| {
+                crate::context::with(|context| {
+                    context.module_graph.borrow_mut().binding_source(
+                        &ExpressionSite {
+                            reference: format!("@typeql:{table}"),
+                            location: None,
+                        },
+                        DimensionInput::Address("@typeql:d".into()),
+                        TableBinding {
+                            database: "main".into(),
+                            table: table.into(),
+                        },
+                        &DisplayScope::default(),
+                    )
+                })
+            })
+            .unwrap();
     };
     materialize("valid");
     engine.saved_name_scope_finish("valid", false).unwrap();
@@ -123,14 +150,16 @@ fn failed_module_discards_new_binding_before_schema_reads() {
     engine.saved_name_failure("failed", false).unwrap();
     engine.saved_names_finish().unwrap();
     engine.command(crate::Transaction::Commit).unwrap();
-    engine.with(|| crate::context::with(|context| {
-        let schema = crate::read_model::inspect_schema(&context.store).unwrap();
-        assert_eq!(
-            serde_json::to_value(schema).unwrap(),
-            json!([{"schema":"main","table":"valid","name":"Row","fields":[]}]),
-        );
-        assert_eq!(context.store.physical_bindings().unwrap().len(), 1);
-    }));
+    engine.with(|| {
+        crate::context::with(|context| {
+            let schema = crate::read_model::inspect_schema(&context.store).unwrap();
+            assert_eq!(
+                serde_json::to_value(schema).unwrap(),
+                json!([{"schema":"main","table":"valid","name":"Row","fields":[]}]),
+            );
+            assert_eq!(context.store.physical_bindings().unwrap().len(), 1);
+        })
+    });
 }
 
 #[test]
@@ -303,9 +332,19 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
                     database: "main".into(),
                     table: "updated".into(),
                 };
-                let domain = source.domain.cell(&c.store)?;
                 let origin = NameOwner::from_module(binding.owner.clone());
-                c.store.stage_physical_binding(&key, domain, binding.contract, origin)?;
+                use crate::storage::{CellNameKey, ProjectName};
+                let root = c
+                    .store
+                    .cell_get_name(&CellNameKey::Project(ProjectName::Binding(key.clone())))?
+                    .unwrap();
+                c.store.stage_physical_binding(
+                    &key,
+                    root.cell,
+                    binding.contract,
+                    origin,
+                    root.metadata.definition().cloned(),
+                )?;
                 assert_eq!(c.store.stats().cells_created, before);
                 Ok(())
             })
@@ -497,7 +536,11 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
             (
                 "pair",
                 Expression {
-                    kind: ExpressionKind::Call { name, arguments: values },
+                    kind:
+                        ExpressionKind::Call {
+                            name,
+                            arguments: values,
+                        },
                     ..
                 },
             ) => {
@@ -573,18 +616,14 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
                 ] {
                     assert_eq!(dtype.result.named_path(name, &null).unwrap().unwrap(), path);
                 }
-
             }
             _ => panic!("unexpected saved product expression"),
         }
     }
     let note = store.cell_name("fixtures", "note").unwrap().unwrap().cell;
-    let graph = crate::semantic_plan::presentation::dimension(
-        &store,
-        &unit,
-        vec![("note".into(), note)],
-    )
-    .unwrap();
+    let graph =
+        crate::semantic_plan::presentation::dimension(&store, &unit, vec![("note".into(), note)])
+            .unwrap();
     let sql = crate::sql::compile_graph(graph).unwrap().sql;
     assert!(
         sql.contains("ARRAY_CONSTRUCT(ARRAY_CONSTRUCT(0, FALSE), '')"),
@@ -594,8 +633,8 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
 
 #[test]
 fn published_alias_of_defined_dimension_preserves_exact_member_type() -> Result<()> {
-    use crate::semantic_plan::{values::StaticType, Type};
     use crate::semantic_plan::identity::BuiltinKind;
+    use crate::semantic_plan::{values::StaticType, Type};
 
     let mut engine = crate::Engine::memory()?;
     engine.command(crate::Transaction::Begin)?;
@@ -623,20 +662,25 @@ fn published_alias_of_defined_dimension_preserves_exact_member_type() -> Result<
                 "scope":{"namespace":"fixture"}}
         ]})),
     )?;
-    engine.with(|| crate::context::with(|context| {
-        let graph = context.module_graph.borrow();
-        let result = |address| -> Result<Type> {
-            let cell = reference(&graph, &json!(address))?;
-            let result = context.store.cell_result_required(&cell)?;
-            let StaticType::Metric(dtype) = result.r#type else {
-                panic!("expected a metric at {address}, found {:?}", result.value);
+    engine.with(|| {
+        crate::context::with(|context| {
+            let graph = context.module_graph.borrow();
+            let result = |address| -> Result<Type> {
+                let cell = reference(&graph, &json!(address))?;
+                let result = context.store.cell_result_required(&cell)?;
+                let StaticType::Metric(dtype) = result.r#type else {
+                    panic!("expected a metric at {address}, found {:?}", result.value);
+                };
+                Ok(dtype.result)
             };
-            Ok(dtype.result)
-        };
-        let boolean = Type::builtin(BuiltinKind::Bool);
-        assert_eq!(result("@typeql:wide")?, boolean.union(&Type::builtin(BuiltinKind::Null))?);
-        assert_eq!(result("@typeql:direct")?, boolean);
-        assert_eq!(result("@typeql:alias")?, boolean);
-        Ok(())
-    }))
+            let boolean = Type::builtin(BuiltinKind::Bool);
+            assert_eq!(
+                result("@typeql:wide")?,
+                boolean.union(&Type::builtin(BuiltinKind::Null))?
+            );
+            assert_eq!(result("@typeql:direct")?, boolean);
+            assert_eq!(result("@typeql:alias")?, boolean);
+            Ok(())
+        })
+    })
 }

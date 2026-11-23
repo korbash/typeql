@@ -7,6 +7,11 @@ fn sdk_navigation_revisions_keep_cached_source_positions_until_publication() {
     let library = root.join("sdk");
     let path = library.join("lua/typeql/init.lua");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        library.join("sdk.json"),
+        include_bytes!("../../../sdk.json"),
+    )
+    .unwrap();
     let source = "local M = {}\nfunction M.example() end\nreturn M\n";
     std::fs::write(&path, source).unwrap();
     let workspace = Workspace {

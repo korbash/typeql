@@ -187,7 +187,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `concurrent_clients_share_the_workspace_queue`, `cancellation_retains_started_work_and_removes_queued_work`, `subscribers_share_queue_capacity_and_other_subscribers_survive` |
+| оставить на месте; полный semantic audit не выполнен | `concurrent_clients_share_the_workspace_queue`, `last_subscriber_cancels_started_and_queued_work`, `dropping_one_of_two_subscribers_keeps_the_running_job`, `subscribers_share_queue_capacity_and_other_subscribers_survive` |
 
 ### `app/src/web/query.rs`
 
@@ -2557,8 +2557,18 @@ Explorer benchmark с фазами `expanded_graph` и `expanded_types`.
 Тест сравнения нативного Explorer с прежней публикацией, два теста
 графа из Lua-реестра и HTTP-тест с задержкой внутри удалённого Lua
 dispatcher проверяли прежний путь. Очередь и отмена остаются под
-активными `cancellation_retains_started_work_and_removes_queued_work`,
+активными `last_subscriber_cancels_started_and_queued_work`,
+`dropping_one_of_two_subscribers_keeps_the_running_job`,
 `lsp_cancellation` и тестами сохранённых ссылок Explorer.
+
+Повторное ревью заменило `cancellation_retains_started_work_and_removes_queued_work`
+двумя проверками: очередь отменяет начатую работу после ухода последнего
+подписчика, а оставшемуся подписчику отдаёт исходный результат.
+`published_table_revalidates_a_column_that_gains_a_second_nominal_base`
+заменён на `invalid_physical_column_is_diagnosed_reactively_without_hiding_other_tables`:
+тёплая и холодная сборки дают одинаковую диагностику и сохранённую схему
+остальных таблиц. Исправление колонки возвращает исходную привязку без
+повторного выполнения Lua модуля хранения.
 
 ### Граница и оставшиеся нативные чтения
 

@@ -71,16 +71,24 @@ impl Graph {
     fn physical_publish(
         &self,
         key: &str,
-        domain: &CellId,
+        root: CellId,
         contract: Contract,
         origin: NameOwner,
+        definition: Option<crate::lua_boundary::DeclarationLocation>,
     ) -> Result<()> {
         crate::context::with(|c| {
             c.store.cell_check_export(
                 &CellNameKey::Project(ProjectName::Binding(key.into())),
                 None,
             )?;
-            c.store.stage_physical_binding(key, *domain, contract, origin)
+            c.store
+                .stage_physical_binding(key, root, contract, origin, definition)
+        })
+    }
+    fn representation(&self, selection: CellId, table: bool) -> Result<CellId> {
+        complete(CellFormula {
+            operation: Operation::ImplementationRepresentation { table },
+            inputs: vec![CellInput::Cell(selection)],
         })
     }
     pub(super) fn binding_source(
@@ -105,7 +113,7 @@ impl Graph {
             &table,
         ))?;
         let members = crate::context::with(|c| columns(&c.store, &selection))?;
-        table_column_names(&members)?;
+        let root = self.representation(selection, true)?;
         let fields = self.prepare_binding_columns(&key, domain, selection, &members)?;
         let (domain_ref, selection_ref) = crate::context::with(|c| {
             Ok::<_, CoreError>((
@@ -117,7 +125,7 @@ impl Graph {
         })?;
         self.physical_publish(
             &key,
-            &domain,
+            root,
             Contract::Representation(Representation {
                 domain: domain_ref,
                 selection: selection_ref,
@@ -125,6 +133,7 @@ impl Graph {
                 storage: Storage::Table { database, table },
             }),
             origin.clone(),
+            site.location.clone(),
         )?;
         self.publish_binding_columns(fields, origin)?;
         self.values
@@ -146,6 +155,7 @@ impl Graph {
         let origin = crate::context::with(|c| c.store.name_owner(site.location.as_ref()))?;
         // Row literals are physical data. They never participate in cell identity.
         let key = binding_key(&("catalog", &origin.declared_by, &domain, &scope, &label))?;
+        let root = self.representation(selection, false)?;
         let fields = self.prepare_binding_columns(&key, domain, selection, &members)?;
         let mut types = BTreeMap::new();
         for (name, cell) in &members {
@@ -184,7 +194,7 @@ impl Graph {
         })?;
         self.physical_publish(
             &key,
-            &domain,
+            root,
             Contract::Representation(Representation {
                 domain: domain_ref,
                 selection: selection_ref,
@@ -192,6 +202,7 @@ impl Graph {
                 storage: Storage::Finite { rows },
             }),
             origin.clone(),
+            site.location.clone(),
         )?;
         self.publish_binding_columns(fields, origin)?;
         self.values
@@ -220,18 +231,11 @@ impl Graph {
         };
         columns
             .iter()
-            .map(|(name, declared)| {
-                let value = crate::context::with(|c| c.store.cell_result_required(declared))?;
-                if let crate::semantic_plan::values::StaticType::Metric(dtype) = value.r#type {
-                    validate_direct_column_type(name, &dtype.result)?;
-                }
+            .map(|(name, _)| {
                 let field = complete(CellFormula {
                     operation: Operation::ImplementationColumn(name.clone()),
                     inputs: vec![CellInput::Cell(read), CellInput::Cell(selection)],
                 })?;
-                if let Some(error) = self.error_message(&field)? {
-                    return Err(error.into());
-                }
                 Ok((CellNameKey::metric(namespace.clone(), name, read), field))
             })
             .collect()
@@ -265,7 +269,7 @@ impl Graph {
         input: PhysicalInput,
     ) -> Result<()> {
         let key = self.physical_binding_key(input)?;
-        let binding = crate::context::with(|c| c.store.physical_binding(&key))?
+        let binding = crate::context::with(|c| c.store.checked_physical_binding(&key))?
             .ok_or("selected physical source no longer exists")?;
         let Contract::Representation(source) = binding.contract else {
             return Err("from read requires a representation handle".into());
@@ -310,7 +314,8 @@ impl Graph {
         if sources.is_empty() {
             return Err("from requires at least one explicitly selected source".into());
         }
-        let builder_message = "from builder must return a dimension qualified with its decoded namespace/view";
+        let builder_message =
+            "from builder must return a dimension qualified with its decoded namespace/view";
         let decoded = self.syntax_cell(decoded.ok_or(builder_message)?)?;
         self.require_binding_dimension(&decoded, builder_message)?;
         if decoded_scope.namespace.is_none() && decoded_scope.source.is_none() {
@@ -352,7 +357,10 @@ impl Graph {
                 &CellName {
                     source: None,
                     cell,
-                    metadata: NameMetadata::new(origin.clone(), NameProvenance::ImplementationInput),
+                    metadata: NameMetadata::new(
+                        origin.clone(),
+                        NameProvenance::ImplementationInput,
+                    ),
                 },
             )?;
             inputs.push(CellInput::Cell(cell));
@@ -407,7 +415,10 @@ impl Graph {
         if let crate::semantic_plan::values::Value::Error(error) = result.value {
             return Err(error.into());
         }
-        if matches!(result.r#type, crate::semantic_plan::values::StaticType::Set(_)) {
+        if matches!(
+            result.r#type,
+            crate::semantic_plan::values::StaticType::Set(_)
+        ) {
             return Ok(());
         }
         Err(message.into())
@@ -437,7 +448,9 @@ impl Graph {
             for user in store.name_users(&Recovery::source_name(source))? {
                 if let CellUser::Cell(cell) = user {
                     let formula = store.cell_formula(&cell)?.ok_or("missing recovery user")?;
-                    if let Operation::ImplementationRecovery { binding, recovery } = formula.operation {
+                    if let Operation::ImplementationRecovery { binding, recovery } =
+                        formula.operation
+                    {
                         pending.insert(recovery.name(&binding));
                     }
                 }
@@ -518,7 +531,13 @@ impl Graph {
             // Mutually ambiguous selections have no unique provider.
             if rejected_now.is_empty() {
                 rejected_now.extend(failures.into_iter().map(|(key, errors)| {
-                    (key, errors.into_iter().next().expect("at least one lookup failure"))
+                    (
+                        key,
+                        errors
+                            .into_iter()
+                            .next()
+                            .expect("at least one lookup failure"),
+                    )
                 }));
             }
             for (key, error) in rejected_now {
@@ -534,11 +553,12 @@ impl Graph {
                     store.physical_is_published(key)
                 }
             };
-            let error = match store.physical_validate_decoder(&key, &declarations[&key].2, available) {
-                Ok(check) => check.ambiguities.into_iter().next().unwrap_or(column_error),
-                Err(error) if error.invalidates_command() => return Err(error),
-                Err(error) => error,
-            };
+            let error =
+                match store.physical_validate_decoder(&key, &declarations[&key].2, available) {
+                    Ok(check) => check.ambiguities.into_iter().next().unwrap_or(column_error),
+                    Err(error) if error.invalidates_command() => return Err(error),
+                    Err(error) => error,
+                };
             rejected.insert(key, error);
         }
         for (key, (name, mut root, recovery)) in declarations {
@@ -557,9 +577,10 @@ impl Graph {
                 if !store.physical_is_published(&key)? {
                     self.physical_publish(
                         &key,
-                        &recovery.target.cell(store)?,
+                        recovery.target.cell(store)?,
                         Contract::Recovery(recovery),
                         root.metadata.owner_origin(),
+                        None,
                     )?;
                 }
             }
@@ -666,7 +687,9 @@ mod tests {
                         &named,
                         vec![NamedSource {
                             name: Some("rows".into()),
-                            value: Some(PhysicalInput::Key { key: "source".into() }),
+                            value: Some(PhysicalInput::Key {
+                                key: "source".into(),
+                            }),
                         }],
                         "id".into(),
                     )?;
@@ -677,10 +700,18 @@ mod tests {
                     let key = "selected".to_owned();
                     let binding = CellNameKey::Project(ProjectName::Binding(key.clone()));
                     let family = Recovery::source_name("source");
-                    save_recovery_dependencies(store, &name, &mut root, &recovery, [&key].into_iter())?;
+                    save_recovery_dependencies(
+                        store,
+                        &name,
+                        &mut root,
+                        &recovery,
+                        [&key].into_iter(),
+                    )?;
                     store.cell_sync_draft_roots()?;
                     assert_eq!(store.name_users(&binding)?, [CellUser::Cell(root.cell)]);
-                    assert!(store.name_users(&family)?.contains(&CellUser::Cell(root.cell)));
+                    assert!(store
+                        .name_users(&family)?
+                        .contains(&CellUser::Cell(root.cell)));
                     Ok::<_, CoreError>(())
                 })
             })

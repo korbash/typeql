@@ -111,6 +111,44 @@ fn start_probe_rebuild(host: &Host, root: &std::path::Path) {
 }
 
 #[test]
+fn rebuild_cli_rebuild_resets_the_same_executor_after_the_transient_command() {
+    let (root, host) = fixture();
+    let mut client = Client::new(&host);
+    start_probe_rebuild(&host, &root);
+    client.command("begin");
+    client.command("commit");
+    assert!(
+        host.rebuild_finish(true, BTreeMap::new())
+            .unwrap()
+            .committed
+    );
+
+    for finish in ["commit", "abort"] {
+        let cli = host.bind(client.session, false).recv().unwrap().unwrap();
+        assert!(!cli.reset);
+        client.command("begin");
+        client.command(finish);
+        if finish == "commit" {
+            client.command("stats");
+        }
+
+        start_probe_rebuild(&host, &root);
+        let builder = host.bind(client.session, true).recv().unwrap().unwrap();
+        assert_eq!(builder.engine, cli.engine);
+        assert!(builder.reset, "the connected Lua executor must discard references to the abandoned context after {finish}");
+        client.command("begin");
+        client.command("commit");
+        assert!(
+            host.rebuild_finish(true, BTreeMap::new())
+                .unwrap()
+                .committed
+        );
+    }
+    drop((client, host));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn repeated_binding_preserves_references_but_executor_rebind_resets_them() {
     let (root, host) = fixture();
     let first = host.connect().unwrap();

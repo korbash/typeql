@@ -209,7 +209,10 @@ pub(crate) enum NameProvenance {
     ModuleReturn(DeclarationLocation),
     Composition,
     DisplayValue(DeclarationLocation),
-    PhysicalBinding(super::bindings::BindingKind),
+    PhysicalBinding {
+        kind: super::bindings::BindingKind,
+        definition: Option<DeclarationLocation>,
+    },
     RecoveryDeclaration(Option<DeclarationLocation>),
     ImplementationColumn,
     ImplementationInput,
@@ -285,7 +288,7 @@ impl NameMetadata {
                 })
             }
             NameProvenance::CallResult { .. } => Some("call-output"),
-            NameProvenance::PhysicalBinding(_) => Some("physical-binding"),
+            NameProvenance::PhysicalBinding { .. } => Some("physical-binding"),
             NameProvenance::ImplementationColumn => Some("implementation-column"),
             NameProvenance::ImplementationInput => Some("implementation-input"),
             _ => None,
@@ -506,9 +509,9 @@ impl NameProvenance {
             | Self::DisplayValue(definition)
             | Self::MetricValidation(definition)
             | Self::ModuleReturn(definition) => Some(definition),
-            Self::Builtin { definition, .. } | Self::RecoveryDeclaration(definition) => {
-                definition.as_ref()
-            }
+            Self::Builtin { definition, .. }
+            | Self::PhysicalBinding { definition, .. }
+            | Self::RecoveryDeclaration(definition) => definition.as_ref(),
             Self::CallResult { declaration } => declaration.as_deref().and_then(Self::definition),
             #[cfg(test)]
             Self::Fixture(fixture) => fixture.definition.as_ref(),

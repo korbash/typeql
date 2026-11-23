@@ -42,18 +42,23 @@ impl Drop for Subscriber {
         let mut state = self.state.0.lock().unwrap();
         let mut work = self.work.lock().unwrap();
         work.users -= 1;
-        if work.users == 0 && !work.started {
-            if work.counted {
-                state.count -= 1;
-                work.counted = false;
-            }
-            if state
-                .active
-                .get(&self.key)
-                .is_some_and(|w| Arc::ptr_eq(w, &self.work))
-            {
-                state.active.remove(&self.key);
-            }
+        if work.users != 0 || work.result.borrow().is_some() {
+            return;
+        }
+        work.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+        if work.counted {
+            state.count -= 1;
+            work.counted = false;
+        }
+        if state
+            .active
+            .get(&self.key)
+            .is_some_and(|w| Arc::ptr_eq(w, &self.work))
+        {
+            state.active.remove(&self.key);
+        }
+        if !work.started {
             // Release cancelled queued work while the head request runs.
             state
                 .pending
@@ -313,7 +318,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancellation_retains_started_work_and_removes_queued_work() {
+    async fn last_subscriber_cancels_started_and_queued_work() {
         let queue = queue();
         let count = Arc::new(AtomicUsize::new(0));
         let (began, mut started) = tokio::sync::mpsc::channel(1);
@@ -331,31 +336,35 @@ mod tests {
         });
         started.recv().await.unwrap();
         for i in 0..100 {
-            let q = queue.clone();
-            let request = tokio::spawn(async move {
-                q.run(format!("discarded{i}"), |_| {
-                    panic!("cancelled work executed")
-                })
-                .await
+            let request = queue.run(format!("discarded{i}"), |_| {
+                panic!("cancelled work executed")
             });
-            tokio::task::yield_now().await;
-            request.abort();
-            let _ = request.await;
+            let mut request = Box::pin(request);
+            std::future::poll_fn(|cx| {
+                use std::future::Future;
+                assert!(request.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
         }
+        let running = queue.state.0.lock().unwrap().active["running"].clone();
         first.abort();
         let _ = first.await;
-        let q = queue.clone();
-        let joined = tokio::spawn(async move {
-            q.run("running".into(), |_| panic!("running work was restarted"))
-                .await
-        });
-        tokio::task::yield_now().await;
-        let q = queue.clone();
-        let next =
-            tokio::spawn(async move { q.run("next".into(), |_| Ok(serde_json::json!(2))).await });
+        let cancelled = running.lock().unwrap().cancel.load(Ordering::Acquire);
+        let empty = {
+            let state = queue.state.0.lock().unwrap();
+            state.active.is_empty() && state.pending.is_empty()
+        };
         release.send(()).unwrap();
-        assert_eq!(joined.await.unwrap().unwrap(), 1);
-        assert_eq!(next.await.unwrap().unwrap(), 2);
+        assert!(cancelled, "the running work never received cancellation");
+        assert!(empty, "the cancelled work still accepts new subscribers");
+        assert_eq!(
+            queue
+                .run("running".into(), |_| Ok(serde_json::json!(2)))
+                .await
+                .unwrap(),
+            2
+        );
         assert_eq!(count.load(Ordering::SeqCst), 1);
         assert_eq!(
             queue
@@ -365,6 +374,38 @@ mod tests {
             3,
             "completed responses must not be cached"
         );
+    }
+
+    #[tokio::test]
+    async fn dropping_one_of_two_subscribers_keeps_the_running_job() {
+        let queue = queue();
+        let (began, mut started) = tokio::sync::mpsc::channel(1);
+        let (release, gate) = mpsc::channel();
+        let q = queue.clone();
+        let first = tokio::spawn(async move {
+            q.run("same".into(), move |_| {
+                began.blocking_send(()).unwrap();
+                gate.recv().unwrap();
+                Ok(serde_json::json!(7))
+            })
+            .await
+        });
+        started.recv().await.unwrap();
+        let mut second =
+            Box::pin(queue.run("same".into(), |_| panic!("running work was restarted")));
+        std::future::poll_fn(|cx| {
+            use std::future::Future;
+            assert!(second.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        let running = queue.state.0.lock().unwrap().active["same"].clone();
+        first.abort();
+        let _ = first.await;
+        let cancelled = running.lock().unwrap().cancel.load(Ordering::Acquire);
+        release.send(()).unwrap();
+        assert!(!cancelled);
+        assert_eq!(second.await.unwrap(), 7);
     }
     #[tokio::test]
     async fn subscribers_share_queue_capacity_and_other_subscribers_survive() {

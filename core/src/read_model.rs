@@ -284,15 +284,7 @@ impl PublishedModel {
     }
 
     pub fn schema(&self) -> Result<Vec<SchemaTable>, CoreError> {
-        self.with_reader(|store, _| {
-            let errors = store.cell_errors(None)?;
-            if !errors.is_empty() {
-                return Err(CoreError::Read(crate::ReadFailure::SchemaDiagnostics {
-                    diagnostics: errors,
-                }));
-            }
-            inspect_schema(store)
-        })
+        self.with_reader(|store, _| inspect_schema(store))
     }
 
     pub fn inspect_model(&self, selector: InspectSelector) -> Result<ModelInspection, CoreError> {
@@ -402,7 +394,7 @@ pub(crate) fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreErro
             values::{StaticType, Value as OwnedValue},
             Type,
         },
-        storage::bindings::{columns, validate_direct_column_type, BindingKind, Contract},
+        storage::bindings::{columns, BindingKind, Contract},
         type_presentation,
     };
     let null = Type::builtin(BuiltinKind::Null);
@@ -450,7 +442,6 @@ pub(crate) fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreErro
             else {
                 return Err("physical column must be a metric".into());
             };
-            validate_direct_column_type(&name, &dtype.result)?;
             let data_type = crate::semantics::scalar(&dtype.result, &null, false)?.dtype;
             fields.push(SchemaField {
                 column: name.to_uppercase(),
@@ -1098,9 +1089,7 @@ mod saved_explorer_tests {
                             shape: crate::model::MetricShape::Scalar,
                             source: Source::Nominal { domain: number() },
                             expression: expr,
-                            properties: crate::metric_properties::Properties {
-                                nullable: false,
-                            },
+                            properties: crate::metric_properties::Properties { nullable: false },
                             unique: false,
                         }),
                         StaticType::Metric(MetricType {
@@ -1248,9 +1237,7 @@ mod saved_explorer_tests {
                             shape: crate::model::MetricShape::Scalar,
                             source: Source::Nominal { domain: number() },
                             expression: expression.clone(),
-                            properties: crate::metric_properties::Properties {
-                                nullable: false,
-                            },
+                            properties: crate::metric_properties::Properties { nullable: false },
                             unique: false,
                         }),
                         StaticType::Metric(MetricType {
