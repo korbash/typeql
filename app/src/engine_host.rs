@@ -8,7 +8,7 @@ use std::{
     thread::JoinHandle,
     time::Instant,
 };
-use tokio::sync::mpsc as channel;
+use tokio::sync::{mpsc as channel, oneshot};
 use typeql_core::{CoreError, ModulePath, ModulePlan, ModuleStep};
 use typeql_protocol::engine::Reply;
 
@@ -50,7 +50,7 @@ enum Message {
     ),
     Disconnect(u64),
     Quiesce(u64, Answer<()>),
-    RebuildBegin(Answer<()>),
+    RebuildBegin(oneshot::Sender<Result<(), String>>),
     PlanModules(ModulePath, Answer<(ModulePlan, ModuleStep), RequestFailure>),
     ModuleFinished(
         ModulePlan,
@@ -205,12 +205,37 @@ impl Host {
             .clone()
             .ok_or_else(|| "Saved model is unavailable".into())
     }
-    pub(crate) fn rebuild_begin(&self) -> Result<(), String> {
-        let (send, receive) = mpsc::channel();
+    pub(crate) fn rebuild_begin_until(
+        &self,
+        check: impl Fn() -> Result<(), RequestFailure>,
+    ) -> Result<(), RequestFailure> {
+        use oneshot::error::TryRecvError;
+        check()?;
+        let (send, mut receive) = oneshot::channel();
         self.sender
             .send(Message::RebuildBegin(send))
             .map_err(|e| e.to_string())?;
-        receive.recv().map_err(|e| e.to_string())?
+        loop {
+            if let Err(error) = check() {
+                receive.close();
+                // Once the actor acknowledges a start, the caller owns the
+                // transaction and must finish it even if already cancelled.
+                return match receive.try_recv() {
+                    Ok(Ok(())) => Ok(()),
+                    _ => Err(error),
+                };
+            }
+            match receive.try_recv() {
+                Ok(result) => return result.map_err(RequestFailure::from),
+                Err(TryRecvError::Empty) => std::thread::sleep(std::time::Duration::from_millis(2)),
+                Err(error) => return Err(error.to_string().into()),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rebuild_begin(&self) -> Result<(), String> {
+        self.rebuild_begin_until(|| Ok(())).map_err(Into::into)
     }
     pub(crate) fn run_module_plan(
         &self,

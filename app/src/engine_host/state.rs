@@ -144,19 +144,24 @@ struct OwnedEngine {
     owner: Option<u64>,
     retired: bool,
     executor_session: Option<u64>,
+    script_previous_inputs: Option<Option<EngineInputs>>,
 }
+
+impl OwnedEngine {
+    fn restore_script_inputs(&mut self) {
+        if let Some(inputs) = self.script_previous_inputs.take() {
+            self.engine.replace_explicit_inputs(inputs);
+        }
+    }
+}
+
 struct Session {
     engine: Option<u64>,
     builder: bool,
-    script: bool,
+    script: Option<ScriptEnvironment>,
     handshake: bool,
     aborted: bool,
     cancel: Arc<std::sync::atomic::AtomicBool>,
-}
-impl Session {
-    fn saved_script(&self) -> bool {
-        self.script && self.engine == Some(1)
-    }
 }
 pub(super) enum ScriptEnvironment {
     Inherited,
@@ -213,7 +218,7 @@ struct State {
         Answer<(), RequestFailure>,
     )>,
     scripts: VecDeque<(u64, ScriptEnvironment, Answer<u64>)>,
-    rebuilds: VecDeque<Answer<()>>,
+    rebuilds: VecDeque<oneshot::Sender<Result<(), String>>>,
     rebuilding: bool,
     rebuild_failure: Option<CoreError>,
     rebuild_modules: Vec<String>,
@@ -242,35 +247,16 @@ impl State {
             return Err("Client context closed".into());
         }
         if self.workspace.store_path() != std::path::Path::new(":memory:") {
-            let mut inputs = self.inputs();
-            Self::client_environment(&mut inputs, &environment);
-            inputs
-                .environment
-                .insert("TYPEQL_ENGINE_SESSION".into(), session.to_string());
-            inputs
-                .environment
-                .insert("TYPEQL_ENGINE_ID".into(), "1".into());
+            let inputs = self.script_inputs(session, 1, &environment);
             let engine = self.engines.get_mut(&1).unwrap();
-            engine.owner = Some(session);
-            engine.executor_session = Some(session);
-            engine.engine.command(Transaction::Begin)?;
-            engine
-                .engine
-                .configure_command(inputs, self.snapshot.clone())?;
+            Self::start_saved_script(engine, session, inputs, self.snapshot.clone())?;
             let entry = self.sessions.get_mut(&session).unwrap();
             entry.engine = Some(1);
-            entry.script = true;
+            entry.script = Some(environment);
             return Ok(1);
         }
         let mut engine = Engine::memory()?;
-        let mut inputs = self.inputs();
-        Self::client_environment(&mut inputs, &environment);
-        inputs
-            .environment
-            .insert("TYPEQL_ENGINE_SESSION".into(), session.to_string());
-        inputs
-            .environment
-            .insert("TYPEQL_ENGINE_ID".into(), (self.sequence + 1).to_string());
+        let inputs = self.script_inputs(session, self.sequence + 1, &environment);
         engine.configure_snapshot(inputs, self.snapshot.clone())?;
         self.sequence += 1;
         let id = self.sequence;
@@ -281,13 +267,44 @@ impl State {
                 owner: None,
                 retired: true,
                 executor_session: None,
+                script_previous_inputs: None,
             },
         );
         let entry = self.sessions.get_mut(&session).unwrap();
         entry.engine = Some(id);
-        entry.script = true;
+        entry.script = Some(environment);
         Ok(id)
     }
+    fn start_saved_script(
+        engine: &mut OwnedEngine,
+        session: u64,
+        inputs: EngineInputs,
+        snapshot: crate::inputs::Snapshot,
+    ) -> Result<(), CoreError> {
+        engine.owner = Some(session);
+        engine.executor_session = Some(session);
+        engine.engine.command(Transaction::Begin)?;
+        engine.script_previous_inputs = Some(engine.engine.replace_explicit_inputs(None));
+        engine.engine.configure_command(inputs, snapshot)
+    }
+
+    fn script_inputs(
+        &self,
+        session: u64,
+        engine_id: u64,
+        environment: &ScriptEnvironment,
+    ) -> EngineInputs {
+        let mut inputs = self.inputs();
+        Self::client_environment(&mut inputs, environment);
+        inputs
+            .environment
+            .insert("TYPEQL_ENGINE_SESSION".into(), session.to_string());
+        inputs
+            .environment
+            .insert("TYPEQL_ENGINE_ID".into(), engine_id.to_string());
+        inputs
+    }
+
     fn inputs(&self) -> EngineInputs {
         let mut inputs = EngineInputs {
             root: self.workspace.root.clone(),
@@ -377,7 +394,7 @@ impl State {
         }
     }
     fn saved_available(&self) -> bool {
-        self.engines[&1].owner.is_none() && !self.sessions.values().any(Session::saved_script)
+        self.engines[&1].owner.is_none()
     }
     fn script_available(&self) -> bool {
         self.saved_available() && !self.rebuilding
@@ -425,6 +442,7 @@ impl State {
                 owner: None,
                 retired: false,
                 executor_session: None,
+                script_previous_inputs: None,
             },
         );
         Ok(state)
@@ -465,7 +483,7 @@ impl State {
             Session {
                 engine: None,
                 builder: false,
-                script: false,
+                script: None,
                 handshake: false,
                 aborted: false,
                 cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -499,6 +517,7 @@ impl State {
                     });
                 } else {
                     engine.engine.command(Transaction::Abort)?;
+                    engine.restore_script_inputs();
                 }
                 engine.owner = None;
                 self.aborts += 1;
@@ -522,6 +541,7 @@ impl State {
     }
 
     fn recover_engine(engine: &mut OwnedEngine) {
+        engine.restore_script_inputs();
         engine.owner = None;
         engine.executor_session = None;
         if let Err(error) = guard(|| engine.engine.recover_command()) {
@@ -546,6 +566,7 @@ impl State {
         saved.executor_session = Some(session);
         entry.engine = Some(1);
         entry.builder = builder;
+        entry.script = None;
         Ok(EngineBinding { engine: 1, reset })
     }
 
@@ -623,18 +644,40 @@ impl State {
         if !self.rebuilding {
             return Err("no saved rebuild active".into());
         }
-        let result = guard(|| self.rebuild_finish(success, pending));
+        let mut sdk = None;
+        let result = guard(|| self.rebuild_finish(success, pending, &mut sdk));
         self.reset_rebuild();
         if result.is_err() {
             Self::recover_engine(self.engines.get_mut(&1).unwrap());
+            if let Some(sdk) = sdk {
+                if let Err(error) = guard(|| self.recover_publication(sdk)) {
+                    self.published.write().unwrap().take();
+                    eprintln!("typeql: cannot recover durable publication: {error}");
+                }
+            }
         }
         result.map_err(|error| error.to_string())
+    }
+
+    fn recover_publication(&self, sdk: Arc<SdkIndex>) -> Result<(), CoreError> {
+        let model = self.engines[&1].engine.published()?;
+        let revision = model.revision()?;
+        let mut published = self.published.write().unwrap();
+        let previous = published
+            .as_ref()
+            .map(|revision| revision.model.revision())
+            .transpose()?;
+        if previous != Some(revision) {
+            *published = Some(PublishedRevision { model, sdk });
+        }
+        Ok(())
     }
 
     fn rebuild_finish(
         &mut self,
         success: bool,
         pending: BTreeMap<String, Option<String>>,
+        sdk_candidate: &mut Option<Arc<SdkIndex>>,
     ) -> Result<RebuildOutcome, CoreError> {
         let saved = self.engines.get_mut(&1).unwrap();
         let finish_error = self.rebuild_failure.take().or_else(|| {
@@ -663,7 +706,10 @@ impl State {
                 .map(|rev| rev.sdk.clone());
             let sdk =
                 SdkIndex::updated(&self.workspace.library, &self.snapshot, previous.as_ref())?;
+            *sdk_candidate = Some(sdk.clone());
             let (publication, storage) = saved.engine.commit_saved()?;
+            #[cfg(all(test, unix))]
+            tests::inject(&self.workspace.root, tests::PanicPoint::AfterDurableCommit);
             *self.published.write().unwrap() = Some(PublishedRevision {
                 model: publication,
                 sdk,
@@ -716,17 +762,37 @@ impl State {
         }
         Ok(())
     }
+    fn can_dispatch(&self, session: u64, call: &IncomingCall) -> bool {
+        if self.rebuilding
+            && call.engine == 1
+            && self
+                .sessions
+                .get(&session)
+                .is_some_and(|entry| entry.script.is_some())
+            && matches!(
+                &call.request,
+                Ok(IncomingRequest::Lua(LuaRequest::Storage(
+                    StorageRequest::Begin { .. }
+                )))
+            )
+        {
+            return false;
+        }
+        self.engines
+            .get(&call.engine)
+            .and_then(|engine| engine.owner)
+            .is_none_or(|owner| owner == session)
+    }
+
     fn runnable(&self) -> bool {
         self.saved_available() && (!self.refreshes.is_empty() || !self.bindings.is_empty())
             || self.script_available() && (!self.scripts.is_empty() || !self.rebuilds.is_empty())
             || self.pending.iter().any(|batch| {
                 batch.answer.is_closed()
-                    || batch.calls.front().is_some_and(|call| {
-                        self.engines
-                            .get(&call.engine)
-                            .and_then(|engine| engine.owner)
-                            .is_none_or(|owner| owner == batch.session)
-                    })
+                    || batch
+                        .calls
+                        .front()
+                        .is_some_and(|call| self.can_dispatch(batch.session, call))
             })
     }
     fn drive(&mut self) {
@@ -756,7 +822,12 @@ impl State {
             }
             if self.script_available() {
                 if let Some(answer) = self.rebuilds.pop_front() {
-                    let _ = answer.send(self.start_rebuild());
+                    if !answer.is_closed() {
+                        let result = self.start_rebuild();
+                        if answer.send(result).is_err() && self.rebuilding {
+                            let _ = self.end_rebuild(false, BTreeMap::new());
+                        }
+                    }
                     if self.rebuilding {
                         for answer in self.rebuilds.drain(..) {
                             let _ = answer.send(Err("rebuild already active".into()));
@@ -804,8 +875,7 @@ impl State {
                     {
                         break;
                     }
-                    let owner = self.engines.get(&call.engine).and_then(|e| e.owner);
-                    if owner.is_some_and(|owner| owner != batch.session) {
+                    if !self.can_dispatch(batch.session, call) {
                         break;
                     }
                     let call = batch.calls.pop_front().unwrap();
@@ -895,7 +965,7 @@ impl State {
     ) -> Result<Value, CoreError> {
         let entry = self
             .sessions
-            .get_mut(&session)
+            .get(&session)
             .ok_or("engine session disconnected")?;
         if let Ok(IncomingRequest::Transport(TransportRequest::Handshake {
             version,
@@ -905,7 +975,7 @@ impl State {
             if *version != VERSION || engine_hash != typeql_core::ENGINE_HASH {
                 return Err("incompatible engine transport version".into());
             }
-            entry.handshake = true;
+            self.sessions.get_mut(&session).unwrap().handshake = true;
             return Ok(json!({"version": VERSION}));
         }
         if !entry.handshake || entry.engine != Some(engine_id) {
@@ -946,7 +1016,18 @@ impl State {
         {
             return Err("session was aborted; explicit begin required".into());
         }
-        if transaction.is_some_and(|(command, _)| command == Transaction::Begin) {
+        let begin = transaction.is_some_and(|(command, _)| command == Transaction::Begin);
+        let resumed_script =
+            if begin && engine_id == 1 && !self.rebuilding && self.saved_available() {
+                entry
+                    .script
+                    .as_ref()
+                    .map(|environment| self.script_inputs(session, 1, environment))
+            } else {
+                None
+            };
+        let entry = self.sessions.get_mut(&session).unwrap();
+        if begin {
             entry.aborted = false;
         }
         let engine = self.engines.get_mut(&engine_id).ok_or("unknown engine")?;
@@ -954,10 +1035,16 @@ impl State {
             engine.executor_session = Some(session);
         }
         if let Some((command, script)) = transaction {
-            if script.is_some() && !entry.script {
+            if script.is_some() && entry.script.is_none() {
                 return Err("script execution context requires a script session".into());
             }
             if engine_id == 1 && self.rebuilding {
+                if command != Transaction::Begin && engine.owner != Some(session) {
+                    return Err("command belongs to another session".into());
+                }
+                if !entry.builder {
+                    return Err("saved rebuild requires the builder session".into());
+                }
                 match command {
                     Transaction::Begin => engine.owner = Some(session),
                     Transaction::Commit => {
@@ -975,8 +1062,11 @@ impl State {
                     Ok(Value::Bool(true))
                 };
             }
-            // A disk script owns its configured snapshot from binding onward.
-            if command == Transaction::Begin && entry.script && engine.owner == Some(session) {
+            // The initial bind already started the first disk script command.
+            if command == Transaction::Begin
+                && entry.script.is_some()
+                && engine.owner == Some(session)
+            {
                 if let Some(path) = script {
                     engine.engine.script_module_begin(path)?;
                 }
@@ -993,9 +1083,10 @@ impl State {
             if starting {
                 engine.owner = Some(session);
             }
-            let finish_saved_script =
-                command == Transaction::Commit && engine_id == 1 && entry.script;
-            let result = if finish_saved_script {
+            let finish_transient_command = command == Transaction::Commit && engine_id == 1;
+            let result = if let Some(inputs) = resumed_script {
+                Self::start_saved_script(engine, session, inputs, self.snapshot.clone())
+            } else if finish_transient_command {
                 engine.engine.finish_script()
             } else {
                 engine.engine.command(command)
@@ -1009,14 +1100,16 @@ impl State {
             if command == Transaction::Begin {
                 if starting && result.is_err() {
                     let _ = engine.engine.command(Transaction::Abort);
+                    engine.restore_script_inputs();
                     engine.owner = None;
                     engine.executor_session = None;
                     entry.aborted = true;
                 }
             } else {
-                if result.is_err() && !finish_saved_script {
+                if result.is_err() && !finish_transient_command {
                     let _ = engine.engine.command(Transaction::Abort);
                 }
+                engine.restore_script_inputs();
                 engine.owner = None;
                 entry.aborted = command == Transaction::Abort || result.is_err();
                 engine.engine.saved_names_end();
@@ -1136,7 +1229,11 @@ impl State {
     }
 
     fn stats(&self) -> Value {
-        json!({"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"methods":self.methods,"saved_script_reserved":self.sessions.values().any(Session::saved_script)})
+        let script_reserved = self.engines[&1]
+            .owner
+            .and_then(|session| self.sessions.get(&session))
+            .is_some_and(|session| session.script.is_some());
+        json!({"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"methods":self.methods,"saved_script_reserved":script_reserved})
     }
 
     fn environment_names(&self) -> Result<BTreeSet<String>, CoreError> {

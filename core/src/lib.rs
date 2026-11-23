@@ -225,6 +225,11 @@ impl Engine {
         *self.0.store.explicit_inputs.borrow_mut() = Some(inputs);
         self.0.store.configure_snapshot(&root, &hash, snapshot)
     }
+    /// Replace the host's input overrides without observing or writing any files.
+    pub fn replace_explicit_inputs(&self, inputs: Option<EngineInputs>) -> Option<EngineInputs> {
+        self.0.store.explicit_inputs.replace(inputs)
+    }
+
     pub fn saved_rebuild(&self, active: bool) {
         self.0.store.saved_rebuild.set(active);
     }

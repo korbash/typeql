@@ -359,3 +359,66 @@ return true
         fixture.success(&["owner", "stop"]);
     }
 }
+
+#[test]
+fn cli_command_declarations_do_not_publish_after_owner_restart() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("lua/demo/model.lua"),
+        "local tq=require('typeql'); tq.namespace('owner').Row=tq.dimension(); return true",
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("lua/demo/cli_only.lua"),
+        "local tq=require('typeql'); tq.namespace('owner').CliOnly=tq.dimension(); it('runs', function() end); return true",
+    )
+    .unwrap();
+    let workspace = Workspace::load(&fixture.0).unwrap();
+    let initial = fixture.success(&["rebuild"]);
+    assert!(initial.status.success());
+    let snapshot = || {
+        let report = Client::connect(&workspace)
+            .unwrap()
+            .call("report", Value::Null)
+            .unwrap();
+        (report["names"].clone(), report["cells"].clone())
+    };
+    let before = snapshot();
+    fixture.success(&["test", "demo.cli_only"]);
+    assert_eq!(snapshot(), before);
+    fixture.success(&["owner", "stop"]);
+    fixture.success(&["rebuild"]);
+    assert_eq!(snapshot(), before);
+}
+
+#[test]
+fn explorer_hover_accepts_a_large_saved_snippet_and_rejects_a_stale_one() {
+    let fixture = Fixture::new();
+    let model = "local tq=require('typeql')\nlocal ns=tq.namespace('owner')\nns.Item=tq.dimension()\nns.Item:with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal value=ns.Item.field\nreturn true\n";
+    let source = format!("-- {}\n{model}", "large snippet ".repeat(6000));
+    assert!(source.len() > 65_536);
+    fs::write(fixture.0.join("lua/demo/model.lua"), &source).unwrap();
+    let launch: Value = serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
+    let url = launch["url"].as_str().unwrap();
+    let token = launch["access_token"].as_str().unwrap();
+    let http = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap();
+    let hover = |snippet: &str| {
+        let response = http.post(format!("{url}/api/code/lsp"))
+            .header("x-typeql-token", token)
+            .json(&json!({"operation":"hover","path":"lua/demo/model.lua","snippet":{"code":snippet,"line":1},"position":{"line":6,"character":20}}))
+            .send().unwrap();
+        (response.status().as_u16(), response.text().unwrap())
+    };
+    let (status, body) = hover(&source);
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("String"), "{body}");
+    let (status, body) = hover(&source.replace("large snippet", "stale snippet"));
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["error"],
+        "Фрагмент отличается от файла. Откройте полный файл для актуальных подсказок."
+    );
+}

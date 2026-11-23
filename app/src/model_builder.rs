@@ -19,6 +19,7 @@ use std::{
 #[derive(Default)]
 struct Status {
     generation: u64,
+    recording_saves: usize,
     demanded: u64,
     completed: u64,
     running: Option<(u64, u64)>,
@@ -38,15 +39,17 @@ struct SavedOperation {
 }
 struct Shared {
     status: Mutex<Status>,
-    // Keep the observed hashes and the active build's snapshot in step.
-    // File I/O here must not hold the mutex used by request waiters.
-    pending: Mutex<BTreeMap<String, Option<String>>>,
+    // The active build's input snapshot. The journal may wait for a database
+    // writer. Request waiters only acquire status.
+    pending: Mutex<Arc<BTreeMap<String, Option<String>>>>,
     wake: Condvar,
     stop: Arc<AtomicBool>,
     #[cfg(test)]
     panic_in_module: Arc<AtomicBool>,
     #[cfg(test)]
     panic_before_rebuild: AtomicBool,
+    #[cfg(test)]
+    recording: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 impl Shared {
@@ -55,17 +58,44 @@ impl Shared {
         files: &typeql_core::SavedFiles,
         paths: &[PathBuf],
     ) -> Result<(), RequestFailure> {
-        let pending = self.pending.lock().unwrap();
-        saved::catch_request_panic("Record saved files", || {
-            files.record_all(
-                paths
-                    .iter()
-                    .map(|path| (path.as_path(), pending.get(path.to_string_lossy().as_ref()))),
-            )
-        })??;
-        self.status.lock().unwrap().generation += 1;
+        {
+            let mut status = self.status.lock().unwrap();
+            status.generation += 1;
+            status.recording_saves += 1;
+        }
+        let result = self.journal_saved(files, paths);
+        let mut status = self.status.lock().unwrap();
+        status.recording_saves -= 1;
         self.wake.notify_all();
-        Ok(())
+        result
+    }
+
+    fn journal_saved(
+        &self,
+        files: &typeql_core::SavedFiles,
+        paths: &[PathBuf],
+    ) -> Result<(), RequestFailure> {
+        #[cfg(test)]
+        if let Some(started) = self.recording.lock().unwrap().take() {
+            started.send(()).unwrap();
+        }
+        loop {
+            let snapshot = self.pending.lock().unwrap().clone();
+            saved::catch_request_panic("Record saved files", || {
+                files.record_all(paths.iter().map(|path| {
+                    (
+                        path.as_path(),
+                        snapshot.get(path.to_string_lossy().as_ref()),
+                    )
+                }))
+            })??;
+            let active = self.pending.lock().unwrap();
+            // If a build captured or finished while the journal was writing,
+            // check again against its new snapshot and the committed hashes.
+            if Arc::ptr_eq(&snapshot, &active) {
+                return Ok(());
+            }
+        }
     }
 
     fn capture_pending(
@@ -74,12 +104,11 @@ impl Shared {
     ) -> Result<BTreeMap<String, Option<String>>, RequestFailure> {
         let mut active = self.pending.lock().unwrap();
         let pending = saved::catch_request_panic("Read pending saves", || files.pending())??;
-        active.clone_from(&pending);
+        *active = Arc::new(pending.clone());
         Ok(pending)
     }
 
     fn finish_pending(&self, files: &typeql_core::SavedFiles, failed: bool) {
-        let mut active = self.pending.lock().unwrap();
         if failed {
             if let Err(error) = saved::catch_request_panic("Reconcile saved files", || {
                 files
@@ -91,7 +120,7 @@ impl Shared {
                 eprintln!("typeql: cannot reconcile rolled-back saves: {error}");
             }
         }
-        active.clear();
+        *self.pending.lock().unwrap() = Arc::default();
     }
 }
 
@@ -130,6 +159,8 @@ impl ModelBuilder {
                 panic_in_module: Default::default(),
                 #[cfg(test)]
                 panic_before_rebuild: Default::default(),
+                #[cfg(test)]
+                recording: Default::default(),
             }),
             thread: Mutex::new(None),
             watcher: Mutex::new(None),
@@ -171,6 +202,8 @@ impl ModelBuilder {
             panic_in_module: Default::default(),
             #[cfg(test)]
             panic_before_rebuild: Default::default(),
+            #[cfg(test)]
+            recording: Default::default(),
         });
         // Startup only compares saved bytes. The semantic scanner runs at a request barrier.
         let files = host.saved_files().ok_or("Missing saved file controller")?;
@@ -242,10 +275,8 @@ impl ModelBuilder {
         if let Some(remote) = &self.remote {
             return remote.wait(cancel);
         }
-        let pending = self.shared.pending.lock().unwrap();
         let mut status = self.shared.status.lock().unwrap();
         let target = status.generation;
-        drop(pending);
         let ticket = match status.running {
             Some((attempt, generation)) if generation >= target => attempt,
             _ => status.completed + 1 + u64::from(status.running.is_some()),
@@ -474,7 +505,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
     loop {
         let attempt = {
             let mut status = shared.status.lock().unwrap();
-            while status.demanded <= status.completed
+            while (status.demanded <= status.completed || status.recording_saves != 0)
                 && status.operations.is_empty()
                 && !shared.stop.load(Ordering::Acquire)
             {
@@ -483,7 +514,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
             if shared.stop.load(Ordering::Acquire) {
                 break;
             }
-            if status.demanded <= status.completed {
+            if status.demanded <= status.completed || status.recording_saves != 0 {
                 let task = status.operations.pop_front().unwrap();
                 status.active_operation = Some(task.cancel.clone());
                 drop(status);
@@ -532,8 +563,19 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                 did_build = true;
                 let current = Workspace::load(&workspace.root)?;
                 current.verify()?;
-                host.rebuild_begin()?;
+                let deadline = crate::deadline::Deadline::new(crate::deadline::Budget::Rebuild);
+                let check = || {
+                    if shared.stop.load(Ordering::Acquire) {
+                        return Err(RequestFailure::cancelled());
+                    }
+                    if deadline.expired() {
+                        return Err(deadline.failure());
+                    }
+                    Ok(())
+                };
+                host.rebuild_begin_until(check)?;
                 transaction = Some(pending.clone());
+                check()?;
                 host.refresh(current.clone())
                     .recv()
                     .map_err(|e| e.to_string())??;
@@ -777,6 +819,97 @@ pub(crate) mod tests {
         assert_eq!(second_location["path"], crate::platform::normalized(&path));
     }
 
+    #[test]
+    #[cfg(unix)]
+    fn wait_can_cancel_while_a_saved_notification_waits_for_the_rebuild_writer() {
+        use std::{fs::OpenOptions, process::Command, sync::mpsc, time::Duration};
+        let fixture = Fixture::new();
+        fixture.model.watcher.lock().unwrap().take();
+        fixture.model.host.rebuild_begin().unwrap();
+        let fifo = fixture.root.join("held-writer");
+        assert!(Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let write_transaction = {
+            let files = fixture.model.host.saved_files().unwrap();
+            let fifo = fifo.clone();
+            std::thread::spawn(move || files.record(&fifo, None))
+        };
+        // Opening this endpoint proves the first recorder holds the redb writer.
+        let held = OpenOptions::new().write(true).open(&fifo).unwrap();
+        std::fs::remove_file(&fifo).unwrap();
+        let (recording, started) = mpsc::channel();
+        *fixture.model.shared.recording.lock().unwrap() = Some(recording);
+        let recorder = {
+            let model = fixture.model.clone();
+            let path = fixture.root.join("project.lua");
+            std::thread::spawn(move || model.did_save(&path))
+        };
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let (answer, received) = mpsc::channel();
+        let waiter = {
+            let model = fixture.model.clone();
+            std::thread::spawn(move || answer.send(model.wait(|| true)).unwrap())
+        };
+        let cancelled = received.recv_timeout(Duration::from_secs(2));
+        drop(held);
+        write_transaction.join().unwrap().unwrap();
+        fixture
+            .model
+            .host
+            .rebuild_finish(false, BTreeMap::new())
+            .unwrap();
+        recorder.join().unwrap().unwrap();
+        waiter.join().unwrap();
+        let failure = cancelled
+            .expect("wait blocked behind the save recorder")
+            .unwrap_err();
+        assert_eq!(failure.message, "TypeQL request cancelled");
+        assert_eq!(failure.reason, saved::FailureReason::Cancelled);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn shutdown_cancels_rebuild_waiting_for_a_running_saved_script() {
+        use std::{
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+        let fixture = Fixture::new();
+        let model = fixture.model.clone();
+        let script = model.host.connect().unwrap();
+        assert_eq!(model.host.bind_script(script.session).unwrap(), 1);
+
+        let request = {
+            let model = model.clone();
+            std::thread::spawn(move || model.wait(|| false))
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !model.report().unwrap()["building"].as_bool().unwrap() {
+            assert!(
+                Instant::now() < deadline,
+                "the builder never attempted its rebuild"
+            );
+            std::thread::yield_now();
+        }
+        let (answer, received) = mpsc::channel();
+        let shutdown = {
+            let model = model.clone();
+            std::thread::spawn(move || {
+                model.shutdown();
+                answer.send(()).unwrap();
+            })
+        };
+        let shutdown_while_connected = received.recv_timeout(Duration::from_secs(2));
+        drop(script);
+        shutdown.join().unwrap();
+        let failure = request.join().unwrap().unwrap_err();
+        assert_eq!(failure.reason, saved::FailureReason::Cancelled);
+        shutdown_while_connected.expect("shutdown waited for the script connection to close");
+    }
     impl Drop for Fixture {
         fn drop(&mut self) {
             self.model.shutdown();

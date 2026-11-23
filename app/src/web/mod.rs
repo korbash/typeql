@@ -181,8 +181,8 @@ fn response(status: u16, mime: &str, body: Vec<u8>) -> Response<Full<Bytes>> {
         .body(Full::new(Bytes::from(body)))
         .unwrap()
 }
-async fn body(request: Request<Incoming>, limit: usize) -> ApiResult<Value> {
-    let bytes = Limited::new(request.into_body(), limit * 4)
+async fn body(request: Request<Incoming>, limit: usize, byte_limit: usize) -> ApiResult<Value> {
+    let bytes = Limited::new(request.into_body(), byte_limit)
         .collect()
         .await
         .map_err(|_| ApiError::new(413, "Слишком большой запрос"))?
@@ -293,8 +293,14 @@ async fn route(
             return Err(ApiError::new(415, "Ожидается JSON"));
         }
     }
-    let input = if post {
-        body(request, 65536).await?
+    const REQUEST_LIMIT: usize = 65_536;
+    // The editor sends the snippet so it can be checked against saved source.
+    // JSON can use six bytes to escape a single byte of that source.
+    const LSP_BODY_LIMIT: usize = code::MAX_SOURCE_BYTES * 6 + REQUEST_LIMIT;
+    let input = if post && path == "/api/code/lsp" {
+        body(request, LSP_BODY_LIMIT, LSP_BODY_LIMIT).await?
+    } else if post {
+        body(request, REQUEST_LIMIT, REQUEST_LIMIT * 4).await?
     } else {
         json!({})
     };

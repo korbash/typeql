@@ -69,6 +69,7 @@ fn private_engine_commit_keeps_the_saved_publication() {
             owner: None,
             retired: true,
             executor_session: None,
+            script_previous_inputs: None,
         },
     );
     state.sessions.insert(
@@ -76,7 +77,7 @@ fn private_engine_commit_keeps_the_saved_publication() {
         Session {
             engine: Some(id),
             builder: false,
-            script: true,
+            script: Some(ScriptEnvironment::Inherited),
             handshake: true,
             aborted: false,
             cancel: Default::default(),
@@ -107,6 +108,45 @@ fn private_engine_commit_keeps_the_saved_publication() {
             .unwrap(),
         1
     );
+    drop(state);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn another_session_cannot_finish_the_rebuild_unit() {
+    let (root, host) = fixture();
+    drop(host);
+    let workspace = fixture_workspace(root.clone());
+    let mut state = State::new(workspace, None).unwrap();
+    state.start_rebuild().unwrap();
+    for session in [2, 3] {
+        state.sessions.insert(
+            session,
+            Session {
+                engine: Some(1),
+                builder: true,
+                script: None,
+                handshake: true,
+                aborted: false,
+                cancel: Default::default(),
+            },
+        );
+    }
+    for closing in [StorageRequest::Commit {}, StorageRequest::Abort {}] {
+        state.engines.get_mut(&1).unwrap().owner = Some(2);
+        let result = state.execute(
+            3,
+            1,
+            Ok(IncomingRequest::Lua(LuaRequest::Storage(closing))),
+            true,
+        );
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "command belongs to another session"
+        );
+        assert_eq!(state.engines[&1].owner, Some(2));
+        assert!(!state.sessions[&3].aborted);
+    }
     drop(state);
     std::fs::remove_dir_all(root).unwrap();
 }

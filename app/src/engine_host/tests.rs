@@ -1,8 +1,8 @@
 use super::*;
 use crate::protocol;
+use std::{io::BufReader, os::unix::net::UnixStream, time::Duration};
 use typeql_core::Transaction;
 use typeql_protocol::engine::{self, Call, VERSION};
-use std::{io::BufReader, os::unix::net::UnixStream, time::Duration};
 struct Client {
     session: u64,
     engine: u64,
@@ -102,6 +102,14 @@ fn probe_path(root: &std::path::Path) -> PathBuf {
     path
 }
 
+fn start_probe_rebuild(host: &Host, root: &std::path::Path) {
+    host.rebuild_begin().unwrap();
+    host.refresh(fixture_workspace(root.to_owned()))
+        .recv()
+        .unwrap()
+        .unwrap();
+}
+
 #[test]
 fn repeated_binding_preserves_references_but_executor_rebind_resets_them() {
     let (root, host) = fixture();
@@ -151,13 +159,23 @@ fn disconnected_writer_aborts_and_unblocks_another_session() {
     let read = read_probe(&path);
     let save = save_probe(&path, "committed");
     let (send, receive) = mpsc::channel();
-    let waiter = std::thread::spawn(move || {
-        second.command("begin");
-        let result = second.call(read);
-        assert!(second.call(save).ok);
-        second.command("commit");
-        send.send(result).unwrap();
-    });
+    let waiter = {
+        let host = host.clone();
+        let root = root.clone();
+        std::thread::spawn(move || {
+            start_probe_rebuild(&host, &root);
+            second.command("begin");
+            let result = second.call(read);
+            assert!(second.call(save).ok);
+            second.command("commit");
+            assert!(
+                host.rebuild_finish(true, BTreeMap::new())
+                    .unwrap()
+                    .committed
+            );
+            send.send(result).unwrap();
+        })
+    };
     assert!(receive.recv_timeout(Duration::from_millis(20)).is_err());
     drop(first);
     let received = receive.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -319,6 +337,7 @@ fn batches_preserve_order_and_session_ownership() {
     let (root, host) = fixture();
     let path = probe_path(&root);
     let mut client = Client::new(&host);
+    start_probe_rebuild(&host, &root);
     let replies = client.batch(vec![
         json!({"operation":"storage","method":"begin"}),
         read_probe(&path),
@@ -329,6 +348,11 @@ fn batches_preserve_order_and_session_ownership() {
     assert!(replies.iter().all(|r| r.ok));
     assert_eq!(replies[2].value["value"], "first");
     assert_eq!(replies[3].value["value"], "second");
+    assert!(
+        host.rebuild_finish(true, BTreeMap::new())
+            .unwrap()
+            .committed
+    );
     client.command("begin");
     let saved = client.call(read_probe(&path));
     assert!(saved.ok, "{:?}", saved.error);
@@ -489,16 +513,18 @@ N.request{operation='storage',method='module_save',name='probe',path=arg[1],
 assert(N.request(read).output.value=='uncommitted')
 local marker=assert(io.open('probe-written','w'));marker:close();while true do end
 "#).unwrap();
-    // Script binding records its input inventory before opening the command.
-    // Take the rollback baseline after that startup, as for the killed run.
-    let startup = host.connect().unwrap();
-    host.bind_script(startup.session).unwrap();
-    drop(startup);
+    // Seed the durable result using the saved rebuild that owns publication.
+    start_probe_rebuild(&host, &root);
     let mut before = Client::new(&host);
     before.command("begin");
     assert!(before.call(read_probe(&path)).ok);
     assert!(before.call(save_probe(&path, "previous")).ok);
     before.command("commit");
+    assert!(
+        host.rebuild_finish(true, BTreeMap::new())
+            .unwrap()
+            .committed
+    );
     drop(before);
     let endpoint = host.connect().unwrap();
     let engine = host.bind_script(endpoint.session).unwrap();
@@ -563,6 +589,7 @@ pub(super) enum PanicPoint {
     Plan,
     RebuildBegin,
     Finish(Transaction),
+    AfterDurableCommit,
 }
 
 static PANICS: Mutex<BTreeMap<PathBuf, PanicPoint>> = Mutex::new(BTreeMap::new());
@@ -682,10 +709,10 @@ fn engine_rebuild_waits_for_saved_script_without_resetting_its_inputs() {
             .call(json!({"operation":"storage","method":"file_bytes","path":path}))
             .ok
     );
-    let (answer, result) = mpsc::channel();
+    let (answer, mut result) = oneshot::channel();
     host.sender.send(Message::RebuildBegin(answer)).unwrap();
     assert!(host.stats().is_ok());
-    assert_eq!(result.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert_eq!(result.try_recv(), Err(oneshot::error::TryRecvError::Empty));
     std::fs::write(&path, "after, with a different size").unwrap();
     let commit = script.call(json!({"operation":"storage","method":"commit"}));
     assert_eq!(
@@ -696,7 +723,13 @@ fn engine_rebuild_waits_for_saved_script_without_resetting_its_inputs() {
         )
     );
     drop(script);
-    assert_eq!(result.recv_timeout(Duration::from_secs(3)).unwrap(), Ok(()));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let ready =
+        runtime.block_on(async { tokio::time::timeout(Duration::from_secs(3), result).await });
+    assert_eq!(ready.unwrap().unwrap(), Ok(()));
     host.refresh(fixture_workspace(root.clone()))
         .recv()
         .unwrap()
@@ -839,5 +872,108 @@ fn saved_script_commit_keeps_its_names_out_of_the_next_publication() {
     let reopened = Host::start_owned(workspace).unwrap();
     assert_eq!(names(&reopened.published().unwrap()), ["edited"]);
     drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_rebuild_reloads_the_durable_revision_after_publication_panics() {
+    let (root, host) = fixture();
+    let workspace = fixture_workspace(root.clone());
+    let project = root.join("project.lua");
+    std::fs::write(
+        &project,
+        "local tq=require('typeql');tq.namespace('probe').new=tq.String;return true",
+    )
+    .unwrap();
+    let files = host.saved_files().unwrap();
+    let previous = host.published().unwrap().revision().unwrap();
+    files.record(&project, None).unwrap();
+    host.rebuild_begin().unwrap();
+    host.refresh(workspace.clone()).recv().unwrap().unwrap();
+    let mut worker = crate::worker::Worker::builder(host.clone());
+    worker.build_model(&workspace).unwrap();
+    PANICS
+        .lock()
+        .unwrap()
+        .insert(root.clone(), PanicPoint::AfterDurableCommit);
+    assert_eq!(
+        host.rebuild_finish(true, files.pending().unwrap())
+            .unwrap_err(),
+        "Semantic engine panicked: injected engine request panic"
+    );
+    assert!(files.pending().unwrap().is_empty());
+    assert_eq!(files.revision().unwrap(), previous + 1);
+    let published = host.published().unwrap();
+    assert_eq!(published.revision().unwrap(), previous + 1);
+    assert!(published
+        .names()
+        .unwrap()
+        .iter()
+        .any(|(_, name, _)| name == "new"));
+    host.rebuild_begin().unwrap();
+    host.rebuild_finish(false, BTreeMap::new()).unwrap();
+    drop((published, worker, host, files));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn completed_saved_script_does_not_block_rebuild_while_connected() {
+    let (root, host) = fixture();
+    let mut script = Client::from_endpoint(host.connect().unwrap());
+    script.engine = host.bind_script(script.session).unwrap();
+    assert_eq!(script.engine, 1);
+    script.command("begin");
+    script.command("commit");
+
+    let (send, receive) = mpsc::channel();
+    let waiter = {
+        let host = host.clone();
+        std::thread::spawn(move || send.send(host.rebuild_begin()).unwrap())
+    };
+    let while_connected = receive.recv_timeout(Duration::from_secs(2));
+    if while_connected.is_err() {
+        drop(script);
+        waiter.join().unwrap();
+        host.rebuild_finish(false, BTreeMap::new()).unwrap();
+        panic!("the completed script reserved the saved engine");
+    }
+    while_connected.unwrap().unwrap();
+    host.rebuild_finish(false, BTreeMap::new()).unwrap();
+    waiter.join().unwrap();
+
+    // Another command in the same script connection can acquire and release it.
+    script.command("begin");
+    script.command("abort");
+    assert_eq!(host.stats().unwrap()["saved_script_reserved"], false);
+    drop((script, host));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saved_script_restores_engine_inputs_after_commit_abort_and_disconnect() {
+    let (root, host) = fixture();
+    let name = "TYPEQL_ENGINE_ID";
+    let observe = json!({"operation":"storage","method":"environment","name":name});
+    let unset = json!({"operation":"storage","method":"environment","name":name,"hash":null});
+    let mut ordinary = Client::bind(&host, false);
+    for finish in [Some("commit"), Some("abort"), None] {
+        let mut script = Client::from_endpoint(host.connect().unwrap());
+        script.engine = host
+            .bind_script_environment(script.session, json!({}))
+            .unwrap();
+        assert_eq!(script.engine, 1);
+        script.command("begin");
+        assert!(script.call(observe.clone()).ok);
+        if let Some(finish) = finish {
+            script.command(finish);
+        }
+        drop(script);
+        ordinary.command("begin");
+        assert!(ordinary.call(observe.clone()).ok);
+        let result = ordinary.call(unset.clone());
+        assert!(result.ok, "{finish:?}: {:?}", result.error);
+        ordinary.command("abort");
+    }
+    drop((ordinary, host));
     std::fs::remove_dir_all(root).unwrap();
 }

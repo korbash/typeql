@@ -95,6 +95,8 @@ pub fn path(root: &Path, value: &Value) -> ApiResult<PathBuf> {
     // Keep workspace-relative paths even if the project itself was opened via a symlink.
     Ok(root.join(canonical.strip_prefix(canonical_root).unwrap()))
 }
+pub(super) const MAX_SOURCE_BYTES: usize = 1024 * 1024;
+
 fn read_source(path: &Path) -> ApiResult<String> {
     let source = std::fs::read_to_string(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -103,7 +105,7 @@ fn read_source(path: &Path) -> ApiResult<String> {
             ApiError::internal(error)
         }
     })?;
-    if source.len() > 1024 * 1024 {
+    if source.len() > MAX_SOURCE_BYTES {
         return Err(ApiError::new(413, "Файл слишком велик для просмотра"));
     }
     Ok(source)
