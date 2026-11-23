@@ -49,30 +49,30 @@ function M.name(value)
   local shape=state(value)
   return shape.name or shape.display or '<symbolic dimension>'
 end
-local function expression(method,a,b)
-  return symbol{definition=require('typeql.dimensions.scope').location(),
-    formula={operation=method,left=a,right=b}}
+-- Metamethods report the syntax; Rust checks the operands and forms the result.
+local function declarations() return require('typeql.runtime.declarations') end
+function M.install_operators(mt,kind)
+  for symbol,name in pairs{['+']='__add',['-']='__sub',['/']='__div',['..']='__concat'} do
+    mt[name]=function(a,b) return declarations().binary(a,b,symbol) end
+  end
+  for symbol,name in pairs{['^']='__pow',['%']='__mod',['//']='__idiv',['<<']='__shl',['>>']='__shr',['~']='__bxor'} do
+    mt[name]=function() return declarations().unsupported_operator(symbol) end
+  end
+  mt.__mul=function(a,b)
+    if M.is(a) or M.is(b) then return declarations().set_operation('product',a,b) end
+    return declarations().binary(a,b,'*')
+  end
+  mt.__len=function() return declarations().length(kind) end
+  mt.__unm=function(value) return declarations().unary(value,'-') end
+  mt.__bor=function(a,b) return declarations().set_operation('public_union',a,b) end
+  mt.__band=function(a,b) return declarations().set_operation('intersection',a,b) end
+  mt.__bnot=function(value) return declarations().set_operation('negate',value) end
+  return mt
 end
-M.intersection=function(a,b) return expression('intersection',a,b) end
-M.negate=function(a) return expression('negate',a) end
-M.product=function(a,b) return expression('product',a,b) end
-function M.syntax(value)
-  local shape=state(value)
-  local formula=shape.formula
-  if not formula then return shape.input end
-  local reference=require('typeql.runtime.declarations').reference
-  return {['$typeql_set']=formula.operation,left=reference(formula.left,'type'),right=reference(formula.right,'type')}
-end
-function M.public_union(a,b)
-  if a==nil then a=M.Null end
-  if b==nil then b=M.Null end
-  return expression('public_union',a,b)
-end
+
+function M.syntax(value) return state(value).input end
+M.install_operators(mt,'dimension')
 mt.__index=function(self,key) return M.lookup(self,key) end
-mt.__bor=M.public_union
-mt.__band=M.intersection
-mt.__mul=M.product
-mt.__bnot=M.negate
 mt.__tostring=M.name
 mt.__newindex=function(self,name,value) return require('typeql.dimensions.core').publish(self,name,value) end
 require('typeql.dimensions.builtins').define(M)

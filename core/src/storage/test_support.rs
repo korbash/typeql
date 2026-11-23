@@ -22,7 +22,6 @@ impl Operation {
 pub(crate) struct FixtureName {
     pub(super) definition: Option<DeclarationLocation>,
     pub(super) doc: Option<String>,
-    pub(super) explicit_doc: Option<String>,
 }
 
 impl NameMetadata {
@@ -35,7 +34,6 @@ impl NameMetadata {
             NameOwner::from_module(owner),
             NameProvenance::Fixture(FixtureName {
                 definition,
-                explicit_doc: doc.clone(),
                 doc,
             }),
         )

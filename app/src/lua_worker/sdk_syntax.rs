@@ -84,7 +84,7 @@ fn namespace_options(option: Option<String>, value: LuaValue) -> Result<Value, S
     Ok(Value::Object(values))
 }
 
-pub(super) fn install(lua: &Lua, module: &Table) -> mlua::Result<()> {
+pub(super) fn install(lua: &Lua, module: &Table, sources: Rc<Sources>) -> mlua::Result<()> {
     module.set(
         "saved_callable",
         lua.create_function(|lua, (source, first, last): (mlua::String, usize, usize)| {
@@ -118,16 +118,7 @@ pub(super) fn install(lua: &Lua, module: &Table) -> mlua::Result<()> {
     )?;
     module.set(
         "callable_file",
-        lua.create_function(|_, callable: Function| {
-            let info = callable.info();
-            let path = info
-                .source
-                .as_deref()
-                .and_then(|source| source.strip_prefix('@'));
-            Ok(path
-                .filter(|path| Path::new(path).is_file())
-                .map(str::to_owned))
-        })?,
+        lua.create_function(move |_, callable: Function| Ok(sources.callable_file(&callable)))?,
     )?;
     module.set(
         "namespace_name",

@@ -445,8 +445,7 @@ impl Graph {
                                 kind: NameKind::Function,
                                 publication: Publication {
                                     definition: location.clone(),
-                                    doc: None,
-                                    explicit_doc: None,
+                                    doc: PublicationDoc::Undocumented,
                                 },
                             },
                         ),
@@ -503,8 +502,7 @@ impl Graph {
             let origin = c.store.name_owner(Some(location))?;
             let publication = Publication {
                 definition: location.clone(),
-                doc: c.store.name_documentation(location, None)?,
-                explicit_doc: None,
+                doc: PublicationDoc::source(c.store.source_documentation(location)?),
             };
             let metadata = if let Some(previous) =
                 c.store.cell_get_name(&key)?.filter(|candidate| {
@@ -535,8 +533,7 @@ impl Graph {
                             exported_at: None,
                             publication: Publication {
                                 definition: location.clone(),
-                                doc: None,
-                                explicit_doc: None,
+                                doc: PublicationDoc::Undocumented,
                             },
                         },
                     ),

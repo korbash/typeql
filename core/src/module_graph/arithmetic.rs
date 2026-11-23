@@ -36,9 +36,18 @@ impl Graph {
 
     pub(super) fn unary(&mut self, syntax: UnaryConstruction) -> Result<()> {
         self.arithmetic(syntax.site, |graph| {
+            let cell = match (
+                syntax.value.reference(),
+                syntax.value.dimension(),
+                syntax.value.scalar(),
+            ) {
+                (Some(reference), None, _) => graph.syntax_cell(reference.clone())?,
+                (_, None, Some(value)) => graph.literal_cell(value, false)?,
+                _ => return Err("unary operation requires a metric".into()),
+            };
             Ok(CellFormula {
                 operation: Operation::Unary(syntax.operator),
-                inputs: vec![CellInput::Cell(graph.syntax_cell(syntax.value)?)],
+                inputs: vec![CellInput::Cell(cell)],
             })
         })
     }

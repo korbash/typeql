@@ -3,7 +3,7 @@ use crate::{
     storage::{
         cell_operation::{self, Operation},
         CellFormula, CellId, CellName, DeclarationLocation, DiagnosticSite, ImportLocation,
-        NameKind, NameMetadata, NameOwner, NameProvenance, Publication, RelatedLocation,
+        NameKind, NameMetadata, NameOwner, NameProvenance, Publication, PublicationDoc, RelatedLocation,
     },
     CoreError,
 };

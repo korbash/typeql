@@ -11,67 +11,11 @@ use std::{
 };
 use typeql_core::CoreError;
 
-pub const ABI: u64 = 16;
+pub const ABI: u64 = 17;
 type Channel = Rc<RefCell<Transport>>;
 mod sdk_syntax;
-
-struct FileFrame {
-    kind: &'static str,
-    path: String,
-    line: usize,
-}
-
-fn file_frame(
-    lua: &Lua,
-    stop: Option<&Function>,
-    sdk_root: &Path,
-    sdk_caller: bool,
-) -> Option<FileFrame> {
-    enum Search {
-        Stop,
-        Skip,
-        Found(FileFrame),
-    }
-    let mut first_sdk_file = None;
-    for level in 0.. {
-        let frame = lua.inspect_stack(level, |frame| {
-            if stop.is_some_and(|stop| *stop == frame.function()) {
-                return Search::Stop;
-            }
-            let source = frame.source();
-            let Some(candidate) = source.source.filter(|_| source.what != "C") else {
-                return Search::Skip;
-            };
-            let path = candidate.trim_start_matches('@').replace('\\', "/");
-            Search::Found(FileFrame {
-                kind: source.what,
-                path,
-                line: frame.current_line().unwrap_or(1),
-            })
-        })?;
-        let FileFrame { kind, path, line } = match frame {
-            Search::Stop => return None,
-            Search::Skip => continue,
-            Search::Found(frame) => frame,
-        };
-        let path = std::path::absolute(Path::new(&path)).ok()?;
-        if sdk_caller {
-            if !path.starts_with(sdk_root)
-                || first_sdk_file.get_or_insert_with(|| path.clone()) == &path
-            {
-                continue;
-            }
-        } else if path.starts_with(sdk_root) {
-            continue;
-        }
-        return Some(FileFrame {
-            kind,
-            path: crate::platform::normalized(&path),
-            line,
-        });
-    }
-    None
-}
+mod source_files;
+use source_files::Sources;
 
 // A C boundary retains a tail-calling Lua frame while reading its source.
 // No source positions, block identity or local values enter this fact.
@@ -87,26 +31,37 @@ fn file_fact(
     lua: &Lua,
     callback: Function,
     fact: FileFact,
-    sdk_root: PathBuf,
+    sources: Rc<Sources>,
 ) -> mlua::Result<Function> {
     lua.create_function(move |lua, mut arguments: MultiValue| {
-        let Some(FileFrame { kind, path, line }) = file_frame(lua, None, &sdk_root, false) else {
-            return Err(mlua::Error::runtime("missing access file"));
-        };
+        let site = sources.stack_site(lua, None, false);
         let invalid = |message: &str| {
+            let location = site.access.as_ref().or(site.diagnostic.as_ref());
+            let fallback = sources.diagnostic_file();
+            let path = location
+                .map(|frame| frame.path.as_str())
+                .or(fallback.as_deref())
+                .unwrap_or("<runtime>");
+            let line = location.map_or(1, |frame| frame.line);
             let site = lua.create_table()?;
-            site.set("path", path.as_str())?;
+            site.set("path", path)?;
             site.set("line", line)?;
             let diagnostic = lua.create_table()?;
             diagnostic.set("message", message)?;
             diagnostic.set("site", site)?;
             callback.call::<MultiValue>(diagnostic)
         };
-        if matches!(fact, FileFact::Use) && kind != "main" {
+        if matches!(fact, FileFact::Use)
+            && !site.access.as_ref().is_some_and(|frame| frame.top_level)
+        {
             return invalid("tq.use must be called at file top level");
         }
+        let Some(frame) = &site.access else {
+            return invalid("missing access file");
+        };
+        let path = &frame.path;
         if matches!(fact, FileFact::Default) {
-            arguments.push_front(LuaValue::Boolean(kind == "main"));
+            arguments.push_front(LuaValue::Boolean(frame.top_level));
         }
         let address = if matches!(fact, FileFact::Address) {
             let suffix = match arguments.pop_front() {
@@ -118,16 +73,17 @@ fn file_fact(
                 Ok(suffix) => suffix,
                 Err(_) => return invalid("file namespace name must be a string"),
             };
-            let root = std::path::absolute(std::env::var("TYPEQL_ROOT").unwrap_or_else(|_| ".".into()))
-                .map_err(mlua::Error::external)?;
+            let root =
+                std::path::absolute(std::env::var("TYPEQL_ROOT").unwrap_or_else(|_| ".".into()))
+                    .map_err(mlua::Error::external)?;
             let root = crate::platform::normalized(&root);
             typeql_core::file_namespace_name(
-                &path,
+                path,
                 &root,
                 suffix.as_ref().map(|suffix| suffix.as_ref()),
             )
         } else {
-            path
+            path.clone()
         };
         arguments.push_front(LuaValue::String(lua.create_string(address)?));
         callback.call::<MultiValue>(arguments)
@@ -172,7 +128,12 @@ fn observe_file(channel: &Channel, method: &str, path: &mlua::String) -> mlua::R
     Ok(())
 }
 
-fn observe_code_inputs(lua: &Lua, module: &Table, channel: &Channel) -> mlua::Result<()> {
+fn observe_code_inputs(
+    lua: &Lua,
+    module: &Table,
+    channel: &Channel,
+    sources: Rc<Sources>,
+) -> mlua::Result<()> {
     let executing = Rc::new(Cell::new(false));
     let code_scope = executing.clone();
     module.set(
@@ -181,6 +142,13 @@ fn observe_code_inputs(lua: &Lua, module: &Table, channel: &Channel) -> mlua::Re
             let Some(LuaValue::Function(body)) = args.pop_front() else {
                 return Err(external("expected a Lua function"));
             };
+            let _source = args
+                .front()
+                .and_then(|value| match value {
+                    LuaValue::Function(chunk) => sources.callable_file(chunk),
+                    _ => None,
+                })
+                .map(|path| sources.enter(path));
             let _scope = ConstructionScope::enter(&code_scope);
             body.call::<MultiValue>(args)
         })?,
@@ -204,8 +172,6 @@ fn observe_code_inputs(lua: &Lua, module: &Table, channel: &Channel) -> mlua::Re
     })?)?;
 
     let io: Table = globals.get("io")?;
-    let raw_open: Function = io.get("open")?;
-    module.set("source_open", raw_open)?;
     for (table, name, method) in [
         (&io, "open", "file_bytes"),
         (&io, "lines", "file_bytes"),
@@ -386,6 +352,7 @@ pub struct Vm {
     transport: Channel,
     exhausted: Rc<Cell<bool>>,
     memory: Option<protected_call::Monitor>,
+    sources: Rc<Sources>,
 }
 impl Vm {
     fn new(transport: Channel, redirect: bool) -> mlua::Result<Self> {
@@ -432,6 +399,7 @@ impl Vm {
             .replace('\\', "/");
         let sdk_root =
             std::path::absolute(Path::new(&library).join("lua/typeql")).map_err(external)?;
+        let sources = Rc::new(Sources::new(&lua, sdk_root)?);
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
         module.set(
@@ -440,32 +408,45 @@ impl Vm {
                 Ok(typeql_core::builtin_method_construction(&name, dimension))
             })?,
         )?;
-        observe_code_inputs(&lua, &module, &transport)?;
+        observe_code_inputs(&lua, &module, &transport, sources.clone())?;
+        source_files::detach_dynamic_load(&lua)?;
+        let files = sources.clone();
+        module.set(
+            "project_chunk",
+            lua.create_function(move |lua, (path, environment)| {
+                files.project_chunk(lua, path, environment)
+            })?,
+        )?;
         for (name, fact) in [
             ("file_use", FileFact::Use),
             ("file_default", FileFact::Default),
             ("file_context", FileFact::Address),
             ("file_access", FileFact::Access),
         ] {
-            let sdk_root = sdk_root.clone();
+            let files = sources.clone();
             module.set(
                 name,
                 lua.create_function(move |lua, callback: Function| {
-                    file_fact(lua, callback, fact, sdk_root.clone())
+                    file_fact(lua, callback, fact, files.clone())
                 })?,
             )?;
         }
+        let files = sources.clone();
         module.set(
             "file_location",
-            lua.create_function(move |lua, (stop, sdk_caller): (Option<Function>, Option<bool>)| {
-                let frame = file_frame(lua, stop.as_ref(), &sdk_root, sdk_caller.unwrap_or(false));
-                Ok(match frame {
-                    Some(frame) => (Some(frame.path), Some(frame.line)),
-                    None => (None, None),
-                })
-            })?,
+            lua.create_function(
+                move |lua, (stop, sdk_caller): (Option<Function>, Option<bool>)| {
+                    let frame = files
+                        .stack_site(lua, stop.as_ref(), sdk_caller.unwrap_or(false))
+                        .access;
+                    Ok(match frame {
+                        Some(frame) => (Some(frame.path), Some(frame.line)),
+                        None => (None, None),
+                    })
+                },
+            )?,
         )?;
-        sdk_syntax::install(&lua, &module)?;
+        sdk_syntax::install(&lua, &module, sources.clone())?;
         let construction = Rc::new(Cell::new(false));
         let building = construction.clone();
         module.set(
@@ -652,26 +633,49 @@ impl Vm {
         for path in files {
             let name = crate::platform::normalized(&path);
             let source = std::fs::read(&path).map_err(external)?;
-            compiled.set(
-                name.clone(),
-                lua.load(&source)
-                    .set_name(format!("@{name}"))
-                    .into_function()?,
-            )?;
+            let chunk = lua
+                .load(&source)
+                .set_name(format!("@{name}"))
+                .into_function()?;
+            sources.register(&name, &chunk)?;
+            compiled.set(name, chunk)?;
         }
-        lua.load("local cache=...;local searcher=package.searchers[2];package.searchers[2]=function(name) local file=package.searchpath(name,package.path);if file and cache[file] then return cache[file],file end;return searcher(name) end").call::<()>(compiled)?;
+        let searchers: Table = package.get("searchers")?;
+        let searcher: Function = searchers.raw_get(2)?;
+        let searchpath: Function = package.get("searchpath")?;
+        let files = sources.clone();
+        searchers.raw_set(
+            2,
+            lua.create_function(move |lua, name: mlua::String| {
+                let path: mlua::String = package.get("path")?;
+                let file: Option<mlua::String> = searchpath.call((name.clone(), path))?;
+                if let Some(file) = file {
+                    if let Some(chunk) = compiled.raw_get::<Option<Function>>(file.clone())? {
+                        return lua.pack_multi((chunk, file));
+                    }
+                }
+                let values = searcher.call::<MultiValue>(name)?;
+                if let (Some(LuaValue::Function(chunk)), Some(LuaValue::String(path))) =
+                    (values.front(), values.get(1))
+                {
+                    files.register(path.to_str()?.as_ref(), chunk)?;
+                }
+                Ok(values)
+            })?,
+        )?;
         Ok(Self {
             lua,
             transport,
             exhausted,
             memory,
+            sources,
         })
     }
     fn run_script(&self, arguments: &[String]) -> Result<i32, String> {
-        let script = arguments
+        let script_argument = arguments
             .get(1)
             .ok_or("usage: typeql --run SCRIPT [ARGS]")?;
-        let script = std::path::absolute(script).map_err(|e| e.to_string())?;
+        let script = std::path::absolute(script_argument).map_err(|e| e.to_string())?;
         // Invocation context comes from Rust's explicit entrypoint, never from
         // a failing expression's source location or Lua debug inspection.
         self.transport
@@ -687,11 +691,31 @@ impl Vm {
             .map_err(|e| e.to_string())?;
         let library = std::env::var("TYPEQL_LIBRARY_ROOT").map_err(|e| e.to_string())?;
         let path = Path::new(&library).join("lua/typeql/runtime/run.lua");
-        self.lua
-            .load(std::fs::read(&path).map_err(|e| e.to_string())?)
-            .set_name(format!("@{}", crate::platform::normalized(&path)))
-            .exec()
+        let loadfile: Function = self
+            .lua
+            .globals()
+            .get("loadfile")
             .map_err(|e| e.to_string())?;
+        let script = crate::platform::normalized(&script);
+        let (chunk, error): (Option<Function>, Option<String>) = loadfile
+            .call(script_argument.as_str())
+            .map_err(|e| e.to_string())?;
+        let chunk = chunk.ok_or_else(|| error.unwrap_or_else(|| "could not load script".into()))?;
+        self.sources
+            .register(&script, &chunk)
+            .map_err(|e| e.to_string())?;
+        let _source = self.sources.enter(script);
+        let runtime_path = crate::platform::normalized(&path);
+        let runtime = self
+            .lua
+            .load(std::fs::read(&path).map_err(|e| e.to_string())?)
+            .set_name(format!("@{runtime_path}"))
+            .into_function()
+            .map_err(|e| e.to_string())?;
+        self.sources
+            .register(&runtime_path, &runtime)
+            .map_err(|e| e.to_string())?;
+        runtime.call::<()>(chunk).map_err(|e| e.to_string())?;
         Ok(0)
     }
 

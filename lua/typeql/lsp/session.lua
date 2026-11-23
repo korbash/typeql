@@ -1,4 +1,3 @@
-local source_open=require('typeql.native').source_open
 -- One command-local require graph over saved modules. Only the SDK is loaded
 -- into package.loaded.
 local M = {}
@@ -47,12 +46,8 @@ function M.new(read_only)
     local nominal_scope=declarations.begin_nominals()
     local execution_failure
     local ok,result=xpcall(function()
-      local input=assert(source_open(path,'rb'))
-      local source=input:read('*a');input:close()
-      assert(source,'unable to read module '..path)
+      local chunk,source=native.project_chunk(path,self.environment())
       native.observe(path,source)
-      local environment=self.environment()
-      local chunk=assert(load(source,'@'..path,'t',environment))
       if self.builder then native.emit{operation='transport',method='module_executing',name=name,path=path};executing=true end
       require('typeql.namespaces').begin_file(path)
       local value=definitions.execute_module(chunk,name,path,source,function(err) execution_failure=err end)

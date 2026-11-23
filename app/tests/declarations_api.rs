@@ -3411,6 +3411,82 @@ fn lua_shape_errors_stay_at_the_declaration_and_leave_other_records_intact() {
             3,
             "file namespace name must be a string",
         ),
+        ("ns.U = Item | 5", 3, "set operation requires dimensions"),
+        (
+            "local x = Item * \"x\"; ns.U = x",
+            3,
+            "set operation requires dimensions",
+        ),
+        (
+            "Item:declare('y', Item & {})",
+            3,
+            "set operation requires dimensions",
+        ),
+        (
+            "local x = #Item",
+            3,
+            "cannot take the Lua length of a symbolic dimension",
+        ),
+        (
+            "local x = #tq.unit",
+            3,
+            "cannot take the Lua length of a symbolic fact",
+        ),
+        (
+            "local x = #tq.value(tq.Integer, 1)",
+            3,
+            "cannot take the Lua length of a symbolic fact",
+        ),
+        (
+            "local x = #ns",
+            3,
+            "cannot take the Lua length of a symbolic namespace",
+        ),
+        (
+            "local x = #ns:only{'amount'}",
+            3,
+            "cannot take the Lua length of a symbolic namespace",
+        ),
+        ("local x = -Item", 3, "unary operation requires a metric"),
+        (
+            "local x = -tq.unit",
+            3,
+            "unary - is not available for metric type any",
+        ),
+        ("local x = ns + 1", 3, "binary operation requires a metric"),
+        (
+            "local x = Item:with_namespace(ns) + 1",
+            3,
+            "binary operation requires a metric",
+        ),
+        ("tq.use('')", 3, "namespace name must be a non-empty string"),
+        ("ns.U = 5 | Item", 3, "set operation requires dimensions"),
+        (
+            "ns.U = Item | Item.amount",
+            3,
+            "set operation requires dimensions",
+        ),
+        (
+            "local x = 1 + Item:with_namespace(ns)",
+            3,
+            "binary operation requires a metric",
+        ),
+        (
+            "local x = 1 / ns:only{'amount'}",
+            3,
+            "binary operation requires a metric",
+        ),
+        ("local x = -ns", 3, "unary operation requires a metric"),
+        (
+            "local x = Item.amount ^ 2",
+            3,
+            "Lua operator ^ is not supported for symbolic values",
+        ),
+        (
+            "local x = #Item:materialized_as{database='f',table='rows'}",
+            3,
+            "cannot take the Lua length of a symbolic physical source",
+        ),
         ("local x = tq.value(5, 1)", 3, "value expects a dimension"),
         (
             "local x = tq.value(Item.amount, 1)",
@@ -3490,12 +3566,12 @@ fn lua_shape_errors_stay_at_the_declaration_and_leave_other_records_intact() {
         (
             "local x = tq.tuple{{'buyer',Item.amount},{'seller',Item.amount}}",
             3,
-            "named tuple field name must be an identifier",
+            "use tq.tuple(x, y) for a positional tuple",
         ),
         (
             "local x = tq.tuple{Item.amount, Item.amount}",
             3,
-            "named tuple field name must be an identifier",
+            "use tq.tuple(x, y) for a positional tuple",
         ),
     ];
     let mut failures = Vec::new();
@@ -3523,6 +3599,123 @@ fn lua_shape_errors_stay_at_the_declaration_and_leave_other_records_intact() {
             || !errors[0]["path"]
                 .as_str()
                 .is_some_and(|path| path.ends_with("/demo/model.lua"))
+        {
+            failures.push(format!("{statement}: {errors:?}"));
+        } else {
+            metric(&report, "core", "after");
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn set_operators_use_metric_populations_and_typed_singletons() {
+    let source = r#"local tq=require('typeql')
+local p=tq.namespace('ops')
+p.Item=tq.dimension()
+local Item=p.Item:with_namespace(p)
+tq.use(p)
+Item:declare('id',tq.Integer,{inverse=true})
+Item:declare('amount',tq.Number|nil)
+local physical=tq.catalog{schema=Item,rows={{id=1,amount=0},{id=2}}}
+Item:from(physical,function(read)
+  local out=read:with_namespace(tq.file_namespace('decoded'))
+  local input=read:with_namespace(physical.columns)
+  out.id=input.id
+  out.amount=input.amount
+  return out
+end,{identity='id'})
+local totals=tq.Unit:with_namespace(p)
+totals.intersect=(Item.amount & Item):count()
+totals.product=(Item.amount * Item):count()
+totals.reversed=(Item * Item.amount):count()
+return tq.Unit"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let query = model.command(&["sql"]);
+    assert!(
+        query.status.success(),
+        "{}",
+        String::from_utf8_lossy(&query.stderr)
+    );
+    let sql = String::from_utf8(query.stdout).unwrap();
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables":[],"queries":[{"name":"set operands use defined facts","sql":sql,"parameters":[],
+            "expected":[{"intersect":1,"product":2,"reversed":2}]}]}),
+            false
+        ),
+        1
+    );
+
+    let source = "local tq=require('typeql'); return tq.Integer & tq.value(tq.Integer,1)";
+    let singleton = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&singleton.rebuild(), &[]);
+    let inspection = singleton.command(&["inspect", "demo/model.lua", "--json"]);
+    assert!(
+        inspection.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspection.stderr)
+    );
+    let inspection: Value = serde_json::from_slice(&inspection.stdout).unwrap();
+    assert_eq!(inspection["dimension"]["type"]["name"], "1 & Integer");
+}
+
+#[test]
+fn metric_publication_reports_documentation_once() {
+    let source = format!(
+        r#"{SETUP}
+--- Source fallback
+Item:declare('amount', tq.Number, {{doc='Explicit amount'}})
+return true"#
+    );
+    let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
+    assert_errors(&report, &[]);
+    let amount = metric(&report, "core", "amount");
+    let metadata = report["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|name| name[2]["cell"] == amount)
+        .unwrap()[2]["metadata"]
+        .as_object()
+        .unwrap();
+    assert_eq!(metadata["doc"], "Explicit amount");
+    assert!(!metadata.contains_key("explicit_doc"), "{metadata:?}");
+}
+
+#[test]
+fn only_project_loaders_grant_file_context_to_lua_chunks() {
+    let cases = [
+        ("local read = assert(load(\"local tq = require('typeql'); tq.use('core')\")); read()", "tq.use must be called at file top level"),
+        ("local forced = assert(load(\"local tq = require('typeql'); tq.use('core')\", '@' .. root .. '/demo/real.lua')); forced()", "tq.use must be called at file top level"),
+        ("ns.unloaded = assert(load(\"return 1\", '@' .. root .. '/demo/not_loaded.lua'))", "model exports require a Lua function from a file"),
+        ("ns.forged = assert(load(\"return 1\", '@' .. root .. '/demo/real.lua'))", "model exports require a Lua function from a file"),
+        ("coroutine.wrap(tq.use)('core')", "tq.use must be called at file top level"),
+    ];
+    let mut failures = Vec::new();
+    for (statement, expected) in cases {
+        let source = format!(
+            r#"{SETUP}
+Item:declare('amount', tq.Number)
+ns.real = require('demo.real')
+local root = os.getenv('TYPEQL_ROOT')
+{statement}
+Item.after = 7
+return true"#
+        );
+        let model = Model::new(&[
+            ("demo/model.lua", &source),
+            ("demo/real.lua", "return function(v) return v or 1 end"),
+            ("demo/not_loaded.lua", "return true"),
+        ]);
+        let report = model.rebuild();
+        let errors = report["errors"].as_array().unwrap();
+        if !messages(&report["errors"]).eq([expected])
+            || !errors[0]["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("/demo/model.lua")
         {
             failures.push(format!("{statement}: {errors:?}"));
         } else {

@@ -213,8 +213,7 @@ impl Graph {
                             kind: NameKind::Export,
                             publication: Publication {
                                 definition: location.clone(),
-                                doc: None,
-                                explicit_doc: None,
+                                doc: PublicationDoc::Undocumented,
                             },
                         },
                     )

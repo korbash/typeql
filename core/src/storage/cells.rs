@@ -312,7 +312,7 @@ mod tests {
             &Name {
                 metadata: NameMetadata::new(
                     NameOwner::from_module("@sdk"),
-                    NameProvenance::Builtin { definition: None, description: None },
+                    NameProvenance::Builtin { definition: None },
                 ),
                 ..binding.clone()
             },

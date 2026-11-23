@@ -17,7 +17,6 @@ pub enum DimensionInput {
         #[serde(rename = "$typeql_cell")]
         cell: CellId,
     },
-    Set(Box<SetSyntax>),
     Builtin {
         #[serde(rename = "$typeql_builtin")]
         builtin: BuiltinName,
@@ -32,15 +31,6 @@ pub enum DimensionInput {
         literal: Box<ScalarSyntax>,
     },
     Address(String),
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct SetSyntax {
-    #[serde(rename = "$typeql_set")]
-    pub(crate) operator: SetOperator,
-    pub(crate) left: Option<DimensionInput>,
-    pub(crate) right: Option<DimensionInput>,
 }
 
 pub use crate::semantic_plan::identity::BuiltinKind as BuiltinName;
@@ -236,7 +226,9 @@ impl LuaArgument {
     pub(crate) fn witness_form(&self) -> WitnessForm {
         match self {
             Self::Reference(_) | Self::Dimension(_) => WitnessForm::Symbolic,
-            Self::Scalar(syntax) if !syntax.unit && matches!(syntax.value, LuaDatum::Null) => WitnessForm::Null,
+            Self::Scalar(syntax) if !syntax.unit && matches!(syntax.value, LuaDatum::Null) => {
+                WitnessForm::Null
+            }
             Self::Scalar(syntax) if syntax.datum().scalar_builtin().is_ok() => WitnessForm::Unit,
             _ => WitnessForm::Invalid,
         }
@@ -250,9 +242,8 @@ impl LuaArgument {
     }
 
     pub(crate) fn is_null(&self) -> bool {
-        self.scalar().is_some_and(|value| {
-            !value.requires_cell() && matches!(value.value, LuaDatum::Null)
-        })
+        self.scalar()
+            .is_some_and(|value| !value.requires_cell() && matches!(value.value, LuaDatum::Null))
     }
 
     pub(crate) fn reference(&self) -> Option<&DimensionInput> {
@@ -317,6 +308,17 @@ pub(crate) enum SdkOperator {
         names: Option<LuaArgument>,
         argument_count: usize,
     },
+    SetOperation {
+        operator: SetOperator,
+        left: LuaArgument,
+        right: LuaArgument,
+    },
+    Length {
+        symbol_kind: SymbolKind,
+    },
+    UnsupportedOperator {
+        operator: String,
+    },
     UnpublishedDimension,
     NamedProduct {
         fields: LuaArgument,
@@ -325,8 +327,12 @@ pub(crate) enum SdkOperator {
         namespace: Option<String>,
         fields: Option<String>,
     },
-    UnknownApi { member: String },
-    Invalid { message: String },
+    UnknownApi {
+        member: String,
+    },
+    Invalid {
+        message: String,
+    },
     Witness {
         value: LuaArgument,
     },
@@ -360,6 +366,9 @@ impl SdkOperator {
             Self::OneOf { .. } => "one_of",
             Self::Tuple { .. } => "tuple",
             Self::Image { .. } => "image",
+            Self::SetOperation { .. } => "set operation",
+            Self::Length { .. } => "Lua length",
+            Self::UnsupportedOperator { .. } => "Lua operator",
             Self::UnpublishedDimension => "unpublished_dimension",
             Self::NamedProduct { .. } => "named_product",
             Self::WithFieldsIn { .. } => "with_fields_in",
@@ -370,6 +379,29 @@ impl SdkOperator {
             Self::BindingCatalog { .. } => "binding_catalog",
             Self::BindingRead { .. } => "binding_read",
             Self::BindingFrom { .. } => "binding_from",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SymbolKind {
+    Dimension,
+    Fact,
+    Metric,
+    Namespace,
+    #[serde(rename = "physical source")]
+    PhysicalSource,
+}
+
+impl SymbolKind {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Dimension => "dimension",
+            Self::Fact => "fact",
+            Self::Metric => "metric",
+            Self::Namespace => "namespace",
+            Self::PhysicalSource => "physical source",
         }
     }
 }
@@ -403,7 +435,7 @@ pub(crate) struct BinaryConstruction {
 pub(crate) struct UnaryConstruction {
     #[serde(flatten)]
     pub(crate) site: ExpressionSite,
-    pub(crate) value: DimensionInput,
+    pub(crate) value: LuaArgument,
     pub(crate) operator: crate::formula::Operator,
 }
 
@@ -475,7 +507,6 @@ pub(crate) struct MetricPublication {
     pub(crate) access_path: Option<String>,
     pub(crate) name: String,
     pub(crate) domain: DimensionInput,
-    pub(crate) doc: Option<String>,
     pub(crate) location: DeclarationLocation,
 }
 

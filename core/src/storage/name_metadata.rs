@@ -175,8 +175,28 @@ pub struct NameMetadata {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Publication {
     pub definition: DeclarationLocation,
-    pub doc: Option<String>,
-    pub explicit_doc: Option<String>,
+    pub doc: PublicationDoc,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum PublicationDoc {
+    #[default]
+    Undocumented,
+    Source(String),
+    Explicit(String),
+}
+
+impl PublicationDoc {
+    pub(crate) fn source(doc: Option<String>) -> Self {
+        doc.map_or(Self::Undocumented, Self::Source)
+    }
+
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Undocumented => None,
+            Self::Source(text) | Self::Explicit(text) => Some(text),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,7 +238,6 @@ pub(crate) enum NameProvenance {
     ImplementationInput,
     Builtin {
         definition: Option<DeclarationLocation>,
-        description: Option<String>,
     },
     #[cfg(test)]
     Fixture(super::test_support::FixtureName),
@@ -233,8 +252,6 @@ pub(super) struct ReportedNameMetadata<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     doc: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    explicit_doc: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     diagnostic: Option<&'a DiagnosticSite>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<&'a str>,
@@ -248,8 +265,6 @@ pub(super) struct ReportedNameMetadata<'a> {
     export_definition: Option<&'a DeclarationLocation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    description: Option<&'a str>,
 }
 
 impl NameMetadata {
@@ -293,30 +308,20 @@ impl NameMetadata {
             NameProvenance::ImplementationInput => Some("implementation-input"),
             _ => None,
         };
-        let (reference, export, explicit_doc) = match provenance {
+        let (reference, export) = match provenance {
             NameProvenance::Declaration {
                 reference,
-                publication,
                 exported_at,
                 ..
-            } => (
-                Some(reference.as_str()),
-                exported_at.as_ref(),
-                publication.explicit_doc.as_deref(),
-            ),
-            NameProvenance::Export { publication, .. } => (
-                None,
-                Some(&publication.definition),
-                publication.explicit_doc.as_deref(),
-            ),
-            _ => (None, None, None),
+            } => (Some(reference.as_str()), exported_at.as_ref()),
+            NameProvenance::Export { publication, .. } => (None, Some(&publication.definition)),
+            _ => (None, None),
         };
         ReportedNameMetadata {
             declared_by: self.owner(),
             declaration_phase: self.origin.phase,
             definition: self.definition(),
             doc: self.doc(),
-            explicit_doc,
             diagnostic: self.diagnostic(),
             scope: self
                 .diagnostic_subject()
@@ -330,10 +335,6 @@ impl NameMetadata {
             import_locations: self.imports(),
             export_definition: export,
             kind,
-            description: match provenance {
-                NameProvenance::Builtin { description, .. } => description.as_deref(),
-                _ => None,
-            },
         }
     }
 
@@ -388,18 +389,8 @@ impl NameMetadata {
         self.provenance.doc()
     }
 
-    pub(crate) fn explicit_doc(&self) -> Option<&str> {
-        match &self.provenance {
-            NameProvenance::Declaration { publication, .. }
-            | NameProvenance::Export { publication, .. } => publication.explicit_doc.as_deref(),
-            #[cfg(test)]
-            NameProvenance::Fixture(fixture) => fixture.explicit_doc.as_deref(),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn set_doc(&mut self, doc: Option<String>) {
-        self.provenance.set_doc(doc);
+    pub(crate) fn refresh_source_doc(&mut self, next: Option<String>) -> bool {
+        self.provenance.refresh_source_doc(next)
     }
 
     pub(crate) fn diagnostic(&self) -> Option<&DiagnosticSite> {
@@ -455,7 +446,6 @@ impl NameMetadata {
             } => {
                 *exported_at = Some(publication.definition);
                 declaration.doc = publication.doc;
-                declaration.explicit_doc = publication.explicit_doc;
             }
             _ => {
                 self.provenance = NameProvenance::Export {
@@ -522,7 +512,7 @@ impl NameProvenance {
     fn doc(&self) -> Option<&str> {
         match self {
             Self::Declaration { publication, .. } | Self::Export { publication, .. } => {
-                publication.doc.as_deref()
+                publication.doc.text()
             }
             Self::CallResult { declaration } => declaration.as_deref().and_then(Self::doc),
             #[cfg(test)]
@@ -531,17 +521,21 @@ impl NameProvenance {
         }
     }
 
-    fn set_doc(&mut self, next: Option<String>) {
+    fn refresh_source_doc(&mut self, next: Option<String>) -> bool {
         match self {
             Self::Declaration { publication, .. } | Self::Export { publication, .. } => {
-                publication.doc = next
+                let next = PublicationDoc::source(next);
+                if matches!(publication.doc, PublicationDoc::Explicit(_)) || publication.doc == next
+                {
+                    return false;
+                }
+                publication.doc = next;
+                true
             }
             Self::CallResult {
                 declaration: Some(declaration),
-            } => declaration.set_doc(next),
-            #[cfg(test)]
-            Self::Fixture(fixture) => fixture.doc = next,
-            _ => {}
+            } => declaration.refresh_source_doc(next),
+            _ => false,
         }
     }
 

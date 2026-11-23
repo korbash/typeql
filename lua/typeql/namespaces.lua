@@ -10,6 +10,7 @@ local registry={}
 local callable_exports={}
 local file_imports={}
 local methods={}
+local sets=require('typeql.dimensions.set')
 local function D() return require('typeql.dimensions.core') end
 local function copy(t) local out={};for k,v in pairs(t or {}) do out[k]=v end;return out end
 function M.begin_request() file_imports={};registry={} end
@@ -40,7 +41,7 @@ local function object_member(ns,key,on_call)
 end
 function M.restore(state)
   state.published={}
-  local value=setmetatable({}, {
+  local value=setmetatable({}, sets.install_operators({
     __index=function(self,key)
       if not declarations.text(key) then return declarations.invalid('namespace object name must be a string') end
       local method=methods[key]
@@ -59,7 +60,7 @@ function M.restore(state)
       local ns=spaces[self];local where=D().scope.location()
       local valid=declarations.export(self,name,value,where)
       if valid and ns.published[name]==nil then ns.published[name]=type(value)=='function' and value or true end
-    end,__metatable=false})
+    end,__metatable=false},'namespace'))
   spaces[value]=state;registry[state.name]=value
   return value
 end
@@ -86,21 +87,21 @@ M.file_namespace=native.file_context(function(path)
   return M.namespace(path)
 end)
 M.set_default_namespace=native.file_default(function(path,top_level,ns)
+  if type(path)=='table' then return declarations.invalid(path.message,path.site) end
   declarations.default_namespace(path,top_level,ns)
 end)
 local function as_view(value)
-  if type(value)=='string' then value=M.namespace(value) end
   local ns=spaces[value]
   if ns then return {namespace=ns.name,views=J.array()} end
   return views[value]
 end
-local view_mt={
+local view_mt=sets.install_operators({
   __index=function(self,name)
     return declarations.invalid_read(self,methods[name],'cannot read objects through a namespace view')
   end,
   __newindex=function() declarations.invalid('namespace views are immutable') end,
   __metatable=false,
-}
+},'namespace')
 local function view(value,options)
   local state=as_view(value)
   if not state then return declarations.invalid('expected a namespace or namespace view') end
@@ -126,6 +127,11 @@ function M.source_columns(source)
   views[object]={source=source,views=J.array()};return object
 end
 local function normalize(value,options)
+  if type(value)=='string' then
+    local err=native.namespace_name(value)
+    if err then return nil,err end
+    value=M.namespace(value)
+  end
   local state=as_view(value)
   if not state or not state.namespace then return nil,'expected a namespace or namespace view' end
   if options~=nil then
@@ -160,10 +166,10 @@ function methods:include(value)
 end
 function methods:with_fields_in(fields)
   local destination=declarations.field_destination(self,fields,D().scope.location())
-  return setmetatable({}, {__index=function()
+  return setmetatable({}, sets.install_operators({__index=function()
     return declarations.invalid('cannot read objects through with_fields_in')
   end,__newindex=function(_,name,value)
     declarations.export(self,name,value,D().scope.location(),destination)
-  end,__metatable=false})
+  end,__metatable=false},'namespace'))
 end
 return M

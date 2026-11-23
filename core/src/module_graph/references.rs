@@ -1,6 +1,6 @@
 //! Transient syntax addresses and immutable cell references.
 use super::*;
-use crate::lua_boundary::{DimensionInput, SetBound, SetSyntax};
+use crate::lua_boundary::{DimensionInput, SetBound};
 use crate::storage::CellInput;
 pub(crate) fn check_references(references: &[String]) -> Result<()> {
     crate::context::with(|c| {
@@ -65,7 +65,6 @@ impl Graph {
         match reference {
             DimensionInput::Name { key } => Ok(CellInput::Name(key)),
             DimensionInput::Cell { cell } => Ok(CellInput::Cell(cell)),
-            DimensionInput::Set(syntax) => Ok(CellInput::Cell(self.set_syntax(*syntax)?)),
             DimensionInput::Builtin { .. }
             | DimensionInput::Refinement(_)
             | DimensionInput::Literal { .. }
@@ -102,24 +101,6 @@ impl Graph {
             CellInput::Name(key) => self.named_input(key),
             CellInput::Cell(cell) => Ok(cell),
         }
-    }
-
-    fn set_syntax(&self, syntax: SetSyntax) -> Result<CellId> {
-        if syntax.operator == crate::lua_boundary::SetOperator::NamedProduct {
-            return Err("named product expects a table".into());
-        }
-        let mut cells = vec![self.syntax_cell(syntax.left.ok_or("set expression needs a left operand")?)?];
-        if let Some(right) = syntax.right {
-            cells.push(self.syntax_cell(right)?);
-        }
-        // Normalize the result type without erasing the expression that created it.
-        complete(CellFormula {
-            operation: Operation::SetExpression {
-                operator: syntax.operator,
-                fields: Vec::new(),
-            },
-            inputs: cells.into_iter().map(CellInput::Cell).collect(),
-        })
     }
 
     /// Diagnose the current immutable result.

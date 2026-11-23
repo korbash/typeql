@@ -423,7 +423,14 @@ function M.binary(left,right,operator)
   return node('binary',{left=argument(left),right=argument(right),operator=operator})
 end
 function M.unary(value,operator)
-  return node('unary',{value=M.reference(value),operator=operator})
+  return node('unary',{value=argument(value),operator=operator})
+end
+function M.set_operation(operator,left,right)
+  return node('sdk',{name='set_operation',operator=operator,left=argument(left),right=argument(right)},'Result')
+end
+function M.length(kind) return node('sdk',{name='length',symbol_kind=kind}) end
+function M.unsupported_operator(operator)
+  return node('sdk',{name='unsupported_operator',operator=operator})
 end
 function M.call(value,...)
   local args=table.pack(...)

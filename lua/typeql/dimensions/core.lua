@@ -71,6 +71,7 @@ function methods.materialized_as(receiver,site,_,storage)
   return require('typeql.runtime.declarations').materialized_as(receiver,storage,site)
 end
 local publish=require('typeql.native').file_access(function(path,receiver,name,value)
+  if type(path)=='table' then return require('typeql.runtime.declarations').invalid(path.message,path.site) end
   local q=qualified[receiver];local domain=q and q.receiver or receiver
   return require('typeql.runtime.declarations').publish_metric(domain,name,value,q and q.namespace,path,q~=nil)
 end)
@@ -114,12 +115,9 @@ expr_mt.__newindex=M.publish
 decl_mt.__index=M.member
 decl_mt.__tostring=function(x) return tostring(es[x].domain)..'.'..tostring(es[x].name) end
 decl_mt.__newindex=expr_mt.__newindex
+sets.install_operators(fact_mt,'fact')
 for _,mt in ipairs{expr_mt,decl_mt} do
-  for symbol,name in pairs{['+']='__add',['-']='__sub',['*']='__mul',['/']='__div',['..']='__concat'} do
-    mt[name]=function(a,b) return require('typeql.runtime.declarations').binary(a,b,symbol) end
-  end
-  mt.__len=function() return require("typeql.runtime.declarations").invalid("cannot take the Lua length of a symbolic metric") end
-  mt.__unm=function(value) return require('typeql.runtime.declarations').unary(value,'-') end
+  sets.install_operators(mt,'metric')
   mt.__call=function(value,...) return require('typeql.runtime.declarations').call(value,...) end
 end
 function M.tuple(...) return require("typeql.runtime.declarations").tuple(...) end

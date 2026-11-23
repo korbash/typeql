@@ -26,7 +26,7 @@ mod name_metadata;
 pub use name_metadata::{CellDiagnostic, NameMetadata};
 pub(crate) use name_metadata::{
     DiagnosticCode, DiagnosticSite, DiagnosticSubject, ImportLocation, NameKind, NameOwner,
-    NameProvenance, Publication, RelatedLocation,
+    NameProvenance, Publication, PublicationDoc, RelatedLocation,
 };
 mod ordered;
 mod source;
@@ -106,7 +106,7 @@ impl Store {
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 64; // Local dimension provenance is derived from saved recipes.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 34; // Integer sums, strict builder options and scalar display.
+pub(crate) const SEMANTICS_VERSION: u32 = 35; // Validate Lua operators and file scope at the declaration boundary.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");

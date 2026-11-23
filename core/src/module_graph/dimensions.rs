@@ -105,8 +105,7 @@ impl Graph {
                             exported_at: None,
                             publication: Publication {
                                 definition: location.clone(),
-                                doc: c.store.name_documentation(location, None)?,
-                                explicit_doc: None,
+                                doc: PublicationDoc::source(c.store.source_documentation(location)?),
                             },
                         },
                     ),

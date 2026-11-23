@@ -39,14 +39,10 @@ impl Store {
             .insert(path.into(), analysis.clone());
         Ok(Some(analysis))
     }
-    pub(crate) fn name_documentation(
+    pub(crate) fn source_documentation(
         &self,
         location: &DeclarationLocation,
-        explicit: Option<&str>,
     ) -> Result<Option<String>> {
-        if let Some(explicit) = explicit {
-            return Ok(Some(explicit.into()));
-        }
         Ok(self.analyze_source(&location.path)?.and_then(|analysis| {
             analysis
                 .tokens
@@ -94,13 +90,8 @@ impl Store {
             };
             let byte = map_source_byte(&edits, after, *byte, false, false, false);
             let line = next_starts.partition_point(|start| *start <= byte);
-            let doc = candidate
-                .metadata
-                .explicit_doc()
-                .map(str::to_owned)
-                .or_else(|| b.documentation.get(&line).cloned());
-            if candidate.metadata.doc() != doc.as_deref() {
-                candidate.metadata.set_doc(doc);
+            let doc = b.documentation.get(&line).cloned();
+            if candidate.metadata.refresh_source_doc(doc) {
                 self.cell_update_name_metadata(&key, candidate)?;
             }
         }
@@ -625,8 +616,7 @@ mod propagation_tests {
                             path: path.to_string_lossy().into_owned(),
                             line,
                         },
-                        doc: Some("alias".into()),
-                        explicit_doc: Some("alias".into()),
+                        doc: PublicationDoc::Explicit("alias".into()),
                     },
                 },
             ),

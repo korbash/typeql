@@ -4888,3 +4888,12 @@ SQL-фикстура constants показывает компоненты кор�
 - `typed_literals_keep_their_saved_carrier_and_sql_representation` переводит
   проверку даты в явное `is(tq.value(...))`. Аргумент остаётся одним фактом,
   сохраняя каноническую форму и типизированное сравнение.
+
+- `lua_shape_errors_stay_at_the_declaration_and_leave_other_records_intact`
+  сохраняет точный список и позицию диагностики, а также проверку следующей
+  декларации. Для таблицы позиционных аргументов `tq.tuple` ожидается
+  `use tq.tuple(x, y) for a positional tuple`.
+- `only_project_loaders_grant_file_context_to_lua_chunks` проверяет объявление
+  после ошибки в каждом случае. Динамический чанк не становится файлом для
+  `tq.use` или экспорта функции при совпадении имени чанка с именем файла.
+  Отдельно проверен вызов `coroutine.wrap(tq.use)`.

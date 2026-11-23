@@ -7,7 +7,7 @@ use crate::storage::{CellInput, CellNameKey};
 
 impl Graph {
     pub(super) fn publish_field(&mut self, field: FieldPublication) -> Result<()> {
-        let FieldPublication { mut declaration, returns, domain_location, options } = field;
+        let FieldPublication { declaration, returns, domain_location, options } = field;
         let site = crate::lua_boundary::ExpressionSite {
             reference: declaration.reference.clone(),
             location: Some(declaration.location.clone()),
@@ -43,8 +43,7 @@ impl Graph {
             self.values.insert(declaration.reference, AddressValue::Cell(result));
             return Ok(());
         }
-        declaration.doc = doc;
-        self.publish_metric(declaration, true, domain_location, |_, key, domain| {
+        self.publish_metric(declaration, true, domain_location, doc, |_, key, domain| {
             Ok(CellFormula {
                 operation: Operation::SourceField {
                     key: key.clone(),
@@ -87,7 +86,7 @@ impl Graph {
                 self.publish_display_value(formula)?;
             }
         } else {
-            self.publish_metric(formula.declaration, false, None, |graph, _, domain| {
+            self.publish_metric(formula.declaration, false, None, None, |graph, _, domain| {
                 let body = graph.syntax_cell(formula.formula.reference)?;
                 Ok(CellFormula {
                     operation: Operation::Formula { unique: false },
@@ -167,6 +166,7 @@ impl Graph {
         declaration: MetricPublication,
         field: bool,
         domain_location: Option<DeclarationLocation>,
+        explicit_doc: Option<String>,
         build: impl FnOnce(&Self, &MetricDeclKey, CellId) -> Result<CellFormula>,
     ) -> Result<()> {
         let MetricPublication {
@@ -174,7 +174,6 @@ impl Graph {
             namespace,
             name,
             domain,
-            doc,
             location,
             access_path,
             qualified,
@@ -237,8 +236,10 @@ impl Graph {
                         exported_at: None,
                         publication: Publication {
                             definition: location.clone(),
-                            doc: c.store.name_documentation(&location, doc.as_deref())?,
-                            explicit_doc: field.then_some(doc).flatten(),
+                            doc: match explicit_doc {
+                                Some(text) => PublicationDoc::Explicit(text),
+                                None => PublicationDoc::source(c.store.source_documentation(&location)?),
+                            },
                         },
                     },
                 );

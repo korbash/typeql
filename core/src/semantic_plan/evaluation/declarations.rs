@@ -4,6 +4,10 @@ use crate::formula::ExpressionKind;
 use crate::formula::Metadata;
 use crate::metric_properties::Properties;
 use crate::semantic_plan::{identity::BaseIdentity, values::SetPlan};
+fn is_defined(value: &Completed) -> bool {
+    matches!(value.value, Value::Set { plan: SetPlan::Defined(_), .. })
+}
+
 fn set_type(value: &Completed) -> Result<Type> {
     match &value.r#type {
         StaticType::Set(dtype) | StaticType::Literal(dtype) => Ok(dtype.clone()),
@@ -138,7 +142,11 @@ impl Evaluator {
                     SetOperator::PublicUnion => {
                         let left = dtype(0)?;
                         let right = dtype(1)?;
-                        let union = left.public_union(&right, self.builtins.require("Null")?)?;
+                        let null = self.builtins.require("Null")?;
+                        if &left != null && &right != null && inputs.iter().any(|(_, value)| is_defined(value)) {
+                            return Err("| accepts base dimensions, products and their unions; use intersection for derived dimensions".into());
+                        }
+                        let union = left.public_union(&right, null)?;
                         let source = Source::Union(
                             inputs
                                 .iter()
@@ -148,8 +156,16 @@ impl Evaluator {
                         (union, Some(source))
                     }
                     SetOperator::Intersection => {
-                        let right = dtype(1)?;
-                        (dtype(0)?.intersection(&right)?, None)
+                        let left = input(0)?;
+                        let right = input(1)?;
+                        let source = if is_defined(&left.1) {
+                            Some(self.defined_intersection(left.0, right.0, fetch)?)
+                        } else if is_defined(&right.1) {
+                            Some(self.defined_intersection(right.0, left.0, fetch)?)
+                        } else {
+                            None
+                        };
+                        (dtype(0)?.intersection(&dtype(1)?)?, source)
                     }
                     SetOperator::Product => {
                         let right = dtype(1)?;

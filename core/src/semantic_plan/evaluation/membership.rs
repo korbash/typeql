@@ -7,6 +7,33 @@ use crate::{
 };
 use cell_operation::{Argument as Syntax, Datum, TableKey};
 impl Evaluator {
+    pub(super) fn defined_intersection(
+        &mut self,
+        receiver: CellId,
+        target: CellId,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Source> {
+        if receiver == target {
+            return Ok(Source::Input(receiver));
+        }
+        let arguments = vec![Syntax::Dimension(1)];
+        let formula = CellFormula {
+            operation: Operation::Call {
+                method: Method::Is,
+                arguments: arguments.clone(),
+            },
+            inputs: vec![CellInput::Cell(receiver), CellInput::Cell(target)],
+        };
+        let predicate = self.membership_call(&formula, false, &arguments, fetch)?;
+        let Value::Metric(predicate) = predicate.value else {
+            return Err("set intersection requires a membership predicate".into());
+        };
+        Ok(Source::Filter {
+            input: Box::new(Source::Input(receiver)),
+            predicate: predicate.expression,
+        })
+    }
+
     pub(super) fn filtered_domain(
         &mut self,
         receiver: &Input,
@@ -161,7 +188,9 @@ impl Evaluator {
                 super::super::identity::BuiltinKind::Unit,
             )),
         };
-        let properties = crate::metric_properties::Properties { nullable: output.nullable };
+        let properties = crate::metric_properties::Properties {
+            nullable: output.nullable,
+        };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
