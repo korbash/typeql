@@ -185,8 +185,6 @@ fn constant(
                 expression,
                 properties: Properties {
                     nullable: false,
-                    unused: false,
-                    unused_origins: None,
                 },
                 unique: false,
             }),
@@ -485,8 +483,6 @@ fn coalesce_null_fallback_retains_domain_and_distinct_formula_hashes() {
                     expression: null_expr,
                     properties: Properties {
                         nullable: true,
-                        unused: false,
-                        unused_origins: None,
                     },
                     unique: false,
                 }),
@@ -643,8 +639,6 @@ fn saved_conditionals_preserve_false_zero_empty_and_null_else_paths() {
                         expression,
                         properties: Properties {
                             nullable: condition.is_null(),
-                            unused: false,
-                            unused_origins: None,
                         },
                         unique: false,
                     }),
@@ -674,8 +668,6 @@ fn saved_conditionals_preserve_false_zero_empty_and_null_else_paths() {
                         expression,
                         properties: Properties {
                             nullable: false,
-                            unused: false,
-                            unused_origins: None,
                         },
                         unique: false,
                     }),
@@ -1061,8 +1053,6 @@ fn direct_input_saved_chain_compiles_like_the_flat_owned_plan_with_local_inputs(
                     expression,
                     properties: Properties {
                         nullable: false,
-                        unused: false,
-                        unused_origins: None,
                     },
                     unique: false,
                 }),
@@ -1644,8 +1634,6 @@ fn saved_basic_operations_share_types_plans_and_primary_errors_with_local_inputs
                     expression: expression.clone(),
                     properties: Properties {
                         nullable: value.is_null(),
-                        unused: false,
-                        unused_origins: None,
                     },
                     unique: false,
                 }),

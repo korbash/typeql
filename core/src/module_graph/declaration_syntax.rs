@@ -21,14 +21,7 @@ pub(super) fn options<'a>(argument: &'a LuaArgument, message: &str) -> Result<&'
 }
 
 pub(super) fn option_names(entries: &Entries, accepted: &[&str], context: &str) -> Result<()> {
-    for key in entries.keys() {
-        match key {
-            TableKey::Name(name) if accepted.contains(&name.as_str()) => {}
-            TableKey::Name(name) => return Err(format!("unknown {context} option {name}").into()),
-            _ => return Err(format!("{context} options require string keys").into()),
-        }
-    }
-    Ok(())
+    crate::semantics::option_names(entries.keys(), accepted, context)
 }
 
 pub(super) fn dense_list<'a>(entries: &'a Entries, message: &str) -> Result<Vec<&'a LuaArgument>> {

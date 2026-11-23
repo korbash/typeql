@@ -148,10 +148,11 @@ fn result_type(
     if matches!(method, Method::Count | Method::Uniq) {
         return Ok(integer.clone());
     }
-    if matches!(method, Method::Min | Method::Max)
-        || method == Method::Sum && input.subtype(integer)?
-    {
+    if matches!(method, Method::Min | Method::Max) {
         return Ok(input);
+    }
+    if method == Method::Sum && input.subtype(integer)? {
+        return Ok(integer.clone());
     }
     temporal.unwrap_or(number).without_null(null)
 }

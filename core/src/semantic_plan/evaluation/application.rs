@@ -5,7 +5,7 @@ use crate::{
     formula::Metadata,
     semantic_plan::{application as kernel, domains::Domain, membership::Population, Lookup},
 };
-use cell_operation::{Argument as Syntax, Datum, TableKey};
+use cell_operation::{Argument as Syntax, Datum};
 impl Evaluator {
     pub(super) fn lookup_call(
         &mut self,
@@ -61,15 +61,11 @@ impl Evaluator {
                 [_] => false,
                 [_, options] if options.is_null() => false,
                 [_, options] if options.table().is_some() => {
-                    let options = options.table().unwrap();
-                    match options
-                        .get(&TableKey::Name("fallback".into()))
-                        .and_then(Syntax::value)
-                        .and_then(Datum::as_str)
-                    {
-                        None if options.is_empty() => false,
-                        Some("next") if options.len() == 1 => true,
-                        Some("none") if options.len() == 1 => false,
+                    options.validate_option_names(&["fallback"], "asof")?;
+                    match options.option("fallback").filter(|value| !value.is_null()) {
+                        None => false,
+                        Some(value) if value.value().and_then(Datum::as_str) == Some("next") => true,
+                        Some(value) if value.value().and_then(Datum::as_str) == Some("none") => false,
                         _ => return Err("asof fallback must be 'next' or 'none'".into()),
                     }
                 }
@@ -335,10 +331,6 @@ impl Evaluator {
         )?;
         let mut properties = plan.properties.clone();
         properties.nullable = output.analysis.nullable;
-        if output.analysis.empty {
-            properties.unused = false;
-            properties.unused_origins = None;
-        }
         let unique = plan.unique
             && !properties.nullable
             && match &receiver.value {

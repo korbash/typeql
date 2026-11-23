@@ -1,6 +1,23 @@
 //! Formula result typing and projection rules for the dimension front end.
 use crate::semantic_plan::Type;
 use crate::sets::Component;
+use crate::storage::cell_operation::TableKey;
+
+pub(crate) fn option_names<'a>(
+    keys: impl IntoIterator<Item = &'a TableKey>,
+    accepted: &[&str],
+    context: &str,
+) -> Result<(), crate::CoreError> {
+    for key in keys {
+        match key {
+            TableKey::Name(name) if accepted.contains(&name.as_str()) => {}
+            TableKey::Name(name) => return Err(format!("unknown {context} option {name}").into()),
+            _ => return Err(format!("{context} options require string keys").into()),
+        }
+    }
+    Ok(())
+}
+
 pub(crate) struct BinaryType<'a> {
     pub operator: Option<crate::formula::Operator>,
     pub left: &'a Type,

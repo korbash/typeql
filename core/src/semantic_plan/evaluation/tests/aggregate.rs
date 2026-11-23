@@ -415,8 +415,6 @@ fn value(
                 expression,
                 properties: Properties {
                     nullable,
-                    unused: false,
-                    unused_origins: None,
                 },
                 unique: false,
             }),
@@ -630,8 +628,6 @@ fn aggregate_presentation_preserves_pre_group_filters_and_fact_counts() {
                     expression,
                     properties: Properties {
                         nullable,
-                        unused: false,
-                        unused_origins: None,
                     },
                     unique: false,
                 }),

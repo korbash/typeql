@@ -20,6 +20,7 @@ impl Evaluator {
         if options.table().is_none() {
             return Err("top expects an options table".into());
         }
+        options.validate_option_names(&["by", "limit", "other"], "top")?;
         let by = options.option("by").ok_or("top requires by")?;
         let limit = options.option("limit").map_or(Ok(10), |value| {
             value
@@ -81,7 +82,7 @@ impl Evaluator {
                 input_source: Some(source.clone()),
             },
         }));
-        let properties = inferred_properties(plan.shape, other.nullable, &inputs);
+        let properties = crate::metric_properties::Properties { nullable: other.nullable };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: plan.shape,

@@ -436,8 +436,6 @@ impl Evaluator {
                         expression,
                         properties: Properties {
                             nullable,
-                            unused: false,
-                            unused_origins: None,
                         },
                         unique,
                     }),
@@ -491,7 +489,7 @@ impl Evaluator {
                 if unique && nullable {
                     return Err("invertible metric cannot return null on its domain".into());
                 }
-                let unused = matches!(&body.value,Value::Metric(plan) if plan.properties.unused);
+
                 // A literal on the universal formal domain has no population.
                 // Nominal declarations retain their rows, even with literal bodies.
                 let universal = domain.tag() == "any";
@@ -507,8 +505,6 @@ impl Evaluator {
                         expression,
                         properties: Properties {
                             nullable,
-                            unused,
-                            unused_origins: None,
                         },
                         unique,
                     }),

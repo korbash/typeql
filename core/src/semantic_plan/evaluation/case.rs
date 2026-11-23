@@ -482,7 +482,7 @@ impl Evaluator {
                 kind: ExpressionKind::Case { branches, default },
             }))
         };
-        let properties = inferred_properties(crate::model::MetricShape::Scalar, nullable, &inputs);
+        let properties = crate::metric_properties::Properties { nullable };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,

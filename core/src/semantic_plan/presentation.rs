@@ -1091,10 +1091,38 @@ impl View<'_> {
                 };
                 Ok(model::Source::relation(id))
             }
-            Source::Filter { input, predicate } => {
+            Source::Filter {
+                input: filter_input,
+                predicate,
+            } => {
                 let key = self.source_key(source, formula)?;
-                let input = self.source(owner, formula, input)?;
-                let predicate = self.expression(owner, formula, predicate.clone())?;
+                let input = self.source(owner, formula, filter_input)?;
+                let predicate = match (filter_input.as_ref(), predicate) {
+                    (Source::Input(receiver), Expr::Input(predicate))
+                        if input.plan().is_none() && input.grouping().is_none() =>
+                    {
+                        let (recipe, value) = self.load(predicate)?;
+                        if matches!(
+                            value.value,
+                            Value::Metric(plan) if matches!(
+                                self.resolve_source(&plan.source, &recipe)?,
+                                Source::Group { group_key: None, .. }
+                            )
+                        ) {
+                            // An unkeyed aggregate is a metric on Unit. Read
+                            // it from its aggregation stage before filtering
+                            // the Unit population.
+                            Expr::Apply {
+                                function: *predicate,
+                                receiver: *receiver,
+                            }
+                        } else {
+                            Expr::Input(*predicate)
+                        }
+                    }
+                    _ => predicate.clone(),
+                };
+                let predicate = self.expression(owner, formula, predicate)?;
                 let predicate = if let Some(previous) = input.dimension_filter() {
                     let condition = crate::formula::Expression {
                         meta: Default::default(),

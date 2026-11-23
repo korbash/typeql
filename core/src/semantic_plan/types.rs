@@ -113,7 +113,16 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 #[derive(PartialEq, Eq)]
 enum DisplayScalar {
     Uniform(crate::model::StorageKind),
-    Mixed,
+    Mixed(BTreeSet<crate::model::StorageKind>),
+}
+
+impl DisplayScalar {
+    fn kinds(self) -> BTreeSet<crate::model::StorageKind> {
+        match self {
+            Self::Uniform(kind) => BTreeSet::from([kind]),
+            Self::Mixed(kinds) => kinds,
+        }
+    }
 }
 
 impl Type {
@@ -257,8 +266,15 @@ impl Type {
         use crate::model::StorageKind;
         Ok(self.display_scalar(day)?.map(|scalar| match scalar {
             DisplayScalar::Uniform(kind) => kind,
-            DisplayScalar::Mixed => StorageKind::String,
+            DisplayScalar::Mixed(_) => StorageKind::String,
         }))
+    }
+
+    pub(crate) fn display_scalar_kinds(
+        &self,
+        day: Option<&Self>,
+    ) -> Result<Option<BTreeSet<crate::model::StorageKind>>> {
+        Ok(self.display_scalar(day)?.map(DisplayScalar::kinds))
     }
 
     fn display_scalar(&self, day: Option<&Self>) -> Result<Option<DisplayScalar>> {
@@ -273,13 +289,17 @@ impl Type {
             }
         }
         if let Some(Node::Union { parts }) = dtype.set_node() {
-            let mut result = None;
+            let mut result: Option<DisplayScalar> = None;
             for part in parts {
                 let Some(scalar) = part.display_scalar(day)? else {
                     return Ok(None);
                 };
                 result = Some(match result {
-                    Some(current) if current != scalar => DisplayScalar::Mixed,
+                    Some(current) if current != scalar => {
+                        let mut kinds = current.kinds();
+                        kinds.extend(scalar.kinds());
+                        DisplayScalar::Mixed(kinds)
+                    }
                     _ => scalar,
                 });
             }
@@ -754,6 +774,9 @@ fn possible(term: Term<'_>) -> Result<bool> {
         atom = Some(carrier);
     }
     if let Some(fields) = product {
+        if left.is_empty()? || right.is_empty()? {
+            return Ok(false);
+        }
         let mut rectangles = vec![(left, right)];
         for dtype in &negative {
             let Some(Node::Product {
@@ -770,18 +793,31 @@ fn possible(term: Term<'_>) -> Result<bool> {
             let mut next = Vec::new();
             let nl = left.negate();
             let nr = right.negate();
-            for (left, right) in rectangles {
-                next.push((left.intersection(&nl)?, right.clone()));
-                next.push((left, right.intersection(&nr)?));
+            for (x, y) in rectangles {
+                // Exclude the rectangle in two disjoint pieces. The second
+                // piece only needs the part of x that wasn't emitted first.
+                let outside_x = x.intersection(&nl)?;
+                if !outside_x.is_empty()? {
+                    #[cfg(test)]
+                    count_test_rectangles(1);
+                    next.push((outside_x, y.clone()));
+                }
+                let outside_y = y.intersection(&nr)?;
+                if !outside_y.is_empty()? {
+                    let inside_x = x.intersection(left)?;
+                    if !inside_x.is_empty()? {
+                        #[cfg(test)]
+                        count_test_rectangles(1);
+                        next.push((inside_x, outside_y));
+                    }
+                }
+            }
+            if next.is_empty() {
+                return Ok(false);
             }
             rectangles = next;
         }
-        for (left, right) in rectangles {
-            if !left.is_empty()? && !right.is_empty()? {
-                return Ok(true);
-            }
-        }
-        return Ok(false);
+        return Ok(true);
     }
     let Some(atom) = atom else { return Ok(true) };
     if negative.contains(&atom) {
@@ -816,6 +852,40 @@ fn possible(term: Term<'_>) -> Result<bool> {
         return Ok(!excluded.into_iter().all(|excluded| excluded));
     }
     Ok(true)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_RECTANGLES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn count_test_rectangles(added: usize) {
+    TEST_RECTANGLES.with(|counter| {
+        if let Some(count) = counter.get() {
+            let total = count + added;
+            counter.set(Some(total));
+            // Fail promptly on the unpruned algorithm instead of allocating
+            // all 2^20 rectangles in a debug regression run.
+            assert!(total <= 40, "created {total} rectangles before pruning");
+        }
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn product_subtraction_prunes_empty_rectangles_during_twenty_subtractions() -> Result<()> {
+    let string = Type::builtin(BuiltinKind::String);
+    let positive = string.product(&Type::builtin(BuiltinKind::Bool));
+    let negative = string.product(&Type::builtin(BuiltinKind::Number));
+    let mut term = vec![(&positive, false)];
+    term.extend(std::iter::repeat_n((&negative, true), 20));
+    TEST_RECTANGLES.with(|counter| counter.set(Some(0)));
+    let possible = possible(term);
+    let count = TEST_RECTANGLES.with(|counter| counter.take());
+    assert!(possible?);
+    assert_eq!(count, Some(20));
+    Ok(())
 }
 
 // Non-finite strides cannot be constructed by the set declaration boundary.

@@ -22,6 +22,9 @@ impl Evaluator {
         if options.is_some_and(|v| v.table().is_none() && !v.is_null()) {
             return Err("aggregation expects an options table".into());
         }
+        if let Some(options) = options {
+            options.validate_option_names(&["by"], method.name())?;
+        }
         let key =
             self.key_argument(&inputs, options.and_then(|value| value.option("by")), fetch)?;
         let output = kernel::apply(method, receiver, key, &self.builtins)?;
@@ -31,8 +34,7 @@ impl Evaluator {
             self.builtins.require("Null")?,
             output.nullable,
         )?;
-        let properties =
-            inferred_properties(crate::model::MetricShape::Scalar, scalar.nullable, &inputs);
+        let properties = crate::metric_properties::Properties { nullable: scalar.nullable };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,

@@ -189,8 +189,6 @@ fn bind(
             })),
             properties: Properties {
                 nullable: false,
-                unused: false,
-                unused_origins: None,
             },
             unique: true,
         };
@@ -225,8 +223,6 @@ fn bind(
                 })),
                 properties: Properties {
                     nullable: field.nullable,
-                    unused: false,
-                    unused_origins: None,
                 },
                 unique: false,
             };

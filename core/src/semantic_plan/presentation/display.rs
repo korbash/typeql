@@ -146,7 +146,7 @@ impl View<'_> {
                 kind: ExpressionKind::Null {},
             })?,
             (1, Some(&kind)) if textual => self.display_text(carrier, kind)?,
-            _ if textual => self.display_call("display_scalar_text", carrier)?,
+            _ if textual => self.display_mixed_text(carrier, &scalar)?,
             _ => carrier,
         };
         let value = self.display_case(branches, default)?;
@@ -171,6 +171,15 @@ impl View<'_> {
 
     fn display_text(&mut self, carrier: usize, kind: StorageKind) -> Result<usize> {
         self.display_call(&format!("display_text_{kind}"), carrier)
+    }
+
+    fn display_mixed_text(
+        &mut self,
+        carrier: usize,
+        kinds: &BTreeSet<StorageKind>,
+    ) -> Result<usize> {
+        let suffix = kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>().join("_");
+        self.display_call(&format!("display_scalar_text_{suffix}"), carrier)
     }
 
     fn display_call(&mut self, name: &str, argument: usize) -> Result<usize> {
@@ -273,17 +282,14 @@ impl View<'_> {
             self.pullbacks.pop();
             label?
         };
-        let (label, kind) = match dtype.display_scalar_kind(self.day.as_ref())? {
-            None => (
-                self.display_call("display_scalar_text", label)?,
-                dtype
-                    .display_formula_kind(self.day.as_ref())?
-                    .ok_or(DISPLAY_TYPE_ERROR)?,
-            ),
-            Some(StorageKind::Date) => {
-                (self.display_call("display_date", label)?, StorageKind::Date)
-            }
+        let kinds = dtype
+            .display_scalar_kinds(self.day.as_ref())?
+            .ok_or(DISPLAY_TYPE_ERROR)?;
+        let (label, kind) = match kinds.iter().copied().next() {
+            _ if kinds.len() > 1 => (self.display_mixed_text(label, &kinds)?, StorageKind::String),
+            Some(StorageKind::Date) => (self.display_call("display_date", label)?, StorageKind::Date),
             Some(kind) => (label, kind),
+            None => return Err(DISPLAY_TYPE_ERROR.into()),
         };
         // A null source value is an absent reference. A null label of an
         // existing fact stays in the output row as a null presentation.

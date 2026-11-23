@@ -36,8 +36,6 @@ impl Evaluator {
                 dtype.clone(),
                 crate::metric_properties::Properties {
                     nullable: false,
-                    unused: false,
-                    unused_origins: None,
                 },
             ),
             _ => return Err("projection requires a product dimension or metric value".into()),
@@ -90,7 +88,6 @@ impl Evaluator {
         }
         let mut values = Vec::new();
         let mut names = Vec::new();
-        let mut parents = Vec::new();
         for field in fields {
             if named {
                 names.push(field.name.clone().ok_or("missing field name")?);
@@ -98,11 +95,8 @@ impl Evaluator {
             let value = if let Some(index) = field.value.input() {
                 let input = inputs.get(index).ok_or("product lost an input")?;
                 match (&input.value.value, &input.value.r#type) {
-                    (Value::Metric(_), StaticType::Metric(_)) => {
-                        parents.push(input);
-                        self.basic_input(input, fetch)?.value
-                    }
-                    (Value::Literal { .. }, StaticType::Literal(_)) => {
+                    (Value::Metric(_), StaticType::Metric(_))
+                    | (Value::Literal { .. }, StaticType::Literal(_)) => {
                         self.basic_input(input, fetch)?.value
                     }
                     _ => return Err("product requires scalar metrics".into()),
@@ -129,7 +123,7 @@ impl Evaluator {
                 super::super::identity::BuiltinKind::Unit,
             )),
         };
-        let properties = inferred_properties(shape, false, parents);
+        let properties = crate::metric_properties::Properties { nullable: false };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape,

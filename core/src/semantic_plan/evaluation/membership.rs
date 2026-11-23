@@ -161,8 +161,7 @@ impl Evaluator {
                 super::super::identity::BuiltinKind::Unit,
             )),
         };
-        let properties =
-            inferred_properties(crate::model::MetricShape::Scalar, output.nullable, inputs);
+        let properties = crate::metric_properties::Properties { nullable: output.nullable };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,

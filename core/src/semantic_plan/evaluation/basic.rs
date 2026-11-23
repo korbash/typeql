@@ -274,8 +274,7 @@ impl Evaluator {
             .clone(),
             None => metric(first)?.1.domain.clone(),
         };
-        let properties =
-            inferred_properties(crate::model::MetricShape::Scalar, scalar.nullable, &inputs);
+        let properties = crate::metric_properties::Properties { nullable: scalar.nullable };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,

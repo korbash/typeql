@@ -22,6 +22,7 @@ impl Evaluator {
             [options] if options.table().is_some() || options.is_null() => options,
             _ => return Err(format!("{name} expects an options table").into()),
         };
+        options.validate_option_names(&["partition_by", "order_by", "offset"], name)?;
         let partition = window_keys(options.option("partition_by"))?;
         let ordering = window_keys(options.option("order_by"))?;
         if ordering.is_empty() {
@@ -99,7 +100,7 @@ impl Evaluator {
         } else {
             self.builtins.require("Integer")?.clone()
         };
-        let properties = inferred_properties(plan.shape, nullable, &inputs);
+        let properties = crate::metric_properties::Properties { nullable };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: plan.shape,

@@ -104,8 +104,6 @@ impl Saved {
                 })),
                 properties: crate::metric_properties::Properties {
                     nullable: false,
-                    unused: false,
-                    unused_origins: None,
                 },
                 unique: false,
             }),

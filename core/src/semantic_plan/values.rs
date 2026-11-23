@@ -50,16 +50,6 @@ pub(crate) struct MetricPlan {
     pub properties: crate::metric_properties::Properties,
     pub unique: bool,
 }
-impl MetricPlan {
-    pub(crate) fn parent_properties(&self) -> crate::metric_properties::ParentProperties {
-        crate::metric_properties::ParentProperties {
-            shape: self.shape,
-            nullable: self.properties.nullable,
-            unused: self.properties.unused,
-            unused_origins: self.properties.unused_origins.clone(),
-        }
-    }
-}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum SetPlan {
     Static(Type),
@@ -414,8 +404,6 @@ mod tests {
             expression,
             properties: Properties {
                 nullable: false,
-                unused: false,
-                unused_origins: None,
             },
             unique: false,
         })

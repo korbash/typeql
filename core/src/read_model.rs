@@ -391,7 +391,6 @@ struct SchemaField {
     returns: String,
     nullable: bool,
     unique: bool,
-    ignored: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     doc: Option<String>,
 }
@@ -461,7 +460,6 @@ pub(crate) fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreErro
                 returns: type_presentation::owned(&dtype.result, &[])?.name.clone(),
                 nullable: plan.properties.nullable,
                 unique: plan.unique,
-                ignored: plan.properties.unused,
                 doc: binding.metadata.doc().map(str::to_owned),
             });
         }
@@ -1102,8 +1100,6 @@ mod saved_explorer_tests {
                             expression: expr,
                             properties: crate::metric_properties::Properties {
                                 nullable: false,
-                                unused: false,
-                                unused_origins: None,
                             },
                             unique: false,
                         }),
@@ -1254,8 +1250,6 @@ mod saved_explorer_tests {
                             expression: expression.clone(),
                             properties: crate::metric_properties::Properties {
                                 nullable: false,
-                                unused: false,
-                                unused_origins: None,
                             },
                             unique: false,
                         }),

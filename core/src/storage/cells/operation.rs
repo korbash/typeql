@@ -209,6 +209,17 @@ impl Argument {
         self.table()?.get(&TableKey::Name(key.into()))
     }
 
+    pub(crate) fn validate_option_names(
+        &self,
+        accepted: &[&str],
+        context: &str,
+    ) -> Result<(), crate::CoreError> {
+        if let Some(table) = self.table() {
+            crate::semantics::option_names(table.keys(), accepted, context)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn is_null(&self) -> bool {
         matches!(self, Self::Scalar(Datum::Null))
     }

@@ -230,8 +230,7 @@ impl Evaluator {
             .clone(),
             None => first_type.domain.clone(),
         };
-        let properties =
-            inferred_properties(crate::model::MetricShape::Scalar, scalar.nullable, &inputs);
+        let properties = crate::metric_properties::Properties { nullable: scalar.nullable };
         let value = MetricPlan {
             shape: crate::model::MetricShape::Scalar,
             source: result.source,
@@ -248,29 +247,6 @@ impl Evaluator {
             }),
         )
     }
-}
-
-fn inferred_properties<'a>(
-    shape: crate::model::MetricShape,
-    nullable: bool,
-    inputs: impl IntoIterator<Item = &'a Input>,
-) -> crate::metric_properties::Properties {
-    use crate::metric_properties::{infer_properties, PropertyDeclaration};
-    let parents = inputs
-        .into_iter()
-        .filter_map(|input| metric(input).ok().map(|(plan, _)| plan.parent_properties()))
-        .collect::<Vec<_>>();
-    infer_properties(
-        PropertyDeclaration {
-            shape,
-            nullable: Some(nullable),
-            explicit_returns: false,
-            unused: false,
-            unused_origins: None,
-            name: None,
-        },
-        &parents,
-    )
 }
 
 #[cfg(test)]

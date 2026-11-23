@@ -114,6 +114,14 @@ pub(crate) fn decode(
     let operation = match method {
         Method::ToDatetime | Method::ToDate | Method::ToTime => {
             arity(args.len(), 0, 1)?;
+            if let Some(options) = args.first() {
+                let accepted = if method == Method::ToDatetime && kind == Kind::Number {
+                    &["unit"]
+                } else {
+                    &["format"]
+                };
+                options.validate_option_names(accepted, method.name())?;
+            }
             if kind == Kind::Null {
                 args.clear();
                 Operation::Convert {
@@ -169,11 +177,14 @@ pub(crate) fn decode(
                         .and_then(Datum::as_str)
                         .ok_or("diff unit must be a string")?
                 }
-                Some(value) if value.table().is_some() => value
-                    .option("unit")
-                    .and_then(Argument::value)
-                    .and_then(Datum::as_str)
-                    .unwrap_or("day"),
+                Some(value) if value.table().is_some() => {
+                    value.validate_option_names(&["unit"], "diff")?;
+                    value
+                        .option("unit")
+                        .and_then(Argument::value)
+                        .and_then(Datum::as_str)
+                        .unwrap_or("day")
+                }
                 _ => return Err("diff options must be a unit string or table".into()),
             };
             let unit = Unit::parse(unit)?;

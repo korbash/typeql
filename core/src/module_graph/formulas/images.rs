@@ -239,6 +239,11 @@ fn image_names(argument: &LuaArgument) -> Result<Vec<String>> {
     let values = argument
         .entries()
         .ok_or("image projection names must be a list")?;
+    crate::semantics::option_names(
+        values.keys().filter(|key| matches!(key, TableKey::Name(_))),
+        &[],
+        "image",
+    )?;
     let mut unique = BTreeSet::new();
     values
         .iter()

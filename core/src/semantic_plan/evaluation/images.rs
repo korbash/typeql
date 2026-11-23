@@ -76,8 +76,6 @@ impl Evaluator {
                 expression,
                 properties: crate::metric_properties::Properties {
                     nullable,
-                    unused: false,
-                    unused_origins: None,
                 },
                 unique: path.is_empty(),
             }),

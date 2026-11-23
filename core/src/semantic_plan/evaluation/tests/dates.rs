@@ -95,8 +95,6 @@ pub(super) fn scalar(
                 expression: expr,
                 properties: Properties {
                     nullable,
-                    unused: false,
-                    unused_origins: None,
                 },
                 unique: false,
             }),

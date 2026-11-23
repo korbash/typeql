@@ -108,6 +108,145 @@ fn aggregate_sql(model: &Model, file: &str) -> Value {
 }
 
 #[test]
+fn sums_generalize_integer_subtypes_and_use_the_result_in_filters() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.namespace('sums')
+ns.Row=tq.dimension()
+ns.Small=tq.dimension(tq.Integer)
+local Row=ns.Row:with_namespace(ns)
+Row:declare('id',tq.Integer,{inverse=true})
+Row:declare('small',ns.Small)
+local rows=Row:materialized_as{database='main',table='integer_observations'}
+Row:from(rows,function(read)
+  local input=read:with_namespace(rows.columns)
+  local out=read:with_namespace(tq.file_namespace('raw'))
+  out.id=input.id
+  out.small=input.small
+  return out
+end,{identity='id'})
+local computed=ns.Row:with_namespace(tq.file_namespace('computed'))
+computed.one=computed:case{{true,1}}
+return {row=Row,one=computed.one}
+"#;
+    let filtered = r#"
+local tq=require('typeql')
+local source=require('demo.source')
+local total=source.one:sum()
+local out=tq.Unit:filter(total:is(2))
+out.total=total
+return out
+"#;
+    let model = Model::new(&[
+        ("demo/source.lua", source),
+        (
+            "demo/model.lua",
+            r#"
+local tq=require('typeql')
+local source=require('demo.source')
+require('demo.filtered')
+require('demo.rejected')
+local out=tq.Unit:with_namespace(tq.file_namespace('result'))
+out.total=source.one:sum()
+out.subset=source.row.small:sum()
+out.minimum=source.one:min()
+return out
+"#,
+        ),
+        ("demo/filtered.lua", filtered),
+        ("demo/rejected.lua", &filtered.replace(":is(2)", ":is(3)")),
+    ]);
+    assert_errors(&model.rebuild(), &[]);
+    let columns = display(&model, "demo/model.lua")["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|column| {
+            (
+                column["name"].as_str().unwrap().to_owned(),
+                column["type"]["name"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        columns,
+        [
+            ("subset".into(), "Integer | Null".into()),
+            ("minimum".into(), "1 | Null".into()),
+            ("total".into(), "Integer | Null".into()),
+        ]
+        .into()
+    );
+    let mut queries = Vec::new();
+    for (file, expected) in [
+        (
+            "demo/model.lua",
+            json!([{"total":2,"subset":2,"minimum":1}]),
+        ),
+        ("demo/filtered.lua", json!([{"total":2}])),
+        ("demo/rejected.lua", json!([])),
+    ] {
+        let sql = aggregate_sql(&model, file);
+        queries.push(json!({"name":file,"sql":sql["sql"],"parameters":sql["parameters"],"expected":expected}));
+    }
+    let fixture = json!({"tables":[{
+        "database":"main","name":"integer_observations",
+        "fields":[{"name":"id","kind":"any"},{"name":"small","kind":"any"}],
+        "rows":[{"id":1,"small":1},{"id":2,"small":1}]
+    }],"queries":queries});
+    assert_eq!(sql_execution::check(&fixture, false), 3);
+}
+
+#[test]
+fn builder_option_typos_have_exact_diagnostics() {
+    let setup = r#"
+local tq=require('typeql')
+local ns=tq.namespace('options')
+ns.Row=tq.dimension()
+local row=ns.Row:with_namespace(ns)
+row:declare('amount',tq.Integer)
+row:declare('buyer',tq.String)
+row:declare('stamp',tq.Time)
+"#;
+    let actual: Vec<_> = [
+        "row.amount:sum{buy=row.buyer}",
+        "row.amount:lag{['partition_bу']=row.buyer,order_by=row.amount}",
+        "row.amount:row_number{partiton_by=row.buyer,order_by=row.amount}",
+        "row.buyer:top{by=row.amount,limt=2}",
+        "row.amount:image{collumn='amount'}",
+        "row.amount:to_datetime{unit='second',unt='second'}",
+        "row.buyer:to_date{fomat='YYYY-MM-DD'}",
+        "row.stamp:diff(row.stamp,{unt='hour'})",
+        "row.amount:sum{by=row.stamp}:asof(row.stamp,{fallback='next',falback='none'})",
+        "row:case{{true,1},defualt=0}",
+    ]
+    .into_iter()
+    .map(|formula| {
+        let source = format!("{setup}local value={formula}\nreturn true\n");
+        let model = Model::new(&[("demo/model.lua", &source)]);
+        messages(&model.rebuild()["errors"])
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    })
+    .collect();
+    assert_eq!(
+        actual,
+        [
+            vec!["unknown sum option buy"],
+            vec!["unknown lag option partition_bу"],
+            vec!["unknown row_number option partiton_by"],
+            vec!["unknown top option limt"],
+            vec!["unknown image option collumn"],
+            vec!["unknown to_datetime option unt"],
+            vec!["unknown to_date option fomat"],
+            vec!["unknown diff option unt"],
+            vec!["unknown asof option falback"],
+            vec!["unknown case option defualt"],
+        ]
+    );
+}
+
+#[test]
 fn e1_e3_aggregate_observations_keep_zero_null_temporal_types_and_unit() {
     let model = Model::new(&[
         ("demo/observations.lua", AGGREGATE_SOURCE),

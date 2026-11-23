@@ -234,6 +234,7 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
     }
     let text = |i: usize| {
         a[i].as_str()
+            .or_else(|| a[i]["__snowflake_scalar"].as_str().and_then(|_| a[i]["text"].as_str()))
             .ok_or_else(|| format!("{name}: expected string"))
     };
     let date = |i: usize| parse(text(i)?);
@@ -253,7 +254,7 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             Json::Number(_) => "INTEGER",
             Json::String(_) => "VARCHAR",
             Json::Array(_) => "ARRAY",
-            Json::Object(_) => "OBJECT",
+            Json::Object(value) => value.get("__snowflake_scalar").and_then(Json::as_str).unwrap_or("OBJECT"),
             Json::Null => "NULL",
         }),
         "SPLIT_PART" => {
@@ -276,6 +277,19 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
                     .ok_or_else(|| format!("TO_DOUBLE cannot convert {}", a[0]))?)
             }
         }
+        "TO_NUMBER" if a[1] == 38 && a[2] == 0 => {
+            let digits = text(0)?;
+            if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err("NUMBER(38,0) fixture coefficient must contain only digits".into());
+            }
+            let digits = digits.trim_start_matches('0');
+            if digits.len() > 38 {
+                return Err("NUMBER(38,0) fixture coefficient exceeds 38 digits".into());
+            }
+            // The only consumer is TO_VARCHAR, so keep all 38 digits outside
+            // SQLite's 64-bit integer and floating-point conversions.
+            json!(if digits.is_empty() { "0" } else { digits })
+        }
         "TO_TIMESTAMP_TZ" => stamp(date(0)?.with_timezone(&Utc).fixed_offset()),
         "TO_DATE" => stamp(
             date(0)?
@@ -289,14 +303,14 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             if a.len() == 2 {
                 match text(1)? {
                     "YYYY-MM-DD" => json!(date(0)?.format("%Y-%m-%d").to_string()),
+                    "YYYY-MM-DD\"T\"HH24:MI:SS.FF9TZH:TZM" => {
+                        json!(date(0)?.to_rfc3339_opts(SecondsFormat::Nanos, false))
+                    }
                     "TME" => json!(format!("{:E}", a[0].as_f64().ok_or("TME expects a number")?)),
                     f => return Err(format!("unsupported format {f}")),
                 }
             } else {
-                json!(a[0]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| a[0].to_string()))
+                json!(text(0).map(str::to_owned).unwrap_or_else(|_| a[0].to_string()))
             }
         }
         "CONVERT_TIMEZONE" => {
@@ -392,6 +406,7 @@ fn register(db: &Connection) {
         ("TO_JSON", 1),
         ("PARSE_JSON", 1),
         ("TO_DOUBLE", 1),
+        ("TO_NUMBER", 3),
         ("TO_TIMESTAMP_TZ", 1),
         ("TO_DATE", 1),
         ("TO_VARCHAR", -1),

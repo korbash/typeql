@@ -82,7 +82,8 @@ fn decimal_double(value: &str) -> String {
     let point = format!("(1 + CAST(SPLIT_PART({scientific}, 'E', 2) AS INTEGER))");
     let sign = format!("CASE WHEN {value} < 0 THEN '-' ELSE '' END");
     format!(
-        "CASE {value} WHEN TO_DOUBLE('NaN') THEN 'NaN' WHEN TO_DOUBLE('inf') THEN 'inf' WHEN TO_DOUBLE('-inf') THEN '-inf' ELSE ({sign} || CASE WHEN {point} <= 0 THEN '0.' || REPEAT('0', -{point}) || {digits} WHEN {point} >= LENGTH({digits}) THEN {digits} || REPEAT('0', {point} - LENGTH({digits})) ELSE SUBSTR({digits}, 1, {point}) || '.' || SUBSTR({digits}, {point} + 1) END) END"
+        "CASE {value} WHEN TO_DOUBLE('NaN') THEN 'NaN' WHEN TO_DOUBLE('inf') THEN 'inf' WHEN TO_DOUBLE('-inf') THEN '-inf' ELSE ({sign} || {}) END",
+        place_decimal_point(&digits, &point)
     )
 }
 
@@ -92,6 +93,37 @@ fn decimal_fixed(value: &str) -> String {
     // Strip the fractional padding while preserving integers such as 420.
     let text = format!("TO_VARCHAR({value})");
     format!("CASE WHEN {text} LIKE '%.%' THEN RTRIM(RTRIM({text}, '0'), '.') ELSE {text} END")
+}
+
+fn decimal_variant(value: &str) -> String {
+    // VARIANT can serialize a fixed-point value with an exponent. Casting the
+    // whole value to NUMBER would apply one fixed scale and could round it.
+    // Only the integer coefficient is converted to NUMBER(38,0), while the
+    // original scale is retained separately in the decimal-point position.
+    let scientific = format!("UPPER(TO_VARCHAR({value}))");
+    let mantissa = format!("SPLIT_PART({scientific}, 'E', 1)");
+    let unsigned = format!("LTRIM({mantissa}, '-')");
+    let original = format!("REPLACE({unsigned}, '.', '')");
+    let coefficient = format!("TO_VARCHAR(TO_NUMBER({original}, 38, 0))");
+    let digits = format!("RTRIM({coefficient}, '0')");
+    let point = format!(
+        "(LENGTH(SPLIT_PART({unsigned}, '.', 1)) + CAST(SPLIT_PART({scientific}, 'E', 2) AS INTEGER) - LENGTH({original}) + LENGTH({coefficient}))"
+    );
+    let sign = format!("CASE WHEN {mantissa} LIKE '-%' THEN '-' ELSE '' END");
+    let scientific = format!(
+        "CASE WHEN {digits} = '' THEN '0' ELSE ({sign} || {}) END",
+        place_decimal_point(&digits, &point)
+    );
+    format!(
+        "CASE WHEN UPPER(TO_VARCHAR({value})) LIKE '%E%' THEN {scientific} ELSE {} END",
+        decimal_fixed(value)
+    )
+}
+
+fn place_decimal_point(digits: &str, point: &str) -> String {
+    format!(
+        "CASE WHEN {point} <= 0 THEN '0.' || REPEAT('0', -{point}) || {digits} WHEN {point} >= LENGTH({digits}) THEN {digits} || REPEAT('0', {point} - LENGTH({digits})) ELSE SUBSTR({digits}, 1, {point}) || '.' || SUBSTR({digits}, {point} + 1) END"
+    )
 }
 
 fn display_date(value: &str) -> String {
@@ -107,8 +139,9 @@ fn display_text(value: &str, kind: StorageKind) -> Result<String> {
     Ok(match kind {
         StorageKind::String => format!("TO_VARCHAR({value})"),
         StorageKind::Number => format!(
-            "CASE TYPEOF(TO_VARIANT({value})) WHEN 'DOUBLE' THEN {} WHEN 'DECIMAL' THEN {} ELSE TO_VARCHAR({value}) END",
+            "CASE TYPEOF(TO_VARIANT({value})) WHEN 'DOUBLE' THEN {} WHEN 'DECIMAL' THEN {} ELSE {} END",
             decimal_double(value),
+            decimal_variant(value),
             decimal_fixed(value)
         ),
         StorageKind::Boolean => format!("CASE WHEN {value} IS NULL THEN NULL WHEN CAST({value} AS BOOLEAN) THEN 'true' ELSE 'false' END"),
@@ -121,19 +154,42 @@ fn display_text(value: &str, kind: StorageKind) -> Result<String> {
     })
 }
 
-fn scalar_display_text(value: &str) -> Result<String> {
-    let kind = format!("TYPEOF(TO_VARIANT({value}))");
-    Ok(format!(
-        "CASE {kind} WHEN 'BOOLEAN' THEN {} WHEN 'DATE' THEN {} WHEN 'TIME' THEN {} WHEN 'TIMESTAMP_NTZ' THEN {} WHEN 'TIMESTAMP_LTZ' THEN {} WHEN 'TIMESTAMP_TZ' THEN {} WHEN 'DOUBLE' THEN {} WHEN 'DECIMAL' THEN {} ELSE TO_VARCHAR({value}) END",
-        display_text(value, StorageKind::Boolean)?,
-        display_text(value, StorageKind::Date)?,
-        display_text(value, StorageKind::Time)?,
-        display_text(value, StorageKind::DateTime)?,
-        display_text(value, StorageKind::DateTime)?,
-        display_text(value, StorageKind::DateTime)?,
-        decimal_double(value),
-        decimal_fixed(value),
-    ))
+fn scalar_display_text(value: &str, kinds: &[StorageKind]) -> Result<String> {
+    let mut sql = format!("CASE TYPEOF(TO_VARIANT({value}))");
+    for (kind, sql_type) in [
+        (StorageKind::Boolean, "BOOLEAN"),
+        (StorageKind::Date, "DATE"),
+        (StorageKind::Time, "TIME"),
+    ] {
+        if kinds.contains(&kind) {
+            sql.push_str(&format!(" WHEN '{sql_type}' THEN {}", display_text(value, kind)?));
+        }
+    }
+    // A Day can be represented physically as a timestamp. The possible
+    // static result types tell us whether that carrier represents a date.
+    let timestamp = if kinds.contains(&StorageKind::DateTime) {
+        Some(StorageKind::DateTime)
+    } else if kinds.contains(&StorageKind::Date) {
+        Some(StorageKind::Date)
+    } else {
+        None
+    };
+    if let Some(kind) = timestamp {
+        let text = display_text(value, kind)?;
+        for storage in ["TIMESTAMP_NTZ", "TIMESTAMP_LTZ", "TIMESTAMP_TZ"] {
+            sql.push_str(&format!(" WHEN '{storage}' THEN {text}"));
+        }
+    }
+    if kinds.contains(&StorageKind::Number) {
+        sql.push_str(&format!(
+            " WHEN 'DOUBLE' THEN {} WHEN 'DECIMAL' THEN {} WHEN 'INTEGER' THEN {}",
+            decimal_double(value),
+            decimal_variant(value),
+            decimal_fixed(value),
+        ));
+    }
+    sql.push_str(&format!(" ELSE TO_VARCHAR({value}) END"));
+    Ok(sql)
 }
 fn indent(sql: &str) -> String {
     sql.lines()
@@ -932,7 +988,14 @@ impl Compiler {
                 let value = arg(0)?;
                 format!("CASE WHEN IS_ARRAY(TO_VARIANT({value})) THEN CAST(GET(TO_VARIANT({value}), 0) AS VARCHAR) END")
             }
-            _ if name == "display_scalar_text" => scalar_display_text(arg(0)?)?,
+            _ if name.starts_with("display_scalar_text_") => {
+                let kinds = name["display_scalar_text_".len()..]
+                    .split('_')
+                    .map(StorageKind::from_name)
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or("unsupported compound display scalar kinds")?;
+                scalar_display_text(arg(0)?, &kinds)?
+            }
             _ if name == "display_date" => display_date(arg(0)?),
             _ if name.starts_with("tuple_left_")
                 || name.starts_with("tuple_right_")

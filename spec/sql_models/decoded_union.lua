@@ -35,6 +35,8 @@ Order:declare('year', tq.Integer)
 Order:declare('stamp', tq.Time | nil)
 Order:declare('email', tq.String)
 Order:declare('amount', tq.Number)
+Order:declare('booked', tq.Day | nil)
+Order:declare('fixed', tq.Number)
 schema.RawOrder = tq.dimension()
 local raw_order = schema.RawOrder:with_namespace(schema)
 raw_order:declare('id', tq.Integer)
@@ -44,6 +46,8 @@ raw_order:declare('year', tq.Integer)
 raw_order:declare('stamp', tq.Time | nil)
 raw_order:declare('email', tq.String)
 raw_order:declare('amount', tq.Number)
+raw_order:declare('booked', tq.Day | nil)
+raw_order:declare('fixed', tq.Number)
 local orders = raw_order:materialized_as{database='fixture',table='decoder_orders'}
 local decoded = tq.file_namespace('decoded')
 Order:from({orders=orders, people=people, bots=bots}, function(read)
@@ -54,6 +58,8 @@ Order:from({orders=orders, people=people, bots=bots}, function(read)
   out.stamp = raw.stamp
   out.email = raw.email
   out.amount = raw.amount
+  out.booked = raw.booked
+  out.fixed = raw.fixed
   out.buyer = read.orders:case{
     {raw.base:eq('user'), user.id:inverse(raw.actor_id)},
     {raw.base:eq('bot'), bot.id:inverse(raw.actor_id)},
@@ -72,6 +78,14 @@ query('ordered', Order, {
   position=Order.id:row_number{partition_by=Order.buyer, order_by=Order.id},
 })
 query('nullable_day', Order, {day=Order.stamp:to_day()})
+local day_or_email = Order:case{{Order.id:eq(1), Order.booked}, default=Order.email}
+query('mixed_day_union', Order, {label=day_or_email})
+schema.Order._value = Order:case{{Order.id:eq(1), Order.booked}, default='n/a'}
+query('mixed_day_display', Order, {label=Order.id:inverse(Order.id)})
+query('fixed_decimal_text', Order, {
+  plain=Order:case{{Order.id:eq(0), tq.unit}, default=Order.fixed},
+  mixed=Order:case{{Order.id:eq(0), 'n/a'}, default=Order.fixed},
+})
 local Emails = Order.email:image{'address'}
 local Amounts = Order.amount:image{'amount'}
 local mixed = tq.one_of{Emails, Amounts}

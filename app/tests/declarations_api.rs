@@ -799,15 +799,15 @@ return true
     };
     let tables = schema();
     let id = json!({"name":"id","column":"ID","kind":"number","type":"Number",
-        "returns":"Number","nullable":false,"unique":true,"ignored":false});
+        "returns":"Number","nullable":false,"unique":true});
     assert_eq!(
         tables,
         json!([
             {"name":"Rows","schema":"main","table":"alpha","fields":[id.clone(),
                 {"name":"missing","column":"MISSING","kind":"null","type":"Null",
-                    "returns":"Null","nullable":true,"unique":false,"ignored":false},
+                    "returns":"Null","nullable":true,"unique":false},
                 {"name":"total","column":"TOTAL","kind":"number","type":"Number",
-                    "returns":"Null | Number","nullable":true,"unique":false,"ignored":false,"doc":"Recorded amount"}]},
+                    "returns":"Null | Number","nullable":true,"unique":false,"doc":"Recorded amount"}]},
             {"name":"Rows","schema":"main","table":"zeta","fields":[id]}
         ])
     );

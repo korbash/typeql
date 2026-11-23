@@ -90,8 +90,6 @@ fn field(
 
                 properties: Properties {
                     nullable: optional,
-                    unused: false,
-                    unused_origins: None,
                 },
                 unique: identity,
             }),

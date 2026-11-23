@@ -32,12 +32,11 @@ impl Graph {
             .entries()
             .ok_or("case expects one ordered branch table")?;
         let count = entries.keys().filter(|key| matches!(key, Index(_))).count();
-        if entries
-            .keys()
-            .any(|key| !matches!(key, Index(_)) && !matches!(key, Name(name) if name == "default"))
-        {
-            return Err("case accepts ordered branches and default only".into());
-        }
+        crate::semantics::option_names(
+            entries.keys().filter(|key| !matches!(key, Index(_))),
+            &["default"],
+            "case",
+        )?;
         let null =
             crate::lua_boundary::LuaArgument::Scalar(crate::lua_boundary::ScalarSyntax::null());
         let mut inputs = vec![Cell(receiver)];
