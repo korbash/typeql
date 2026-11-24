@@ -69,10 +69,13 @@ Key rules:
 - `D._value = expr` accepts any well-typed TypeQL formula on D that SQL can return as one scalar per fact with a statically known column type. The cell may be NULL. Apply display only in the output projection. Reading `_value` inside a formula is invalid. Keep typed keys for grouping, images and inverse lookup. See semantics §7.8.
 - Physical tables are bindings representing dimensions and selected expressions;
   logical cells and types never depend on them. SQL = plan + bindings.
-  Prototype recovery uses mandatory explicit from builders, selected namespace
-  views and an explicit inverse identity metric (docs/reverse-sources.md).
+  Recovery always uses an explicitly selected source. Inside it Rust infers the
+  row key of each table (from stored total injective metrics, by-key projections,
+  cube levels, or an explicit trusted `key`) and recoverable fields by the finite
+  rules of semantics §5.4.1; a partial builder supplies only fields without a rule.
+  No synthesized `ROW_NUMBER()` row identity (docs/reverse-sources.md).
   Decode through the selected total injective metric. Its inverse is defined on its image. Rendered values (including Unit's `"all"`) do not identify facts or recover an arbitrary source row.
-  Automatic recovery and codecs are future work, not migration requirements.
+  Codecs and choosing the cheapest of several materializations are future work.
   User-declared data constraints are trusted as facts. Formula validation uses
   those facts; reality is not checked now. Generated data-validation tests are
   future work, not a prerequisite for bindings.

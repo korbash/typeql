@@ -412,4 +412,4 @@ The SDK is installed separately; a consumer does not need an SDK subdirectory.
 
 Lua API: [values, constants and source dimensions](docs/lua-values.md).
 
-В целевом API конечные inline источники задаются `tq.catalog {schema = Dimension:with_namespace(view), rows = {{id="worker", title="Worker"}}}`. Конструктор возвращает source handle с `.columns`; восстановление требует явного builder и inverse identity. См. [контракт bindings](docs/reverse-sources.md#конечный-каталог-literals-и-атрибутов).
+В целевом API конечные inline источники задаются `tq.catalog {schema = Dimension:with_namespace(view), rows = {{id="worker", title="Worker"}}}`. Конструктор возвращает source handle с `.columns`; поля восстанавливаются выводом по правилам или builder, ключ строки — порядковый номер записи. См. [контракт bindings](docs/reverse-sources.md#конечный-каталог-literals-и-атрибутов).
