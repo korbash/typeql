@@ -63,7 +63,7 @@ do
   local selected=rows:filter(rows.level:eq('sensor'))
   local total=tq.Unit:with_namespace(scope('all_sites'))
   total.sensors=selected:count()
-  total.repeat_sensors=rows.readings:at(selected):gte(2):sum()
+  total.repeat_sensors=selected:filter(rows.readings:at(selected):gte(2)):count()
   queries.subtotals = tq.Unit
 end
 

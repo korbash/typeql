@@ -4956,6 +4956,11 @@ SQL-фикстура constants показывает компоненты кор�
 - Тексты диагностик с пустыми именами типов (`literal type  is incompatible
   with expected `, `... metric type any|string|atom`) заменены именами типов
   TypeQL в существующих тестах.
+- `spec/compile_models/contracts.lua` (запрос `subtotals` в
+  `spec.compile_sql_fixtures`): `repeat_sensors` считается
+  `selected:filter(rows.readings:at(selected):gte(2)):count()` вместо `sum`
+  по Bool. Ожидаемый результат `{sensors=2, repeat_sensors=1}` не изменился;
+  при отсутствии повторов значение было бы `null` вместо `0` (§6).
 
 ### Ревью стопки: граф модуля и диагностики
 
