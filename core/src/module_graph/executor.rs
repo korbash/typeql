@@ -55,7 +55,7 @@ pub(crate) fn module_failure(
     )?;
     if let Some(name) = name {
         c.store
-            .record_failed_execution(name, path, &cell, dependency.is_some())?;
+            .record_failed_execution(name, path, &cell, dependency)?;
     }
     Ok(())
 }

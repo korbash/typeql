@@ -132,7 +132,6 @@ impl Process {
         restricted: bool,
         cancellation: Option<&Arc<AtomicBool>>,
         deadline: Option<Deadline>,
-        environment: Option<&Value>,
     ) -> Result<Self, RequestFailure> {
         let resources = resources(workspace)?;
         let endpoint = host
@@ -151,20 +150,7 @@ impl Process {
                 }
             })?;
         let mut command = Command::new(crate::platform::worker_binary()?);
-        if let Some(environment) = environment
-            .filter(|value| !value["provider"].is_object())
-            .and_then(Value::as_object)
-        {
-            command.env_clear().envs(
-                environment
-                    .iter()
-                    .filter_map(|(name, value)| value.as_str().map(|value| (name, value))),
-            );
-        }
         workspace.configure(&mut command);
-        if let Some(source) = environment.filter(|value| value["provider"].is_object()) {
-            command.env("TYPEQL_INPUT_PROVIDER", source.to_string());
-        }
         command
             .env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string())
             .env("TYPEQL_LSP_RESTRICT", if restricted { "1" } else { "0" });
@@ -201,19 +187,6 @@ impl Process {
             resources,
         })
     }
-}
-/// Snapshot the child's actual environment, including explicit removals.
-pub(crate) fn command_environment(command: &Command) -> Value {
-    let mut environment: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-    for (name, value) in command.get_envs() {
-        let name = name.to_string_lossy().into_owned();
-        if let Some(value) = value {
-            environment.insert(name, value.to_string_lossy().into_owned());
-        } else {
-            environment.remove(&name);
-        }
-    }
-    json!(environment)
 }
 fn resources(
     workspace: &Workspace,
@@ -283,7 +256,7 @@ pub(crate) fn run_remote_with_host(
     let endpoint = host.connect()?;
     command.env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string());
     inherit_mode(command, &endpoint, false)?;
-    let engine = host.bind_script_environment(endpoint.session, command_environment(command))?;
+    let engine = host.bind_script(endpoint.session)?;
     command
         .env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string())
         .env("TYPEQL_ENGINE_ID", engine.to_string());
@@ -321,7 +294,6 @@ pub(crate) fn run_remote_with_host(
 pub struct Worker {
     deadline: Option<Deadline>,
     wave: std::collections::BTreeMap<String, u64>,
-    environment: Option<Value>,
     restricted: bool,
     cancellation: Option<Arc<AtomicBool>>,
     process: Option<Process>,
@@ -395,12 +367,6 @@ impl Worker {
     fn wave_end(&self, workspace: &Workspace) {
         crate::journal::event(&workspace.root, "wave.end", json!({"counts":self.wave}));
     }
-    pub(crate) fn set_environment(&mut self, environment: Option<Value>) {
-        if self.environment != environment {
-            self.process = None;
-            self.environment = environment;
-        }
-    }
     pub(crate) fn builder(host: Host) -> Self {
         let mut worker = Self::default();
         worker.builder_host = Some(host);
@@ -469,11 +435,6 @@ impl Worker {
                 self.restricted,
                 self.cancellation.as_ref(),
                 self.deadline,
-                self.environment.as_ref().or_else(|| {
-                    self.runtime
-                        .as_ref()
-                        .and_then(|runtime| runtime.model_inputs())
-                }),
             )?);
         }
         Ok(fresh)
@@ -783,6 +744,9 @@ impl Worker {
         if let Ok(value) = &result {
             for module in value["module_events"].as_array().into_iter().flatten() {
                 crate::journal::event(&workspace.root, "module", module.clone());
+            }
+            if let Some(count) = value["constructors_executed"].as_u64().filter(|n| *n > 0) {
+                crate::journal::event(&workspace.root, "constructors", json!({"executed":count}));
             }
         }
         let value = result?;

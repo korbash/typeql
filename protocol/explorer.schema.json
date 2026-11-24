@@ -2898,6 +2898,193 @@
         "name"
       ],
       "additionalProperties": false
+    },
+    "SchemaField": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "returns": {
+          "type": "string"
+        },
+        "nullable": {
+          "type": "boolean"
+        },
+        "unique": {
+          "type": "boolean"
+        },
+        "doc": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "column",
+        "kind",
+        "type",
+        "returns",
+        "nullable",
+        "unique"
+      ],
+      "additionalProperties": false
+    },
+    "SchemaDerivation": {
+      "type": "object",
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "rule": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "row_key": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "premises": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "field",
+        "rule",
+        "columns",
+        "row_key",
+        "premises"
+      ],
+      "additionalProperties": false
+    },
+    "SchemaRecovery": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SchemaDerivation"
+          }
+        }
+      },
+      "required": [
+        "target",
+        "identity",
+        "sources",
+        "fields"
+      ],
+      "additionalProperties": false
+    },
+    "SchemaRowKey": {
+      "type": "object",
+      "properties": {
+        "rule": {
+          "type": "string"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "premises": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "rule",
+        "columns",
+        "premises"
+      ],
+      "additionalProperties": false
+    },
+    "SchemaTable": {
+      "type": "object",
+      "properties": {
+        "table": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SchemaField"
+          }
+        },
+        "skipped": {
+          "type": "string"
+        },
+        "row_key": {
+          "$ref": "#/$defs/SchemaRowKey"
+        },
+        "rows": {
+          "type": "number"
+        },
+        "unused": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "recoveries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SchemaRecovery"
+          }
+        }
+      },
+      "required": [
+        "table",
+        "schema"
+      ],
+      "additionalProperties": true
+    },
+    "Schema": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SchemaTable"
+      }
     }
   }
 }

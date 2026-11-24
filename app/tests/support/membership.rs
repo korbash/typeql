@@ -8,21 +8,18 @@ fn provider(offset: u64, target: &str, candidate: &str) -> String {
     };
     format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension()\ncore.Input:with_namespace(core):declare('base',tq.Number |nil)\ncore.Input:with_namespace(core):declare('flag',tq.Bool |nil)\ncore.Input:with_namespace(core):declare('at',{candidate})\ncore.Input:with_namespace(core):declare('anchor',tq.Time)\ntq.use('core')\ncore.Target={target}\ncore.Input:with_namespace(core).value=core.Input.base+{offset}\ncore.Input:with_namespace(core).window=core.Input.anchor:parameter('window','Time window')\nreturn true\n")
 }
-const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Input=tq.namespace('core').Input\nlocal Target=tq.namespace('core').Target\nlocal f=assert(io.open('membership-consumer-calls','ab'));f:write('x');f:close()\nlocal ns=tq.namespace('out');local out=Input:with_namespace(ns);local total=tq.Unit:with_namespace(ns)\nout.member=Input.value:is(Target)\nout.present=Input.value:is(tq.Number)\nout.absent=Input.value:is_not(tq.Number)\nout.null=Input.value:is()\nout.defined=Input:is(Input.flag)\ntotal.grouped=Input.value:sum():is(tq.Number)\nout.multiple=Input.value:is(nil,{false,0,''},Target)\nout.empty=Input.value:is({})\nout.nonempty=Input.value:is_not({})\nreturn true\n";
+const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Input=tq.namespace('core').Input\nlocal Target=tq.namespace('core').Target\n\nlocal ns=tq.namespace('out');local out=Input:with_namespace(ns);local total=tq.Unit:with_namespace(ns)\nout.member=Input.value:is(Target)\nout.present=Input.value:is(tq.Number)\nout.absent=Input.value:is_not(tq.Number)\nout.null=Input.value:is()\nout.defined=Input:is(Input.flag)\ntotal.grouped=Input.value:sum():is(tq.Number)\nout.multiple=Input.value:is(nil,{false,0,''},Target)\nout.empty=Input.value:is({})\nout.nonempty=Input.value:is_not({})\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     model.rpc("typeql/inspect", json!({"cell":named(report,"out",name)}))
 }
 fn saved(model: &Model, report: &Value) {
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.provider"]),
+        json!(["demo.provider", "demo.model"]),
         "{report}"
     );
-    assert_eq!(report["attempt"]["modules_executed"], 1);
-    assert_eq!(
-        fs::read(model.0.join("membership-consumer-calls")).unwrap(),
-        b"x"
-    );
+    assert_eq!(report["attempt"]["modules_executed"], 2);
+    assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
     for (field, expected) in [("factory_calls", 0), ("constructor_calls", 0)] {
         assert_eq!(report["attempt"][field], expected, "{report}");
     }
@@ -51,7 +48,7 @@ fn membership_provider_value_target_and_error_repair_recompute_without_consumer_
             CONSUMER,
             &format!("{}.{name}", if name == "grouped" { "total" } else { "out" }),
         );
-        assert_eq!(label, "false | true", "{hover}");
+        assert_eq!(label, "Bool", "{hover}");
         let info = inspect(&model, &first, name);
         assert_eq!(
             info["result"]["value"]["Metric"]["properties"]["nullable"], false,
@@ -114,7 +111,7 @@ fn shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_retu
     let provider = |target: &str| {
         format!("local tq=require('typeql')\nlocal ns=tq.namespace('schema')\nns.Input=tq.dimension()\nns.Input:with_namespace(ns):declare('value',tq.Number|nil)\nns.A={target}\nns.B=tq.Number|nil\nns.Alias=ns.A\nreturn true\n")
     };
-    let consumer="local tq=require('typeql')\ntq.use('schema')\nlocal Input=tq.namespace('schema').Input\nlocal A=tq.namespace('schema').A\nlocal B=tq.namespace('schema').B\nlocal f=assert(io.open('alias-consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nInput:with_namespace(out).a=Input.value:is(A)\nInput:with_namespace(out).b=Input.value:is(B)\nInput:with_namespace(out):declare('typed',A)\ntq.use('out',{only={'typed'}})\nlocal typed=Input.typed\nreturn true\n";
+    let consumer="local tq=require('typeql')\ntq.use('schema')\nlocal Input=tq.namespace('schema').Input\nlocal A=tq.namespace('schema').A\nlocal B=tq.namespace('schema').B\n\nlocal out=tq.namespace('out')\nInput:with_namespace(out).a=Input.value:is(A)\nInput:with_namespace(out).b=Input.value:is(B)\nInput:with_namespace(out):declare('typed',A)\ntq.use('out',{only={'typed'}})\nlocal typed=Input.typed\nreturn true\n";
     let initial = provider("tq.Number|nil");
     let model = Model::new(&[
         (
@@ -141,11 +138,11 @@ fn shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_retu
     eprintln!("membership shared alias {}", changed["attempt"]);
     // The remaining typed native view adds one legacy objects row.
     assert_eq!(changed["errors"], json!([]));
-    assert_eq!(changed["attempt"]["modules"], json!(["demo.provider"]));
     assert_eq!(
-        fs::read(model.0.join("alias-consumer-calls")).unwrap(),
-        b"x"
+        changed["attempt"]["modules"],
+        json!(["demo.provider", "demo.model"])
     );
+    assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
     assert_ne!(named(&first, "out", "a"), named(&changed, "out", "a"));
     assert_eq!(named(&first, "out", "b"), named(&changed, "out", "b"));
     assert_eq!(

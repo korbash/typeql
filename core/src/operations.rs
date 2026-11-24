@@ -352,6 +352,8 @@ pub(crate) enum Evaluation {
     Top,
     Case,
     Construction,
+    /// `expr:with_inverse(f)` and its symbolic argument (semantics §5.4).
+    Inverse,
     Basic(BasicMethod),
 }
 pub(crate) enum BasicMethod {
@@ -506,6 +508,8 @@ builtins! {
         At => "at", Evaluation::Apply, None;
         Asof => "asof", Evaluation::Lookup, None;
         Inverse => "inverse", Evaluation::Lookup, None;
+        WithInverse => "with_inverse", Evaluation::Inverse, None, Construction::adapter(ResultKind::Expression);
+        InverseValue => "inverse_value", Evaluation::Inverse, None, Construction::adapter(ResultKind::Expression);
         RowNumber => "row_number", Evaluation::Window, None;
         Lag => "lag", Evaluation::Window, None;
         Top => "top", Evaluation::Top, None;

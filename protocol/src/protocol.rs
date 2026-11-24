@@ -100,6 +100,29 @@ impl Explorer {
 pub fn read_message(input: &mut impl BufRead) -> Result<Option<Value>, String> {
     read_frame(input)
 }
+/// One JSON-RPC frame from a peer that may send malformed messages.
+#[derive(Debug, PartialEq)]
+pub enum Incoming {
+    Message(Value),
+    /// The frame ended where expected, but its length or JSON body is
+    /// invalid. The stream remains synchronized and the server answers with
+    /// a JSON-RPC parse error.
+    Malformed(String),
+}
+/// Reads the next frame. `Err` is a transport failure after which framing
+/// cannot continue (end of input inside a frame, oversized frame, I/O error).
+pub fn read_incoming(input: &mut impl BufRead) -> Result<Option<Incoming>, String> {
+    let length = match read_header(input)? {
+        None => return Ok(None),
+        Some(Ok(length)) => length,
+        Some(Err(failure)) => return Ok(Some(Incoming::Malformed(failure))),
+    };
+    let body = read_body(input, length)?;
+    Ok(Some(match serde_json::from_slice(&body) {
+        Ok(message) => Incoming::Message(message),
+        Err(failure) => Incoming::Malformed(failure.to_string()),
+    }))
+}
 pub fn read_frame<T: serde::de::DeserializeOwned>(
     input: &mut impl BufRead,
 ) -> Result<Option<T>, String> {
@@ -111,7 +134,15 @@ pub fn read_frame_with<T>(
     input: &mut impl BufRead,
     decode: impl FnOnce(&[u8]) -> Result<T, String>,
 ) -> Result<Option<T>, String> {
-    let mut content_length = None;
+    let Some(length) = read_header(input)? else {
+        return Ok(None);
+    };
+    decode(&read_body(input, length?)?).map(Some)
+}
+/// Reads a complete header block. The inner error is a header that ended
+/// normally but has no valid Content-Length; no body byte was consumed.
+fn read_header(input: &mut impl BufRead) -> Result<Option<Result<usize, String>>, String> {
+    let mut content_length: Option<Result<usize, String>> = None;
     let mut header_bytes = 0;
     loop {
         let mut line = String::new();
@@ -132,23 +163,25 @@ pub fn read_frame_with<T>(
         if line == "\r\n" || line == "\n" {
             break;
         }
-        if let Some((name, value)) = line
+        if let Some((_, value)) = line
             .split_once(':')
             .filter(|(name, _)| name.eq_ignore_ascii_case("Content-Length"))
         {
-            let _ = name;
-            if content_length.is_some() {
-                return Err("duplicate Content-Length header".into());
-            }
-            content_length = Some(
+            content_length = Some(if content_length.is_some() {
+                Err("duplicate Content-Length header".into())
+            } else {
                 value
                     .trim()
                     .parse::<usize>()
-                    .map_err(|failure| failure.to_string())?,
-            );
+                    .map_err(|_| format!("invalid Content-Length header {:?}", value.trim()))
+            });
         }
     }
-    let length = content_length.ok_or_else(|| "missing Content-Length header".to_string())?;
+    Ok(Some(content_length.unwrap_or_else(|| {
+        Err("missing Content-Length header".to_string())
+    })))
+}
+fn read_body(input: &mut impl BufRead, length: usize) -> Result<Vec<u8>, String> {
     if length > MAX_MESSAGE_BYTES {
         return Err("message body too large".into());
     }
@@ -156,7 +189,7 @@ pub fn read_frame_with<T>(
     input
         .read_exact(&mut body)
         .map_err(|failure| failure.to_string())?;
-    decode(&body).map(Some)
+    Ok(body)
 }
 
 pub fn write_message(output: &mut impl Write, message: &Value) -> Result<(), String> {

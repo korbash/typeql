@@ -16,6 +16,8 @@ pub(crate) struct Key {
     pub source_key: super::values::ResolvedSourceKey,
     /// The metric name of a key read as `x.name`, for diagnostics.
     pub name: Option<String>,
+    /// Whether the key's metric is defined on the aggregated facts.
+    pub applies: bool,
 }
 pub(crate) struct Group {
     pub input: Source,
@@ -41,6 +43,9 @@ pub(crate) fn apply(
     let count_facts = method == Method::Count && receiver.shape == crate::model::MetricShape::Row;
     if !count_facts {
         crate::metrics::require_scalar(receiver.shape, name)?;
+    }
+    if matches!(method, Method::Min | Method::Max) {
+        crate::metrics::require_ordered(&receiver.dtype, name, types)?;
     }
     let kind = receiver.dtype.storage_kind()?;
     if matches!(method, Method::Sum | Method::Avg)
@@ -121,12 +126,13 @@ fn group(
     };
     crate::metrics::require_scalar(key.shape, "aggregation by")?;
     if key.source_key != *source_key {
-        let hint = match &key.name {
-            Some(name) => {
-                let domain = domain.unwrap_or("F");
+        // Suggest a read on the aggregated dimension only when the key's own
+        // metric is defined on its facts; a same-named metric may not exist.
+        let hint = match (&key.name, domain) {
+            (Some(name), Some(domain)) if key.applies => {
                 format!("; for an aggregate over {domain} use {domain}.{name}")
             }
-            None => "; derive the key from the aggregated dimension".into(),
+            _ => "; derive the key from the aggregated dimension".into(),
         };
         return Err(format!("aggregation key must be derived from the metric source{hint}").into());
     }

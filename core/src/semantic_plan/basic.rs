@@ -167,9 +167,26 @@ pub(crate) fn apply(
                 }
             }
             crate::metrics::require_scalar(b.value.shape, name)?;
+            if matches!(
+                operator,
+                Operator::Less | Operator::LessEqual | Operator::Greater | Operator::GreaterEqual
+            ) {
+                for operand in [&receiver, b] {
+                    crate::metrics::require_ordered(
+                        &operand.value.dtype,
+                        operator.as_str(),
+                        types,
+                    )?;
+                }
+            }
             let a_kind = receiver.value.dtype.storage_kind()?;
             let b_kind = b.value.dtype.storage_kind()?;
-            crate::metrics::require_compatible(a_kind, b_kind, operator.as_str())?;
+            crate::metrics::require_comparable(
+                (a_kind, &receiver.value.dtype),
+                (b_kind, &b.value.dtype),
+                operator.as_str(),
+                types,
+            )?;
             if matches!(a_kind, Kind::DateTime | Kind::Date)
                 && matches!(b_kind, Kind::DateTime | Kind::Date)
             {
@@ -225,7 +242,11 @@ pub(crate) fn apply(
         }
     }
     if let Some(public) = public {
-        if crate::semantics::integer_operation(public.method, public.precision) {
+        // The absolute value of an integer is an integer.
+        if crate::semantics::integer_operation(public.method, public.precision)
+            || public.method == Verb::Abs
+                && receiver.value.dtype.subtype(types.require("Integer")?)?
+        {
             returns = types.require("Integer")?.clone();
         }
     }

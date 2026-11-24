@@ -11,6 +11,9 @@ require('decoded_union')
 require('normalization')
 require('finite_actors')
 require('three_sources')
+require('robux')
+require('inverse_keys')
+require('row_keys')
 
 for _, mode in ipairs {'plain', 'filtered', 'archive'} do
   local namespace = 'sql.reverse_' .. mode

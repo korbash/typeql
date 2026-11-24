@@ -101,6 +101,10 @@ fn read_source(path: &Path) -> ApiResult<String> {
     let source = std::fs::read_to_string(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             ApiError::new(404, "Файл не найден")
+        } else if path.is_dir() {
+            ApiError::new(400, "Выберите Lua-файл проекта, а не каталог")
+        } else if error.kind() == std::io::ErrorKind::InvalidData {
+            ApiError::new(422, "Файл не в кодировке UTF-8")
         } else {
             ApiError::internal(error)
         }
@@ -197,5 +201,28 @@ impl EditorRequest {
             Some(&contexts.explorer),
         )
         .map_err(worker_error)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_directory_or_non_utf8_file_is_a_client_error_not_an_internal_one() {
+        let root = std::env::temp_dir().join(format!("typeql-code-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("models.lua")).unwrap();
+        std::fs::write(root.join("typeql.json"), "{}").unwrap();
+        std::fs::write(root.join("latin1.lua"), b"-- caf\xe9\n").unwrap();
+        let settings = Settings::with_environment(&root, Default::default()).unwrap();
+        for (file, expected) in [
+            (
+                "models.lua",
+                (400, "Выберите Lua-файл проекта, а не каталог"),
+            ),
+            ("latin1.lua", (422, "Файл не в кодировке UTF-8")),
+        ] {
+            let error = super::file(&settings, &json!(file)).unwrap_err();
+            assert_eq!((error.status, error.message.as_str()), expected);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

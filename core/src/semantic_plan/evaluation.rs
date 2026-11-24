@@ -24,6 +24,7 @@ mod declarations;
 mod images;
 mod implementation;
 mod inference;
+mod inverse;
 mod membership;
 mod metric_family;
 mod name_cycles;
@@ -63,7 +64,37 @@ impl Evaluator {
         self.builtins.get(name)
     }
 
+    /// A formula result records its chain depth: one more than the deepest cell
+    /// read while evaluating it. Later stages follow formula sources and plans
+    /// recursively, so a chain beyond `MAX_FORMULA_DEPTH` is a diagnostic
+    /// instead of a stack overflow. Scopes, namespaces and compositions are
+    /// not followed that way and start no chain.
     pub(crate) fn evaluate(
+        &mut self,
+        formula: &CellFormula,
+        mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Completed> {
+        let mut deepest = 0;
+        let mut value = self.evaluate_unbounded(formula, |id| {
+            let fetched = fetch(id)?;
+            deepest = deepest.max(fetched.1.depth);
+            Ok(fetched)
+        })?;
+        if !matches!(
+            value.value,
+            Value::Metric(_) | Value::Set { .. } | Value::Literal { .. }
+        ) {
+            return Ok(value);
+        }
+        value.depth = deepest + 1;
+        if value.depth as usize > super::depth::MAX_FORMULA_DEPTH {
+            let depth = value.depth;
+            value = Completed::new(Value::Error(super::depth::depth_error()), StaticType::Error)?;
+            value.depth = depth;
+        }
+        Ok(value)
+    }
+    fn evaluate_unbounded(
         &mut self,
         formula: &CellFormula,
         mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
@@ -93,6 +124,7 @@ impl Evaluator {
                 Evaluation::Lookup => self.lookup_call(formula, *method, arguments, &mut fetch),
                 Evaluation::Window => self.window(formula, *method, arguments, &mut fetch),
                 Evaluation::Top => self.top(formula, arguments, &mut fetch),
+                Evaluation::Inverse => self.inverse(formula, *method, &mut fetch),
                 Evaluation::Case | Evaluation::Construction => Err(crate::CoreError::Internal(
                     "method uses a separate formula recipe".into(),
                 )),
@@ -166,9 +198,21 @@ impl Evaluator {
                 value,
             });
         }
+        // A typed constant such as `tq.value(tq.Integer, 1)` is a value on
+        // the Unit fact, like an operation over two constants.
+        let unit = self.builtins.require("Unit")?.clone();
         let first_type = inputs
             .iter()
-            .find_map(|input| metric(input).ok().map(|(_, dtype)| dtype))
+            .find_map(|input| metric(input).ok().map(|(_, dtype)| dtype.clone()))
+            .or_else(|| {
+                inputs.iter().find_map(|input| match &input.value.r#type {
+                    StaticType::Literal(dtype) => Some(MetricType {
+                        domain: unit.clone(),
+                        result: dtype.clone(),
+                    }),
+                    _ => None,
+                })
+            })
             .ok_or("binary operation requires a metric")?;
         let null = self.builtins.require("Null")?;
         let first_result = first_type.result.clone();
@@ -214,12 +258,18 @@ impl Evaluator {
             ));
         }
         let mut operands = operands.into_iter();
+        let name = if operator == Operator::Concat {
+            ".."
+        } else {
+            operator.as_str()
+        };
         let result = super::binary(
             operator,
             operands.next().unwrap(),
             operands.next().unwrap(),
             &self.builtins,
-        )?;
+        )
+        .map_err(|error| source_mismatch(error, name, &inputs, fetch))?;
         let scalar = crate::semantics::scalar(&result.returns, null, result.nullable)?;
         let domain = match result.source.declared_input()? {
             Some(id) => metric(
@@ -256,3 +306,56 @@ impl Evaluator {
 
 #[cfg(test)]
 mod tests;
+
+/// Names the domains of operands whose facts differ, instead of the kernel's
+/// anonymous source keys (for example `Deal.amount / Deal.amount:sum()`).
+fn source_mismatch(
+    error: crate::CoreError,
+    name: &str,
+    inputs: &[Input],
+    fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+) -> crate::CoreError {
+    let crate::CoreError::Invalid(cause) = &error else {
+        return error;
+    };
+    if !cause.starts_with("metric source mismatch") {
+        return error;
+    }
+    let mut receiver: Option<(super::values::ResolvedSourceKey, Type)> = None;
+    for input in inputs {
+        let (Value::Metric(plan), StaticType::Metric(dtype)) =
+            (&input.value.value, &input.value.r#type)
+        else {
+            continue;
+        };
+        let Ok(resolved) = super::values::resolve_source(&plan.source, &input.formula, &mut *fetch)
+        else {
+            return error;
+        };
+        let Ok(key) = resolved.comparison_key() else {
+            return error;
+        };
+        if key.is_unit()
+            || matches!(
+                super::values::is_parameter(&input.cell, &mut *fetch),
+                Ok(true)
+            )
+        {
+            continue;
+        }
+        match &receiver {
+            None => receiver = Some((key, dtype.domain.clone())),
+            Some((first, domain)) if *first != key => {
+                let (Ok(other), Ok(domain)) = (dtype.domain.qualified(), domain.qualified()) else {
+                    return error;
+                };
+                return format!(
+                    "{name} operand on {other} is not applicable to receiver domain {domain}"
+                )
+                .into();
+            }
+            _ => {}
+        }
+    }
+    error
+}

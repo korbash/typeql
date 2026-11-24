@@ -27,8 +27,8 @@ describe('Namespaces',function()
     expect.raises_exact('duplicate export NamespaceOriginRight.Code',function() build(true) end)
     right.OtherCode=right.Code
   end)
-  -- 5.1: explicit source.columns + namespace object collision executes in
-  -- h_catalog_columns_and_same_name_namespace_objects_use_explicit_views.
+  -- Table columns are not metrics and belong to no namespace
+  -- (reverse-sources.md «Таблица»); source.columns was removed.
 
   it('creates stable global namespaces and validates names and values',function()
     local core=tq.namespace('NamespaceValidation')

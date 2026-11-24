@@ -100,7 +100,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -598,7 +598,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -1324,7 +1324,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -1851,7 +1851,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -2796,7 +2796,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -3543,7 +3543,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -4290,7 +4290,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"

@@ -6,12 +6,8 @@ impl Graph {
     pub(in crate::module_graph) fn member(&mut self, record: MemberConstruction) -> Result<()> {
         let result = (|| {
             if record.name == "_value" {
-                return Err("no metric _value".into());
-            }
-            if let Some(source) = &record.scope.source {
-                if self.forward_physical_failure(&record.site, source)? {
-                    return Ok(());
-                }
+                // §7.8: the display setting is not an operand.
+                return Err("x._value is not available as an operand; publish the display computation as an ordinary metric".into());
             }
             let receiver = self.syntax_cell(record.receiver)?;
             let decision = self.lookup_decision_for(

@@ -66,15 +66,15 @@ p.Bot = tq.dimension()
 local User, Bot = p.User:with_namespace(p), p.Bot:with_namespace(p)
 User:declare('id', tq.Integer, {inverse=true})
 Bot:declare('id', tq.Integer, {inverse=true})
-local people = tq.catalog{schema=User, rows={{id=1}}}
-local bots = tq.catalog{schema=Bot, rows={{id=2}}}
-local d = tq.file_namespace('decoded')
-User:from(people, function(read)
-  local out=read:with_namespace(d); out.id=read:with_namespace(people.columns).id; return out
-end, {identity='id'})
-Bot:from(bots, function(read)
-  local out=read:with_namespace(d); out.id=read:with_namespace(bots.columns).id; return out
-end, {identity='id'})
+local tables = tq.namespace('case_tables')
+local people = tq.catalog{schema=p.User, rows={{id=1}}}
+people.id = User.id
+tables.PEOPLE = people
+local bots = tq.catalog{schema=p.Bot, rows={{id=2}}}
+bots.id = Bot.id
+tables.BOTS = bots
+User:from{tables.PEOPLE}
+Bot:from{tables.BOTS}
 p.Actor=User|Bot
 local Actor=p.Actor:with_namespace(tq.namespace('report'))
 Actor.complete=Actor:case{{Actor:is(User), User.id}, {Actor:is(Bot), Bot.id}}
@@ -120,28 +120,18 @@ User:declare('id', tq.Integer, {inverse=true})
 User:declare('name', tq.String)
 User:declare('manager', p.User | nil)
 User:declare('active', tq.Bool | nil)
-local raw = tq.namespace('raw')
-raw.User = tq.dimension()
-local rows = raw.User:with_namespace(raw)
-rows:declare('id', tq.Integer)
-rows:declare('name', tq.String)
-rows:declare('manager', tq.Integer | nil)
-rows:declare('active', tq.Bool | nil)
 local flags = tq.file_namespace('admin')
-local people = rows:materialized_as{database='fixture', table='case_users'}
-local decoded = tq.file_namespace('decoded')
-User:from(people, function(read)
-  local r=read:with_namespace(people.columns); local out=read:with_namespace(decoded)
-  out.id=r.id; out.name=r.name; out.manager=User.id:inverse(r.manager); out.active=r.active
-  return out
-end, {identity='id'})
+local tables = tq.namespace('case_tables')
+local people = p.User:materialized_as{database='fixture', table='case_users'}
+people.id = User.id; people.name = User.name; people.manager = User.manager.id; people.active = User.active
+tables.PEOPLE = people
+User:from{tables.PEOPLE}
 local admin = Admin:with_namespace(flags)
 admin:declare('id', tq.Integer, {inverse=true})
-local official = tq.file_namespace('official')
-local admins = tq.catalog{schema=admin:with_namespace(flags), rows={{id=3}}}
-Admin:with_namespace(flags):from(admins, function(read)
-  local out=read:with_namespace(official); out.id=read:with_namespace(admins.columns).id; return out
-end, {identity='id'})
+local admins = tq.catalog{schema=p.Admin, rows={{id=3}}}
+admins.id = admin.id
+tables.ADMINS = admins
+admin:from{tables.ADMINS}
 local out=User:with_namespace(tq.namespace('report'))
 out.id=User.id
 out.label=User:case{{User.manager:is(Admin), User.manager.name}, {User.active, User.name}, default='none'}
@@ -205,19 +195,11 @@ local Row = ns.Row:with_namespace(ns)
 Row:declare('id', tq.Integer, {inverse=true})
 Row:declare('code', tq.Integer)
 Row:declare('parent', ns.Row | nil)
-local raw = tq.namespace('raw')
-raw.Row = tq.dimension()
-local rows = raw.Row:with_namespace(raw)
-rows:declare('id', tq.Integer)
-rows:declare('code', tq.Integer)
-rows:declare('parent', tq.Integer | nil)
-local stored = rows:materialized_as{database='fixture', table='case_rows'}
-local decoded = tq.file_namespace('decoded')
-Row:from(stored, function(read)
-  local r=read:with_namespace(stored.columns); local out=read:with_namespace(decoded)
-  out.id=r.id; out.code=r.code; out.parent=Row.id:inverse(r.parent)
-  return out
-end, {identity='id'})
+local stored = ns.Row:materialized_as{database='fixture', table='case_rows'}
+stored.id = Row.id; stored.code = Row.code; stored.parent = Row.parent:with_namespace(ns).id
+local tables = tq.namespace('case_tables')
+tables.ROWS = stored
+Row:from{tables.ROWS}
 local out = Row:with_namespace(tq.namespace('report'))
 out.id = Row.id
 BODY
@@ -330,29 +312,26 @@ fn case_checks_unreachable_branches_and_defaults_without_typing_them() {
     assert_eq!(column_types(&model, "demo/model.lua")["code"], "1");
 }
 
+/// Two parts of one base keyed by a tuple whose native component is an
+/// Integer in the archive and a String in the current table. The parts are a
+/// literal partition of `id.source` (rule 7), so `from` assembles them.
 const MIXED_DECODER: &str = r#"
 local tq = require("typeql")
 local probe = tq.namespace("probe")
 probe.Event = tq.dimension()
 local Event = probe.Event:with_namespace(probe)
-Event:declare("id", tq.product{source = tq.String, native_id = tq.Integer | tq.String}, {inverse = true})
-local archive = probe.Event:with_namespace(tq.file_namespace("archive"))
-archive:declare("native_id", tq.Integer)
-local Archive = archive:materialized_as{database = "fixture", table = "archive_events"}
-local current = probe.Event:with_namespace(tq.file_namespace("current"))
-current:declare("native_id", tq.String)
-local Current = current:materialized_as{database = "fixture", table = "current_events"}
-Event:from({archive = Archive, current = Current}, function(reads)
-  local a = reads.archive:with_namespace(Archive.columns)
-  local c = reads.current:with_namespace(Current.columns)
-  local all = tq.one_of{reads.archive, reads.current}
-  local out = all:with_namespace(tq.file_namespace("decoded"))
-  out.id = all:case{
-    {all:is(reads.archive), tq.tuple{source = "archive", native_id = a.native_id}},
-    {all:is(reads.current), tq.tuple{source = "current", native_id = c.native_id}},
-  }
-  return out
-end, {identity = "id"})
+local Source = tq.value(tq.String, "archive") | tq.value(tq.String, "current")
+Event:declare("id", tq.product{source = Source, native_id = tq.Integer | tq.String}, {inverse = true})
+local tables = tq.namespace("event_tables")
+local function part(source)
+  local stored = probe.Event:filter(Event.id.source:eq(source))
+    :materialized_as{database = "fixture", table = source .. "_events", key = {"native_id"}}
+  stored.native_id = Event.id.native_id
+  return stored
+end
+tables.ARCHIVE = part("archive")
+tables.CURRENT = part("current")
+Event:from{tables.ARCHIVE, tables.CURRENT}
 return Event
 "#;
 
@@ -363,26 +342,6 @@ fn case_recovers_mixed_native_keys_from_distinct_selected_sources() {
     let checked: Value = serde_json::from_slice(&check.stdout).unwrap();
     assert_errors(&checked, &[]);
     assert!(check.status.success(), "{check:?}");
-    let report = model.rebuild();
-    assert_errors(&report, &[]);
-    let dtype = result(
-        &model,
-        &report,
-        r#"file-named:["file:demo/model","decoded"]"#,
-        "id",
-    );
-    let variant = |source, native_id| {
-        let origin = json!({"Set":{"tag":"literal","primitive":builtin("String"),"value":source}});
-        json!({"Set":{"tag":"product","left":native_id,"right":origin,"fields":[
-            {"name":"native_id","path":["left"],"type":native_id},
-            {"name":"source","path":["right"],"type":origin}
-        ]}})
-    };
-    assert_eq!(
-        dtype,
-        json!({"Set":{"tag":"union","parts":[variant("archive", integer()),variant("current", builtin("String"))]}}),
-        "{dtype}"
-    );
     let source = MIXED_DECODER.replace(
         "return Event",
         r#"

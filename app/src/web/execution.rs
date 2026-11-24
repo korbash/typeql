@@ -97,23 +97,61 @@ fn invalid(label: &str, source: &str, key: &Key) -> ApiError {
         ),
     )
 }
+/// Plain decimal digits without a sign or leading zeros, as in typeql.json.
+fn decimal(value: &str) -> Option<u64> {
+    let canonical = !value.is_empty()
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+        && (value == "0" || !value.starts_with('0'));
+    canonical.then(|| value.parse().ok()).flatten()
+}
 impl ExecutionLimits {
-    /// `project` is the already shape-checked `execution` section of typeql.json.
+    /// `project` is the `execution` section of typeql.json as written; every
+    /// value in it is checked even when an environment variable overrides it.
     pub fn resolve(
         project: Option<&Value>,
         environment: &HashMap<String, (String, &'static str)>,
     ) -> ApiResult<Self> {
+        let section = match project {
+            None => None,
+            Some(Value::Object(section)) => Some(section),
+            Some(_) => {
+                return Err(ApiError::new(
+                    500,
+                    "Некорректная настройка execution (typeql.json): ожидается объект",
+                ))
+            }
+        };
+        if let Some(field) = section
+            .into_iter()
+            .flat_map(|section| section.keys())
+            .find(|field| KEYS.iter().all(|key| key.name != field.as_str()))
+        {
+            return Err(ApiError::new(
+                500,
+                format!(
+                    "Неизвестная настройка execution.{field} (typeql.json): допустимы {}",
+                    KEYS.map(|key| key.name).join(", ")
+                ),
+            ));
+        }
         let mut limits = Vec::with_capacity(KEYS.len());
         for key in &KEYS {
-            let configured = project.and_then(|section| section.get(key.name));
+            let configured = section
+                .and_then(|section| section.get(key.name))
+                .map(|value| {
+                    value
+                        .as_u64()
+                        .filter(|n| (key.min..=key.max).contains(n))
+                        .ok_or_else(|| {
+                            invalid(&format!("execution.{}", key.name), "typeql.json", key)
+                        })
+                })
+                .transpose()?;
             let overridden = environment
                 .get(key.env)
                 .filter(|(value, _)| !value.trim().is_empty());
             let limit = if let Some((value, source)) = overridden {
-                let value = value
-                    .trim()
-                    .parse::<u64>()
-                    .ok()
+                let value = decimal(value.trim())
                     .filter(|n| (key.min..=key.max).contains(n))
                     .ok_or_else(|| invalid(key.env, source, key))?;
                 Limit {
@@ -121,12 +159,6 @@ impl ExecutionLimits {
                     source: (*source).into(),
                 }
             } else if let Some(value) = configured {
-                let value = value
-                    .as_u64()
-                    .filter(|n| (key.min..=key.max).contains(n))
-                    .ok_or_else(|| {
-                        invalid(&format!("execution.{}", key.name), "typeql.json", key)
-                    })?;
                 Limit {
                     value,
                     source: "typeql.json".into(),

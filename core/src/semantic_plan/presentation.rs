@@ -79,6 +79,7 @@ pub(crate) fn dimension(
         physical_columns: BTreeMap::new(),
         active_bindings: BTreeSet::new(),
         decoder_scope: None,
+        wanted_metric: None,
         expressions: Expressions::standalone(),
         plans: vec![],
         nominal_plans: BTreeMap::new(),
@@ -102,7 +103,8 @@ pub(crate) fn dimension(
     let entries = selected
         .into_iter()
         .map(|(name, column, dtype, implicit)| {
-            let expression = view.display_value(&column, &dtype, implicit.then_some(cell))?;
+            let expression =
+                view.display_value(&name, &column, &dtype, implicit.then_some(cell))?;
             Ok(crate::sql::Entry { name, expression })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -136,6 +138,10 @@ struct View<'a> {
     physical_columns: BTreeMap<(String, CellId), (usize, String)>,
     active_bindings: BTreeSet<String>,
     decoder_scope: Option<(String, crate::storage::bindings::Recovery)>,
+    /// The declared metric read on the population being lowered: among
+    /// several implementations only one implements it (model validation
+    /// uses the same criterion).
+    wanted_metric: Option<CellId>,
     pullbacks: Vec<Pullback>,
     fetch: &'a mut dyn FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     expressions: Expressions,
@@ -175,8 +181,15 @@ impl View<'_> {
                     Operation::SourceField { key, .. } => Some(&key.name),
                     _ => None,
                 };
-                if declared_field.is_some() && !self.nominal_plans.contains_key(&key) {
-                    self.source(id, &formula, &metric.source)?;
+                if declared_field.is_some()
+                    && !self
+                        .physical_columns
+                        .contains_key(&(key.clone(), id.clone()))
+                {
+                    self.wanted_metric = Some(id.clone());
+                    let result = self.source(id, &formula, &metric.source);
+                    self.wanted_metric = None;
+                    result?;
                 }
                 if let Some((plan, name)) = self.physical_columns.get(&(key, id.clone())).cloned() {
                     return self.physical_reference(
@@ -802,7 +815,10 @@ impl View<'_> {
         if let (None, Some(Source::Nominal { domain })) = (&outer, receiver_base) {
             // A binding for a narrower population can supply an inherited
             // declaration without replacing the wider function globally.
-            let _ = self.source(receiver, &receiver_formula, &receiver_source)?;
+            self.wanted_metric = Some(function.clone());
+            let result = self.source(receiver, &receiver_formula, &receiver_source);
+            self.wanted_metric = None;
+            let _ = result?;
             let key = self.source_key(&receiver_source, &receiver_formula)?;
             if let Some((plan, name)) = self.physical_columns.get(&(key, function.clone())).cloned()
             {
@@ -929,7 +945,7 @@ impl View<'_> {
                 fact_key_column: None,
             }],
             fact_domain: None,
-            read_key: None,
+            row_key: None,
         });
         id
     }

@@ -207,12 +207,76 @@ pub(crate) fn explorer_args(args: &[String]) -> Result<ExplorerRequest, String> 
     Err(EXPLORER_NEEDS_SAVED.into())
 }
 fn locator_path(root: &Path, uri: &str) -> Result<std::path::PathBuf, String> {
+    const OUTSIDE: &str = "Файл выражения находится вне рабочей области";
     let path = crate::platform::uri_path(uri)?;
+    // A path outside the workspace is rejected as such before probing it, so
+    // its existence is neither reported nor confused with a deleted file.
+    let lexical = std::path::PathBuf::from(crate::platform::normalized(
+        &crate::web::settings::resolve(root, &path),
+    ));
+    let lexical_root = std::path::PathBuf::from(crate::platform::normalized(root));
+    let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
+    if !lexical.starts_with(&lexical_root) && !lexical.starts_with(&canonical_root) {
+        // An alias of the workspace (a symlinked root) still resolves inside
+        // it; anything else, existing or not, is reported only as outside.
+        return match path.canonicalize() {
+            Ok(path) if path.starts_with(&canonical_root) => Ok(path),
+            _ => Err(OUTSIDE.into()),
+        };
+    }
     let path = path
         .canonicalize()
         .map_err(|_| "Файл выражения удалён".to_string())?;
-    if !path.starts_with(root.canonicalize().map_err(|e| e.to_string())?) {
-        return Err("Expression file is outside the workspace".into());
+    if !path.starts_with(canonical_root) {
+        return Err(OUTSIDE.into());
     }
     Ok(path)
+}
+#[cfg(test)]
+mod locator_tests {
+    use super::locator_path;
+    #[test]
+    fn paths_outside_the_workspace_are_not_reported_as_deleted() {
+        let base = std::env::temp_dir().join(format!("typeql-locator-{}", uuid::Uuid::new_v4()));
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(base.join("outside.lua"), "return 1").unwrap();
+        std::fs::write(root.join("model.lua"), "return 1").unwrap();
+        let uri = |path: std::path::PathBuf| crate::platform::file_uri(&path);
+        for (path, expected) in [
+            (
+                base.join("outside.lua"),
+                "Файл выражения находится вне рабочей области",
+            ),
+            (
+                base.join("missing.lua"),
+                "Файл выражения находится вне рабочей области",
+            ),
+            (
+                root.join("../outside.lua"),
+                "Файл выражения находится вне рабочей области",
+            ),
+            (root.join("deleted.lua"), "Файл выражения удалён"),
+        ] {
+            assert_eq!(locator_path(&root, &uri(path)).unwrap_err(), expected);
+        }
+        #[cfg(unix)]
+        {
+            let alias = base.join("alias");
+            std::os::unix::fs::symlink(&root, &alias).unwrap();
+            assert_eq!(
+                locator_path(&root, &uri(alias.join("model.lua"))).unwrap(),
+                root.canonicalize().unwrap().join("model.lua")
+            );
+            assert_eq!(
+                locator_path(&root, &uri(alias.join("deleted.lua"))).unwrap_err(),
+                "Файл выражения находится вне рабочей области"
+            );
+        }
+        assert_eq!(
+            locator_path(&root, &uri(root.join("model.lua"))).unwrap(),
+            root.canonicalize().unwrap().join("model.lua")
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }

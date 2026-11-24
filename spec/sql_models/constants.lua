@@ -6,11 +6,8 @@ schema.Values = tq.dimension()
 local Values = schema.Values:with_namespace(schema)
 Values:declare('id', tq.Integer, {inverse=true})
 Values:declare('amount', tq.Number | nil)
-local storage = Values:materialized_as{database='fixture',table='ValueRows'}
-fixture.bind(Values, {source=storage,namespace='sql.constants.values'}, function(out,raw)
-  out.id = raw.id
-  out.amount = raw.amount
-end)
+Values:from{fixture.table(schema.Values, Values, 'sql.constants.tables', 'Values',
+  {table='ValueRows'}, {{'id'}, {'amount'}})}
 
 local function display(name, constant)
   local price = tq.tuple{amount=Values.amount,currency=constant('usd')}

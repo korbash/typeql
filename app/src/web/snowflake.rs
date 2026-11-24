@@ -220,7 +220,8 @@ impl Snowflake {
             reqwest::Url::parse(&format!("{}{path}", self.origin)).map_err(ApiError::internal)?;
         for attempt in 1..=attempts {
             operation.check()?;
-            if attempt > 1 && body.is_some() && url.path() == "/api/v2/statements" {
+            // Retries of one submission share its requestId and one retry flag.
+            if attempt == 2 && body.is_some() && url.path() == "/api/v2/statements" {
                 url.query_pairs_mut().append_pair("retry", "true");
             }
             let request = if let Some(body) = &body {
@@ -261,10 +262,17 @@ impl Snowflake {
                     if !(200..300).contains(&status) && ![400, 408, 422].contains(&status) {
                         return Ok((status, Value::Null));
                     }
-                    let data = response
-                        .json::<Value>()
+                    let bytes = response
+                        .bytes()
                         .await
-                        .map_err(|e| (e.is_body(), "invalid JSON".into(), Duration::ZERO))?;
+                        .map_err(|e| (e.is_body(), "network".to_owned(), Duration::ZERO))?;
+                    let data = match serde_json::from_slice::<Value>(&bytes) {
+                        Ok(data) => data,
+                        // A final failure keeps its status even without a JSON body
+                        // (for example from a proxy); the status alone selects the answer.
+                        Err(_) if [400, 408, 422].contains(&status) => Value::Null,
+                        Err(_) => return Err((false, "invalid JSON".into(), Duration::ZERO)),
+                    };
                     Ok((status, data))
                 }))
                 .await?;
@@ -363,12 +371,15 @@ impl Snowflake {
                 },
             ));
         }
-        let message = data["message"].as_str().unwrap_or("Snowflake отклонил SQL");
+        let message = data["message"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Snowflake отклонил SQL: HTTP {status}"));
         Err(ApiError::new(
             422,
             match query_id {
                 Some(id) => format!("{message} (query_id {id})"),
-                None => message.to_owned(),
+                None => message,
             },
         ))
     }
@@ -598,11 +609,12 @@ mod tests {
                                 };
                                 let (status, body, delay) = respond(index, call);
                                 tokio::time::sleep(delay).await;
-                                Ok::<_, Infallible>(response(
-                                    status,
-                                    "application/json",
-                                    body.to_string().into_bytes(),
-                                ))
+                                // `{"raw": text}` answers with that text, not JSON.
+                                let bytes = match body.get("raw").and_then(Value::as_str) {
+                                    Some(raw) => raw.as_bytes().to_vec(),
+                                    None => body.to_string().into_bytes(),
+                                };
+                                Ok::<_, Infallible>(response(status, "application/json", bytes))
                             }
                         });
                         let _ = hyper::server::conn::http1::Builder::new()
@@ -825,6 +837,46 @@ mod tests {
         );
         assert_eq!(calls.len(), 1);
         assert!(!calls[0].path.contains("retry=true"));
+    }
+    #[tokio::test]
+    async fn final_failures_without_a_json_body_keep_their_status_message() {
+        let (error, calls) = failure(|index, _| match index {
+            0 => (202, json!({"statementHandle":HANDLE}), Duration::ZERO),
+            _ => (
+                408,
+                json!({"raw":"<html>Request Timeout</html>"}),
+                Duration::ZERO,
+            ),
+        })
+        .await;
+        assert_eq!(
+            (error.status, error.message),
+            (
+                504,
+                format!("Snowflake отменил запрос: превышен лимит выполнения 120 с (statement_timeout_seconds), query_id {HANDLE}")
+            )
+        );
+        assert_eq!(calls.len(), 2);
+        for status in [400, 422] {
+            let (error, calls) =
+                failure(move |_, _| (status, json!({"raw":"Bad Request"}), Duration::ZERO)).await;
+            assert_eq!(
+                (error.status, error.message),
+                (422, format!("Snowflake отклонил SQL: HTTP {status}"))
+            );
+            assert_eq!(calls.len(), 1);
+        }
+    }
+    #[tokio::test]
+    async fn retry_flag_is_added_once_to_a_repeated_submission() {
+        let (error, calls) = failure(|_, _| (503, json!({}), Duration::ZERO)).await;
+        assert_eq!(
+            error.message,
+            "Snowflake не ответил после 3 попыток (HTTP 503). Попробуйте выполнить запрос ещё раз."
+        );
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[1].path, format!("{}&retry=true", calls[0].path));
+        assert_eq!(calls[2].path, calls[1].path);
     }
     #[tokio::test]
     async fn failure_000630_on_poll_is_a_statement_timeout_and_other_failures_name_the_query() {

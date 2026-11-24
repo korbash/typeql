@@ -81,17 +81,16 @@ impl Graph {
             reference: reference.clone(),
             location: Some(declaration.location.clone()),
         };
+        // A published receiver (or an explicit namespace) makes this a
+        // publication: it keeps its name, and its value carries the original
+        // cause of the domain. An invalid local receiver cannot tell a local
+        // field from a publication, and the domain already reports the cause.
+        let published = matches!(receiver, CellInput::Name(_)) || declaration.namespace.is_some();
         let preserve = match receiver {
             CellInput::Name(key) => AddressValue::Published { key, cell: domain },
             CellInput::Cell(cell) => AddressValue::Cell(cell),
         };
-        // A publication with an explicit namespace keeps its name and
-        // diagnostic; its value carries the original cause of the domain.
-        // Without one, an invalid receiver cannot tell a local field from a
-        // publication, and the domain already reports the cause.
-        if self.error_message(&domain)?.is_some()
-            && (declaration.name == "_value" || declaration.namespace.is_none())
-        {
+        if self.error_message(&domain)?.is_some() && (declaration.name == "_value" || !published) {
             self.values.insert(reference, preserve.clone());
             self.values.insert(next, preserve);
             return Ok(());
@@ -243,16 +242,13 @@ impl Graph {
                 domain: domain_key,
             };
             if let Err(error) =
-                crate::context::with(|c| c.store.cell_check_metric_declaration(&key, &domain))
+                crate::context::with(|c| c.store.cell_check_metric_declaration(&key))
             {
-                if matches!(&error, CoreError::Semantic(error) if error.kind == crate::error::SemanticErrorKind::DuplicateDeclaration)
+                if let Some(previous) =
+                    crate::context::with(|c| c.store.cell_get_name(&key.name_key()))?
                 {
-                    if let Some(previous) = crate::context::with(|c| {
-                        c.store.cell_equal_metric_candidate(&key, &domain)
-                    })? {
-                        related.extend(previous.metadata.related(None));
-                        related.push(location.clone().into());
-                    }
+                    related.extend(previous.metadata.related(None));
+                    related.push(location.clone().into());
                 }
                 return Err(error);
             }
@@ -349,8 +345,7 @@ impl Graph {
         namespace: Option<&str>,
         location: &DeclarationLocation,
     ) -> Result<Vec<(MetricDeclKey, CellId)>> {
-        use crate::scope::{FileScope, Import};
-        use crate::semantic_plan::{evaluation::Evaluator, values::Value};
+        use crate::semantic_plan::values::Value;
         let mut fields = fields.peekable();
         if fields.peek().is_none() {
             return Ok(Vec::new());
@@ -363,22 +358,7 @@ impl Graph {
         let domain_key = crate::context::with(|c| c.store.cell_dimension_domain(domain))?
             .ok_or("prepared fields require a dimension")?
             .key()?;
-        let scope = FileScope {
-            imports: vec![Import {
-                namespace: namespace.clone().into(),
-                views: vec![],
-            }],
-        };
-        let mut evaluator = cell_evaluator()?;
         crate::context::with(|c| {
-            let mut fetch = |cell: &CellId| {
-                Ok((
-                    c.store
-                        .cell_formula(cell)?
-                        .ok_or("missing prepared field formula")?,
-                    c.store.cell_result_required(cell)?,
-                ))
-            };
             fields
                 .map(|(name, cell)| {
                     let key = MetricDeclKey {
@@ -389,37 +369,7 @@ impl Graph {
                     if let Value::Error(cause) = c.store.cell_result_required(cell)?.value {
                         return Err(cause.into());
                     }
-                    c.store.cell_check_metric_declaration(&key, domain)?;
-                    let (visible, _) = Evaluator::visible_metrics(
-                        &scope,
-                        Some(name),
-                        &mut |key| c.store.cell_selector_bindings(key),
-                        &mut fetch,
-                    )?;
-                    let mut family = Vec::new();
-                    for (binding, _) in visible {
-                        if binding.domain().is_none() {
-                            continue;
-                        }
-                        if c.store.saved_name_context().is_some_and(|(owner, _)| {
-                            c.store.cell_declaration_retiring(&owner, &binding)
-                        }) {
-                            continue;
-                        }
-                        family.extend(
-                            c.store
-                                .cell_selector_bindings(&binding)?
-                                .into_iter()
-                                .map(|binding| binding.cell),
-                        );
-                    }
-                    family.push(cell.clone());
-                    evaluator.check_metric_domains(
-                        &namespace.clone().into(),
-                        name,
-                        family.iter(),
-                        &mut fetch,
-                    )?;
+                    c.store.cell_check_metric_declaration(&key)?;
                     Ok((key, cell.clone()))
                 })
                 .collect()

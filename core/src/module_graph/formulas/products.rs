@@ -3,7 +3,7 @@ use super::*;
 impl Graph {
     /// Decode the Lua call once at the boundary. Saved case formulas contain
     /// only ordered receiver/condition/value/default Cell inputs.
-    pub(super) fn scalar_argument(
+    pub(in crate::module_graph) fn scalar_argument(
         &self,
         argument: &crate::lua_boundary::LuaArgument,
     ) -> Result<CellId> {
@@ -73,8 +73,9 @@ impl Graph {
         name: &str,
         alternatives: Vec<crate::lua_boundary::DimensionInput>,
     ) -> Result<()> {
-        if alternatives.len() < 2 {
-            return Err("tq.one_of expects an array of at least two dimensions".into());
+        // A single alternative is that dimension's population.
+        if alternatives.is_empty() {
+            return Err("tq.one_of expects a non-empty array of dimensions".into());
         }
         let mut inputs = alternatives
             .into_iter()

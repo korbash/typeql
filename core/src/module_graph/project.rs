@@ -188,32 +188,22 @@ impl Graph {
                         },
                     )
                 })?;
-                self.validate_import_options(
-                    "include",
-                    format!("include {namespace}#{cell}"),
-                    &view,
-                    &location,
-                )?;
                 self.validate_family_at(&location, &namespace, None)
             }
+            NameFact::NamespaceView {
+                view,
+                consumer,
+                ordinal,
+                location,
+            } => self.validate_import_options(
+                &consumer,
+                format!("view {}:{}#{ordinal}", location.path, location.line),
+                &view,
+                &location,
+            ),
         }
     }
     fn file_scope(&self, path: String, scope: crate::lua_boundary::ExecutedScope) -> Result<()> {
-        for (index, import) in scope.imports.iter().enumerate() {
-            let location = import
-                .definition
-                .clone()
-                .unwrap_or_else(|| DeclarationLocation {
-                    path: path.clone(),
-                    line: 1,
-                });
-            self.validate_import_options(
-                "tq.use",
-                format!("tq.use#{index}"),
-                &import.view,
-                &location,
-            )?;
-        }
         let import_locations = scope
             .imports
             .iter()
@@ -384,9 +374,12 @@ impl Graph {
         };
         match self.bind_export(declaration, &location) {
             Err(error) if !error.invalidates_command() => {
-                let previous = if let Some(namespace) = namespace.filter(|_| matches!(&error, CoreError::Semantic(error) if error.kind == crate::error::SemanticErrorKind::DuplicateDeclaration)) {
-                    crate::context::with(|c| c.store.cell_get_name(&Key::object(&namespace, &name)))?
-                } else { None };
+                let duplicate = matches!(&error, CoreError::Semantic(error) if error.kind == crate::error::SemanticErrorKind::DuplicateDeclaration);
+                let previous = if let Some(namespace) = namespace.as_ref().filter(|_| duplicate) {
+                    crate::context::with(|c| c.store.cell_get_name(&Key::object(namespace, &name)))?
+                } else {
+                    None
+                };
                 let related = previous
                     .into_iter()
                     .flat_map(|binding| binding.metadata.related(None))
@@ -401,6 +394,40 @@ impl Graph {
                     related,
                     &name,
                 )?;
+                // Readers of a failed publication get its cause, not a
+                // missing export (architecture §3.8). A reserved namespace
+                // admits no user key, not even a failed one.
+                if let Some(namespace) = namespace.filter(|namespace| {
+                    !duplicate
+                        && super::formulas::identifier(&name)
+                        && crate::storage::NameNamespace::check_publication(namespace).is_ok()
+                }) {
+                    let key = Key::object(&namespace, &name);
+                    crate::context::with(|c| {
+                        if c.store.cell_get_name(&key)?.is_some()
+                            || c.store.saved_name_context().is_none()
+                        {
+                            return Ok(());
+                        }
+                        c.store.cell_put_name(
+                            &key,
+                            &CellName {
+                                source: None,
+                                cell,
+                                metadata: NameMetadata::new(
+                                    c.store.name_owner(Some(&location))?,
+                                    NameProvenance::Export {
+                                        kind: NameKind::Export,
+                                        publication: Publication {
+                                            definition: location.clone(),
+                                            doc: PublicationDoc::Undocumented,
+                                        },
+                                    },
+                                ),
+                            },
+                        )
+                    })?;
+                }
                 self.values.insert(reference, AddressValue::Cell(cell));
                 Ok(())
             }
@@ -452,12 +479,21 @@ impl Graph {
         }
         let key = Key::object(&namespace, name);
         if let Some(previous) = crate::context::with(|c| c.store.cell_get_name(&key))? {
-            let retiring = crate::context::with(|c| {
-                c.store.saved_name_context().is_some_and(|(module, _)| {
-                    previous.metadata.owner() == module
-                        && c.store.cell_declaration_retiring(&module, &key)
-                })
+            // Another module's publication is ordered by the names table.
+            let foreign = crate::context::with(|c| {
+                c.store
+                    .saved_name_context()
+                    .is_some_and(|(module, _)| previous.metadata.owner() != module)
             });
+            let failed = crate::context::with(|c| c.store.cell_failed_publication(&previous))?;
+            let retiring = foreign
+                || failed
+                || crate::context::with(|c| {
+                    c.store.saved_name_context().is_some_and(|(module, _)| {
+                        previous.metadata.owner() == module
+                            && c.store.cell_declaration_retiring(&module, &key)
+                    })
+                });
             let initial_declaration = declaration
                 .base_reference
                 .as_deref()
@@ -470,6 +506,36 @@ impl Graph {
                 )
                 .into());
             }
+        }
+        if let Some(table) = declaration.table {
+            if fields_namespace.is_some() {
+                return Err("with_fields_in requires a local result".into());
+            }
+            // A table is an object of its own kind next to dimensions
+            // (reverse-sources.md «Таблица»).
+            // A failed column is forwarded: its own diagnostic is the cause.
+            let cell = self
+                .publish_table(&namespace, name, table, location)?
+                .unwrap_or_else(|failed| failed);
+            return crate::context::with(|c| {
+                c.store.cell_put_name(
+                    &key,
+                    &CellName {
+                        source: None,
+                        cell,
+                        metadata: NameMetadata::new(
+                            c.store.name_owner(Some(location))?,
+                            NameProvenance::Export {
+                                kind: NameKind::Export,
+                                publication: Publication {
+                                    definition: location.clone(),
+                                    doc: PublicationDoc::Undocumented,
+                                },
+                            },
+                        ),
+                    },
+                )
+            });
         }
         if let Some(callable) = declaration.callable {
             if fields_namespace.is_some() {
@@ -621,9 +687,10 @@ impl Graph {
 }
 
 impl Graph {
-    /// Metric names listed by the options of a view that `tq.use` or
-    /// `include` reads must name metrics of the namespace (§7.3). The check
-    /// subscribes to the namespace, so a later declaration repairs it.
+    /// Metric names listed by the options of the newest step of a view must name
+    /// metrics visible after the earlier steps (§7.3). Each step is checked once
+    /// at the call that creates it. The check subscribes to the namespace, so a
+    /// later declaration repairs it.
     fn validate_import_options(
         &self,
         consumer: &str,
@@ -631,7 +698,7 @@ impl Graph {
         import: &crate::scope::Import,
         location: &DeclarationLocation,
     ) -> Result<()> {
-        if import.views.iter().all(|view| {
+        if import.views.last().is_none_or(|view| {
             view.only.as_ref().is_none_or(|only| only.is_empty())
                 && view.hide.is_empty()
                 && view.rename.is_empty()

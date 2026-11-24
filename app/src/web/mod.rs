@@ -578,8 +578,11 @@ pub(crate) async fn serve_owned(
 pub fn run(root: &Path) -> Result<i32, String> {
     let workspace = crate::workspace::Workspace::load(root)?;
     let client = crate::workspace_owner::Client::connect(&workspace)?;
-    let explorer: Explorer =
-        serde_json::from_value(client.call("explorer", Value::Null)?).map_err(|e| e.to_string())?;
+    let explorer: Explorer = serde_json::from_value(client.call(
+        "explorer",
+        json!({"environment": crate::workspace_owner::explorer_environment()}),
+    )?)
+    .map_err(|e| e.to_string())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

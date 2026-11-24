@@ -38,9 +38,7 @@ fn name_keys_survive_the_compact_formula_codec_in_scopes_and_conflicts() {
     use operation::{Member, Operation};
 
     let namespace = NameNamespace::Public("sales".into());
-    let columns = NameNamespace::Columns {
-        binding: "decoder".into(),
-    };
+    let columns = NameNamespace::Public("decoder".into());
     let scope = CellId::fixture("scope");
     let keys = vec![
         NameKey::object(namespace.clone(), "orders"),

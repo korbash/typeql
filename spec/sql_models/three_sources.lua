@@ -1,74 +1,64 @@
--- Three raw sources decoded into one dimension: two sources declare a unique
--- non-null key, the third is keyless. The query filters the decoded facts by
--- a date, like a preview over recent purchases. SQL size and VARIANT joins of
--- this shape are measured by the sql_suite group `three_sources`.
+-- Three raw tables store the parts of one dimension, split by the literal of
+-- the identity source (docs/reverse-sources.md «Части и посторонние строки»).
+-- Every part stores the native id of the identity: with the source literal of
+-- the part filter it gives the row key, except for the withdrawals, whose key
+-- is explicit. The query filters the recovered facts by a date, like a
+-- preview over recent purchases. SQL size and VARIANT joins of this shape are
+-- measured by the sql_suite group `three_sources`.
 local tq = require('typeql')
 local schema = tq.namespace('sql.three_sources.schema')
-local Identity = tq.product{source=tq.String, native_id=tq.String}
+local function literal(value) return tq.value(tq.String, value) end
+local Identity = tq.product{
+  source=literal('gift') | literal('pass') | literal('withdrawal'), native_id=tq.String,
+}
 schema.Purchase = tq.dimension()
 local Purchase = schema.Purchase
 local purchase = Purchase:with_namespace(schema)
 purchase:declare('id', Identity, {inverse=true})
-purchase:declare('source', tq.String)
-purchase:declare('native_id', tq.String)
 purchase:declare('user', tq.String | nil)
 purchase:declare('time', tq.Time)
 purchase:declare('amount', tq.Number)
 purchase:declare('status', tq.String | nil)
+purchase.source = purchase.id.source
+purchase.native_id = purchase.id.native_id
+tq.use(schema)
 
-local function raw(name, table, key, columns)
-  schema[name] = tq.dimension()
-  local view = schema[name]:with_namespace(schema)
-  if key then view:declare(key, tq.String, {inverse=true}) end
-  for _, column in ipairs(columns) do view:declare(column[1], column[2]) end
-  return view:materialized_as{database='fixture', table=table}
+local dwh = tq.namespace('sql.three_sources.dwh')
+local function part(source, table, key)
+  return Purchase:filter(Purchase.id.source:eq(source))
+    :materialized_as{database='fixture', table=table, key=key}
 end
-local Gift = raw('GiftCard', 'gift_cards', 'gift_id', {
-  {'gift_user', tq.String | nil}, {'robux', tq.Integer}, {'gift_price', tq.Number},
-  {'code', tq.String}, {'gift_status', tq.String | nil}, {'gift_created', tq.Time},
-  {'gift_updated', tq.Time | nil},
-})
-local Pass = raw('Superpass', 'superpasses', 'pass_id', {
-  {'pass_user', tq.String | nil}, {'months', tq.Integer}, {'pass_price', tq.Number},
-  {'pass_status', tq.String | nil}, {'pass_created', tq.Time}, {'renewed', tq.Bool | nil},
-  {'pass_note', tq.String | nil},
-})
-local Withdrawal = raw('Withdrawal', 'withdrawals', nil, {
-  {'reference', tq.String}, {'wallet_user', tq.String | nil}, {'withdrawn', tq.Number},
-  {'currency', tq.String}, {'withdrawal_status', tq.String | nil},
-  {'withdrawn_at', tq.Time}, {'wallet', tq.String | nil}, {'withdrawal_note', tq.String | nil},
-})
-
-local fields = {'id', 'source', 'native_id', 'user', 'time', 'amount', 'status'}
-local decoded = tq.namespace('sql.three_sources.decoded')
-purchase:from({gift=Gift, pass=Pass, withdrawal=Withdrawal}, function(reads)
-  local function decode(rows, columns, source, key, values)
-    local out = rows:with_namespace(tq.namespace('sql.three_sources.' .. source))
-    local raw_row = rows:with_namespace(columns)
-    out.id = tq.tuple{source=source, native_id=raw_row[key]}
-    out.source = source
-    out.native_id = raw_row[key]
-    for name, column in pairs(values) do out[name] = raw_row[column] end
-    return out
-  end
-  local gift_rows, pass_rows, withdrawal_rows = reads.gift, reads.pass, reads.withdrawal
-  local gift = decode(gift_rows, Gift.columns, 'gift', 'gift_id',
-    {user='gift_user', time='gift_created', amount='gift_price', status='gift_status'})
-  local pass = decode(pass_rows, Pass.columns, 'pass', 'pass_id',
-    {user='pass_user', time='pass_created', amount='pass_price', status='pass_status'})
-  local withdrawal = decode(withdrawal_rows, Withdrawal.columns, 'withdrawal', 'reference',
-    {user='wallet_user', time='withdrawn_at', amount='withdrawn', status='withdrawal_status'})
-  local all = tq.one_of{gift_rows, pass_rows, withdrawal_rows}
-  for _, name in ipairs(fields) do
-    all[name] = all:case{
-      {all:is(gift_rows), gift[name]},
-      {all:is(pass_rows), pass[name]},
-      {all:is(withdrawal_rows), withdrawal[name]},
-    }
-  end
-  decoded:with_fields_in(decoded).Rows = all
-  return decoded.Rows:with_namespace(decoded)
-end, {identity='id'})
+local g = part('gift', 'gift_cards')
+g.GIFT_ID = g.id.native_id
+g.GIFT_USER = g.user
+g.GIFT_PRICE = g.amount
+g.GIFT_STATUS = g.status
+g.GIFT_CREATED = g.time
+g.ROBUX = tq.unused
+g.CODE = tq.unused
+g.GIFT_UPDATED = tq.unused
+dwh.GIFTS = g
+local p = part('pass', 'superpasses')
+p.PASS_ID = p.id.native_id
+p.PASS_USER = p.user
+p.PASS_PRICE = p.amount
+p.PASS_STATUS = p.status
+p.PASS_CREATED = p.time
+p.MONTHS = tq.unused
+p.RENEWED = tq.unused
+p.PASS_NOTE = tq.unused
+dwh.PASSES = p
+local w = part('withdrawal', 'withdrawals', {'REFERENCE'})
+w.REFERENCE = w.id.native_id
+w.WALLET_USER = w.user
+w.WITHDRAWN = w.amount
+w.WITHDRAWAL_STATUS = w.status
+w.WITHDRAWN_AT = w.time
+w.CURRENCY = tq.unused
+w.WALLET = tq.unused
+w.WITHDRAWAL_NOTE = tq.unused
+dwh.WITHDRAWALS = w
+Purchase:from{dwh.GIFTS, dwh.PASSES, dwh.WITHDRAWALS}
 
 local output = Purchase:with_namespace(tq.namespace('sql.three_sources.output'))
 output.identity_source = purchase.id.source

@@ -2,7 +2,7 @@
 use crate::{saved::RequestFailure, workspace::Workspace};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::PathBuf,
     sync::{mpsc, Arc, Mutex, RwLock},
     thread::JoinHandle,
@@ -16,7 +16,7 @@ mod state;
 mod transport;
 #[cfg(windows)]
 mod windows_pipe;
-use state::{run_actor, ScriptEnvironment};
+use state::run_actor;
 use transport::IncomingCall;
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -42,7 +42,7 @@ fn normalized_workspace(mut workspace: Workspace) -> Workspace {
 enum Message {
     Connect(Answer<Endpoint>),
     Bind(u64, bool, Answer<EngineBinding>),
-    Script(u64, ScriptEnvironment, Answer<u64>),
+    Script(u64, Answer<u64>),
     Batch(
         u64,
         Vec<IncomingCall>,
@@ -70,7 +70,6 @@ enum Message {
     Stats(Answer<Value>),
     #[cfg(test)]
     CheckSpecReferences(u64, Vec<String>, Answer<(), CoreError>),
-    EnvironmentNames(Answer<BTreeSet<String>>),
     Stop,
 }
 
@@ -141,12 +140,6 @@ impl Host {
         }
     }
     pub(crate) fn start_owned(workspace: Workspace) -> Result<Self, String> {
-        Self::start_owned_with_inputs(workspace, None)
-    }
-    pub(crate) fn start_owned_with_inputs(
-        workspace: Workspace,
-        model_inputs: Option<Value>,
-    ) -> Result<Self, String> {
         let workspace = normalized_workspace(workspace);
         let (sender, receiver) = channel::unbounded_channel();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -159,12 +152,12 @@ impl Host {
         let engine_parse_work = parse_work.clone();
         let thread = std::thread::Builder::new()
             .name("typeql-engine".into())
+            .stack_size(typeql_core::ENGINE_STACK_BYTES)
             .spawn(move || {
                 let _parse_work = engine_parse_work.enter();
                 let result = crate::saved::catch_request_panic("Semantic engine", || {
                     run_actor(
                         workspace,
-                        model_inputs,
                         receiver,
                         send,
                         stopping,
@@ -343,73 +336,19 @@ impl Host {
         let _ = self.sender.send(Message::Bind(session, builder, send));
         receive
     }
-    pub(crate) fn environment_projection(&self, environment: &Value) -> Result<Value, String> {
-        use sha2::{Digest, Sha256};
-        if environment["hashes"].is_object() && !environment["provider"].is_object() {
-            return Ok(environment.clone());
-        }
-        let names = self.environment_names()?;
-        let mut hashes = serde_json::Map::new();
-        for name in &names {
-            let name = name.as_str();
-            if matches!(
-                name,
-                "TYPEQL_ROOT"
-                    | "TYPEQL_LIBRARY_ROOT"
-                    | "TYPEQL_PROJECT_MODULE"
-                    | "TYPEQL_LSP_BIN"
-                    | "TYPEQL_STORE_FILE"
-            ) {
-                continue;
-            }
-            let value =
-                crate::input_provider::value(environment.as_object().map(|_| environment), name)?;
-            hashes.insert(
-                name.into(),
-                json!(value.map(|s| format!("{:x}", Sha256::digest(s.as_bytes())))),
-            );
-        }
-        Ok(json!({"hashes":hashes}))
-    }
-    pub(crate) fn environment_names(&self) -> Result<BTreeSet<String>, String> {
-        if let Some(remote) = &self.remote {
-            return serde_json::from_value(remote.call("environment_names", Value::Null)?)
-                .map_err(|error| error.to_string());
-        }
-        let (send, receive) = mpsc::channel();
-        self.sender
-            .send(Message::EnvironmentNames(send))
-            .map_err(|e| e.to_string())?;
-        receive.recv().map_err(|e| e.to_string())?
-    }
     pub fn bind_script(&self, session: u64) -> Result<u64, String> {
-        self.bind_script_environment(session, json!(std::env::vars().collect::<BTreeMap<_, _>>()))
-    }
-    pub fn bind_script_environment(&self, session: u64, environment: Value) -> Result<u64, String> {
         if let Some(remote) = &self.remote {
-            let environment = self.environment_projection(&environment)?;
             return remote
-                .call(
-                    "script",
-                    json!({"session":session,"environment":environment}),
-                )?
+                .call("script", json!({"session":session}))?
                 .as_u64()
                 .ok_or_else(|| "Invalid script context".into());
         }
-        self.bind_script_context(session, environment)
+        self.bind_script_context(session)
     }
-    pub(crate) fn bind_script_context(
-        &self,
-        session: u64,
-        environment: Value,
-    ) -> Result<u64, String> {
+    pub(crate) fn bind_script_context(&self, session: u64) -> Result<u64, String> {
         let (send, receive) = mpsc::channel();
         self.sender
-            .send(Message::Script(
-                session,
-                ScriptEnvironment::from(environment),
-                send,
-            ))
+            .send(Message::Script(session, send))
             .map_err(|e| e.to_string())?;
         receive.recv().map_err(|e| e.to_string())?
     }

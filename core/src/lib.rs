@@ -14,10 +14,18 @@ pub fn file_namespace_name(path: &str, root: &str, suffix: Option<&str>) -> Stri
         None => base,
     }
 }
+/// File namespace addresses are produced only by `tq.file_namespace`; an
+/// ordinary namespace name cannot spell one.
+pub fn file_namespace_address(name: &str) -> bool {
+    name.starts_with("file:") || name.starts_with("file-named:")
+}
 mod dimension_display;
 pub mod read_model;
 pub use read_model::PublishedModel;
 pub const SEMANTICS_VERSION: u32 = storage::SEMANTICS_VERSION;
+/// Stack for threads that evaluate, store or compile plans. Plans nest up to
+/// `semantic_plan::depth::MAX_FORMULA_DEPTH`, and those walks recurse.
+pub const ENGINE_STACK_BYTES: usize = 256 << 20;
 pub const ENGINE_HASH: &str = concat!(env!("TYPEQL_SEMANTIC_HASH"), ":", env!("CARGO_PKG_VERSION"));
 pub use formula::{Expression, ExpressionKind, Operator};
 pub use operations::builtin_method_construction;
@@ -32,10 +40,6 @@ pub struct EngineInputs {
     pub library: Option<std::path::PathBuf>,
     pub artifacts: Vec<std::path::PathBuf>,
     pub engine_hash: String,
-    /// Complete environment of the evaluating client; missing names are unset.
-    pub environment: std::collections::HashMap<String, String>,
-    /// Digests of client inputs; secret values never cross the owner protocol.
-    pub environment_hashes: std::collections::HashMap<String, Option<String>>,
 }
 mod allocations;
 mod context;
@@ -77,11 +81,9 @@ impl Engine {
     ) -> Result<lua_boundary::ModuleOutput, CoreError> {
         self.with(|| {
             let graph = self.0.module_graph.borrow();
-            self.0.store.save_module_return(
-                result,
-                |input| graph.returned_reference(input),
-                |input| graph.physical_binding_key(input),
-            )
+            self.0
+                .store
+                .save_module_return(result, |input| graph.returned_reference(input))
         })
     }
     pub fn module_callable(
@@ -203,9 +205,6 @@ impl Engine {
 
     pub fn published(&self) -> Result<PublishedModel, CoreError> {
         self.0.store.published()
-    }
-    pub fn environment_names(&self) -> Result<Vec<String>, CoreError> {
-        self.0.store.environment_names()
     }
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, CoreError> {
         let store = if path.as_ref() == std::path::Path::new(":memory:") {
@@ -401,16 +400,6 @@ impl Engine {
         }
     }
 
-    pub fn observe_environment(
-        &self,
-        name: &str,
-        observation: lua_boundary::EnvironmentObservation,
-    ) -> Result<(), CoreError> {
-        self.attempt("storage:environment", || {
-            self.0.store.observe_environment(name, observation)
-        })
-    }
-
     pub fn observe_require(&self, name: &str) -> Result<(), CoreError> {
         self.attempt("storage:module_require", || {
             self.0.store.observe_required_module(name, false)
@@ -515,10 +504,12 @@ impl Engine {
 
 mod dimensions;
 use typeql_protocol::inputs;
+mod invertibility;
 mod membership;
 pub mod metrics;
 mod model;
 mod operations;
+mod recoverability;
 mod scope;
 mod semantics;
 pub mod sets;

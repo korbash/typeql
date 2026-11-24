@@ -64,11 +64,22 @@ end
 function methods.image(receiver,site,dimension,...)
   return require('typeql.runtime.declarations').image(receiver,site,dimension,...)
 end
-function methods.from(receiver,site,_,physical,builder,options)
-  return require('typeql.runtime.declarations').reverse(receiver,physical,builder,options,site)
+function methods.from(receiver,site,_,...)
+  return require('typeql.runtime.declarations').from(receiver,site,...)
 end
-function methods.materialized_as(receiver,site,_,storage)
+function methods.with_inverse(receiver,site,dimension,inverse,...)
+  return require('typeql.runtime.declarations').with_inverse(receiver,site,dimension,inverse,select('#',...))
+end
+function methods.inverse_value(_,site)
+  return require('typeql.runtime.declarations').invalid('inverse_value is not part of the API',site.location)
+end
+-- Column formulas read metrics in the file scope of the table.
+local materialized_as=require('typeql.native').file_access(function(path,receiver,storage,site)
+  if type(path)=='table' then return require('typeql.runtime.declarations').invalid(path.message,path.site) end
   return require('typeql.runtime.declarations').materialized_as(receiver,storage,site)
+end,'materialized_as')
+function methods.materialized_as(receiver,site,_,storage)
+  return materialized_as(receiver,storage,site)
 end
 local publish=require('typeql.native').file_access(function(path,receiver,name,value)
   if type(path)=='table' then return require('typeql.runtime.declarations').invalid(path.message,path.site) end

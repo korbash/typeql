@@ -52,13 +52,19 @@ impl Evaluator {
 
         let population = window_source(receiver, plan, fetch)?;
         let receiver_key = population.comparison_key()?;
+        // A fact with a null partition key gets null (semantics §3.4).
+        let mut null_partition = false;
         let mut keys = |clause, indexes: Vec<usize>| -> Result<Vec<Expr>> {
             indexes
                 .into_iter()
                 .map(|index| {
                     let input = inputs.get(index).ok_or("window lost a key input")?;
-                    let (key_plan, _) = metric(input)?;
+                    let (key_plan, key_type) = metric(input)?;
                     require_scalar(key_plan.shape, clause)?;
+                    null_partition |= clause == "partition_by" && key_plan.properties.nullable;
+                    if clause == "order_by" {
+                        crate::metrics::require_ordered(&key_type.result, clause, &self.builtins)?;
+                    }
                     let source_key = window_source(input, key_plan, fetch)?.comparison_key()?;
                     let expression = Expr::Input(input.cell.clone());
                     if source_key != receiver_key
@@ -100,7 +106,14 @@ impl Evaluator {
         } else {
             self.builtins.require("Integer")?.clone()
         };
-        let properties = crate::metric_properties::Properties { nullable };
+        let result = if null_partition {
+            result.union(self.builtins.require("Null")?)?
+        } else {
+            result
+        };
+        let properties = crate::metric_properties::Properties {
+            nullable: nullable || null_partition,
+        };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: plan.shape,

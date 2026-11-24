@@ -27,6 +27,24 @@ fn strings(value: LuaValue, option: &str) -> Result<Value, String> {
     Ok(Value::Array(values))
 }
 
+const LUA_KEYWORDS: [&str; 22] = [
+    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
+    "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
+];
+/// Characters that may continue a Lua name.
+fn name_characters(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
+}
+/// A metric produced by a view is read as `x.name`, so it must be a Lua name.
+fn lua_name(text: &str) -> bool {
+    text.bytes()
+        .next()
+        .is_some_and(|byte| byte == b'_' || byte.is_ascii_alphabetic())
+        && name_characters(text)
+        && !LUA_KEYWORDS.contains(&text)
+}
+
 fn namespace_option(option: &str, value: LuaValue) -> Result<Value, String> {
     match option {
         "only" | "hide" => strings(value, option),
@@ -41,9 +59,13 @@ fn namespace_option(option: &str, value: LuaValue) -> Result<Value, String> {
                 else {
                     return Err(error());
                 };
+                let to = to.to_str().map_err(|_| error())?.to_string();
+                if !lua_name(&to) {
+                    return Err(format!("rename target {to:?} is not a Lua name"));
+                }
                 names.insert(
                     from.to_str().map_err(|_| error())?.to_string(),
-                    Value::String(to.to_str().map_err(|_| error())?.to_string()),
+                    Value::String(to),
                 );
             }
             Ok(Value::Object(names))
@@ -53,9 +75,24 @@ fn namespace_option(option: &str, value: LuaValue) -> Result<Value, String> {
             let LuaValue::String(value) = value else {
                 return Err(error());
             };
-            Ok(Value::String(
-                value.to_str().map_err(|_| error())?.to_string(),
-            ))
+            let value = value.to_str().map_err(|_| error())?.to_string();
+            // The prefix starts and the suffix continues a metric name.
+            let valid = if option == "prefix" {
+                value.is_empty() || lua_name(&format!("{value}_"))
+            } else {
+                name_characters(&value)
+            };
+            if !valid {
+                return Err(format!(
+                    "{option} {value:?} cannot {} a Lua name",
+                    if option == "prefix" {
+                        "start"
+                    } else {
+                        "continue"
+                    }
+                ));
+            }
+            Ok(Value::String(value))
         }
         _ => Err(format!("unknown namespace view option {option}")),
     }
@@ -122,15 +159,24 @@ pub(super) fn install(lua: &Lua, module: &Table, sources: Rc<Sources>) -> mlua::
     )?;
     module.set(
         "namespace_name",
-        lua.create_function(|_, value: LuaValue| {
+        lua.create_function(|_, (value, file): (LuaValue, Option<bool>)| {
             let message = "namespace name must be a non-empty string";
             let LuaValue::String(name) = value else {
-                return Ok(Some(message));
+                return Ok(Some(message.to_owned()));
             };
             let Ok(name) = name.to_str() else {
-                return Ok(Some(message));
+                return Ok(Some(message.to_owned()));
             };
-            Ok((name.is_empty() || name.as_bytes().contains(&0)).then_some(message))
+            if name.is_empty() || name.as_bytes().contains(&0) {
+                return Ok(Some(message.to_owned()));
+            }
+            if file != Some(true) && typeql_core::file_namespace_address(&name) {
+                return Ok(Some(format!(
+                    "namespace name {} is reserved for tq.file_namespace",
+                    &*name
+                )));
+            }
+            Ok(None)
         })?,
     )?;
     Ok(())

@@ -13,22 +13,12 @@ Row:declare('name', tq.String)
 Row:declare('flag', tq.Bool)
 Row:declare('day', tq.Day)
 Row:declare('stamp', tq.Time)
-local raw = tq.namespace('raw')
-raw.Row = tq.dimension()
-local rows = raw.Row:with_namespace(raw)
-rows:declare('id', tq.Integer)
-rows:declare('amount', tq.Integer)
-rows:declare('name', tq.String)
-rows:declare('flag', tq.Bool)
-rows:declare('day', tq.Day)
-rows:declare('stamp', tq.Time)
-local stored = rows:materialized_as{database='fixture', table='rows'}
-local decoded = tq.file_namespace('decoded')
-Row:from(stored, function(read)
-  local r=read:with_namespace(stored.columns); local out=read:with_namespace(decoded)
-  out.id=r.id; out.amount=r.amount; out.name=r.name; out.flag=r.flag; out.day=r.day; out.stamp=r.stamp
-  return out
-end, {identity='id'})
+local stored = ns.Row:materialized_as{database='fixture', table='rows'}
+stored.ID = Row.id; stored.AMOUNT = Row.amount; stored.NAME = Row.name
+stored.FLAG = Row.flag; stored.DAY = Row.day; stored.STAMP = Row.stamp
+local dwh = tq.namespace('dwh')
+dwh.ROWS = stored
+Row:from{dwh.ROWS}
 local out = tq.file_namespace('report')
 BODY
 "#;
@@ -101,15 +91,15 @@ fn filter_predicate_must_be_applicable_to_the_receiver() {
     for (body, expected) in [
         (
             "return Row:filter(Row.amount:sum():is(2)):with_namespace(ns)",
-            "filter predicate on Unit is not applicable to receiver domain Row",
+            "filter predicate on Unit is not applicable to receiver domain t.Row",
         ),
         (
             "local q = Row:filter(Row.amount:sum():is(2))\nq.n = Row.amount\nreturn q",
-            "filter predicate on Unit is not applicable to receiver domain Row",
+            "filter predicate on Unit is not applicable to receiver domain t.Row",
         ),
         (
             "local total = Row.amount:sum{by=Row.name}\nreturn Row:filter(total:is(2)):with_namespace(ns)",
-            "filter predicate on String is not applicable to receiver domain Row",
+            "filter predicate on String is not applicable to receiver domain t.Row",
         ),
     ] {
         rejected(&rows(body), &[expected]);
@@ -312,12 +302,13 @@ fn diagnostics_name_the_types_involved() {
         ("v.a = Deal.note:sum()", "sum requires a numeric metric"),
         (
             "local F = Deal:filter(Deal.flag)\nv.a = F:count{by = Deal.buyer}",
-            "aggregation key must be derived from the metric source; for an aggregate over F use F.buyer",
+            "aggregation key must be derived from the metric source; derive the key from the aggregated dimension",
         ),
-        // A published aggregated domain is named by its object name.
+        // A key metric that is not defined on the aggregated facts suggests
+        // no same-named metric that may not exist there.
         (
             "ns.Gift = tq.dimension()\nns.Gift:with_namespace(ns):declare('buyer', ns.Row)\nv.a = Deal.amount:sum{by = ns.Gift:with_namespace(ns).buyer}",
-            "aggregation key must be derived from the metric source; for an aggregate over Deal use Deal.buyer",
+            "aggregation key must be derived from the metric source; derive the key from the aggregated dimension",
         ),
         (
             "ns.Paid = Deal:filter(Deal.flag)\nv.a = ns.Paid:count{by = Deal.buyer}",
@@ -366,4 +357,224 @@ return v
             {"id":2,"missing":null,"found":null,"plain":null}
         ]),
     );
+}
+
+fn execute_rows(model: &Model, rows: Value, expected: Value) {
+    let query = model.command(&["sql"]);
+    assert!(
+        query.status.success(),
+        "{}",
+        String::from_utf8_lossy(&query.stderr)
+    );
+    let sql = String::from_utf8(query.stdout).unwrap();
+    let fields = ["id", "amount", "name", "flag", "day", "stamp"]
+        .map(|name| json!({"name": name, "kind": "any"}));
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables":[{"database":"fixture","name":"rows","fields":fields,"rows":rows}],
+                "queries":[{"name":"semantic rows","sql":sql,"parameters":[],"expected":expected}]}),
+            false
+        ),
+        1,
+        "{sql}"
+    );
+}
+
+fn semantic_rows() -> Value {
+    let row = |id: u32, amount: u32, name: &str, flag: bool, day: &str| {
+        json!({"id":id,"amount":amount,"name":name,"flag":flag,
+            "day":typed("TIMESTAMP_TZ",day),
+            "stamp":typed("TIMESTAMP_TZ","2024-01-02T03:04:05Z")})
+    };
+    json!([
+        row(1, 1, "a", true, "2024-01-01T00:00:00Z"),
+        row(2, 1, "all", false, "2024-01-02T00:00:00Z"),
+        row(3, 3, "x", false, "2024-01-03T00:00:00Z"),
+        row(4, 5, "x", true, "2024-01-04T00:00:00Z"),
+        row(5, 2, "x", false, "2024-01-05T00:00:00Z"),
+    ])
+}
+
+/// Review 7, 4.1 and 4.2: membership tests the runtime carrier of a
+/// heterogeneous scalar union, and `top` keeps a null category null.
+#[test]
+fn membership_tests_heterogeneous_scalar_unions_and_top_keeps_null() {
+    let model = rows(
+        r#"
+local v = Row:with_namespace(out)
+v.id = Row.id
+local text = Row:case{{Row.id:is(3), nil}, default=Row.name}
+local ru = Row:case{{Row.flag, tq.unit}, default=text}
+local iu = Row:case{{Row.flag, tq.unit}, default=Row.amount}
+local du = Row:case{{Row.flag, tq.unit}, default=Row.day}
+v.ru_unit = ru:is(tq.Unit)
+v.ru_all = ru:is(tq.unit)
+v.ru_text = ru:is(tq.String)
+v.ru_null = ru:is(nil)
+v.ru_x = ru:is('x')
+v.ru_other = ru:is_not(tq.Unit, nil)
+v.iu_int = iu:is(tq.Integer)
+v.du_day = du:is(tq.Day)
+v.top = text:top{by=Row.amount, limit=1, other='other'}
+return v
+"#,
+    );
+    assert_errors(&model.rebuild(), &[]);
+    let columns = types(&model);
+    assert_eq!(
+        [&columns["ru_unit"], &columns["du_day"], &columns["top"]],
+        ["Bool", "Bool", "Null | String"]
+    );
+    let row = |id: u32, flags: [bool; 8], top: Value| {
+        let names = [
+            "ru_unit", "ru_all", "ru_text", "ru_null", "ru_x", "ru_other", "iu_int", "du_day",
+        ];
+        let mut row = json!({"id": id, "top": top});
+        for (name, flag) in names.into_iter().zip(flags) {
+            row[name] = json!(flag);
+        }
+        row
+    };
+    let (t, f) = (true, false);
+    // SQLite keeps no BOOLEAN inside a VARIANT, so Bool | Integer is checked
+    // by its compiled carrier test; Snowflake's TYPEOF names BOOLEAN.
+    let mixed = rows(
+        "local v = Row:with_namespace(out)\nv.id = Row.id\nv.b = Row:case{{Row.flag, Row.flag}, default=Row.amount}:is(tq.Bool)\nreturn v",
+    );
+    assert_errors(&mixed.rebuild(), &[]);
+    let sql = String::from_utf8(mixed.command(&["sql"]).stdout).unwrap();
+    assert!(
+        sql.contains("TYPEOF(TO_VARIANT(") && sql.contains("'BOOLEAN'"),
+        "{sql}"
+    );
+    execute_rows(
+        &model,
+        semantic_rows(),
+        json!([
+            row(1, [t, t, f, f, f, f, f, f], json!("other")),
+            row(2, [f, f, t, f, f, t, t, t], json!("other")),
+            row(3, [f, f, f, t, f, f, t, t], Value::Null),
+            row(4, [t, t, f, f, f, f, f, f], json!("x")),
+            row(5, [f, f, t, f, t, t, t, t], json!("x")),
+        ]),
+    );
+}
+
+/// Review 7, 4.1: the Unit dimension's only fact is the unit fact.
+#[test]
+fn unit_dimension_contains_the_unit_fact() {
+    let model = rows(
+        r#"
+local u = tq.Unit:with_namespace(out)
+u.all = tq.Unit:is(tq.unit)
+u.none = tq.Unit:is(nil)
+return u
+"#,
+    );
+    assert_errors(&model.rebuild(), &[]);
+    execute_rows(
+        &model,
+        semantic_rows(),
+        json!([{"all": true, "none": false}]),
+    );
+}
+
+/// Review 7, 4.3, 4.4 and 5.9: comparisons and order operations are type
+/// checked in the model, and diagnostics name the types involved.
+#[test]
+fn comparisons_and_order_operations_are_model_type_errors() {
+    let cases = [
+        (
+            "v.a = Deal.buyer:eq(Deal.amount)",
+            "= received incompatible metric types t.Row and Number",
+        ),
+        (
+            "v.a = Deal.note:eq(Deal.buyer)",
+            "= received incompatible metric types String and t.Row",
+        ),
+        (
+            "v.a = Deal.flag:lt(true)",
+            "< requires an ordered scalar type, got Bool",
+        ),
+        (
+            "v.a = Deal:case{{Deal.flag, tq.unit}, default=Deal.note}:lt('a')",
+            "< requires an ordered scalar type, got String | Unit",
+        ),
+        (
+            "v.a = Deal.buyer:lt(Deal.buyer)",
+            "< requires an ordered scalar type, got t.Row",
+        ),
+        (
+            "v.a = Deal:case{{Deal.flag, Deal.day}, default=Deal.amount}:gte(1)",
+            ">= requires an ordered scalar type, got Day | Number",
+        ),
+        ("v.a = Deal.flag:min()", "min requires an ordered scalar type, got Bool"),
+        ("v.a = Deal.buyer:max()", "max requires an ordered scalar type, got t.Row"),
+        (
+            "v.a = tq.tuple(Deal.amount, Deal.note):max()",
+            "max requires an ordered scalar type, got (Number × String)",
+        ),
+        (
+            "v.a = Deal.amount:lag{order_by=Deal.flag}",
+            "order_by requires an ordered scalar type, got Bool",
+        ),
+        (
+            "v.a = Deal.amount:row_number{order_by={Deal.amount, Deal.buyer}}",
+            "order_by requires an ordered scalar type, got t.Row",
+        ),
+        (
+            "v.a = Deal.amount / Deal.amount:sum()",
+            "/ operand on Unit is not applicable to receiver domain t.Deal",
+        ),
+        (
+            "v.a = Deal.amount:coalesce(Deal.amount:min())",
+            "coalesce operand on Unit is not applicable to receiver domain t.Deal",
+        ),
+        (
+            "v.a = Deal.amount:sum{by = Row.name}",
+            "aggregation key must be derived from the metric source; derive the key from the aggregated dimension",
+        ),
+        (
+            "v.a = Deal.flag:eq(5)",
+            "literal type Number is incompatible with expected Bool",
+        ),
+        ("v.a = tq.value(tq.Bool, 3)", "invalid literal for Bool: 3"),
+        (
+            "v.a = tq.value(tq.Integer, 2^63)",
+            "invalid literal for Integer: 9.223372036854776e18",
+        ),
+        (
+            "v.a = Deal._value",
+            "x._value is not available as an operand; publish the display computation as an ordinary metric",
+        ),
+        (
+            "v.a = Deal.buyer._value",
+            "x._value is not available as an operand; publish the display computation as an ordinary metric",
+        ),
+        (
+            "v.a = Row:filter(Deal.flag):count()",
+            "filter predicate on t.Deal is not applicable to receiver domain t.Row",
+        ),
+    ];
+    let mut actual = Vec::new();
+    for (body, _) in cases {
+        let model = rows(&format!("{DEALS}{body}\nreturn v"));
+        actual.push((body, errors(&model)));
+    }
+    assert_eq!(
+        actual,
+        cases.map(|(body, expected)| (body, vec![expected.to_owned()]))
+    );
+    let model = rows(&format!(
+        "{DEALS}{}\nreturn v",
+        r#"
+v.a = Deal.day:lt(tq.value(tq.Time, '2024-01-01T00:00:00Z'))
+v.b = Deal.note:max()
+v.c = Deal.day:min()
+v.d = Deal.amount:lag{order_by=Deal.day}
+v.e = Deal.buyer:eq(Deal.buyer)
+v.f = Deal:case{{Deal.flag, Deal.day}, default=tq.value(tq.Time, '2024-01-01T10:00:00Z')}:gt(Deal.day)
+"#
+    ));
+    assert_errors(&model.rebuild(), &[]);
 }

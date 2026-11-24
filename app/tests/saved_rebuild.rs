@@ -1,5 +1,6 @@
 use super::saved_lsp::{model, string_hover, Lsp, SOURCE};
 use crate::diagnostic_messages::has_error;
+use crate::executions::{module_executions, wait_worker_running, worker_processes, worker_units};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -96,24 +97,29 @@ fn request_without_save_reports_zero_rebuild_work() {
     }
     assert_eq!(lsp.builds(), runs);
 }
+/// Keeps the gated module busy for about a second, far below the execution
+/// budget. Model code cannot stop its own process (no os, semantics §3.3):
+/// the test stops the worker from outside while this loop runs.
 fn gate() -> String {
-    r#"local f=assert(io.open('executor-pid','w'));local p=assert(io.open('/proc/self/stat'));local pid=p:read('*l'):match('^%d+');p:close();f:write(pid);f:close();os.execute('if mkdir gate-once 2>/dev/null; then kill -STOP '..pid..'; fi');"#.into()
+    "local n=0 while n<1e8 do n=n+1 end;".into()
 }
 fn stopped_executor(lsp: &Lsp) -> i32 {
-    lsp.wait_file("executor-pid");
+    wait_worker_running(&lsp.root, "module", Duration::from_secs(15));
+    // The unit has started; let it read its source and enter the gate loop,
+    // which runs for about a second, before the executor is stopped.
+    std::thread::sleep(Duration::from_millis(300));
+    let workers = worker_processes(&lsp.root);
+    assert_eq!(workers.len(), 1, "{workers:?}");
+    let pid = workers[0];
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        if let Ok(pid) = fs::read_to_string(lsp.root.join("executor-pid"))
-            .unwrap_or_default()
-            .parse::<i32>()
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        if stat
+            .rsplit_once(") ")
+            .is_some_and(|(_, tail)| tail.starts_with('T'))
         {
-            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            if stat
-                .rsplit_once(") ")
-                .is_some_and(|(_, tail)| tail.starts_with('T'))
-            {
-                return pid;
-            }
+            break;
         }
         assert!(
             Instant::now() < deadline,
@@ -121,9 +127,14 @@ fn stopped_executor(lsp: &Lsp) -> i32 {
         );
         std::thread::sleep(Duration::from_millis(2));
     }
+    assert_eq!(
+        worker_units(&lsp.root, "module").last(),
+        Some(&None),
+        "the gated module finished before the worker stopped"
+    );
+    pid
 }
-fn continue_executor(lsp: &Lsp) {
-    let pid = stopped_executor(lsp);
+fn continue_executor(pid: i32) {
     assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
 }
 #[test]
@@ -137,7 +148,7 @@ fn save_during_rebuild_waits_for_the_next_revision() {
         );
         lsp.saved("demo/model.lua", &gated);
         lsp.hover(3);
-        stopped_executor(&lsp);
+        let pid = stopped_executor(&lsp);
         eprintln!("A6 {kind}: executor stopped");
         lsp.saved("demo/model.lua", &model(0., kind));
         eprintln!("A6 {kind}: save acknowledged");
@@ -146,7 +157,7 @@ fn save_during_rebuild_waits_for_the_next_revision() {
         assert_eq!(during["building"], true);
         assert!(!during["pending"].as_object().unwrap().is_empty());
         lsp.hover(4);
-        continue_executor(&lsp);
+        continue_executor(pid);
         let first = lsp.response(3);
         eprintln!("A6 {kind}: Q1 response");
         assert!(first.get("error").is_none(), "{first}");
@@ -202,16 +213,14 @@ fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
     let first = |kind: &str, table: &str| {
         format!(
             r#"local tq=require('typeql')
-local ns=tq.namespace('first');ns.First=tq.dimension()
+local ns=tq.namespace('first');ns.First=tq.dimension();tq.use(ns)
 local first=ns.First:with_namespace(ns)
 first:declare('id',tq.Number,{{inverse=true}})
 first:declare('value',tq.{kind})
-local source=first:materialized_as{{database='main',table='{table}'}}
-local decoded=tq.file_namespace('decoded')
-first:from(source,function(read)
- local raw=read:with_namespace(source.columns);local out=read:with_namespace(decoded)
- out.id=raw.id;out.value=raw.value;return out
-end,{{identity='id'}})
+local source=ns.First:materialized_as{{database='main',table='{table}'}}
+source.id=source.id;source.value=source.value
+tq.namespace('dwh').FIRST=source
+ns.First:from{{tq.namespace('dwh').FIRST}}
 return first"#
         )
     };
@@ -234,6 +243,7 @@ return first"#
     );
     assert!(String::from_utf8_lossy(&sql.stdout).contains("\"main\".\"first_old\""));
     let before = lsp.report();
+    let first_runs = module_executions(&lsp.root, "demo.first");
     lsp.saved("demo/first.lua", &first("Bool", "first_new"));
     let gated = model(0., "Number").replace(
         "local ns=tq.namespace('demo');",
@@ -241,6 +251,14 @@ return first"#
     );
     lsp.saved("demo/model.lua", &entry(gated));
     lsp.hover(4);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while module_executions(&lsp.root, "demo.first") == first_runs {
+        assert!(
+            Instant::now() < deadline,
+            "the first module did not execute"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let pid = stopped_executor(&lsp);
     eprintln!("A8: executor stopped after first module");
     assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
@@ -329,7 +347,7 @@ fn edited_twenty_module_model() -> (Lsp, Value, Value) {
     assert!(
         reply["result"]["contents"]["value"]
             .as_str()
-            .is_some_and(|text| text.contains("**metric:** [`false | true`]")),
+            .is_some_and(|text| text.contains("**metric:** [`Bool`]")),
         "{reply}"
     );
     let report = lsp.report();
@@ -340,8 +358,13 @@ fn edited_twenty_module_model() -> (Lsp, Value, Value) {
 #[test]
 fn one_of_twenty_saved_modules_executes_and_rebuilds_only_users() {
     let (_lsp, before, report) = edited_twenty_module_model();
-    assert_eq!(report["attempt"]["modules"], json!(["demo.m0"]), "{report}");
-    assert_eq!(report["attempt"]["modules_executed"], 1);
+    // The entry point requires every module, so it executes again (§4.3).
+    assert_eq!(
+        report["attempt"]["modules"],
+        json!(["demo.m0", "demo.model"]),
+        "{report}"
+    );
+    assert_eq!(report["attempt"]["modules_executed"], 2);
     assert_eq!(report["attempt"]["new_cells"], 3, "{}", report["attempt"]);
     assert_eq!(
         report["attempt"]["deleted_cells"], 2,
@@ -469,4 +492,59 @@ fn a_created_module_is_discovered_and_built_on_the_next_request() {
         report["pending"].as_object().unwrap().is_empty(),
         "{report}"
     );
+}
+
+/// Measurement scenario beside the historical 2k and 20k fixtures: one module
+/// with 3000 one-line metric publications, checked cold. It reports the time
+/// and has no budget yet.
+#[test]
+#[ignore = "measurement: release cold check of 3000 one-line publications"]
+fn three_thousand_one_line_publications_cold_check() {
+    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let root = std::env::temp_dir().join(format!("typeql-3000-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("typeql.json"),
+        json!({"library": sdk, "entrypoint": "model"}).to_string(),
+    )
+    .unwrap();
+    let mut source = String::from(
+        "local tq=require('typeql')\nlocal ns=tq.namespace('wide')\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.Item=tq.dimension()\nlocal Item=ns.Item\nItem:declare('amount',tq.Number)\n",
+    );
+    for i in 0..3000 {
+        source += &format!("Item.m{i}=Item.amount+{i}\n");
+    }
+    source += "return Item\n";
+    fs::write(root.join("model.lua"), source).unwrap();
+    let started = Instant::now();
+    let output = std::process::Command::new(crate::lsp_binary::lsp_test_binary())
+        .arg("check")
+        .current_dir(&root)
+        .env("TYPEQL_SELECTED_LAUNCHER", "measurement")
+        .env("TYPEQL_STORE_FILE", ":memory:")
+        .env("TYPEQL_EXPLORER_AUTOSTART", "0")
+        .env("TYPEQL_EDITOR_BRIDGE", "0")
+        .env_remove("TYPEQL_ROOT")
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["errors"], json!([]));
+    let published = report["cells"]["model"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|key| key.starts_with("wide::m"))
+        .count();
+    assert_eq!(published, 3000);
+    eprintln!("3000 one-line publications cold check: {elapsed:?}");
+    eprintln!("3000 one-line publications counters: {}", report["attempt"]);
+    fs::remove_dir_all(root).unwrap();
 }

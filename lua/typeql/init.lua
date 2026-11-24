@@ -8,6 +8,7 @@ local M = {
   use = require("typeql.namespaces").use,
   set_default_namespace = require("typeql.namespaces").set_default_namespace,
   unit = dimensions.unit,
+  unused = require("typeql.table").unused,
   witness = dimensions.witness,
   value = dimensions.value,
   Any = dimensions.sets.any, Empty = dimensions.sets.empty,
@@ -23,11 +24,14 @@ end
 function M.dimension(...)
   return require('typeql.runtime.declarations').virtual_dimension(...)
 end
+-- Column formulas read metrics in the file scope of the table.
 M.catalog = require('typeql.native').file_access(function(path,options)
   if type(path)=='table' then return require('typeql.runtime.declarations').invalid(path.message,path.site) end
-  return require('typeql.runtime.declarations').catalog(options,path)
+  return require('typeql.runtime.declarations').catalog(options)
 end,'tq.catalog')
 
-return require('typeql.util').freeze(M,'TypeQL API',true,function(key)
-  return require('typeql.runtime.declarations').unknown_api(key)
-end)
+-- Each model module receives its own frozen proxy (semantics §3.3); rawset on
+-- one proxy never reaches the SDK's API or another module.
+local function missing(key) return require('typeql.runtime.declarations').unknown_api(key) end
+package.loaded['typeql.api']=function() return require('typeql.util').freeze(M,'TypeQL API',true,missing) end
+return package.loaded['typeql.api']()

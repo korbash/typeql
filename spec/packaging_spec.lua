@@ -20,7 +20,10 @@ describe('SDK runtime package',function()
     for _,name in ipairs{'typeql.native','typeql._host','typeql.runtime.declarations','debug','package','_G'} do
       expect.equal(cause(env.require,name),'module is unavailable to model code: '..name)
     end
-    expect.equal(env.require('typeql.json'),require('typeql.json'))
+    local json=env.require('typeql.json')
+    expect.equal(rawequal(json,require('typeql.json')),false)
+    expect.equal(json.null,require('typeql.json').null)
+    expect.equal(env.require('typeql.json'),json)
     expect.equal(select(2,env.load(string.dump(function() end),'dump','b')),"attempt to load a binary chunk (mode is 't')")
   end)
 end)

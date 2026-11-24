@@ -30,6 +30,24 @@ pub struct Settings {
 /// Files read after the project's typeql.json, lowest precedence first; the process
 /// environment (source `environment`) overrides all of them.
 pub const ENVIRONMENT_FILES: [&str; 4] = ["web/.env", "web/.env.local", ".env", ".env.local"];
+/// Variables read by [`Settings`]; the Explorer request of a client carries them.
+pub const ENVIRONMENT_VARIABLES: [&str; 15] = [
+    "PORT",
+    "TYPEQL_PREVIEW_DIR",
+    "SNOWFLAKE_ACCOUNT",
+    "SNOWFLAKE_USER",
+    "SNOWFLAKE_DATABASE",
+    "SNOWFLAKE_SCHEMA",
+    "SNOWFLAKE_WAREHOUSE",
+    "SNOWFLAKE_ROLE",
+    "SNOWFLAKE_PRIVATE_KEY",
+    "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE",
+    "SNOWFLAKE_STATEMENT_TIMEOUT_SECONDS",
+    "SNOWFLAKE_WAIT_TIMEOUT_SECONDS",
+    "SNOWFLAKE_REQUEST_TIMEOUT_SECONDS",
+    "SNOWFLAKE_ATTEMPTS",
+    "SNOWFLAKE_MAX_ROWS",
+];
 /// Effective variables with the source that supplied each value.
 pub fn environment(
     root: &Path,
@@ -37,14 +55,24 @@ pub fn environment(
 ) -> ApiResult<HashMap<String, (String, &'static str)>> {
     let mut env = HashMap::new();
     for name in ENVIRONMENT_FILES {
-        match fs::read_to_string(root.join(name)) {
-            Ok(source) => env.extend(
-                parse_env(&source)
-                    .into_iter()
-                    .map(|(key, value)| (key, (value, name))),
-            ),
+        let unreadable =
+            |reason: String| ApiError::new(500, format!("Не удалось прочитать {name}: {reason}"));
+        match fs::read(root.join(name)) {
+            Ok(bytes) => {
+                let source = String::from_utf8(bytes)
+                    .map_err(|_| unreadable("файл не в кодировке UTF-8".into()))?;
+                env.extend(
+                    parse_env(&source)
+                        .map_err(unreadable)?
+                        .into_iter()
+                        .map(|(key, value)| (key, (value, name))),
+                )
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(ApiError::internal(e)),
+            Err(_) if root.join(name).is_dir() => {
+                return Err(unreadable("это каталог, а не файл".into()))
+            }
+            Err(e) => return Err(unreadable(e.to_string())),
         }
     }
     env.extend(
@@ -141,10 +169,10 @@ impl Settings {
     }
 }
 // Node parseEnv semantics: no shell expansion; quoted values may span lines.
-fn parse_env(source: &str) -> HashMap<String, String> {
+fn parse_env(source: &str) -> Result<HashMap<String, String>, String> {
     let mut result = HashMap::new();
-    let mut lines = source.lines();
-    while let Some(line) = lines.next() {
+    let mut lines = source.lines().enumerate();
+    while let Some((number, line)) = lines.next() {
         let line = line.trim().strip_prefix("export ").unwrap_or(line.trim());
         let Some((key, value)) = line.split_once('=') else {
             continue;
@@ -166,11 +194,16 @@ fn parse_env(source: &str) -> HashMap<String, String> {
                     break;
                 }
                 match lines.next() {
-                    Some(next) => {
+                    Some((_, next)) => {
                         rest.push('\n');
                         rest.push_str(next);
                     }
-                    None => break,
+                    None => {
+                        return Err(format!(
+                            "незакрытая кавычка {quote} в значении {key} (строка {})",
+                            number + 1
+                        ))
+                    }
                 }
             }
             rest
@@ -179,7 +212,7 @@ fn parse_env(source: &str) -> HashMap<String, String> {
         };
         result.insert(key.to_owned(), value);
     }
-    result
+    Ok(result)
 }
 #[cfg(test)]
 mod tests {
@@ -230,7 +263,8 @@ mod tests {
     fn dotenv_preserves_secrets_without_expansion() {
         let env = parse_env(
             "export A=one # comment\nK=\"line1\nline2\"\nP='op://vault/item/field'\nX=$A\n",
-        );
+        )
+        .unwrap();
         assert_eq!(env["A"], "one");
         assert_eq!(env["K"], "line1\nline2");
         assert_eq!(env["X"], "$A");

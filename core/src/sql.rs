@@ -5,6 +5,7 @@ use crate::operations::{ScalarCall, SqlSyntax};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+mod branches;
 mod facts;
 use facts::{has_fact_domain, KeyShape, FACT, KEY};
 
@@ -304,7 +305,7 @@ impl Compiler {
                     schema: vec![],
                     identity: None,
                     fact_domain: None,
-                    read_key: None,
+                    row_key: None,
                 },
             );
             id
@@ -400,6 +401,23 @@ impl Compiler {
             Ok(())
         }
         visit(self, id, out, &mut HashSet::new(), &mut HashSet::new())
+    }
+    /// Whether a rendered value can be SQL NULL. Only bound non-null
+    /// columns, fact keys and non-null literals are known to be present.
+    fn may_be_null(&mut self, id: Id) -> Result<bool> {
+        Ok(match self.expr(id)?.kind {
+            ExpressionKind::Field { name, .. } if name == KEY || name == FACT => false,
+            ExpressionKind::Field { plan, name } => self
+                .plan(plan)?
+                .schema
+                .iter()
+                .find(|column| column.name == name)
+                .is_none_or(|column| column.nullable),
+            ExpressionKind::Literal { value } => value.is_null(),
+            ExpressionKind::Unit {} => false,
+            ExpressionKind::Call { name, .. } => name != KEY && name != "tuple",
+            _ => true,
+        })
     }
     fn contains(&self, id: Id, matches: impl Fn(&ExpressionKind) -> bool) -> Result<bool> {
         let mut nodes = Vec::new();
@@ -535,9 +553,20 @@ impl Compiler {
                                 {
                                     names.insert(FACT.into());
                                 }
-                                population
+                                let identity = population
                                     .identity
-                                    .ok_or("logical fact has no bound identity")?
+                                    .ok_or("logical fact has no bound identity")?;
+                                // A rebuilt key identifies its fact by the
+                                // typed key column next to it.
+                                if let Some(key) = population
+                                    .schema
+                                    .iter()
+                                    .find(|column| column.name == identity)
+                                    .and_then(|column| column.fact_key_column.clone())
+                                {
+                                    names.insert(key);
+                                }
+                                identity
                             }
                             _ => {
                                 if let Some(key) = self.plans.get(&plan).and_then(|plan| {
@@ -673,6 +702,31 @@ impl Compiler {
                     self.render(left, r)?,
                     operator.as_str(),
                     self.render(right, r)?
+                )
+            }
+            Expression {
+                kind:
+                    ExpressionKind::Binary {
+                        left,
+                        right,
+                        operator: Operator::Divide,
+                    },
+                ..
+            } => {
+                // `x / 0 = null`; a raw division by zero fails the whole query.
+                let divisor = self.render(*right, r)?;
+                let nonzero = matches!(
+                    self.expr(*right)?.kind,
+                    ExpressionKind::Literal { value } if value.as_f64().is_some_and(|v| v != 0.0)
+                );
+                format!(
+                    "({} / {})",
+                    self.render(*left, r)?,
+                    if nonzero {
+                        divisor
+                    } else {
+                        format!("NULLIF({divisor}, 0)")
+                    }
                 )
             }
             Expression {
@@ -901,26 +955,44 @@ impl Compiler {
                 };
                 args.extend(self.render_list(arguments.clone(), r)?);
                 let mut clauses = Vec::new();
+                // A fact whose partition key is null belongs to no partition
+                // and gets null, like a dropped grouping key (semantics §3.4).
+                let mut null_keys = Vec::new();
                 if !partition_by.clone().is_empty() {
                     let mut values = Vec::new();
                     for value in partition_by.clone() {
                         let key = self.fact_key(value)?.unwrap_or(value);
-                        values.push(self.render(key, r)?);
+                        let rendered = self.render(key, r)?;
+                        if self.may_be_null(key)? {
+                            null_keys.push(format!("{rendered} IS NULL"));
+                        }
+                        values.push(rendered);
                     }
                     clauses.push(format!("PARTITION BY {}", values.join(", ")));
                 }
                 if !order_by.clone().is_empty() {
-                    clauses.push(format!(
-                        "ORDER BY {}",
-                        self.render_list(order_by.clone(), r)?.join(", ")
-                    ));
+                    // Nulls sort last explicitly; the engine default differs.
+                    let values = self
+                        .render_list(order_by.clone(), r)?
+                        .into_iter()
+                        .map(|value| format!("{value} ASC NULLS LAST"))
+                        .collect::<Vec<_>>();
+                    clauses.push(format!("ORDER BY {}", values.join(", ")));
                 }
-                format!(
+                let window = format!(
                     "{}({}) OVER ({})",
                     name.sql(),
                     args.join(", "),
                     clauses.join(" ")
-                )
+                );
+                if null_keys.is_empty() {
+                    window
+                } else {
+                    format!(
+                        "CASE WHEN {} THEN NULL ELSE {window} END",
+                        null_keys.join(" OR ")
+                    )
+                }
             }
             Expression {
                 kind: ExpressionKind::Top { .. },
@@ -1293,12 +1365,13 @@ impl Compiler {
         };
         let other = *other;
         let (selected, other) = if project_key {
-            (exact, self.fact_key(other)?.unwrap_or(other))
+            (exact.clone(), self.fact_key(other)?.unwrap_or(other))
         } else {
             (self.render(value, r)?, other)
         };
+        // A null category stays null (strict top, §3).
         Ok(format!(
-            "CASE WHEN {}.\"__value\" IS NOT NULL THEN {selected} ELSE {} END",
+            "CASE WHEN {}.\"__value\" IS NOT NULL THEN {selected} WHEN {exact} IS NULL THEN NULL ELSE {} END",
             quote(&matched),
             self.render(other, r)?
         ))
@@ -1374,22 +1447,13 @@ impl Compiler {
             }
         }
         let p = self.plan(id)?;
-        // A keyless table read numbers identical rows over every represented
-        // column, so its identity needs all of them. A keyed read identifies
-        // rows by its declared key, and a read without a requested identity
-        // keeps duplicate rows as ordinary rows of the CTE.
+        // A catalog read keeps its literal rows whole and identifies a row by
+        // its record number; a table read selects only the requested columns
+        // and identifies a row by its row key columns, which `required` need
+        // not list (semantics §5.4).
         let read = p.identity.as_deref() == Some(crate::model::READ_IDENTITY);
         let required = match &p.plan {
             Plan::Values { .. } if read => None,
-            Plan::Table { .. }
-                if read
-                    && p.read_key.is_none()
-                    && required
-                        .as_ref()
-                        .is_some_and(|r| r.contains(crate::model::READ_IDENTITY)) =>
-            {
-                None
-            }
             _ => required,
         };
         let selected: Vec<_> = p
@@ -1414,8 +1478,14 @@ impl Compiler {
             )
             .into());
         }
+        let local = if matches!(p.plan, Plan::Result { .. }) {
+            self.branch_local(&p, &selected, None)?
+        } else {
+            None
+        };
         let sql = {
             match &p.plan {
+                Plan::Result { .. } if local.is_some() => local.unwrap(),
                 Plan::Result { result_source } | Plan::Image { result_source } => {
                     let entries = selected
                         .iter()
@@ -1517,46 +1587,30 @@ impl Compiler {
                 }
                 Plan::Table { table } => {
                     let alias = label(&p.name);
-                    // Retain duplicate physical observations. Occurrence numbers assign
-                    // each identical row a distinct key. Within that partition the rows
-                    // are interchangeable, so re-evaluation produces the same key set.
-                    let row = selected
-                        .iter()
-                        .filter_map(|c| c.physical.as_ref())
-                        .map(|name| format!("{}.{}", quote(&alias), quote(name)))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let row = format!("ARRAY_CONSTRUCT({row})");
+                    // The row key alone identifies a row (semantics §5.4): no
+                    // row number over the stored columns is synthesized.
                     let key = p
-                        .read_key
+                        .row_key
                         .as_ref()
+                        .ok_or("table read has no row key")?
+                        .iter()
                         .map(|key| {
                             p.schema
                                 .iter()
                                 .find(|c| c.name == *key)
                                 .and_then(|c| c.physical.as_ref())
                                 .map(|physical| format!("{}.{}", quote(&alias), quote(physical)))
-                                .ok_or("read key has no physical column")
+                                .ok_or("row key has no physical column")
                         })
-                        .transpose()?;
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
                     let mut columns = Vec::new();
                     for c in &selected {
-                        if let (true, Some(key)) = (
-                            c.name == crate::model::READ_IDENTITY && c.physical.is_none(),
-                            &key,
-                        ) {
-                            // The declared key is unique and non-null: no copies to number.
-                            columns.push(format!(
-                                "ARRAY_CONSTRUCT({}, {key}) AS {}",
-                                physical_read_label(&p)?,
-                                quote(&c.name)
-                            ));
-                            continue;
-                        }
                         if c.name == crate::model::READ_IDENTITY && c.physical.is_none() {
+                            let mut identity = vec![physical_read_label(&p)?];
+                            identity.extend(key.iter().cloned());
                             columns.push(format!(
-                                "ARRAY_CONSTRUCT({}, {row}, ROW_NUMBER() OVER (PARTITION BY {row} ORDER BY NULL)) AS {}",
-                                physical_read_label(&p)?,
+                                "ARRAY_CONSTRUCT({}) AS {}",
+                                identity.join(", "),
                                 quote(&c.name)
                             ));
                             continue;
@@ -1575,8 +1629,14 @@ impl Compiler {
                     if columns.is_empty() {
                         columns.push("1 AS \"__row\"".into());
                     }
+                    // A row whose whole scalar key is null is not a fact; a
+                    // tuple key with a null component still is one.
+                    let tail = match key.as_slice() {
+                        [key] => format!("\nWHERE {key} IS NOT NULL"),
+                        _ => String::new(),
+                    };
                     format!(
-                        "SELECT\n  {}\nFROM {} AS {}",
+                        "SELECT\n  {}\nFROM {} AS {}{tail}",
                         columns.join(",\n  "),
                         qualified(table),
                         quote(&alias)
@@ -2187,6 +2247,9 @@ impl Compiler {
         Ok((input, renderer))
     }
     fn compile_entries(&mut self, entries: Vec<Entry>, source: Source) -> Result<String> {
+        if let Some(sql) = self.pushed_filter(&entries, &source)? {
+            return Ok(sql);
+        }
         let plan = self
             .source_plan(&source)
             .ok_or("SQL query requires at least one physical or constructed source")?;

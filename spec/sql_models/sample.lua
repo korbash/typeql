@@ -13,27 +13,27 @@ schema.Flags = tq.dimension()
 local Site = schema.Site:with_namespace(schema)
 Site:declare('id', tq.String, {inverse=true})
 Site:declare('region', tq.String)
-local sites = fixture.storage(Site, 'sql.sample.sites', 'sites', {site_key=Site.id, region=Site.region})
-fixture.bind(Site, sites, function(out, raw)
-  out.id = raw.site_key
-  out.region = raw.region
-end)
+local tables = 'sql.sample.tables'
+local sites = fixture.table(schema.Site, Site, tables, 'Sites', {table='sites'},
+  {{'site_key', 'id'}, {'region'}})
+Site:from{sites}
 
 local Sensor = schema.Sensor:with_namespace(schema)
 Sensor:declare('id', tq.String, {inverse=true})
 Sensor:declare('site', schema.Site | nil)
 Sensor:declare('label', tq.String | nil)
-Sensor:declare('score', tq.Number | nil)
+Sensor:declare('stored_score', tq.Number | nil)
 local offset = tq.Number:parameter('score_offset','Offset for the stored sensor score')
-local sensors = fixture.storage(Sensor, 'sql.sample.sensors', 'sensors', {
-  sensor_key=Sensor.id, site=Sensor.site, label=Sensor.label, score=Sensor.score-offset, ingestion='',
+-- The stored score is shifted by a parameter; with_inverse accepts literals
+-- only (logs/T3c/bugs.md T3c-5), so the shift is a formula over the stored
+-- property. A reference is stored as the id of its site.
+Sensor.score = Sensor.stored_score + offset
+local sensors = fixture.table(schema.Sensor, Sensor, tables, 'Sensors', {table='sensors'}, {
+  {'sensor_key', 'id'}, {'site', Sensor.site:with_namespace(schema).id}, {'label'},
+  {'score', 'stored_score'},
+  {'ingestion', tq.unused},
 })
-fixture.bind(Sensor, sensors, function(out, raw)
-  out.id = raw.sensor_key
-  out.site = raw.site
-  out.label = raw.label
-  out.score = raw.score + offset
-end)
+Sensor:from{sensors, sites}
 
 local Reading = schema.Reading:with_namespace(schema)
 Reading:declare('row_key', tq.Number, {inverse=true})
@@ -41,31 +41,18 @@ Reading:declare('id', tq.Number)
 Reading:declare('sensor', schema.Sensor | nil)
 Reading:declare('value', tq.Number)
 Reading:declare('timestamp', tq.Time)
-local readings = fixture.storage(Reading, 'sql.sample.readings', 'readings', {
-  row_key=Reading.row_key, id=Reading.id, sensor=Reading.sensor, value=Reading.value, at=Reading.timestamp,
-})
-fixture.bind(Reading, readings, function(out, raw)
-  out.row_key = raw.row_key
-  out.id = raw.id
-  out.sensor = raw.sensor
-  out.value = raw.value
-  out.timestamp = raw.at
-end, 'row_key')
+Reading:from{fixture.table(schema.Reading, Reading, tables, 'Readings', {table='readings'}, {
+  {'row_key'}, {'id'}, {'sensor', Reading.sensor:with_namespace(schema).id}, {'value'}, {'at', 'timestamp'},
+}), sensors}
 
 local Empty = schema.Empty:with_namespace(schema)
 Empty:declare('id', tq.String, {inverse=true})
-local empty_source = tq.catalog{schema=Empty, rows={}}
-fixture.bind(Empty, {source=empty_source, namespace='sql.sample.empty_input'}, function(out, raw)
-  out.id = raw.id
-end)
+Empty:from{fixture.rows(schema.Empty, Empty, tables, 'Empty', {}, {{'id'}})}
 local Flags = schema.Flags:with_namespace(schema)
 Flags:declare('id', tq.Number, {inverse=true})
 Flags:declare('enabled', tq.Bool | nil)
-local flag_source = tq.catalog{schema=Flags, rows={{id=1,enabled=false},{id=2,enabled=true},{id=3}}}
-fixture.bind(Flags, {source=flag_source, namespace='sql.sample.flags_input'}, function(out, raw)
-  out.id = raw.id
-  out.enabled = raw.enabled
-end)
+Flags:from{fixture.rows(schema.Flags, Flags, tables, 'Flags',
+  {{id=1,enabled=false},{id=2,enabled=true},{id=3}}, {{'id'}, {'enabled'}})}
 
 local measures = tq.namespace('sql.sample.measures')
 tq.use(measures)

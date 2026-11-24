@@ -475,7 +475,11 @@ impl Evaluator {
             }
             return Ok(Selection::empty(result));
         }
-        let access = access.ok_or("lookup has no file Scope")?;
+        // A member without a file scope is an implementation read of a fixed
+        // stored column (recovery derivation): there is nothing to select.
+        let Some(access) = access else {
+            return Ok(Selection::empty(formula.clone()));
+        };
         let scope_key = &access.key;
         let mut scope = crate::scope::FileScope::default();
         let mut scope_cell = None;

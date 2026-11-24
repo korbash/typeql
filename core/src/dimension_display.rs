@@ -65,7 +65,6 @@ pub(crate) fn read(store: &Store, engine: &Engine, request: DisplayRequest) -> R
             path: scope.path,
             namespace: scope.namespace,
             views: scope.views,
-            source: None,
         });
     let cell = match request.selector {
         DisplayTarget::Name { saved: address } => {
@@ -89,9 +88,14 @@ pub(crate) fn returned_dimension(
     path: &str,
     scope: &mut DisplayScope,
 ) -> Result<CellId> {
-    let (value, view) = store
-        .module_return(path)?
-        .ok_or("saved file has no returned dimension")?;
+    let Some((value, view)) = store.module_return(path)? else {
+        // A failed module returns nothing; its own cause explains why.
+        let module = store.module_namespace(path);
+        return Err(store
+            .module_failure_cause(&module)?
+            .unwrap_or_else(|| "saved file has no returned dimension".into())
+            .into());
+    };
     if scope.path.is_none() {
         scope.path = Some(path.into());
     }

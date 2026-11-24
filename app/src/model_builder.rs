@@ -24,6 +24,9 @@ struct Status {
     completed: u64,
     running: Option<(u64, u64)>,
     rebuild_answers: BTreeMap<u64, Arc<OnceLock<Result<(), RequestFailure>>>>,
+    /// Requests waiting for each rebuild attempt. When every waiter of the
+    /// running attempt is cancelled, its Lua execution is interrupted.
+    rebuild_waiters: BTreeMap<u64, usize>,
     builds: u64,
     report: Value,
     operations: VecDeque<SavedOperation>,
@@ -134,7 +137,6 @@ pub struct ModelBuilder {
     thread: Mutex<Option<JoinHandle<()>>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     remote: Option<crate::workspace_owner::Client>,
-    model_inputs: Option<Value>,
 }
 static PROJECTS: OnceLock<Mutex<HashMap<PathBuf, Weak<ModelBuilder>>>> = OnceLock::new();
 impl ModelBuilder {
@@ -170,7 +172,6 @@ impl ModelBuilder {
             thread: Mutex::new(None),
             watcher: Mutex::new(None),
             remote: Some(remote),
-            model_inputs: None,
         });
         let mut projects = projects.lock().unwrap();
         // Owner startup is serialized across processes by the per-workspace lock.
@@ -184,17 +185,10 @@ impl ModelBuilder {
         projects.insert(model.workspace.root.clone(), Arc::downgrade(&model));
         Ok(model)
     }
-    #[cfg(test)]
     pub(crate) fn owned(workspace: Workspace) -> Result<Arc<Self>, String> {
-        Self::owned_with_inputs(workspace, None)
-    }
-    pub(crate) fn owned_with_inputs(
-        workspace: Workspace,
-        model_inputs: Option<Value>,
-    ) -> Result<Arc<Self>, String> {
         use notify::Watcher;
         workspace.verify()?;
-        let host = Host::start_owned_with_inputs(workspace.clone(), model_inputs.clone())?;
+        let host = Host::start_owned(workspace.clone())?;
         let shared = Arc::new(Shared {
             status: Mutex::new(Status {
                 generation: 1,
@@ -248,10 +242,9 @@ impl ModelBuilder {
         let project = workspace.clone();
         let worker_host = host.clone();
         let run = shared.clone();
-        let inputs = model_inputs.clone();
         let thread = std::thread::Builder::new()
             .name("typeql-model-builder".into())
-            .spawn(move || manage(project, worker_host, run, inputs))
+            .spawn(move || manage(project, worker_host, run))
             .map_err(|e| e.to_string())?;
         Ok(Arc::new(Self {
             host,
@@ -260,16 +253,12 @@ impl ModelBuilder {
             thread: Mutex::new(Some(thread)),
             watcher: Mutex::new(Some(watcher)),
             remote: None,
-            model_inputs,
         }))
     }
     #[cfg(test)]
     pub(crate) fn with_status_lock<T>(&self, run: impl FnOnce() -> T) -> T {
         let _status = self.shared.status.lock().unwrap();
         run()
-    }
-    pub(crate) fn model_inputs(&self) -> Option<&Value> {
-        self.model_inputs.as_ref()
     }
     pub(crate) fn register_owner(self: &Arc<Self>) {
         PROJECTS
@@ -290,18 +279,33 @@ impl ModelBuilder {
         };
         let answer = status.rebuild_answers.entry(ticket).or_default().clone();
         status.demanded = status.demanded.max(ticket);
+        *status.rebuild_waiters.entry(ticket).or_default() += 1;
         self.shared.wake.notify_all();
-        loop {
-            if saved::catch_request_panic("Owner request", &cancel)?
-                || self.shared.stop.load(Ordering::Acquire)
-            {
-                return Err(RequestFailure::cancelled());
+        let result = loop {
+            let cancelled = saved::catch_request_panic("Owner request", &cancel);
+            if !matches!(cancelled, Ok(false)) || self.shared.stop.load(Ordering::Acquire) {
+                break cancelled.and(Err(RequestFailure::cancelled()));
             }
             if let Some(result) = answer.get() {
-                return result.clone();
+                break result.clone();
             }
             status = self.shared.wake.wait(status).unwrap();
+        };
+        let waiters = status.rebuild_waiters.entry(ticket).or_default();
+        *waiters -= 1;
+        if *waiters == 0 {
+            status.rebuild_waiters.remove(&ticket);
+            if result.is_err() && answer.get().is_none() {
+                // Nobody waits for this rebuild any more: interrupt its Lua.
+                if let (Some((running, _)), Some(flag)) = (status.running, &status.active_operation)
+                {
+                    if running == ticket {
+                        flag.store(true, Ordering::Release);
+                    }
+                }
+            }
         }
+        result
     }
     pub(crate) fn execute_saved(
         &self,
@@ -500,7 +504,7 @@ fn discover(root: &Path, directory: &Path, out: &mut BTreeSet<PathBuf>) {
         }
     }
 }
-fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<Value>) {
+fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
     let _parse_work = shared.parse_work.enter();
     let builder = || {
         let mut worker = Worker::builder(host.clone());
@@ -508,7 +512,6 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
         {
             worker.panic_in_module = shared.panic_in_module.clone();
         }
-        worker.set_environment(inputs.clone());
         worker.set_cancellation(shared.stop.clone());
         worker
     };
@@ -552,6 +555,9 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
             let attempt = status.completed + 1;
             let generation = status.generation;
             status.running = Some((attempt, generation));
+            let interrupt = Arc::new(AtomicBool::new(false));
+            status.active_operation = Some(interrupt.clone());
+            worker.set_cancellation(interrupt);
             attempt
         };
         let parsed = shared.parse_work.count();
@@ -624,8 +630,10 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                 json!({"status":"failed","error":error.message,"reason":error.reason,"revision":revision,"modules":attempted_storage.modules,"modules_executed":attempted_storage.modules.len(),"new_cells":attempted_storage.storage.cells_created,"writes":attempted_storage.storage.writes,"write_tables":attempted_storage.storage.write_tables,"deleted_cells":attempted_storage.storage.cells_deleted,"memo_hits":attempted_storage.memo_hits,"parsed":shared.parse_work.count()-parsed})
             }
         };
+        worker.set_cancellation(shared.stop.clone());
         let mut status = shared.status.lock().unwrap();
         status.running = None;
+        status.active_operation = None;
         status.completed = attempt;
         if did_build && completion.is_ok() {
             status.builds += 1;

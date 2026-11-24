@@ -175,16 +175,14 @@ ns.Item=tq.dimension()
 local Item=ns.Item:with_namespace(ns)
 Item:declare('id',tq.Number,{inverse=true})
 Item:declare('field',tq.String)
-local source=Item:materialized_as{database='main',table='items'}
-local decoded=tq.file_namespace('decoded')
-Item:from(source,function(read)
-  local raw=read:with_namespace(source.columns)
-  local out=read:with_namespace(decoded)
-  out.id=raw.id;out.field=raw.field
-  return out
-end,{identity='id'})
-local observed=Item.field
-return Item
+tq.use(ns)
+local dwh=tq.namespace('dwh')
+local t=ns.Item:materialized_as{database='main',table='items'}
+t.id=t.id;t.field=t.field
+dwh.ITEMS=t
+ns.Item:from{dwh.ITEMS}
+local observed=ns.Item.field
+return ns.Item
 "#,
     )
     .unwrap();

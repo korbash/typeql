@@ -153,3 +153,98 @@ fn aggregate_stage_diagnostics_distinguish_incompatible_keys_from_missing_planne
         CoreError::Invalid("aggregate branches have no proven common group identity".into())
     );
 }
+
+/// A recovered image is identified by its key rebuilt from the decoded
+/// projections. Its fact resolves to the typed key column, which carries the
+/// same role tag as the computed image key, so readers of either join.
+#[test]
+fn a_recovered_image_fact_is_its_typed_key_like_the_computed_image() {
+    use crate::formula::NamedField;
+    use crate::model::{Column, Plan, Relation, StorageKind, FACT_VALUE_IDENTITY};
+    let mut expressions = crate::formula::Expressions::standalone();
+    let mut add =
+        |meta: crate::formula::Metadata, kind| expressions.add(Expression { meta, kind }).unwrap();
+    let field = |name: &str| ExpressionKind::Field {
+        plan: 1,
+        name: name.into(),
+    };
+    let country = add(Default::default(), field("country"));
+    let day = add(Default::default(), field("day"));
+    let named = crate::formula::Metadata {
+        named_fields: Some(vec![
+            NamedField {
+                name: "country".into(),
+                value: country,
+            },
+            NamedField {
+                name: "day".into(),
+                value: day,
+            },
+        ]),
+        ..Default::default()
+    };
+    let tuple = add(
+        named,
+        ExpressionKind::Call {
+            name: "tuple".into(),
+            arguments: vec![country, day],
+        },
+    );
+    let exact = add(
+        Default::default(),
+        ExpressionKind::ExactKey { value: tuple },
+    );
+    let fact = add(Default::default(), field(FACT));
+    let key_column = format!("{FACT_VALUE_IDENTITY}_fact_key");
+    let column = |name: &str, expression: Option<usize>, key: Option<String>| Column {
+        name: name.into(),
+        kind: StorageKind::Any,
+        expression,
+        fact_key_column: key,
+        ..Default::default()
+    };
+    let graph = Graph {
+        expressions,
+        plans: vec![Relation {
+            id: 1,
+            plan: Plan::Result {
+                result_source: Source::Unit,
+            },
+            name: "bound_dimension".into(),
+            schema: vec![
+                column("country", None, None),
+                column("day", None, None),
+                column(&key_column, Some(exact), None),
+                column(FACT_VALUE_IDENTITY, Some(tuple), Some(key_column.clone())),
+            ],
+            identity: Some(FACT_VALUE_IDENTITY.into()),
+            fact_domain: None,
+            row_key: None,
+        }],
+        entries: vec![],
+        source: Source::Unit,
+    };
+    let mut compiler = Compiler::new(graph);
+    // The recovered fact reads the typed key column.
+    let resolved = compiler.fact_key(fact).unwrap().expect("typed fact");
+    assert_eq!(
+        compiler.expr(resolved).unwrap().kind,
+        ExpressionKind::Field {
+            plan: 1,
+            name: key_column,
+        }
+    );
+    // The computed key of the same roles carries the same role tag.
+    let typed = compiler.fact_key(tuple).unwrap().expect("typed tuple");
+    let ExpressionKind::Call { name, arguments } = compiler.expr(typed).unwrap().kind else {
+        panic!("tuple key")
+    };
+    assert_eq!(name, "tuple");
+    assert_eq!(arguments[..2], [country, day]);
+    assert_eq!(
+        compiler.expr(arguments[2]).unwrap().kind,
+        ExpressionKind::Literal {
+            value: "tuple roles country,day".into()
+        }
+    );
+}

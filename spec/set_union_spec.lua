@@ -8,16 +8,12 @@ describe('Set union identity', function()
     local schema=tq.file_namespace('parameterized_facts')
     schema.Row=tq.dimension()
     local Row=schema.Row:with_namespace(schema)
-    Row:declare('id',tq.Number,{inverse=true})
+    Row:declare('stored_id',tq.Number,{inverse=true})
     Row:declare('label',tq.Number)
-    local source=tq.catalog{schema=Row,rows={{id=1,label=5},{id=2,label=5}}}
-    Row:from(source,function(read)
-      local raw=read:with_namespace(source.columns)
-      local out=read:with_namespace(tq.file_namespace('decoded_parameterized_facts'))
-      out.id=raw.id+tq.Number:parameter('identity_salt','Offset applied to fact IDs')
-      out.label=raw.label
-      return out
-    end,{identity='id'})
+    -- with_inverse accepts literals only: the salted id is a formula over the
+    -- stored id.
+    Row.id=Row.stored_id+tq.Number:parameter('identity_salt','Offset applied to fact IDs')
+    require('spec.saved_support').bind(schema.Row,Row,{'stored_id','label'},'parameterized_facts',{{stored_id=1,label=5},{stored_id=2,label=5}})
     local first=Row:filter(Row.id:lte(8))
     local second=Row:filter(Row.id:gte(8))
     local both=tq.one_of{first,second}

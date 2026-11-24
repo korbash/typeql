@@ -1,4 +1,5 @@
 use super::lsp_binary::lsp_test_binary;
+use crate::executions::wait_worker_running;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -160,11 +161,11 @@ impl Drop for Lsp {
 }
 
 #[test]
-fn local_projects_use_the_normal_runtime_by_default() {
+fn local_projects_keep_the_model_sandbox_by_default() {
     let mut lsp = Lsp::configured(false, false);
     fs::write(
         lsp.root.join("demo/model.lua"),
-        format!("local f=assert(io.open('local-feature','w'));f:write('ready');f:close()\n{MODEL}"),
+        format!("assert(not pcall(function() return io end) and not pcall(function() return os end))\n{MODEL}"),
     )
     .unwrap();
     lsp.open();
@@ -175,10 +176,6 @@ fn local_projects_use_the_normal_runtime_by_default() {
             .is_some_and(|s| s.contains("String")),
         "{reply}"
     );
-    assert_eq!(
-        fs::read_to_string(lsp.root.join("local-feature")).unwrap(),
-        "ready"
-    );
 }
 
 #[test]
@@ -188,7 +185,6 @@ fn real_editor_worker_blocks_the_metatable_escape_and_host_library_mutation() {
 local ok,err=pcall(function() return getmetatable end)
 if ok then
   getmetatable('').__index.match=function() return nil end
-  local marker=io.open('escaped','w');marker:close()
 end
 assert(not ok and tostring(err):find('undeclared global getmetatable',1,true),tostring(err))
 local library=require('string')
@@ -209,7 +205,6 @@ assert(not pcall(require,'debug'))
             .is_some_and(|s| s.contains("String")),
         "{reply}"
     );
-    assert!(!lsp.root.join("escaped").exists());
 }
 
 #[test]
@@ -217,25 +212,14 @@ fn opening_a_dependency_remains_responsive_while_the_builder_is_busy() {
     let mut lsp = Lsp::configured(false, false);
     lsp.open();
     let path = lsp.root.join("demo/model.lua");
-    fs::write(
-        &path,
-        format!("local f=assert(io.open('running','w'));f:close();while true do end\n{MODEL}"),
-    )
-    .unwrap();
+    fs::write(&path, format!("local n=0 while true do n=n+1 end\n{MODEL}")).unwrap();
     // Query a saved export in the model: a consumer-local hover has no model
     // answer and cannot serve as the lazy rebuild trigger.
     let uri = typeql_lsp::platform::file_uri(&path);
     let character = MODEL.rfind("ns.Item.field").unwrap() + 9;
     lsp.send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":uri}}}));
     lsp.send(json!({"id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":{"line":1,"character":character}}}));
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while !lsp.root.join("running").exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "preparation did not start"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_worker_running(&lsp.root, "module", Duration::from_secs(20));
     let dependency = typeql_lsp::platform::file_uri(&lsp.root.join("demo/dependency.lua"));
     lsp.send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":dependency,"version":1,"text":"return 1"}}}));
     lsp.send(json!({"method":"$/cancelRequest","params":{"id":2}}));
@@ -253,18 +237,14 @@ fn edits_and_explicit_cancellation_do_not_wait_for_unrelated_explorer_work() {
     lsp.open();
     fs::write(
         lsp.root.join("demo/model.lua"),
-        "local f=assert(io.open('running','w')); f:close(); while true do end",
+        "local n=0 while true do n=n+1 end",
     )
     .unwrap();
     let display = json!({"method":"display","selector":{"path":lsp.root.join("demo/model.lua")}});
     let params = json!({"args":["--explorer",display.to_string()]});
     lsp.send(json!({"id":2,"method":"typeql/explorer","params":params}));
     // Precondition only: a cold owner, engine and Lua start precede the build.
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while !lsp.root.join("running").exists() {
-        assert!(std::time::Instant::now() < deadline, "worker not running");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_worker_running(&lsp.root, "module", Duration::from_secs(60));
     lsp.send(json!({"id":3,"method":"typeql/explorer","params":params}));
     lsp.save();
     for id in [2, 3] {
@@ -285,7 +265,7 @@ fn edits_and_explicit_cancellation_do_not_wait_for_unrelated_explorer_work() {
     assert_eq!(reply["id"], 4);
     assert_eq!(reply["error"]["code"], -32603, "{reply}");
     assert_eq!(
-        reply["error"]["message"], "Файл выражения удалён",
+        reply["error"]["message"], "Файл выражения находится вне рабочей области",
         "{reply}"
     );
 }
@@ -295,21 +275,14 @@ fn a_full_queue_keeps_edits_and_cancellation_responsive() {
     let mut lsp = Lsp::new(true);
     fs::write(
         lsp.root.join("demo/model.lua"),
-        "local f=assert(io.open('running','w'));f:close();while true do end",
+        "local n=0 while true do n=n+1 end",
     )
     .unwrap();
     lsp.open();
     let display = json!({"method":"display","selector":{"path":lsp.root.join("demo/model.lua")}});
     let params = json!({"args":["--explorer",display.to_string()]});
     lsp.send(json!({"id":2,"method":"typeql/explorer","params":params}));
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while !lsp.root.join("running").exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "saved builder did not start"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_worker_running(&lsp.root, "module", Duration::from_secs(60));
     for id in 3..102 {
         lsp.send(json!({"id":id,"method":"typeql/explorer","params":params}));
     }

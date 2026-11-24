@@ -100,7 +100,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -598,7 +598,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -1324,7 +1324,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -1703,7 +1703,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -1863,7 +1863,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -2338,7 +2338,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -2481,7 +2481,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -2956,7 +2956,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3247,7 +3247,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -3710,7 +3710,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3732,7 +3732,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3788,7 +3788,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3919,7 +3919,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4152,7 +4152,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4493,7 +4493,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -4899,7 +4899,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5240,7 +5240,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -5658,7 +5658,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5999,7 +5999,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -6417,7 +6417,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -6758,7 +6758,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -7184,7 +7184,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -7525,7 +7525,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -7943,7 +7943,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -8255,7 +8255,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `false | true`\n\nDeclared at [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Binding:** [`typeql.Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Bool`\n\nDeclared at [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Binding:** [`typeql.Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -8284,7 +8284,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -8589,7 +8589,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -8606,7 +8606,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -8623,7 +8623,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -8640,7 +8640,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -8656,7 +8656,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -8701,7 +8701,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Null | false | true · full · core.confirmed",
+            "detail": "Bool | Null · full · core.confirmed",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`core.confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)"
@@ -9033,7 +9033,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -9078,7 +9078,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Null | false | true · full · core.confirmed",
+            "detail": "Bool | Null · full · core.confirmed",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`core.confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)"
@@ -9295,7 +9295,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -9752,7 +9752,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -10171,11 +10171,11 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**method:** `declare(...)`\n\n**Capability:** `typeql.dimensions`\n\n**Result:** `metric`\n\n**Arguments:** 2–3"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
-            "character": 32,
+            "character": 29,
             "line": 16
           },
           "start": {
@@ -10194,118 +10194,24 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "as_type",
-            "sortText": "3_as_type"
+            "detail": "String · full · bots.name",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+            },
+            "kind": 5,
+            "label": "name",
+            "sortText": "1_name"
           },
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "case",
-            "sortText": "3_case"
-          },
-          {
-            "detail": "Common function · Nullable",
-            "kind": 2,
-            "label": "coalesce",
-            "sortText": "3_coalesce"
-          },
-          {
-            "detail": "Common function · AggregateAny",
-            "kind": 2,
-            "label": "count",
-            "sortText": "3_count"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "defined",
-            "sortText": "3_defined"
-          },
-          {
-            "detail": "Common function · Comparable",
-            "kind": 2,
-            "label": "eq",
-            "sortText": "3_eq"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "from",
-            "sortText": "3_from"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "is",
-            "sortText": "3_is"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "is_not",
-            "sortText": "3_is_not"
-          },
-          {
-            "detail": "Common function · Window",
-            "kind": 2,
-            "label": "lag",
-            "sortText": "3_lag"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "literal",
-            "sortText": "3_literal"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "materialized_as",
-            "sortText": "3_materialized_as"
-          },
-          {
-            "detail": "Common function · Comparable",
-            "kind": 2,
-            "label": "ne",
-            "sortText": "3_ne"
-          },
-          {
-            "detail": "Common function · Symbol",
-            "kind": 2,
-            "label": "parameter",
-            "sortText": "3_parameter"
-          },
-          {
-            "detail": "Common function · Window",
-            "kind": 2,
-            "label": "row_number",
-            "sortText": "3_row_number"
-          },
-          {
-            "detail": "Common function · Dimension",
-            "kind": 2,
-            "label": "top",
-            "sortText": "3_top"
-          },
-          {
-            "detail": "Common function · AggregateAny",
-            "kind": 2,
-            "label": "uniq",
-            "sortText": "3_uniq"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "with_namespace",
-            "sortText": "3_with_namespace"
+            "detail": "String · full · bots.upper_name",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
+            },
+            "kind": 5,
+            "label": "upper_name",
+            "sortText": "1_upper_name"
           }
         ]
       }
@@ -10319,16 +10225,14 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "defined",
-            "sortText": "3_defined"
+            "detail": "String · full · bots.name",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+            },
+            "kind": 5,
+            "label": "name",
+            "sortText": "1_name"
           }
         ]
       }
@@ -10342,16 +10246,14 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          },
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "defined",
-            "sortText": "3_defined"
+            "detail": "String · full · bots.name",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+            },
+            "kind": 5,
+            "label": "name",
+            "sortText": "1_name"
           }
         ]
       }
@@ -10365,10 +10267,14 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
+            "detail": "String · full · bots.name",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+            },
+            "kind": 5,
+            "label": "name",
+            "sortText": "1_name"
           }
         ]
       }
@@ -10382,520 +10288,14 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "completion",
-      16,
-      30,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "completion",
-      16,
-      31,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "completion",
-      16,
-      32,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Common function · Dimensions",
-            "kind": 2,
-            "label": "declare",
-            "sortText": "3_declare"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "hover",
-      16,
-      40,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**namespace:** `typeql`"
-        }
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "hover",
-      16,
-      43,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
-        },
-        "range": {
-          "end": {
-            "character": 49,
-            "line": 16
-          },
-          "start": {
-            "character": 43,
-            "line": 16
-          }
-        }
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "completion",
-      16,
-      43,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Any",
-            "kind": 7,
-            "label": "Any",
-            "sortText": "1_Any"
-          },
-          {
-            "detail": "false | true",
-            "kind": 7,
-            "label": "Bool",
-            "sortText": "1_Bool"
-          },
-          {
-            "detail": "CalendarDuration",
-            "kind": 7,
-            "label": "CalendarDuration",
-            "sortText": "1_CalendarDuration"
-          },
-          {
-            "detail": "Day",
-            "kind": 7,
-            "label": "Date",
-            "sortText": "1_Date"
-          },
-          {
-            "detail": "Time",
-            "kind": 7,
-            "label": "DateTime",
-            "sortText": "1_DateTime"
-          },
-          {
-            "detail": "Day",
-            "kind": 7,
-            "label": "Day",
-            "sortText": "1_Day"
-          },
-          {
-            "detail": "Days",
-            "kind": 7,
-            "label": "Days",
-            "sortText": "1_Days"
-          },
-          {
-            "detail": "Duration",
-            "kind": 7,
-            "label": "Duration",
-            "sortText": "1_Duration"
-          },
-          {
-            "detail": "Empty",
-            "kind": 7,
-            "label": "Empty",
-            "sortText": "1_Empty"
-          },
-          {
-            "detail": "false",
-            "kind": 7,
-            "label": "False",
-            "sortText": "1_False"
-          },
-          {
-            "detail": "Hour",
-            "kind": 7,
-            "label": "Hour",
-            "sortText": "1_Hour"
-          },
-          {
-            "detail": "Hours",
-            "kind": 7,
-            "label": "Hours",
-            "sortText": "1_Hours"
-          },
-          {
-            "detail": "Integer",
-            "kind": 7,
-            "label": "Integer",
-            "sortText": "1_Integer"
-          },
-          {
-            "detail": "Minute",
-            "kind": 7,
-            "label": "Minute",
-            "sortText": "1_Minute"
-          },
-          {
-            "detail": "Minutes",
-            "kind": 7,
-            "label": "Minutes",
-            "sortText": "1_Minutes"
-          },
-          {
-            "detail": "Month",
-            "kind": 7,
-            "label": "Month",
-            "sortText": "1_Month"
-          },
-          {
-            "detail": "Months",
-            "kind": 7,
-            "label": "Months",
-            "sortText": "1_Months"
-          },
-          {
-            "detail": "Number",
-            "kind": 7,
-            "label": "Number",
-            "sortText": "1_Number"
-          },
-          {
-            "detail": "Quarter",
-            "kind": 7,
-            "label": "Quarter",
-            "sortText": "1_Quarter"
-          },
-          {
-            "detail": "Quarters",
-            "kind": 7,
-            "label": "Quarters",
-            "sortText": "1_Quarters"
-          },
-          {
-            "detail": "Second",
-            "kind": 7,
-            "label": "Second",
-            "sortText": "1_Second"
-          },
-          {
-            "detail": "Seconds",
-            "kind": 7,
-            "label": "Seconds",
-            "sortText": "1_Seconds"
-          },
-          {
-            "detail": "String",
-            "kind": 7,
-            "label": "String",
-            "sortText": "1_String"
-          },
-          {
-            "detail": "Time",
-            "kind": 7,
-            "label": "Time",
-            "sortText": "1_Time"
-          },
-          {
-            "detail": "TimeOfDay",
-            "kind": 7,
-            "label": "TimeOfDay",
-            "sortText": "1_TimeOfDay"
-          },
-          {
-            "detail": "true",
-            "kind": 7,
-            "label": "True",
-            "sortText": "1_True"
-          },
-          {
-            "detail": "Unit",
-            "kind": 7,
-            "label": "Unit",
-            "sortText": "1_Unit"
-          },
-          {
-            "detail": "Week",
-            "kind": 7,
-            "label": "Week",
-            "sortText": "1_Week"
-          },
-          {
-            "detail": "Weeks",
-            "kind": 7,
-            "label": "Weeks",
-            "sortText": "1_Weeks"
-          },
-          {
-            "detail": "Year",
-            "kind": 7,
-            "label": "Year",
-            "sortText": "1_Year"
-          },
-          {
-            "detail": "Years",
-            "kind": 7,
-            "label": "Years",
-            "sortText": "1_Years"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "catalog",
-            "sortText": "1_catalog"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "days",
-            "sortText": "1_days"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "dimension",
-            "sortText": "1_dimension"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "file_namespace",
-            "sortText": "1_file_namespace"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "hours",
-            "sortText": "1_hours"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "minutes",
-            "sortText": "1_minutes"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "months",
-            "sortText": "1_months"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "namespace",
-            "sortText": "1_namespace"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "one_of",
-            "sortText": "1_one_of"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "product",
-            "sortText": "1_product"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "quarters",
-            "sortText": "1_quarters"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "seconds",
-            "sortText": "1_seconds"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "set_default_namespace",
-            "sortText": "1_set_default_namespace"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "tuple",
-            "sortText": "1_tuple"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "use",
-            "sortText": "1_use"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "value",
-            "sortText": "1_value"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "weeks",
-            "sortText": "1_weeks"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "witness",
-            "sortText": "1_witness"
-          },
-          {
-            "detail": "Lua function",
-            "kind": 3,
-            "label": "years",
-            "sortText": "1_years"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "completion",
-      16,
-      44,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "Second",
-            "kind": 7,
-            "label": "Second",
-            "sortText": "1_Second"
-          },
-          {
-            "detail": "Seconds",
-            "kind": 7,
-            "label": "Seconds",
-            "sortText": "1_Seconds"
-          },
-          {
-            "detail": "String",
-            "kind": 7,
-            "label": "String",
-            "sortText": "1_String"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "completion",
-      16,
-      45,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "String",
-            "kind": 7,
-            "label": "String",
-            "sortText": "1_String"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "completion",
-      16,
-      46,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "String",
-            "kind": 7,
-            "label": "String",
-            "sortText": "1_String"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "completion",
-      16,
-      47,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "String",
-            "kind": 7,
-            "label": "String",
-            "sortText": "1_String"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "completion",
-      16,
-      48,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "String",
-            "kind": 7,
-            "label": "String",
-            "sortText": "1_String"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "completion",
-      16,
-      49,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "String",
-            "kind": 7,
-            "label": "String",
-            "sortText": "1_String"
+            "detail": "String · full · bots.name",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+            },
+            "kind": 5,
+            "label": "name",
+            "sortText": "1_name"
           }
         ]
       }
@@ -10908,7 +10308,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\nDeclared at [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`core.Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -11590,7 +10990,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -12032,7 +11432,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Null | false | true · full · core.confirmed",
+            "detail": "Bool | Null · full · core.confirmed",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`core.confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)"
@@ -12877,7 +12277,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"
@@ -13583,7 +12983,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Null | false | true` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\nDeclared at [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`core.User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Metrics**\n- [`confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14): `Bool | Null` — full · core.confirmed\n- [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15): `String` — full · core.display_name\n- [`email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11): `Null | String` — full · core.email\n- [`id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9): `Number` — full · core.id\n- [`kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13): `String` — full · core.kind\n- [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10): `String` — full · core.name\n- [`registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12): `Day | Null` — full · core.registration_date\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -13946,7 +13346,7 @@
             "sortText": "1_Any"
           },
           {
-            "detail": "false | true",
+            "detail": "Bool",
             "kind": 7,
             "label": "Bool",
             "sortText": "1_Bool"

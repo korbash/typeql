@@ -119,8 +119,10 @@ impl Store {
                                 .refresh_from_publication(&current.metadata);
                         }
                         bindings.push((cache.clone(), cache_value));
-                        if public.public_export() {
-                            db.cell_check_export(public, None)?;
+                        // A repeated publication is diagnosed where the
+                        // function publishes it, as in an unmemoized call.
+                        if public.public_export() && db.cell_check_export(public, None).is_err() {
+                            return Ok(bypass(format!("{public} is already published")));
                         }
                         bindings.push((public.clone(), public_value));
                     }

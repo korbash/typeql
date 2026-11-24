@@ -3,7 +3,7 @@ use super::*;
 fn provider(offset: u64, raw: &str) -> String {
     format!("local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.User=tq.dimension()\nns.Deal=tq.dimension()\nns.Other=tq.dimension()\nns.Deal:with_namespace(ns):declare('buyer',ns.User|nil)\nns.User:with_namespace(ns):declare('raw',tq.{raw})\ntq.use('core')\nns.User:with_namespace(ns).label=ns.User.raw+{offset}\nreturn true\n")
 }
-const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\nlocal f=assert(io.open('apply-consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nDeal:with_namespace(out).label=Deal.buyer.label\nDeal:with_namespace(out).missing=Deal.buyer.label:is()\nreturn true\n";
+const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\n\nlocal out=tq.namespace('out')\nDeal:with_namespace(out).label=Deal.buyer.label\nDeal:with_namespace(out).missing=Deal.buyer.label:is()\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     published_body(
         model,
@@ -13,13 +13,10 @@ fn inspect(model: &Model, report: &Value, name: &str) -> Value {
 fn saved(model: &Model, report: &Value) {
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.provider"]),
+        json!(["demo.provider", "demo.model"]),
         "{report}"
     );
-    assert_eq!(
-        fs::read(model.0.join("apply-consumer-calls")).unwrap(),
-        b"x"
-    );
+    assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
 }
 #[test]
 fn application_provider_body_rebinding_and_error_repair_preserve_consumer_lua_and_domain() {

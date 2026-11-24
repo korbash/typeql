@@ -4,7 +4,7 @@ use super::*;
 use crate::lua_boundary::ModuleInput;
 use crate::lua_boundary::{
     CallableCode, CallableKey, DimensionInput, LogicalShape, ModuleInfo, ModuleOutput, ModuleSave,
-    OutputKey, OutputTables, PhysicalInput,
+    OutputKey, OutputTables,
 };
 use crate::CoreError;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +18,9 @@ pub(super) struct ModuleRecord {
     pub output: Option<ModuleOutput>,
     pub callables: BTreeMap<String, CallableCode>,
     pub requires: Vec<String>,
+    /// Modules the last execution required, in call order. `None` before an
+    /// execution finished: the static requires are used instead.
+    pub required: Option<Vec<String>>,
     pub conservative: Vec<String>,
     pub exports: Vec<CellNameKey>,
     pub(super) syntax_origin: Option<String>,
@@ -26,7 +29,6 @@ pub(super) struct ModuleRecord {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct CodeInputs {
-    environment: BTreeMap<String, Option<String>>,
     byte_files: BTreeMap<String, Option<String>>,
     source_files: BTreeMap<String, Option<String>>,
     callables: BTreeMap<String, Option<String>>,
@@ -35,7 +37,6 @@ pub(super) struct CodeInputs {
 impl CodeInputs {
     pub(super) fn insert(&mut self, input: &CodeInput, hash: Option<String>) {
         match input {
-            CodeInput::Environment(name) => self.environment.insert(name.clone(), hash),
             CodeInput::Bytes(path) => self.byte_files.insert(path.clone(), hash),
             CodeInput::Source(path) => self.source_files.insert(path.clone(), hash),
             CodeInput::CallableModule(name) => self.callables.insert(name.clone(), hash),
@@ -64,11 +65,6 @@ impl CodeInputs {
                 .collect()
         }
         Ok(Self {
-            environment: self
-                .environment
-                .keys()
-                .map(|name| (name.clone(), db.environment_hash(name)))
-                .collect(),
             byte_files: digests(&self.byte_files, db, true)?,
             source_files: digests(&self.source_files, db, false)?,
             callables: self
@@ -80,9 +76,6 @@ impl CodeInputs {
     }
 
     pub(super) fn record_in_caller(&self, db: &Store) {
-        for (name, hash) in &self.environment {
-            db.record_code_input(CodeInput::Environment(name.clone()), hash.clone());
-        }
         for (path, hash) in &self.source_files {
             db.record_code_input(CodeInput::Source(path.clone()), hash.clone());
         }
@@ -105,16 +98,12 @@ impl CodeInputs {
                     .entry(path.clone())
                     .or_insert_with(|| expected.clone());
             }
-            db.command_environment
-                .borrow_mut()
-                .extend(self.environment.keys().cloned());
         }
         Ok(())
     }
 }
 
 pub(super) enum CodeInput {
-    Environment(String),
     Bytes(String),
     Source(String),
     CallableModule(String),
@@ -149,6 +138,7 @@ pub enum ModuleStep {
 
 /// Rebuild-local view of the ordinary code inputs in the existing module rows.
 pub struct ModulePlan {
+    root: Option<String>,
     candidates: BTreeMap<String, String>,
     inputs: BTreeMap<String, BTreeSet<String>>,
     users: BTreeMap<String, BTreeSet<String>>,
@@ -164,10 +154,12 @@ impl ModulePlan {
             .into_iter()
             .map(|module| (module.name, module.path))
             .collect();
-        if let Some(root) = root {
-            candidates.insert(root.name, root.path);
-        }
+        let root = root.map(|root| {
+            candidates.insert(root.name.clone(), root.path);
+            root.name
+        });
         let mut plan = Self {
+            root,
             candidates,
             inputs: BTreeMap::new(),
             users: BTreeMap::new(),
@@ -235,6 +227,13 @@ impl ModulePlan {
         self.refresh(db)?;
         let Some(mut name) = self.pending.first().cloned() else {
             return Ok(if std::mem::take(&mut self.run_project) {
+                if let Some(root) = &self.root {
+                    for module in db.retire_unreachable_modules(root)? {
+                        // A retired module runs again only through a `require`.
+                        self.candidates.remove(&module);
+                        self.attempted.insert(module);
+                    }
+                }
                 ModuleStep::Project
             } else {
                 ModuleStep::Complete
@@ -256,15 +255,8 @@ impl ModulePlan {
             path: self.candidates[&name].clone(),
             name,
         };
-        for dependency in &self.inputs[&module.name] {
-            if let Some(message) = db.module_attempt_error(dependency)? {
-                return Ok(ModuleStep::Blocked {
-                    module,
-                    dependency: dependency.clone(),
-                    message,
-                });
-            }
-        }
+        // A module over a failed dependency executes like in a cold build:
+        // its `require` fails there, and modules after it are not reached.
         self.run_project = true;
         Ok(ModuleStep::Execute(module))
     }
@@ -297,31 +289,21 @@ impl ModuleCapture {
 }
 
 impl ModuleRecord {
-    pub(super) fn binding_addresses(&self) -> Option<Vec<(Vec<OutputKey>, String)>> {
-        fn collect(
-            output: &ModuleOutput,
-            path: &mut Vec<OutputKey>,
-            bindings: &mut Vec<(Vec<OutputKey>, String)>,
-        ) -> bool {
+    /// A module whose result is only symbolic values and namespaces: its
+    /// consumers depend on its names, not on its code.
+    pub(super) fn symbolic_output(&self) -> bool {
+        fn symbolic(output: &ModuleOutput) -> bool {
             match output {
                 ModuleOutput::Symbolic { .. }
                 | ModuleOutput::Namespace(_)
                 | ModuleOutput::Alias(_) => true,
-                ModuleOutput::Physical(key) => {
-                    bindings.push((path.clone(), key.clone()));
-                    true
+                ModuleOutput::Container { entries, .. } => {
+                    entries.iter().all(|(_, value)| symbolic(value))
                 }
-                ModuleOutput::Container { entries, .. } => entries.iter().all(|(key, value)| {
-                    path.push(key.clone());
-                    let symbolic = collect(value, path, bindings);
-                    path.pop();
-                    symbolic
-                }),
                 _ => false,
             }
         }
-        let mut bindings = Vec::new();
-        collect(self.output.as_ref()?, &mut Vec::new(), &mut bindings).then_some(bindings)
+        self.output.as_ref().is_some_and(symbolic)
     }
 }
 
@@ -335,20 +317,16 @@ pub(super) fn code_version(db: &Store, path: &str, seen: &mut HashSet<String>) -
     #[derive(Serialize)]
     enum RequireVersion {
         Unavailable,
-        BindingAddresses(Vec<(Vec<OutputKey>, String)>),
         Code(String, CodeInputs),
     }
     let mut imports = BTreeMap::new();
-    for name in db.code_policy(&mut file)?.value_imports {
+    // Every require is a dependency, even when its result is unused (§4.3).
+    for name in db.code_policy(&mut file)?.imports {
         let Some(module) = db.module_definition(&name)? else {
             imports.insert(name, RequireVersion::Unavailable);
             continue;
         };
-        if let Some(bindings) = module.binding_addresses() {
-            if !bindings.is_empty() {
-                imports.insert(name, RequireVersion::BindingAddresses(bindings));
-            }
-        } else {
+        if !module.symbolic_output() {
             imports.insert(
                 name,
                 RequireVersion::Code(
@@ -393,7 +371,6 @@ impl Store {
                 pending.extend(module.inputs.callables.into_keys());
                 (
                     module.code,
-                    module.inputs.environment,
                     module.inputs.byte_files,
                     module.inputs.source_files,
                 )
@@ -427,6 +404,53 @@ impl Store {
             .borrow_mut()
             .remove(name)
             .unwrap_or_default()
+    }
+
+    fn take_module_required(&self, name: &str) -> Vec<String> {
+        self.module_required
+            .borrow_mut()
+            .remove(name)
+            .unwrap_or_default()
+    }
+
+    /// A module blocked by a failed dependency stops at that `require`: it
+    /// keeps the modules its previous execution required before it.
+    fn blocked_module_required(&self, name: &str, dependency: &str) -> Result<Vec<String>> {
+        self.take_module_required(name);
+        let previous = self
+            .module_definition(name)?
+            .and_then(|row| row.required)
+            .unwrap_or_default();
+        Ok(
+            match previous.iter().position(|module| module == dependency) {
+                Some(index) => previous[..=index].to_vec(),
+                None => vec![dependency.into()],
+            },
+        )
+    }
+
+    /// A cold build executes only the modules its entry point reaches through
+    /// executed `require` calls. Other modules and all their names retire.
+    pub(crate) fn retire_unreachable_modules(&self, root: &str) -> Result<Vec<String>> {
+        let mut reachable = BTreeSet::new();
+        let mut pending = vec![root.to_owned()];
+        while let Some(name) = pending.pop() {
+            if !reachable.insert(name.clone()) {
+                continue;
+            }
+            if let Some(row) = self.module_definition(&name)? {
+                pending.extend(row.required.unwrap_or(row.requires));
+                pending.extend(row.inputs.callables.into_keys());
+            }
+        }
+        let mut retired = Vec::new();
+        for module in self.module_inventory()? {
+            if !reachable.contains(&module.name) {
+                self.delete_module(&module.name)?;
+                retired.push(module.name);
+            }
+        }
+        Ok(retired)
     }
 
     fn module_inputs_for_plan(&self, name: &str, path: &str) -> Result<BTreeSet<String>> {
@@ -479,6 +503,15 @@ impl Store {
     }
 
     pub(crate) fn module_attempt_error(&self, name: &str) -> Result<Option<String>> {
+        self.module_failure_text(name, true)
+    }
+
+    /// The cause of the module's failed execution, without its position.
+    pub(crate) fn module_failure_cause(&self, name: &str) -> Result<Option<String>> {
+        self.module_failure_text(name, false)
+    }
+
+    fn module_failure_text(&self, name: &str, located: bool) -> Result<Option<String>> {
         let Some((_, candidate)) = self.module_attempt_errors(name)?.into_iter().next() else {
             return Ok(None);
         };
@@ -491,7 +524,16 @@ impl Store {
                 return Ok(Some(syntax_cause(name, &error.message)));
             }
         }
-        self.cell_error_message(&candidate).map(Some)
+        // Located like the failure of a fresh execution, so a requiring module
+        // reports the same single cause at its origin, warm or cold.
+        let message = self.cell_error_message(&candidate)?;
+        Ok(Some(
+            if located && site.code == Some(DiagnosticCode::ModuleFailure) {
+                format!("{}:{}: {message}", site.location.path, site.location.line)
+            } else {
+                message
+            },
+        ))
     }
 
     pub(crate) fn clear_module_attempt_errors(&self, name: &str) -> Result<()> {
@@ -506,8 +548,9 @@ impl Store {
         name: &str,
         path: &str,
         error: &CellId,
-        blocked: bool,
+        dependency: Option<&str>,
     ) -> Result<()> {
+        let blocked = dependency.is_some();
         let Some(mut file) = self.source_record(path)? else {
             return Ok(());
         };
@@ -520,6 +563,10 @@ impl Store {
         row.callables.clear();
         row.requires = self.code_policy(&mut file)?.imports;
         row.syntax_origin = None;
+        row.required = Some(match dependency {
+            Some(dependency) => self.blocked_module_required(name, dependency)?,
+            None => self.take_module_required(name),
+        });
         row.inputs = if blocked {
             row.inputs.current(self)?
         } else {
@@ -576,6 +623,18 @@ impl Store {
     }
 
     pub(crate) fn module_get(&self, name: &str, path: &str) -> Result<ModuleInfo> {
+        if self.saved_rebuild.get() {
+            if let Some((caller, _)) = self
+                .saved_name_context()
+                .filter(|(caller, _)| caller != name)
+            {
+                let mut required = self.module_required.borrow_mut();
+                let required = required.entry(caller).or_default();
+                if !required.iter().any(|module| module == name) {
+                    required.push(name.into());
+                }
+            }
+        }
         self.file(path)?;
         if !self.read_only {
             for path in self.module_sources(vec![name.into()])? {
@@ -745,6 +804,13 @@ impl Store {
         }
         row.inputs = row.inputs.current(self)?;
         row.syntax_origin = Some(origin);
+        row.required = Some(match dependency {
+            Some(dependency) => self.blocked_module_required(name, dependency)?,
+            None => {
+                self.take_module_required(name);
+                Vec::new()
+            }
+        });
         self.save_module(&row)?;
         Ok(true)
     }
@@ -766,7 +832,6 @@ impl Store {
         &self,
         result: ModuleSave,
         mut logical: impl FnMut(DimensionInput) -> Result<CellInput>,
-        mut physical: impl FnMut(PhysicalInput) -> Result<String>,
     ) -> Result<ModuleOutput> {
         let mut capture = ModuleCapture {
             name: result.name.clone(),
@@ -776,7 +841,6 @@ impl Store {
             result.output,
             &mut Vec::new(),
             &mut |input, path, construction| capture.root(logical(input)?, path, construction),
-            &mut physical,
             true,
         )?;
         for (key, cell, construction) in capture.roots {
@@ -821,6 +885,7 @@ impl Store {
                 )
                 .collect(),
             requires: result.requires,
+            required: Some(self.take_module_required(&result.name)),
             conservative: result.conservative,
             ..Default::default()
         })?;
@@ -1059,7 +1124,9 @@ impl Store {
         }
         self.ensure_project()?;
         self.saved_name_failure(name, false)?;
-        self.clear_module_attempt_errors(name)?;
+        for (key, _) in self.cell_diagnostic_names(Some(name))? {
+            self.cell_delete_name(&key)?;
+        }
         self.write(|tx| {
             tx.open_table(MODULES)
                 .map_err(|error| CoreError::Storage(error.to_string()))?
@@ -1345,7 +1412,6 @@ mod returned_dimension_tests {
                 DimensionInput::Cell { cell } => Ok(CellInput::Cell(cell)),
                 _ => unreachable!(),
             },
-            |_| unreachable!(),
         )
         .unwrap();
         db.cell_names_finish().unwrap();
@@ -1373,7 +1439,6 @@ mod returned_dimension_tests {
                 requires: vec![],
                 conservative: vec![],
             },
-            |_| unreachable!(),
             |_| unreachable!(),
         )
         .unwrap();

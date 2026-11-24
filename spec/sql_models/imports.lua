@@ -2,38 +2,36 @@ local tq = require('typeql')
 local fixture = require('support')
 local query = fixture.queries('imports')
 local input = tq.file_namespace('input')
-input.A = tq.dimension()
+local tables = 'sql.imports.tables'
+input.ARow = tq.dimension()
 input.B = tq.dimension()
 input.Person = tq.dimension()
 
-local A = input.A:with_namespace(input)
-A:declare('id', tq.Number, {inverse=true})
-A:declare('amount', tq.Number)
-A:declare('backend', tq.String)
-local a = A:materialized_as{database='fixture',table='ImportAStorage'}
+-- The storage of A keeps copies of one fact: its rows are a base of their
+-- own keyed by the load number, and A collapses the copies by its id.
+local ARow = input.ARow:with_namespace(input)
+ARow:declare('load_id', tq.Number, {inverse=true})
+ARow:declare('id', tq.Number)
+ARow:declare('amount', tq.Number)
+ARow:declare('backend', tq.String)
+ARow:from{fixture.table(input.ARow, ARow, tables, 'ImportA', {table='ImportAStorage'},
+  {{'load_id'}, {'id'}, {'amount'}, {'backend'}})}
 local decoded = tq.file_namespace('grouped_a')
 tq.set_default_namespace(decoded)
-A:from(a, function(read)
-  local raw = read:with_namespace(a.columns)
-  local key = raw.id
-  local grouped = key:image{'id'}
-  -- Copies have identical values for each declared key.
-  grouped.amount = raw.amount:min{by=key}
-  grouped.backend = raw.backend:min{by=key}
-  decoded:with_fields_in(decoded).Rows = grouped
-  return decoded.Rows:with_namespace(decoded)
-end, {identity='id'})
+local key = ARow.id
+local grouped = key:image{'id'}
+-- Copies have identical values for each declared key.
+grouped.amount = ARow.amount:min{by=key}
+grouped.backend = ARow.backend:min{by=key}
+input:with_fields_in(decoded).A = grouped
+local A = input.A:with_namespace(decoded)
 
 local B = input.B:with_namespace(input)
 B:declare('id', tq.String, {inverse=true})
 B:declare('amount', tq.Number)
 B:declare('extra', tq.Bool)
-local b = B:materialized_as{database='fixture',table='ImportBStorage'}
-fixture.bind(B, {namespace='sql.imports.b',source=b}, function(out,raw)
-  out.id = raw.id
-  out.amount = raw.amount
-  out.extra = raw.extra
-end)
+B:from{fixture.table(input.B, B, tables, 'ImportB', {table='ImportBStorage'},
+  {{'id'}, {'amount'}, {'extra'}})}
 
 local both = tq.one_of{input.A,input.B}
 both.id = both:case{{both:is(input.A),A.id},{both:is(input.B),B.id}}
@@ -55,8 +53,7 @@ query('filtered', input.Filtered, {amount=public.amount,double_amount=renamed.do
 
 local Person = input.Person:with_namespace(input)
 Person:declare('id', tq.String, {inverse=true})
-local people = Person:materialized_as{database='fixture',table='ImportPeople'}
-fixture.bind(Person, {namespace='sql.imports.people',source=people}, function(out,raw) out.id = raw.id end)
+Person:from{fixture.table(input.Person, Person, tables, 'ImportPeople', {}, {{'id'}})}
 local aliases = Person:with_namespace(tq.file_namespace('aliases'))
 aliases.user = Person.id:inverse(Person.id)
 aliases.user_id = aliases.user

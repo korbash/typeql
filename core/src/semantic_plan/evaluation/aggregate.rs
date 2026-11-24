@@ -13,6 +13,29 @@ impl Evaluator {
         let first = inputs
             .first()
             .ok_or("aggregate requires a metric or dimension")?;
+        // An aggregate over the empty dimension observes nothing: null (§6).
+        if let (Value::Set { source: None, .. }, StaticType::Set(dtype)) =
+            (&first.value.value, &first.value.r#type)
+        {
+            if inputs.len() == 1 && dtype.is_empty()? {
+                return Completed::new(
+                    Value::Metric(MetricPlan {
+                        shape: crate::model::MetricShape::Scalar,
+                        source: Source::Unit,
+                        expression: Expr::Node(Box::new(Expression {
+                            meta: Default::default(),
+                            kind: crate::formula::ExpressionKind::Null {},
+                        })),
+                        properties: crate::metric_properties::Properties { nullable: true },
+                        unique: false,
+                    }),
+                    StaticType::Metric(MetricType {
+                        domain: self.builtins.require("Unit")?.clone(),
+                        result: self.builtins.require("Null")?.clone(),
+                    }),
+                );
+            }
+        }
         let receiver = self.aggregate_input(first, fetch)?;
 
         if arguments.len() > 1 {
@@ -25,8 +48,17 @@ impl Evaluator {
         if let Some(options) = options {
             options.validate_option_names(&["by"], method.name())?;
         }
-        let key =
-            self.key_argument(&inputs, options.and_then(|value| value.option("by")), fetch)?;
+        let aggregated = match &first.value.r#type {
+            StaticType::Set(dtype) => Some(dtype.clone()),
+            StaticType::Metric(dtype) => Some(dtype.domain.clone()),
+            _ => None,
+        };
+        let key = self.key_argument(
+            &inputs,
+            options.and_then(|value| value.option("by")),
+            aggregated.as_ref(),
+            fetch,
+        )?;
         let domain = Self::aggregated_domain_name(first, fetch)?;
         let output = kernel::apply(method, receiver, domain.as_deref(), key, &self.builtins)?;
         let source = group_source(output.group);
@@ -57,6 +89,7 @@ impl Evaluator {
         &mut self,
         inputs: &[Input],
         by: Option<&cell_operation::Argument>,
+        aggregated: Option<&Type>,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Option<kernel::Key>> {
         let Some(by) = by.filter(|value| !value.is_null()) else {
@@ -70,7 +103,12 @@ impl Evaluator {
             return Err("aggregation by requires a scalar key metric".into());
         }
         let key = self.aggregate_input(input, fetch)?;
+        let applies = match (&input.value.r#type, aggregated) {
+            (StaticType::Metric(dtype), Some(aggregated)) => aggregated.subtype(&dtype.domain)?,
+            _ => false,
+        };
         Ok(Some(kernel::Key {
+            applies,
             expression: Expr::Input(input.cell),
             dtype: key.value_type,
             shape: key.shape,

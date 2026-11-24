@@ -19,8 +19,10 @@ end
 local function remember(value,ref) symbols[value]=ref end
 local generation=N.reference_generation()
 local nominals
+local view_ordinals={}
 function M.begin_request()
   seed_builtins=true
+  view_ordinals={}
   nominals=nil
   pending_members={}
   members=setmetatable({}, {__mode='k'})
@@ -30,6 +32,7 @@ function M.begin_request()
   end
 end
 local token=N.node_reference
+local argument,file_scope_context
 local function location(value)
   value=value or require('typeql.dimensions.scope').location()
   return {path=value.path,line=value.line}
@@ -79,8 +82,6 @@ function M.reference(value,slot)
   value=require("typeql.dimensions.core").qualified_receiver(value) or value
   local revision=revisions[value]
   if revision then return revision..(slot and ':'..slot or '') end
-  local physical=require('typeql.source').state(value)
-  if physical and physical.key then return {['$typeql_binding']=physical.key} end
   local D=require('typeql.dimensions.core')
   local S=D.sets
   if D.is_expr(value) then
@@ -151,9 +152,43 @@ local function dimension_location(value)
   local definition=D.sets.is(value) and D.sets.state(value).definition
   return definition and location(definition) or nil
 end
+local function table_column(column)
+  local value=column.value
+  return {name=column.name,unused=column.unused or nil,
+    value=not column.unused and argument(value) or nil,location=column.location}
+end
+-- Publishing a local table sends it once, with every column (atomic in Rust).
+local function export_table(namespace,ns,name,value,where,destination)
+  local T=require('typeql.table')
+  local state=T.state(value)
+  local valid_name=name and name:match('^[%a_][%w_]*$')~=nil
+  if state.failed then
+    -- The table already reported its cause; the object forwards it.
+    append{kind='export',ref=token(),namespace=destination or assert(symbols[namespace]),
+      name=name,location=location(where),value=M.reference(state.failed)}
+    return valid_name
+  end
+  local previous=state.published and T.published_name(state)
+  if not previous and valid_name and ns and ns.name then
+    state.published={namespace=ns.name,name=name}
+  end
+  local columns=J.array()
+  for i,column in ipairs(state.columns) do columns[i]=table_column(column) end
+  append{kind='export',ref=token(),namespace=destination or assert(symbols[namespace]),
+    name=name,location=location(where),
+    table={domain=require('typeql.dimensions.core').is(state.domain) and M.reference(state.domain) or nil,
+      storage=state.storage~=nil and argument(state.storage) or nil,
+      catalog=state.catalog~=nil and argument(state.catalog) or nil,
+      columns=columns,row_inverse=state.row_inverse~=nil and argument(state.row_inverse) or nil,
+      published=previous or nil,scope=file_scope_context()}}
+  return valid_name and not previous
+end
 function M.export(namespace,name,value,where,destination)
   local ns=require('typeql.namespaces').state(namespace)
   name=M.text(name)
+  if require('typeql.table').state(value) then
+    return export_table(namespace,ns,name,value,where,destination)
+  end
   local valid_name=name and name:match('^[%a_][%w_]*$')~=nil
   if value==nil then value=M.literal(value) end
   local valid=require('typeql.dimensions.core').sets.is(value) or type(value)=='function'
@@ -187,6 +222,14 @@ function M.virtual_dimension(...)
       parent=args.n==1 and D.is(parent) and M.reference(parent,'type') or nil,
       parent_location=dimension_location(parent),location=location(export_location)}
   end
+  -- An unpublished subset declaration still validates its parent (§4.1).
+  if args.n>0 then
+    declaration.unpublished=function()
+      local parent=args[1]
+      return {kind='sdk',name='local_dimension',ref=ref,arguments=args.n,
+        parent=args.n==1 and D.is(parent) and M.reference(parent,'type') or nil,location=location(where)}
+    end
+  end
   unbound[value]=declaration
   nominal_channel().hold(declaration)
   return value
@@ -205,7 +248,7 @@ function M.namespace_include(namespace,view,where)
   local ns=require('typeql.namespaces').state(namespace)
   append{kind='namespace_include',namespace=ns.name,view=view,location=location(where)}
 end
-local function file_scope_context()
+file_scope_context=function()
   -- Caller-supplied display/capture metadata never selects a DSL file scope.
   local actual=require('typeql.dimensions.scope').location('access')
   return {path=actual.path}
@@ -213,6 +256,14 @@ end
 function M.default_namespace(path,top_level,namespace)
   append{kind="default_namespace",ref=token(),path=path,top_level=top_level,
     namespace=symbols[namespace],location=location()}
+end
+-- A namespace view is validated once, where it is created (semantics §7.3).
+function M.namespace_view(view,consumer,where)
+  local at=location(where)
+  -- Each module executes once per request, so the ordinal is deterministic.
+  local key=tostring(require('typeql.runtime.definitions').executing_module())..'\0'..at.path..':'..at.line
+  view_ordinals[key]=(view_ordinals[key] or 0)+1
+  append{kind='namespace_view',view=view,consumer=consumer,ordinal=view_ordinals[key],location=at}
 end
 function M.file_scope(path,imports)
   append{kind='file_scope',path=path,scope={imports=imports}}
@@ -232,7 +283,7 @@ end
 function M.text(value)
   if type(value)=='string' and utf8.len(value,1,-1,false) then return value end
 end
-local function argument(value,active,depth)
+argument=function(value,active,depth)
   local D=require('typeql.dimensions.core')
   value=D.qualified_receiver(value) or value
   if D.sets.is(value) then return {reference=D.stored_owner(value) and M.reference(value),dimension=M.reference(value,'type')} end
@@ -325,50 +376,58 @@ local function qualified_scope(value,path)
   if namespace then
     local state=require('typeql.namespaces').state(namespace)
     context.namespace=state.namespace or state.name;context.views=state.views
-    context.source=state.source and M.reference(state.source)
   end
   return context
 end
+-- D:materialized_as{...} and tq.catalog{...} return a local table; nothing is
+-- sent before a namespace publishes it.
 function M.materialized_as(dimension,storage,site)
-  local source=require('typeql.source').new()
-  local ref=token();remember(source,ref)
-  append{kind='sdk',name='binding_source',ref=ref,domain=M.reference(dimension),storage=argument(storage),scope=qualified_scope(dimension,site.scope.path),location=site.location}
-  return source
+  if require('typeql.dimensions.core').qualified_receiver(dimension) then
+    return M.invalid('materialized_as вызывается на самом dimension: колонки читают метрики области файла, with_namespace не нужен',site.location)
+  end
+  return require('typeql.table').materialized(dimension,storage,site)
 end
-function M.catalog(options,path)
-  local schema=require('typeql.util').is_plain(options) and options.schema
-  local source=require('typeql.source').new();local ref=token();remember(source,ref)
-  append{kind='sdk',name='binding_catalog',ref=ref,options=argument(options),scope=qualified_scope(schema,path),location=location()}
-  return source
+function M.catalog(options)
+  return require('typeql.table').catalog(options,location())
 end
-function M.reverse(target,physical,builder,options,site)
-  local D=require('typeql.dimensions.core');local Source=require('typeql.source')
-  local named=require('typeql.util').is_plain(physical)
-  local sources,input=J.array(),{}
-  local ready=true
-  local function read(name,source)
-    local reference=Source.state(source) and M.reference(source) or nil
-    name=M.text(name)
-    sources[#sources+1]={name=name,value=reference}
-    if reference and name then
-      input[name]=node('sdk',{name='binding_read',source=reference,scope=file_scope_context()},'Result')
-    else
-      ready=false
+-- D:from{tables}: the list of published tables is the whole argument.
+function M.from(target,site,tables,...)
+  local T=require('typeql.table')
+  local fail=function(message) M.invalid(message,site.location);return target end
+  if select('#',...)>0 then
+    return fail('from принимает только список опубликованных таблиц; builder и опции не поддерживаются')
+  end
+  if not require('typeql.util').is_plain(tables) or T.state(tables) or #tables==0 then
+    return fail('from ожидает непустой список опубликованных таблиц')
+  end
+  local count=0
+  for _ in pairs(tables) do count=count+1 end
+  if count~=#tables then return fail('from ожидает непустой список опубликованных таблиц') end
+  local references=J.array()
+  for i=1,#tables do
+    local value=tables[i]
+    local state=T.state(value)
+    if state and not state.published then
+      return fail('from принимает только опубликованные таблицы; опубликуйте таблицу присваиванием в namespace')
     end
+    if state then
+      value=M.returned_dimension({Name={kind='object',value=state.published}})
+    end
+    if type(value)=='function' then value=nil end
+    references[i]=require('typeql.dimensions.core').is(value) and M.reference(value) or J.null
   end
-  if named then
-    for name,source in pairs(physical) do read(name,source) end
-  else
-    read('source',physical)
-  end
-  local callable=type(builder)=='function'
-  local decoded=callable and ready and next(input) and builder(named and input or input.source)
   append{kind='sdk',name='binding_from',ref=token(),target=M.reference(target),
-    target_scope=qualified_scope(target,site.scope.path),sources=sources,
-    decoded=D.sets.is(decoded) and M.reference(decoded) or nil,
-    decoded_scope=qualified_scope(decoded,site.scope.path),callable=callable,
-    options=argument(options),location=site.location}
+    target_scope=qualified_scope(target,site.scope.path),tables=references,location=site.location}
   return target
+end
+-- expr:with_inverse(f): f receives the symbolic result and returns the
+-- input expression. Both are ordinary calls; Rust checks and keeps them.
+function M.with_inverse(value,site,dimension,inverse,extra)
+  if dimension then return M.invalid('with_inverse expects a metric formula; use t:with_inverse on a table',site.location) end
+  if type(inverse)~='function' or extra>0 then return M.invalid('with_inverse expects one function',site.location) end
+  local parameter=node('call',{callee=M.reference(value),method='inverse_value',arguments=J.array(),location=site.location})
+  local body=inverse(parameter)
+  return node('call',{callee=M.reference(value),method='with_inverse',arguments=J.array{argument(body)},location=site.location})
 end
 function M.tuple(...)
   local args=table.pack(...)
@@ -415,7 +474,7 @@ function M.member(receiver,name,namespace)
   if not M.text(name) then return M.invalid('metric name must be a string') end
   local D=require('typeql.dimensions.core')
   local context=file_scope_context()
-  if namespace then context.namespace=namespace.namespace or namespace.name;context.views=namespace.views;context.source=namespace.source and M.reference(namespace.source) end
+  if namespace then context.namespace=namespace.namespace or namespace.name;context.views=namespace.views end
   local input=D.is_value(receiver) and D.expression(receiver) or receiver
   return defer(receiver,{kind='member',receiver=M.reference(input),name=name,scope=context})
 end

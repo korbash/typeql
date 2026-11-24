@@ -5110,3 +5110,915 @@ SQL-фикстура constants показывает компоненты кор�
   вход показывает `id` и `name`; переименование физической колонки `id`
   меняет SQL (`ACCOUNT_ID` вместо `USER_ID`), проверки отсутствия новых
   логических ячеек прежние.
+
+## Ревью 7, исполнитель C (протокол, хост, настройки выполнения)
+
+- `app/src/descriptor.rs` `execution_section_accepts_only_known_integer_limits`
+  заменён на `execution_section_is_left_to_execution_and_other_keys_are_unique`:
+  форма секции `execution` больше не проверяется при чтении дескриптора (иначе
+  ломались все команды). Её ошибки с ключом и источником перенесены в разрешение
+  лимитов и проверяются в `execution_doctor::configuration_errors_name_key_and_source_and_affect_only_execution`.
+  Повторный ключ вне `execution` — ошибка дескриптора.
+- `lsp_security::edits_and_explicit_cancellation_do_not_wait_for_unrelated_explorer_work`:
+  наведение на `file:///missing.lua` (вне рабочей области) теперь отвечает
+  «Файл выражения находится вне рабочей области» вместо «Файл выражения удалён»;
+  удалённый файл внутри области по-прежнему «удалён» (`requests::locator_tests`).
+- Новый замер `saved_rebuild::three_thousand_one_line_publications_cold_check`
+  (ignored, без порога) дополняет исторические 2k и 20k, которые не менялись.
+
+## Ревью 7, исполнитель E (семантика и типы)
+
+- `declarations_api::saved_types::saved_type_inspection_preserves_temporal_precision_and_nullable_windows`:
+  `category` (`Event.category:top{by, other='Other'}` над `String | Null`)
+  теперь `Null | String`: `top` строгий, факт с `null` остаётся `null`,
+  `other` получает только ненулевые категории вне лидеров (§3, шаг 4.2).
+- `declarations_api::types_sql::filter_predicate_must_be_applicable_to_the_receiver`
+  и `declarations_api::module_diagnostics::one_cause_is_reported_once_at_its_origin`:
+  область получателя в сообщении названа с пространством имён (`t.Row`).
+- `declarations_api::types_sql::diagnostics_name_the_types_involved`:
+  подсказка ключа агрегата предлагает `D.name` только для именованного
+  dimension, на фактах которого определена метрика ключа. Для анонимного
+  фильтра (прежняя заглушка `F.buyer`) и для ключа `Gift.buyer` над `Deal`
+  (метрики `Deal.buyer` с этим ключом может не быть) — общая подсказка
+  «derive the key from the aggregated dimension».
+- `declarations_api::images::display_setting_is_reserved_and_unique_on_equivalent_dimensions`
+  и строка `Item.x = Item._value + 1` в `declarations_api`: чтение `_value`
+  в формуле сообщает правило §7.8 вместо `no metric _value`.
+- Строка `tq.one_of{Item}` в `declarations_api`: одна часть допустима
+  (это её множество), проверка заменена на `tq.one_of{}` с сообщением
+  `tq.one_of expects a non-empty array of dimensions`.
+- `declarations_api::aggregate_rows::e1_e3_aggregate_observations_keep_zero_null_temporal_types_and_unit`:
+  `Bool` неупорядочен (§3.4), поэтому `flag:min/max` заменены на
+  `flag:count` и `flag:uniq`; покрытие «`false` — значение, `null` пропущен»
+  сохраняется (в группе 1 `false` и `null` дают 1 и 1).
+- `file_visibility` (`support/aggregates.rs`): метрика `flags` считает
+  `Deal.flag:count{by}` вместо `max` по `Bool`; проверка перезапуска
+  потребителей не зависит от значения.
+- `spec/reverse_source_model_fixture.lua`: копия `enabled` берётся не через
+  `min` по `Bool`, а через `case` в 1/0, `min` и `eq(1)` — то же «все
+  ненулевые значения true», результат `null` без наблюдений.
+
+## Ревью 7, исполнитель A: публикации ключей и тёплая сборка
+
+- `storage::cells::users::tests::one_name_keeps_one_owner_and_reference_on_idempotent_assignment`:
+  убрана третья публикация тем же значением из модуля `two`. Точный ключ
+  допускает одну публикацию даже того же объекта; публикация другого модуля
+  теперь ждёт по адресу `Parked` (покрыто соседним тестом), а не схлопывается.
+- `storage::cells::users::tests::rejected_replacement_preserves_users_and_retarget_releases_old_cell`:
+  публикация занятого ключа из другого модуля не отвергается, а ждёт ключ с
+  `blocked_metric_key`; повтор в том же модуле по-прежнему даёт точный текст
+  `duplicate export shared.value`.
+- `module_graph::tests::invalid_materialized_columns_leave_the_saved_schema_readable`:
+  `skipped` и диагностика показывают исходную причину (`invalid declaration`)
+  вместо каскадного `stored column must represent a metric`.
+- `support/domain_selection.rs`: проверка равных областей и повтор точного
+  ключа дают один текст `duplicate export ns.name`; вариант
+  `duplicate metric domain` удалён.
+- `storage::cells::tests::a_name_publication_replaces_roots_without_rewriting_retained_names_or_cells`
+  и `storage::cells::names::saved_wave_tests::saved_wave_ownership_preserves_other_modules_and_new_top_level_names`:
+  объявление, которое выполняемый заново модуль ещё не повторил, больше не
+  видно как текущее во время выполнения (холодная сборка его не видит);
+  оно остаётся только прежним именем до завершения области модуля.
+
+## Ревью 7, исполнитель D (привязки и SQL)
+
+- `spec/sql_suite.lua`, группа `three_sources`: ветви с разными тегами не
+  делят факт, поэтому популяция декодера вычисляется по ветвям рядом с их
+  чтением и склеивается `UNION ALL`. Ожидаемые метрики формы изменены с
+  `variant_joins=3, fact_joins=3, windows=1` и пяти `ARRAY_CONSTRUCT('read:`
+  на нули; пределы размера уменьшены с 11500/6500 до 5500/2500 байт.
+- `spec/sql_suite.lua`, `nominal_identity.actor_positions`: у сделки 8 нет
+  актёра, ключ `partition_by` равен `null`, поэтому позиция `null`, а не 1
+  (semantics.md §3.4).
+- `declarations_api::h_named_sources_use_explicit_union_case_and_keep_equal_external_ids_distinct`,
+  `declarations_api::h_repeated_reads_of_one_handle_share_one_execution_local_row_identity`
+  и `persistent_model::set_union_fact_identity_survives_saved_plan_and_result_restarts`: счётчик
+  `ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(` теперь 0, а не 2/1/1 —
+  ветви вычисляются рядом с чтением, нумеровать строки не нужно. Проверка
+  результатов на SQLite не изменилась.
+- Новые: группы `robux` и `inverse_keys` в `spec/sql_suite.lua`, модели
+  `spec/sql_models/robux.lua` и `spec/sql_models/inverse_keys.lua`; тесты
+  `physical_bindings::decoder_property_of_another_identity_than_its_inverse_is_rejected`,
+  `physical_bindings::reference_read_uses_the_single_implementation_of_its_metric`;
+  тесты адаптера `raw_division_by_zero_fails_like_snowflake` и
+  `default_null_order_matches_snowflake` в `app/examples/support/sql.rs`.
+- `semantic_plan::evaluation::tests::case::ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filtering_rows`:
+  вместо «в SQL нет `WHERE`» проверяется, что единственный `WHERE` — это
+  исключение строк чтения с `null` в объявленном ключе («Нарушенный ключ»);
+  условия ветвей по-прежнему не фильтруют строки.
+- `declarations_api::images::display_of_a_tuple_requires_an_explicit_scalar_formula`:
+  точный текст ошибки теперь называет колонку — `display column pair requires
+  a common SQL scalar type` вместо сообщения без имени (пункт 5.9).
+
+## Ревью 7, исполнитель B (песочница Lua, модули)
+
+Код модели больше не видит `io`, `os`, `loadfile`, `dofile`, `getmetatable`
+(semantics.md §3.3), а внешних входов модели больше нет: прочитанный
+моделью файл или переменная окружения не являются входом (architecture.md
+§4.3). Доверенный код (`typeql --run`, команды спецификаций, `worker --run`
+в `engine_host::tests`, `spec_load` в `worker::tests`) сохраняет `io`/`os`;
+такие тесты не менялись.
+
+- Счётчики выполнений. Модели больше не дописывают `x` в файлы
+  `calls`/`executions`/`builds`/`consumer-executions` и т. п.; число
+  выполнений модуля читается из журнала рабочей области
+  (`app/tests/support/executions.rs`: `module_executions` — события
+  `module` с `executed` или `failed`; `constructor_executions` — сумма
+  событий `constructors`, то есть промахов мемо экспортированных функций и
+  функций пространства имён). Ожидаемые числа те же, что были длиной
+  файла. Затронуты: `target_acceptance` (все тесты со счётчиками
+  потребителя и фабрик), `file_visibility` и подмодули `support/{application,
+  aggregates,dates,membership,projections,nil,case,dimension_products}`,
+  `declarations_api` и `support/domain_selection`, `lsp_inputs`,
+  `persistent_model`, `support/saved_lsp` (`builds()`), `cli::ready_explorer_reopens_without_replaying_model_and_preserves_its_description`,
+  `worker::tests` (`Fixture::builds`, `saved_failure_before_late_import_keeps_original_cause_and_repairs`).
+  Строка со счётчиком в многострочных исходниках заменена пустой строкой,
+  чтобы позиции диагностик и определений не сдвинулись. Повторное выполнение
+  потребителя, которое раньше вызывалось заменой `write('x')` на
+  `write('y')`, вызывается заменой константы `local marker='x'` на `'y'`
+  (`d9_cached_return_keeps_its_live_name_when_a_consumer_is_replayed`,
+  `d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build`).
+- «Файл не выполнялся»: маркеры `outside-calls` и `inspection-executed` в
+  `file_visibility::outside_model_editor_reads_explicit_saved_names_and_sdk_without_executing_uses`
+  и `saved_builtin_inspection_is_read_only_and_callable_aliases_keep_code_metadata`
+  заменены проверкой, что в журнале нет выполнения модуля `view`.
+- Удалён `declarations_api::f1_ordinary_byte_input_reexecutes_its_module_and_scalar_consumer`:
+  модель читала `input.lua` через `io.open` и `loadfile`; байтовых входов
+  модели больше нет (architecture.md §4.3). Зависимость от значений и кода
+  через `require` проверяет `f1_ordinary_require_values_and_code_reexecute_the_dependent_module`.
+- Удалён `worker::tests::saved_user_byte_reads_invalidate_after_function_metadata_scans`:
+  модель читала `external.lua` через `io.open`; это больше не вход. Тот же
+  файл как `require` проверяет соседний тест с `external.lua`.
+- Удалён `declarations_api::symbolic_metatables_are_protected`: модель не
+  может получить метатаблицу (`getmetatable` отсутствует, semantics.md
+  §3.3); отсутствие глобала проверяет `model_sandbox`.
+- `declarations_api::model_code_cannot_reach_sdk_internals_or_load_binary_chunks`:
+  убраны случаи `loadfile`/`dofile` двоичного чанка (их нет в модели, а
+  записать чанк модель тоже не может); проверка двоичного `load` осталась.
+- `declarations_api::only_project_loaders_grant_file_context_to_lua_chunks`:
+  корень проекта подставляется в исходник тестом (`local root = [[…]]`)
+  вместо `os.getenv('TYPEQL_ROOT')`.
+- `nil::undeclared_module_global_is_owned_error_and_repair_preserves_standards_require_and_external_reads`
+  переименован в `…_preserves_standards_and_require`: убрано
+  `os.getenv('PATH')` — внешнего чтения в модели больше нет.
+- `lsp_security::local_projects_use_the_normal_runtime_by_default` заменён
+  на `local_projects_keep_the_model_sandbox_by_default`: раньше
+  неограниченный режим LSP давал модели запись файла, теперь и в нём
+  `io`/`os` недоступны, и тест проверяет именно это.
+- `lsp_security::real_editor_worker_blocks_the_metatable_escape_and_host_library_mutation`:
+  убран маркер `escaped` (запись файла невозможна); побег через метатаблицу
+  по-прежнему ловит `assert` в модели, а ответ hover требует успешной сборки.
+- `workspace_owner` (проверка токена веб-API): исходник атаки больше не
+  пишет файл; проверяются прежние ответы 403.
+- `workspace_owner::semantic_errors_commit_but_executor_failures_roll_back_until_retry`:
+  вид сбоя задаётся константой в сохранённом исходнике, а не файлом
+  `repair.txt`; число запусков — это начатые выполнения модуля
+  (`worker.start` операции `module`), включая оборванные. «Таймаут» — цикл
+  копирований по мегабайту (одна инструкция Lua на итерацию), он упирается
+  в срок пересборки 3 с задолго до бюджета инструкций. «exit»: модель не
+  может завершить свой процесс, поэтому тест убивает исполнителя `SIGKILL`
+  снаружи, пока цикл выполняется.
+- `saved_rebuild::save_during_rebuild_waits_for_the_next_revision` и
+  `failed_rebuild_rolls_back_and_next_request_retries_pending`: модель больше
+  не останавливает себя через `os.execute('kill -STOP')`. Ворота — конечный
+  цикл (1e8 итераций, ниже бюджета); тест ждёт по журналу начатого
+  выполнения модуля (во втором тесте — после выполнения `demo.first`),
+  находит процесс исполнителя рабочей области и сам посылает `SIGSTOP`,
+  затем проверяет, что выполнение ещё не завершилось.
+- `support/saved_lsp::model(delay, …)`: задержка через `os.clock` заменена
+  циклом `string.rep('x', 1048576)` (`delay·300` итераций), он держит
+  сборку не меньше прежнего и далеко от бюджета инструкций.
+- `lsp_security` (три теста занятого сборщика) и `lsp_cancellation`: начало
+  пользовательского кода определяется по журналу (`worker.start` операции
+  `module` без `worker.stop`), а не по файлу `running`; занятый цикл —
+  `local n=0 while true do n=n+1 end`.
+- `lsp_cancellation::cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests`:
+  прежнее утверждение «сохранённый сборщик продолжает работать после отмены
+  всех запросов» (сердцебиение через `os.clock` и файл) заменено обратным по
+  semantics.md §3.3 «Отмена запроса прерывает исполнение»: когда отменены
+  все ожидающие пересборки, владелец прерывает её Lua — в журнале выполнение
+  модуля закрывается `worker.stop` с причиной `TypeQL request cancelled`, а
+  следующий запрос начинает выполнение заново. Переменная
+  `TYPEQL_LSP_TRUST_PROJECT` (доступ к записи) из теста убрана.
+- `storage::tests::changed_code_refreshes_policy_and_an_incompatible_engine_resets_the_cache`:
+  консервативность модуля по-прежнему даёт присваивание глобалу;
+  `os.getenv` заменён литералом.
+- `storage::calls::code::tests::write_only_code_does_not_disable_memo_or_add_output_files_to_its_key`
+  переименован в `unrelated_project_files_do_not_enter_an_exported_function_key`:
+  функция больше не пишет файл (записи нет в модели); проверяется, что
+  посторонний файл проекта не входит в ключ мемо, а непрозрачное состояние
+  замыкания по-прежнему отключает мемо.
+- Каждый `require` — зависимость модуля, даже без использования результата
+  (architecture.md §4.3); разделение `imports`/`value_imports` в политике
+  модуля удалено. Поэтому в `declarations_api::physical_bindings::schema_reports_a_table_that_became_invalid_and_keeps_the_others`
+  и в общем помощнике `broken_source_reports`
+  (`recovery_over_a_source_that_became_invalid_reports_the_same_cause_warm_and_cold`,
+  `lookup_over_an_invalid_candidate_keeps_the_same_report_warm_and_cold`)
+  после правки `demo/schema.lua` выполняются `demo.schema` и точка входа
+  `demo.model`, которая подключает его оператором `require`; модуль хранения
+  по-прежнему не выполняется. Диагностики не изменились.
+- Опции представления проверяются один раз в вызове, создающем шаг
+  представления (`:only`/`:hide`/`:rename` — метка `namespace view`,
+  таблица опций `tq.use(ns, {…})` — метка `tq.use`), в том числе для
+  неиспользуемых представлений; `tq.use(v)` и `include(v)` больше не проверяют
+  уже созданное представление. Каждый шаг даёт свою диагностику.
+  `file_visibility::saved_type_aliases_use_executed_include_and_metric_views`:
+  прежняя одна ошибка `include option hide…; include option rename…` стала
+  двумя диагностиками строки 3 с меткой `namespace view option`.
+- Там же (§4.3): после правки провайдера, который точка входа `demo.model`
+  подключает оператором `require`, `demo.model` выполняется снова, а
+  потребитель — нет. Ожидаемый список модулей стал
+  `["demo.provider", "demo.model"]` (или `[<изменённый модуль>, "demo.model"]`),
+  `modules_executed` вырос на 1, а `writes` — на 1 (строка модуля
+  `demo.model`) в `file_visibility::{module_replacement_keeps_outputs_redeclared_after_a_foreign_reference,
+  namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change}`
+  и в помощниках `support/{aggregates,application,dates,dimension_products,
+  membership,nil,projections}.rs`. В `aggregates` холодная сборка создаёт 92
+  ячейки вместо 93 (изменение другого исполнителя, проверка самой ячейки не
+  ослаблена).
+- `declarations_api::physical_bindings::schema_reports_a_table_that_became_invalid_and_keeps_the_others`:
+  модуль хранения и `schema` сообщают исходную причину
+  `declare requires a declared base dimension` вместо каскадной
+  `stored column must represent a metric` (шаг 5.8).
+- Там же (§4.3) в `declarations_api`: `changed_alias_revalidates_base_provenance_without_replaying_the_consumer`,
+  `invalid_physical_column_is_diagnosed_reactively_without_hiding_other_tables`,
+  `saved_named_dimension_accepts_another_module_field_without_lua_replay` —
+  в списке модулей добавлен `demo.model`; `recovery_rebuild::inverse_recovery_retries_unchanged_consumer_after_provider_is_repaired`
+  — `modules_executed` 2; `recovery_rebuild::inverse_recovery_reports_removed_provider_during_rebuild`
+  — 4 (точка входа выполняется снова, и `demo.storage` теперь первым
+  подключает `demo.a`, поэтому выполняются и они).
+- `declarations_api::invalid_lua_declaration_keeps_the_rest_of_the_module`:
+  случай `tq.set_default_namespace(ns:only{'id'})` заменён на
+  `ns:only{'amount'}` — представление проверяется при создании, и
+  несуществующая метрика `id` давала бы вторую, верную ошибку; проверяется
+  по-прежнему `default requires an original namespace`.
+- `declarations_api::module_diagnostics::namespace_view_options_name_only_existing_metrics`:
+  ошибка ставится в строку создания представления (3) с меткой
+  `namespace view option`, одинаково для `tq.use(view)`, `include(view)` и
+  неиспользуемого представления (добавлен третий случай).
+- `declarations_api::model_code_cannot_reach_sdk_internals_or_load_binary_chunks`:
+  ошибка динамического чанка без позиции `.lua` ставится в строку модели,
+  которая его вызвала (3), а не в строку 1.
+- `target_acceptance::c4_graph_only_invalid_result_is_diagnostic_and_cli_failure`:
+  после удаления метрики `a` представление `p:only{'id','a'}` неверно и
+  сообщается в строке его создания (`namespace view option only: no metric a
+  in namespace target`); вместо каскадной `stored column is absent from the
+  current representation view` декодер сообщает исходную причину
+  `no metric a` (шаг 5.8 исполнителя A).
+- `saved_rebuild::one_of_twenty_saved_modules_executes_and_rebuilds_only_users`
+  (исторический замер 2k, фикстура не менялась): точка входа подключает все
+  модули, поэтому после правки `demo.m0` выполняются `demo.m0` и
+  `demo.model` (§4.3); `modules_executed` 2, число новых ячеек прежнее.
+- `saved_rebuild` (ворота `stopped_executor`): после начала выполнения
+  модуля тест ждёт 300 мс, чтобы исполнитель прочитал исходник и вошёл в
+  цикл до `SIGSTOP`; иначе сохранение во время остановки меняло исходник до
+  его чтения (`module source changed while it was being loaded`).
+- `engine_host_lsp::independent_modules_progress_and_cyclic_imports_finish_with_diagnostics`:
+  цикл сообщается один раз, в модуле, чей `require` его замыкает
+  (`cycle_b.lua`, строка 1 — хвостовой вызов не оставляет кадра), с цепочкой
+  `cyclic module dependency: cycle_a -> cycle_b -> cycle_a`.
+- `saved_syntax::saved_syntax_reaches_graph_users_and_editor_queries_with_the_current_span`:
+  после синтаксической ошибки в `demo.bad` точка входа выполняется снова
+  (её `require('demo.bad')` — зависимость, §4.3) и останавливается на нём,
+  как холодная сборка; `demo.reader` не выполняется и не имеет своих
+  объявлений, поэтому для него ожидается пустой набор ошибок вместо двух
+  унаследованных; `check` и `sql` сообщают причину 4 раза вместо 5.
+  Отображение `demo/model.lua` сообщает причину сбоя модуля
+  (`Invalid Lua syntax in module demo.bad`), а не `saved file has no
+  returned dimension`. Остальные модули по-прежнему наследуют исходную причину.
+- `syntax_propagation_tests::{a_broken_constructor_invalidates_the_whole_module_without_replay,
+  an_unclosed_comment_replaces_the_previous_module_result_with_an_error}`:
+  после синтаксической ошибки в `sample.models` модули, которые его
+  подключают (`sample.alias`, `sample.project`), выполняются снова (падение
+  подключённого модуля требует повторного выполнения, §4.3) и наследуют ту же
+  исходную причину; ожидаемый список модулей — эти два вместо пустого.
+- `worker::tests::repaired_disk_module_is_not_poisoned_by_previous_wave_failure`
+  и `dynamic_require_failure_tracks_the_current_cause_while_other_modules_advance`:
+  причина падения `external.lua` сообщается один раз — в `external.lua`;
+  требующий модуль второй диагностики с тем же текстом в строке 1 не
+  получает (раньше она появлялась, только если Lua сокращал имя источника).
+  Второй тест запрашивает диагностику файла `external.lua`.
+- Падение подключённого модуля сообщается один раз, в его строке: требующий
+  модуль получает ту же ошибку с абсолютной позицией упавшего модуля (Lua
+  сокращает длинные имена источников до `...`, такое имя восстанавливается),
+  а сохранённая ошибка неисполненного модуля (`module_attempt_error`) теперь
+  тоже содержит позицию, поэтому тёплая и холодная сборки совпадают. Ошибка
+  без позиции (модуль не найден, цикл) ставится в строку `require`.
+- `spec/lsp_sandbox_spec.lua`: модель без `io`/`os`, `getmetatable`,
+  `loadfile`, `dofile`; новый случай проверяет собственные копии
+  `string`/`table`/`coroutine` и `tq` у каждого окружения модели.
+  `spec/packaging_spec.lua`: `require('typeql.json')` в модели — копия
+  таблицы SDK (тот же `json.null`), а не она сама.
+- `spec/compile_sql_fixtures.lua`, `manager_case`: в эталонный SQL добавлено
+  `WHERE "read_…"."ID" IS NOT NULL` в каждом чтении таблицы с объявленным
+  ключом `ID`; `constants`: вместо запрета любого `WHERE` проверяется, что
+  он единственный и это фильтр ключа. Там же типы `false | true` заменены на
+  `Bool` — это показ нормализованного объединения (шаг 4.7 исполнителя E).
+- `file_visibility::own_export_without_use_is_not_visible_and_equal_domains_have_no_priority`:
+  неоднозначное чтение и публикация его результата в одной строке дают одну
+  диагностику `ambiguous metric a` (с related), а не две.
+- `declarations_api::saved_top_ranks_summed_categories_and_labels_every_original_row`:
+  чтение без `sensor` получает `null`, а не `Other` (строгий `top`), поэтому
+  его значение 5 уходит из групп: `Other` = 10, общий итог куба = 50; в
+  «category tie and null key» ключ 4 и в «rank on filtered input» ключ 15 имеют `bucket = null`.
+- `declarations_api::saved_top_requires_a_compatible_fallback_and_positive_limit`:
+  колонка `bucket` над `Sensor | Null` теперь nullable.
+- Тип `Bool` показывается как `Bool`, а не `false | true` (шаг 5.9):
+  `file_visibility::saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports`,
+  `file_visibility::saved_builtin_inspection_is_read_only_and_callable_aliases_keep_code_metadata`,
+  `file_visibility::membership::membership_provider_value_target_and_error_repair_recompute_without_consumer_lua`,
+  `saved_rebuild` (hover `**metric:** [\`Bool\`]`), `saved_syntax`, `engine_host_lsp`.
+- `target_acceptance::c4_provider_name_repair_rebuilds_errors_without_consumer_lua`:
+  каскад `Item.uses = i.total * 2` больше не печатается вторым
+  `no metric missing_metric` в отчёте (шаг 5.8: причина показывается один раз
+  в файле); проверка, что ячейки зависимых сохраняют исходную причину, осталась.
+
+## Вывод восстановимых метрик (ревью 7, исполнитель G)
+
+`from(source)` без builder, `from(source, {identity = ...})` и частичный
+builder выводят поля по правилам семантики §5.4.1. Решения по тестам:
+
+- `declarations_api::h_requires_explicit_builder_inverse_and_a_qualified_complete_decoder`:
+  сняты случаи `from(source)` → «from requires an explicit builder function» и
+  builder без `amount` → «decoder is missing target metric amount»: теперь оба
+  поля выводятся прямым чтением, а ошибки нет. Случай без `identity` ждёт
+  ошибку builder (единственная тотальная инъективная `id` выбирается сама).
+  Добавлен случай `from(source, 7)` с ошибкой опций.
+- Автовывод возвращён для сценария `dimensions_spec`: «selects an explicit
+  physical source and recovers projections automatically» — его покрывает
+  `recovery_derivation::deals_table_derives_all_three_fields_without_a_builder`
+  (переименованные колонки, прямые поля, ссылка через `User.id⁻¹`, висячий
+  ключ даёт `null`, объяснение в `typeql schema`).
+- `dimensions_spec`: «uses an explicit decoder for a stored normalization»:
+  `User:from(source)` больше не требует builder как такового; ожидается
+  ошибка поля `email` (LOWER не обращается), явный decoder сохранён.
+- Сценарии «does not turn a stored sum into either of its alternatives» и
+  «rejects incomplete or lossy formulas atomically» по-прежнему на builder:
+  арифметика и прочие функции не обращаются, ошибка называет поле
+  (`recovery_derivation::arithmetic_is_not_inverted_and_a_builder_sets_only_that_field`).
+- Новые тесты с точным текстом: `recovery_derivation::*` — ссылка без
+  выбранной реализации ключа, `User | Bot` с пересекающимися ID без и с
+  различителем ветви, nullable-кортеж без и с признаком наличия.
+
+## Ключ строки и SQL без служебной идентичности (ревью 7, исполнитель F)
+
+Источник: semantics §5.4, architecture §3.10, reverse-sources.md «Ключ строки».
+Табличный `materialized_as` без выведенного и без явного ключа теперь ошибка
+объявления, поэтому фикстуры без сохранённой тотальной инъективной метрики
+получили доверенный `key = {...}` по колонке, которая в их данных уникальна;
+ожидаемые результаты не менялись.
+
+- `spec/sql_models/robux.lua`: три сырых таблицы получили явные ключи;
+  `back_withdrawals` — кортеж `(WITHDRAWAL_ID, METHOD_ID)` (одинаковый
+  `withdrawal_id` у двух методов, `method_id` бывает `null`). `spec/sql_models/three_sources.lua`
+  (`REFERENCE`), `decoded_union.lua` (`ID`), `inverse_keys.lua` (`AID`, `OID`),
+  `spec/reverse_source_model_fixture.lua` и `examples/reverse_sources.lua`
+  (`LEGACY_ID`, `EVENT_UUID`). В режиме copies `OldEvents` содержит две
+  одинаковые строки `duplicate`: это нарушение доверенного ключа (результат
+  контрактом не определён); тест оставлен, потому что декодер явно группирует
+  копии по тому же ключу и результат не изменился.
+- `spec/sql_suite.lua`: формы `three_sources` и `robux` дополнительно требуют
+  `service_windows = 0`; новая группа `row_keys` (переименованные `DEAL_ID`,
+  `AMOUNT`, `BUYER_ID`; висячий `BUYER_ID` даёт `null`; строка с `null`
+  в скалярном ключе не факт; явный кортежный ключ с `null`-компонентом
+  сохраняет строки).
+- `app/examples/support/sql.rs`: новая метрика `service_windows`
+  (`ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(`), тест метрик дополнен.
+- `declarations_api::h_explicit_binding_compiles_the_saved_dimension_on_request`:
+  запрет `IS NOT NULL` сужен до колонки `LABEL`: строку фильтрует только
+  `null` в скалярном ключе строки (`ID`).
+- Явные ключи добавлены в тестовые таблицы без инъективной метрики:
+  `declarations_api` (`rows` → `AMOUNT` в проверках формы Lua, `old_events`/
+  `current_events` → `NATIVE_ID`, `raw_items` → `RAW_ID`, `unaffected` → `ID`,
+  `source` → `ACTOR`), `aggregate_rows::builder_option_typos_have_exact_diagnostics`
+  (`AMOUNT`), `dimension_case` (`case_users`, `case_rows` → `ID`; `archive_events`,
+  `current_events` → `NATIVE_ID`), `types_sql` (`rows` → `ID`), `physical_bindings`
+  (`unaffected`, `source`, `orders` → `ID`), `module_diagnostics` (`items`, `orders` → `ID`),
+  `persistent_model::set_union_fact_identity_survives_saved_plan_and_result_restarts`
+  (`raw_items` → `RAW_ID`), `warm_cold::a_one_of_decoder_over_a_failed_source_reports_causes_not_cascades`
+  (`archive` → `AID`).
+- Новые тесты с точным текстом: `declarations_api::row_keys::*` — таблица без
+  ключа называет недостающее сведение, `key` принимается, неизвестная и
+  повторённая колонка ключа; составной ключ `(day, country)` дневной
+  материализации, пустой ключ общего итога (`Unit`), ключ куба из ролей и уровня
+  и ошибка без сохранённого уровня.
+- `declarations_api::h_nullable_target_requires_an_explicit_decoder_value_and_accepts_null`:
+  `label` объявлен после `materialized_as`, поэтому не хранится; вместо
+  «decoder is missing target metric label» ожидается ошибка поля
+  «Item.label: выбранный источник не хранит это поле; задайте поле вручную».
+  Явный `out.label = nil` по-прежнему проходит и даёт `null`.
+- `declarations_api::h_aggregate_storage_retains_the_summary_but_requires_original_metrics_to_restore_rows`:
+  ошибка поля «Item.amount: ни один выбранный источник не представляет Item;
+  задайте поле вручную» вместо «decoder is missing target metric amount».
+- `physical_bindings::decoder_property_of_a_logical_fact_not_found_by_inverse_is_rejected`:
+  builder задаёт `out.owner = nil`, чтобы новое поле `owner` не выводилось и
+  проверка осталась про чтение логического свойства.
+- `recovery_rebuild::inverse_recovery_retries_unchanged_consumer_after_provider_is_repaired`:
+  неверный provider задаёт `out.email = 1` (ошибка типа) вместо пропуска
+  поля, которое теперь выводится прямым чтением.
+
+## Интеграция ревью 7 (исполнитель H)
+
+Остаточные падения после пакетов A–G разобраны так.
+
+- `worker::tests::user_object_cannot_be_published_into_sdk_namespace`: исправлен
+  код. Неудачная публикация в зарезервированный `@sdk` больше не пытается занять
+  ключ для читателей (`project.rs`), поэтому остаётся диагностикой, а не сбоем
+  волны. Тест не менялся.
+- Ховеры `false | true` → `Bool` (`syntax_propagation_tests`, `worker::tests::*`,
+  решение E 4.7): ожидание стало `**metric:** [`Bool`]`.
+- `recovery_rebuild::unchanged_reexecution_keeps_selected_recovery_dependencies`:
+  исправлен код. При повторном выполнении модуля прежнее объявление
+  восстановления уже помечено как заменяемое, и `cell_get_name` его не видел,
+  поэтому создавалась промежуточная ячейка без проверенных зависимостей lookup.
+  Восстановление читает сохранённого предшественника (`cell_stored_name`). Тест
+  не менялся.
+- `storage::cells::…an_inherited_site_error_folds…`, `typed_literals_keep_their_saved_carrier_and_sql_representation`,
+  `d5_full_coverage…`, `d5_null_does_not_fall_back…`, `d5_import_diagnostic_sites…`:
+  намеренное изменение (пункты 5.3 и 5.8). Публикация, формула которой наследует
+  причину, уже показанную в том же файле, её не повторяет. «ambiguous metric
+  value» выводится один раз, ошибка литерала — один раз в строке 4. Диагностические
+  имена публикаций сохраняются, тест `typed_literals` их по-прежнему проверяет.
+- `d5_exact_filters_prove_equal_disjoint_nested_and_crossing_domains`: намеренное
+  изменение (1.2, один механизм). Равные домены под разными точными ключами
+  остаются двумя регистрациями, а проверка семейства сообщает
+  «duplicate export slots.value», как и при несовместимых доменах. Ожидаемое
+  число ячеек 1 → 2, текст ошибки прежний.
+- `h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings`:
+  каскады «no metric …» сняты (5.8). Причина выводится дважды, в строке каталога:
+  ячейка и падение модуля. Тёплая и холодная сборки при этом расходились: холодная
+  дополнительно показывала падение `model.lua`, требующего каталог. Исправлен код
+  (`lua/typeql/lsp/session.lua`): модельная ошибка (`invalid-request`) упавшего
+  модуля передаётся требующему модулю с позицией упавшего модуля и не повторяется.
+- `saved_row_windows_keep_grain_under_display_and_predicate_filters`: решение 3
+  шага 7. Факт с `null` в `partition_by` получает `null`: `position` для id 5
+  теперь `null`.
+- `warm_cold::a_syntax_error_retires_the_modules_a_cold_build_never_reaches`:
+  записанная причина синтаксической ошибки передаётся требующему модулю без
+  изменений (B, 1.4/1.5). Ожидается «main.lua:2 Invalid Lua syntax in module core»
+  без префикса «require 'core' failed:», одинаково в тёплой и холодной сборках.
+- `lsp_inputs::large_saved_models_complete_fields…`: из модели убрана строка с
+  `io.open` (песочница §3.3), объявление `Item` сдвинулось на строку выше:
+  `#L5` → `#L4`, диапазон определения 4 → 3.
+- `engine_host_lsp::root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it`:
+  исправлен код (`requests.rs`). Путь через символическую ссылку на корень
+  рабочей области принимается, если его каноническая форма внутри корня. Любой
+  другой путь вне корня, существующий или нет, — «Файл выражения находится вне
+  рабочей области». Юнит-тест `locator_tests` дополнен псевдонимом.
+- `workspace_owner::*` (веб): падали из-за устаревшей сборки Angular после
+  изменения `wire.generated.ts`; после `npm --prefix web run build` проходят.
+
+Удалён мёртвый код входов окружения, недостижимый после песочницы (§3.3):
+наблюдение `os.getenv` в ядре (`StorageRequest::Environment`,
+`EnvironmentObservation`, `CodeInput::Environment`, `Project.environment`,
+`EngineInputs.environment`/`environment_hashes`, проверка конфликта окружения),
+провайдер `TYPEQL_INPUT_PROVIDER` (`app/src/input_provider.rs`, `Vm::new`,
+запуск владельца, `model_inputs` построителя), окружение скрипта
+(`ScriptEnvironment`, `environment_names`, `environment_projection`,
+`bind_script_environment`) и окружение процесса Lua у `Worker`. Тест
+`engine_host::tests::saved_script_restores_engine_inputs_after_commit_abort_and_disconnect`
+удалён: он наблюдал утечку переменной окружения скрипта, а модель окружение
+больше не читает. `workspace_owner::tests::client_sends_only_observed_environment_digests…`
+заменён на `client_sends_no_environment_after_peer_verification`: запрос `script`
+несёт только сессию.
+
+Ключ строки объединения баз (semantics §5.4): ключ `(различитель ветви, ID)`
+выводится, если сохранены общий ID (`case` по ветвям с тотальной инъективной
+метрикой каждой ветви) и `fact:is(Ветвь)` для всех ветвей, кроме одной. Иначе
+ошибка «ключ строки actors не выведен: Bot | User имеют пересекающиеся ID; нужен
+различитель ветви или key»; явный `key = {"KIND", "ID"}` принимается. Тест
+`row_keys::a_union_of_bases_is_keyed_by_a_branch_discriminator_and_its_id`.
+Остальные ошибки вывода ключа строки переведены на русский по образцу
+reverse-sources.md («ключ строки … не выведен: …; … или укажите key»), тексты
+в `row_keys::*` обновлены.
+
+Копии одного факта в одной таблице (решение владельца, semantics §5.4): ключ
+строки различает строки, а не факты. `OldEvents` в режиме copies
+(`spec/reverse_source_model_fixture.lua`) и `EventCopies`
+(`spec/reverse_source_copies_fixture.lua`) теперь представляют строковую базу
+(`OldRow`, `EventRow`) с колонкой номера загрузки `LOAD_ID`, указанной в
+`key = {'LOAD_ID'}`. Данные фикстур (`spec/sql_suite.lua`,
+`declarations_api::h_grouped_copies…`, `h_explicit_grouped_decoder…`) получили
+`load_id`; декодер по-прежнему сводит копии по идентичности события, ожидаемые
+результаты не изменились.
+
+Отрицательный тест `recovery_derivation::a_reference_without_a_selected_key_implementation_names_the_field`
+(только `DealsTable`) уже проверяет точный текст «Deal.buyer: нет физической
+реализации User.id среди выбранных источников».
+
+Эталоны редактора `spec/golden/editor/*.json` перезаписаны снимками текущей
+сборки. Отличия проверены построчно: `false | true` → `Bool`,
+`Null | false | true` → `Bool | Null` (E 4.7) и в `builtins` ключ
+`{ active: Bool, day: Day }` без `Null` после `filter(event.active:is_not())`
+(сужение по доказанному предикату фильтра, E 4.9). Других изменений нет.
+
+Восстановление образа (решение владельца 4, semantics §5.4, правила 2 и 3):
+`from` без builder и без `identity` для образа или результата по ключу
+выбирает идентичность сам — кортеж сохранённых проекций ключа (для скалярного
+образа — проекция идентичности). Она живёт только в реализации
+(`Recovery.fact_value`): логических ячеек не добавляется. SQL собирает значение
+ключа из декодированных проекций с теми же ролями, что у вычисленного ключа, и
+сравнивает факты по типизированному ключу, поэтому метрика, вычисленная из
+сделок, соединяется с восстановленными строками. Тест
+`recovery_derivation::a_daily_image_is_recovered_by_its_key_without_a_builder_or_identity`
+(точный SQL-результат, отсутствие `ROW_NUMBER()`, объяснение `typeql schema`
+с `"identity": "(country, day)"`, правилом, колонками и ключом строки
+`COUNTRY, DAY`). Ошибка «в контракте нет тотальной инъективной метрики;
+identity не выбирается» для образа больше не возникает.
+`SEMANTICS_VERSION` поднят до 36, в `spec/semantic-goldens.json` добавлен новый
+хэш эталонов редактора (`core/tests/semantic_version.rs`).
+
+Правила 5–7 и `with_inverse` (reverse-sources.md «Правила вывода», «Явная
+обратная формула», «Части и посторонние строки»). Новый модуль
+`app/tests/support/inverse_rules.rs` (точный текст ошибок и выполненный SQL):
+`rule_five_inverts_multiplication_by_a_literal`,
+`rule_five_inverts_offsets_negation_and_their_composition`,
+`division_names_the_operation_and_with_inverse_recovers_it` (тексты «колонка
+AMOUNT хранит amount / 100; у деления нет обратной, задайте :with_inverse» и
+«… хранит round(amount); у round нет обратной …»),
+`an_explicit_inverse_composes_with_rule_five`,
+`with_inverse_checks_its_input_and_result_types`,
+`a_key_with_an_explicit_inverse_stays_a_row_key`,
+`rule_six_recovers_a_union_reference_from_a_case_discriminator`,
+`rule_six_case_column_discriminates_the_row_key_of_a_union_table`,
+`rule_seven_assembles_three_parts_and_derives_the_row_condition`,
+`rule_seven_uses_the_table_inverse_for_an_underivable_row_condition`,
+`rule_seven_reports_overlapping_and_non_covering_parts`,
+`a_table_inverse_cannot_read_an_unused_column`,
+`changing_an_inverse_or_a_table_keeps_the_logical_cells`.
+Прежний текст «обращение арифметики не выводится, задайте поле вручную»
+заменён текстом документа с именем колонки и операции и подсказкой
+`:with_inverse`; «нужен сохранённый различитель ветви» — на «нужна
+колонка-различитель ветви» (reverse-sources.md). Объединение в тексте
+выводится в нормализованном порядке типа (`Bot | User`), а не в порядке
+примера документа (`User | Bot`). Модульные тесты правила 5:
+`invertibility::tests::rule_five_*`.
+
+## Таблицы как локальные объекты и `from` со списком (ревью 7, исполнитель T1)
+
+Новая запись (reverse-sources.md, semantics §5.3–5.4): `D:materialized_as{...}`
+и `tq.catalog{...}` возвращают локальную таблицу; колонки — формулы над фактом
+строки или `tq.unused`; `ns.NAME = t` публикует таблицу атомарно как объект
+`(namespace, name)`; `D:from{ таблицы }` принимает только список опубликованных
+таблиц. Служебный namespace колонок (`NameNamespace::Columns`,
+`NameProvenance::ImplementationColumn`), `source.columns`, `binding_source`,
+`binding_catalog`, `binding_read`, builder/`identity`/decoded-view в `from`,
+чтение свойства факта, найденного `inverse`, в декодере (`DecoderLookup::Property`)
+и передача таблицы через `return`/`require` (`LuaValue::Physical`,
+`ModuleRecord::binding_addresses`) удалены без моста. Имя колонки — физическое
+имя (верхний регистр больше не подставляется).
+
+Новые тесты с точным текстом — `app/tests/support/tables.rs`
+(`declarations_api::tables::*`): DEALS (ключ `DEAL_ID`, восстановление `id`,
+`amount`, `buyer` с проверкой SQL-результата, `RAW_FLAG` не читается, объяснение
+`typeql schema` с ключом строки и предпосылками), ошибка про `User.id` без USERS,
+сужение обещания view, `t:declare`, чтение `tq.unused`, запись колонки
+в опубликованную таблицу, неопубликованная таблица и builder/опции в `from`,
+таблица без ключа и `tq.unused` в `key`, два `from` одного свойства, DAILY
+(ключ `(DAY, COUNTRY)`, образ и `revenue`), объединение `User | Bot`
+с колонкой-различителем, переименование колонки без повторного выполнения
+модуля с `from` (логические ячейки не меняются, SQL меняется).
+
+Изменённые модульные тесты ядра:
+- `module_graph::tests::invalid_materialized_columns_leave_the_saved_schema_readable`
+  → `a_failed_column_fails_its_table_once_and_leaves_the_schema_readable`:
+  таблица над ошибочной колонкой публикуется с ошибкой (схема показывает её как
+  `skipped`), причина сообщается один раз — у колонки.
+- `module_graph::tests::schema_skips_each_broken_table_and_reads_the_others`:
+  случай «выборка колонок устарела после нового имени» снят — колонки больше не
+  выбираются из namespace; случай «домен стал значением» сохранён.
+- `failed_module_discards_new_binding_before_schema_reads`,
+  `changing_realization_does_not_invalidate_a_logical_member`: таблицы
+  публикуются записью `export` с `table`.
+- `module_graph::bindings::tests::selected_recovery_is_a_user_of_the_exact_binding_name`
+  снят: он строил builder-восстановление; подписка восстановления на имя
+  таблицы проверяется сквозным тестом переименования колонки.
+- `semantic_plan::evaluation::tests::case::ordered_case…`: колонка ключа в SQL
+  называется `fixture_id` (физическое имя без перевода в верхний регистр).
+- `semantic_plan::evaluation::tests::sql_fixture`: восстановление задаётся
+  выведенными полями (`FieldDerivation`), а не decoded-view.
+
+Старые тесты и фикстуры в прежней записи (служебный namespace колонок,
+`materialized_as` на квалифицированном получателе, `from(source, builder,
+{identity})`, таблицы через `return`) ломаются и переписываются исполнителем T3.
+
+Доработки T1: `from` читает таблицы через имена объектов и выводится после
+волны (порядок модулей не влияет; тест
+`tables::from_executed_before_the_table_module_derives_once_the_table_appears`
+сравнивает тёплую и холодную сборку). Ошибочная колонка и таблица в `from`
+не повторяют причину: тексты `inverse_rules::with_inverse_checks_its_input_and_result_types`,
+`inverse_rules::a_table_inverse_cannot_read_an_unused_column` и модульного теста
+`a_failed_column_rejects_the_whole_table…` содержат одну диагностику.
+`typeql schema` показывает каталоги (`schema: "catalog"`, `rows`, ключ `catalog ordinal`).
+
+### T3a: app/tests верхнего уровня (declarations_api.rs, target_acceptance, warm_cold, persistent_model, saved_rebuild, saved_syntax)
+
+Все сценарии переписаны на таблицы с формулами колонок, публикацию `ns.NAME = t` и `D:from { таблицы }`.
+Строки и значения результатов сохранены, кроме оговорённых ниже случаев.
+
+Общие решения:
+- Имена колонок сохраняют регистр. Где SQL-фикстура использовала строчные имена (`id`, `amount`, `label`), колонка названа так же: `t.id = t.id`.
+- Файл с `from` и с таблицей делает `tq.use` своего namespace, потому что обещание `from` — видимые базовые свойства.
+- Несколько источников одного множества выражены частями (правило 7): объявлено свойство-различитель с литеральным типом (`tq.value(tq.String,'old')|tq.value(tq.String,'current')`), и каждая таблица хранит фильтр по нему. Префикс идентичности (`'old/'..id`) задан колонкой `t.id:substring(5):with_inverse(...)`.
+- Если колонка должна хранить ссылку, у целевой базы объявлен ключ `id` с `inverse = true` и выбрана таблица этой базы (правило 4). Поэтому в `d9_binding_runtime_keeps_relation_references_direct_and_nullable_rows_present` добавлены база `User.id` и таблица `users`.
+- Проверку `new_cells == 0` после правки строк каталога заменила проверка, что логические ячейки namespace `core` не изменились. Новые ячейки теперь бывают только у таблицы и каталога, то есть у привязки.
+
+Переименованные и изменённые тесты:
+- `h_requires_explicit_builder_inverse_and_a_qualified_complete_decoder` → `h_from_accepts_only_a_nonempty_list_of_published_tables`. Builder, опции, `identity` и неопубликованная таблица проверяются точными текстами новых ошибок. Случаи `identity='amount'` и несовместимого типа значения декодера сняты: этих форм больше нет.
+- `h_repeated_reads_of_one_handle_share_one_execution_local_row_identity` → `h_repeated_table_in_from_is_read_once_without_row_identity`. Одна таблица указана в `from` дважды, читается один раз и не порождает `ROW_NUMBER`.
+- `physical_table_rejects_colliding_column_names` → `physical_table_rejects_a_repeated_column_name`. `Code` и `code` теперь разные колонки. Ошибкой остаётся повторное имя: `колонка code уже задана на этой таблице`.
+- `h_nullable_target_requires_an_explicit_decoder_value_and_accepts_null` → `h_unstored_nullable_property_is_an_error_until_narrowed_or_stored`. Ручного `null` в декодере больше нет. Случай заменён тремя: несохранённое свойство — ошибка; сужение view — ошибка SQL `metric label has no explicitly selected physical binding`; колонка с формулой — значения читаются.
+- `h_catalog_duplicates_are_preserved_until_an_explicit_grouped_decoder` → `h_catalog_copies_are_their_own_base_and_group_by_the_copied_id`. Копии стали отдельной базой с ключом `LOAD_ID`, а позиции — образом скопированного `id`. Результат прежний: `same` — 2, `""` — 1.
+- `hidden_union_identity_still_uses_its_parameter_and_preserves_equal_labels`: параметр не может входить в `with_inverse` (вне входа допускаются только литералы). Сдвиг на параметр перенесён в вычисляемую метрику фильтров ветвей. Параметр и две равные метки сохранены.
+- `h_named_sources_use_explicit_union_case_and_keep_equal_external_ids_distinct`, `h_named_table_and_catalog_handles_keep_false_and_null_and_selected_column_names`, `h_two_named_catalogs_with_one_schema_keep_distinct_stable_physical_keys`: источники стали частями. Ошибки каталога теперь: `catalog record names no column id` и `duplicate export dwh.LEFT`. Вторая ошибка второго случая — непокрытие частей.
+- `h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings`: тексты ошибок каталога называют колонку (`AMOUNT`, `TITLE`, `UNKNOWN`). Каждая ошибка сообщается один раз, а не дважды (каталог и from).
+- `h_catalog_columns_and_same_name_namespace_objects_use_explicit_views`: фильтр `amount > 0` в builder снят. Данные этого сценария (одна строка с `amount = 3`) его не проверяли; суть — колонка `source.raw` читает метрику, а не объект `core.raw`.
+- `h_aggregate_storage_retains_the_summary_but_requires_original_metrics_to_restore_rows`: вместо отдельной базы `Summary` с константным `id='total'` восстанавливается само множество итога (`from` на опубликованном `SummaryRows`). Ожидается строка `{total: 13}`. Для `Item` ошибка: `Item: ни одна выбранная таблица не хранит Item`. Тест падает до исправления bug 4 (logs/T3a/bugs.md).
+- `h_inverse_reader_*`: ссылка `Order.buyer` хранится колонкой `fk = buyer.uid` (правило 4). Нижний регистр `uid` задан `with_inverse` на колонке. Проверка ячейки декодера `orders::buyer` снята, ячейки декодера больше нет; сравниваются ячейка возврата и SQL при раннем и позднем `from`. Ошибка невыбранной таблицы: `Order.buyer: нет физической реализации Person.uid среди выбранных источников`. Для двух выбранных реализаций ожидается новая ошибка, тест падает до исправления bug 3.
+- `h_inverse_reader_can_use_its_own_anchored_key`: `manager` стал вычисляемой метрикой `Person.uid:inverse(Person.uid:lower())`. Строки прежние.
+- `h_inverse_reader_rejects_a_key_cycle_without_a_terminal_read` снят: цикл строился внутри builder. Формула колонки не может сослаться на себя.
+- `h_rejects_unselected_terminal_reads_and_logical_recovery_cycles` снят: захват `read` из чужого builder и чтение логических свойств внутри декодера существовали только в builder.
+- `h_execution_local_row_identity_cannot_be_a_user_identity_value` снят: значения `read` как идентичности нет без builder.
+- `h_multiple_implementations_are_ambiguous_instead_of_ordered_fallback`: ошибка возникает при сборке, а не при SQL. Два `from` дают по ошибке `Item.amount: несколько from …` на каждый вызов. Две полные таблицы в одном `from` дают `Item: несколько выбранных таблиц хранят Item (dwh.ITEMS, dwh.OTHER)`.
+- `h_no_recovery_is_discovered_and_duplicate_contracts_are_rejected`: повторный одинаковый `from` по-прежнему даёт `duplicate export binding <key>`.
+- `d9_sql_rejects_ambiguous_visible_columns`: таблица и `from` вынесены в `demo/storage.lua`. Иначе файловый `tq.use(alternative)` делает формулу колонки `amount` неоднозначной уже при сборке.
+- `schema_reads_only_saved_table_bindings_in_the_authors_view`: имена колонок явные, вид автора проявляется в чтении `alpha.total` (переименованный `amount`). В выводе появился каталог (`schema: catalog`, ключ `catalog ordinal`) и `row_key`. У колонки нет `doc` (вопрос в bugs.md, п. 2).
+- `invalid_physical_column_is_diagnosed_reactively_without_hiding_other_tables`: колонка `ACTOR` с явным ключом даёт ошибку дважды; тест ждёт одну (bug 1).
+- `saved_relation_union_and_metric_relation_sql_are_stable_across_independent_builds`: в `join` и `pullback` по 4 `LEFT JOIN` (2 поиска ссылки по ключу, правило 4). `pullback` читает `fixture.sensors` ровно один раз: висячий ключ даёт `null`.
+- `saved_views_reject_hidden_metrics_and_incomplete_product_decoders`: неполный кортеж — `Row.price.currency: ни одна колонка выбранных таблиц не хранит это свойство; добавьте колонку с его формулой`.
+- `lua_shape_errors_stay_at_the_declaration_and_leave_other_records_intact`: `#t` — `cannot take the Lua length of a symbolic table`. `t.colums` и подобные читают метрику множества: `no metric colums`.
+- `invalid_lua_declaration_keeps_the_rest_of_the_module`: каталог с `math.huge` публикуется, иначе локальную таблицу никто не проверяет.
+- `dynamic_chunks_report_file_api_diagnostics_at_the_calling_line` не изменён: прежняя диагностика по-прежнему верна, тест падает до исправления bug 5.
+- `target_acceptance::c4_*`: причина — формула колонки (`no metric a`), текст прежний. `c6_*`: колонки `USER_ID` → `ACCOUNT_ID` явными именами.
+- `warm_cold::a_repaired_recovery_source_leaves_no_recovery_error`, `a_one_of_decoder_over_a_failed_source_reports_causes_not_cascades`: цель собирается из частей. Ожидается одна причина без каскада; каскад `with_fields_in requires a local result` существовал только в builder.
+- `persistent_model::set_union_fact_identity_survives_saved_plan_and_result_restarts`: части `raw` и `keyed` по литеральному `kind`, таблица `raw` указана дважды.
+- `file_visibility::{dates,aggregates}`: счётчики записей SDK-файлов выросли на 1 (`files` 34 → 35, `writes` 655 → 656), потому что добавлен файл `lua/typeql/table_inverse.lua` (`source.lua` заменён на `table.lua`, это счёт не меняет). Ожидания в support/ уже поправлены T3b.
+
+### T3b: app/tests/support (кроме tables.rs и inverse_rules.rs) на таблицы с колонками и `from` со списком
+
+Общее правило переноса: служебный namespace колонок, `materialized_as` на
+квалифицированном получателе, `from(source, builder, {identity})` и таблицы
+через `return` заменены на `D:materialized_as{...}` с формулами колонок, публикацию
+`ns.NAME = t` и `D:from{ns.NAME, ...}` (через view, если обещание уже). Ссылка
+хранится как `ref.id` (правило 4), и таблица ключа добавлена в список `from`.
+Фикстуры данных, ожидаемые строки и значения не менялись, кроме указанного ниже.
+Отдельная сырая база колонок (`raw.Row` в `types_sql`, `dimension_case`) убрана:
+колонки — формулы над самой базой.
+
+- Общие преамбулы без изменения сценариев: `types_sql` (ROWS), `cubes`
+  (CUBE_SOURCE; `bind` принимает сам dimension, ссылки — отдельным списком),
+  `aggregate_rows` (AGGREGATE_SOURCE с таблицей групп для `Observation.group`,
+  `sums_generalize…`, `asof_uses_calendar…`), `metric_sql` (DEALS и каталог стран),
+  `windows`, `domain_selection::d5_one_proven_inclusion…` (каталог с двумя колонками),
+  `module_diagnostics` (ITEMS), `saved_lua_contracts::{symbolic_support…,
+  defined_direct_member…, one_required_model…}`, `dimension_case::{case_membership…,
+  case_narrows_its_tested_relation…}` и NARROWED_ROWS.
+- `aggregate_rows::e2_aggregates_published_on_bots…`: Bot — подмножество User,
+  его строки — строки `users` с `is_bot = true`; прежний `read:filter` в builder
+  заменён на `bots:with_inverse(function(rows) return rows:filter(rows.is_bot:eq(true)) end)`.
+- `aggregate_rows::builder_option_typos_have_exact_diagnostics`: неизвестные опции
+  `materialized_as`/`tq.catalog` диагностируются при публикации, поэтому формулы
+  публикуют таблицу. Случай `from(..., {identiy=...})` теперь ждёт
+  «from принимает только список опубликованных таблиц; builder и опции не поддерживаются».
+- `top::saved_top_requires_a_compatible_fallback_and_positive_limit`: у `Sensor`
+  не было свойств, факт задавался сырым значением колонки. Добавлены
+  `Sensor.id` (inverse) и таблица `sensors` с тремя ID в фикстуре; ожидаемые
+  строки прежние. Тест падает из-за ошибки продукта B2 (T3b bugs.md).
+- `cubes::{reference_display_inherits…, reference_display_uses_exact_union…}`:
+  членство в `Member`/`Guest` раньше утверждал builder; теперь у подмножеств
+  свои таблицы над `users`. Тесты падают из-за ошибки B1.
+- `dimension_case::case_recovers_mixed_native_keys…`: две таблицы — части
+  `Event` по литералу `id.source` (правило 7), тип `source` —
+  `tq.value(tq.String,'archive') | tq.value(tq.String,'current')`, чтобы покрытие
+  доказывалось. Снята проверка типа поля `id` в decoded-view: decoded-view нет.
+  Ожидаемые строки прежние.
+- `aggregates::aggregate_saved_provider…`, `dates::temporal_saved_provider…`:
+  холодная сборка читает на один файл SDK больше (`table.lua` и
+  `table_inverse.lua` вместо `source.lua`): `files` 34→35, `writes` 655→656 и 640→641.
+- `saved_lua_contracts::selected_inverse_key_changes_recovered_facts_and_invalid_key_repairs`
+  → `inverse_key_recovers_catalog_facts_and_an_invalid_key_repairs`: выбора
+  `identity` больше нет. Идентичность меняется сменой хранимого свойства
+  (каталог хранит `id`, затем только `account`); без `inverse = true` у `account`
+  точные ошибки «Item: from не восстанавливает идентичность: …» и «metric is not
+  invertible»; восстановление возвращает тот же SQL.
+- `recovery_derivation`:
+  - `deals_table_derives_all_three_fields_without_a_builder` снят: его покрывает
+    `tables::deals_table_is_keyed_by_deal_id_and_from_recovers_id_amount_and_buyer`
+    (переименованные колонки, висячий `BUYER_ID` даёт `null`, объяснения).
+  - `a_reference_without_a_selected_key_implementation_names_the_field` снят:
+    `tables::without_the_users_table_the_buyer_names_the_missing_user_id`.
+  - `a_union_reference_with_overlapping_ids_needs_a_branch_discriminator` снят:
+    `tables::a_union_reference_with_overlapping_ids_needs_a_branch_discriminator_column`
+    (те же данные и ожидания).
+  - `arithmetic_is_not_inverted_and_a_builder_sets_only_that_field` →
+    `multiplication_by_a_literal_is_inverted_and_division_needs_an_explicit_inverse`:
+    `amount * 100` обращается сам (правило 5, объяснение с тремя полями),
+    `amount / 100` даёт ошибку с операцией, с `with_inverse` восстанавливается.
+  - `a_daily_image_is_recovered_by_its_key_without_a_builder_or_identity` →
+    `…_without_an_identity`; `a_nullable_tuple_needs_a_presence_flag` сохранён.
+- `row_keys`: все четыре сценария в новой записи. В `a_union_of_bases…` случай
+  колонки `KIND` (case с литералами) без `key` теперь принимается по правилу 6.
+  `a_cube_is_keyed_by_its_roles_and_level` падает из-за ошибки B4. Добавлен
+  `null_scalar_keys_tuple_keys_with_a_null_component_and_copies_by_load_id`:
+  строка с `null` в скалярном ключе не факт, явный кортежный ключ
+  `(SOURCE, NATIVE)` с `null`-компонентом, копии с `LOAD_ID` схлопываются
+  образом по `native_id`.
+- `physical_bindings`:
+  - `schema_reports_a_table_that_became_invalid…`: таблицы публикуются, у схемы
+    есть `row_key`; ошибка домена стоит на строках `materialized_as` и публикации.
+  - P4: декодеры заменены формулами колонок (`people.actor = actor.email`).
+    Поломка — `actor` становится `tq.String`. `lookup_over_an_invalid_candidate…`:
+    вторая реализация email — второй `from` (r_archive), исходно это ошибка
+    «несколько from» и каскад «нет физической реализации User.email». Оба теста
+    сравнивают тёплый и холодный отчёт и падают из-за B6.
+  - `decoder_reads_a_property_of_a_fact_found_by_inverse` →
+    `a_property_of_a_fact_found_by_key_is_read_from_its_recovery`: `party_label`
+    стал вычисляемой метрикой `Order.party.label`; строки прежние.
+  - `decoder_property_ignores_an_implementation_over_an_unselected_source` →
+    `a_property_of_a_fact_found_by_key_ignores_an_unselected_table`.
+  - `decoder_property_of_an_inverse_fact_needs_its_selected_source` →
+    `a_reference_needs_its_key_table_among_the_selected_sources`
+    («Order.party: нет физической реализации Party.id среди выбранных источников»).
+  - `decoder_property_of_an_inverse_fact_rejects_two_implementations` →
+    `two_from_recovering_the_label_are_ambiguous` («Party.label: несколько from …»
+    на обоих `from` и каскад на `Order.party`).
+  - `decoder_property_of_another_identity_than_its_inverse_is_rejected` →
+    `a_property_recovered_by_another_identity_shares_its_key_with_two_from`:
+    связать `id` и `code` можно только таблицей с обоими, тогда `code` обещают два
+    `from` — ошибка «Party.code: несколько from …».
+  - `reference_read_uses_the_single_implementation_of_its_metric` сохранён
+    (таблица `parties` хранит только `id`).
+  - Сняты `decoder_property_of_a_logical_fact_not_found_by_inverse_is_rejected`
+    и `decoder_property_of_its_own_inverse_fact_is_a_cycle`: чтения свойства
+    найденного факта внутри декодера больше нет, колонка — формула над метриками.
+- `recovery_rebuild`: провайдер — `User:with_namespace(ns:only{'email'}):from{…}`,
+  потребитель — `Order:from{ORDERS, PEOPLE, ARCHIVE}`. Неверный провайдер выбирает
+  таблицу без User («User: ни одна выбранная таблица не хранит User»), недоступный —
+  «Order.buyer: нет физической реализации User.email среди выбранных источников».
+  `inverse_recovery_excludes_invalid_candidate…`: отвергнутый кандидат — `from`
+  над таблицей Unrelated. `inverse_recovery_excludes_candidate_whose_own_lookup_lacks_a_provider`
+  → `a_second_recovery_whose_own_lookup_lacks_a_provider_is_still_ambiguous`:
+  второй `from` для `User.email` — ошибка неоднозначности при любом порядке модулей.
+  `inverse_recovery_keeps_firm_ambiguity_after_a_second_lookup`: два `from` для
+  `Firm.id` остаются ошибкой, ссылки `A.z_firm` и `B.uses_a` называют
+  недостающую реализацию. `unchanged_reexecution_keeps_selected_recovery_dependencies`
+  падает из-за B7.
+- Не тронуты (T3c): `aggregate_rows::durable_restart_rebinds_saved_asof…` читает
+  `spec/asof_sql_fixtures.lua`.
+
+### T3c: spec, examples и SQL-манифесты в записи таблиц
+
+Все фикстуры `spec/`, примеры `examples/` и SQL-манифесты (`spec.sql_suite`,
+`spec.dimension_sql_fixtures`, `spec.compile_sql_fixtures`) переписаны на
+локальные таблицы с формулами колонок, публикацию `ns.NAME = t` и
+`D:from { таблицы }`. Ожидаемые строки и значения прежние, кроме оговорённых
+ниже. Найденные дефекты продукта — `logs/T3c/bugs.md` ревью 7 (T3c-1…T3c-8).
+
+Общие решения:
+- `spec/sql_models/support.lua`: `bind`/`storage` заменены на `table` и `rows`
+  (таблица или каталог, колонки — формулы, метрики читаются через
+  квалифицированный view, поэтому помощнику не нужен `tq.use`) и `catalog`
+  (база с `id` и свойствами, восстановленная из каталога).
+- `spec/saved_support.lua`: `bind(dimension, view, fields, table, rows?)`.
+  `materialized_as` вызывается на самом dimension (на view — ошибка), поэтому
+  помощник получает оба. Колонки названы полями в верхнем регистре, как
+  физические имена прежней записи; так сохранены проверки `"ID"`, `"PROPERTY"`,
+  `"_RUNTIME"` в `spec.compile_sql_fixtures`.
+- Несколько источников одной базы — части (правило 7) по литералу компонента
+  идентичности: тип `source` в кортеже `id` стал объединением литералов, а
+  `source`/`native_id` — формулами `id.source`/`id.native_id` (robux,
+  three_sources, inverse_keys, reverse_source_model_fixture, reverse_sources).
+- Ключ части выводится из сохранённого компонента идентичности и литерала
+  фильтра (после исправления T3c-1): у `superpasses`, `gift_cards` (robux) и
+  `gift_cards`, `superpasses` (three_sources) явного `key` нет. Явными остались
+  ключ `(WITHDRAWAL_ID, METHOD_ID)` частей `back_withdrawals` (кортеж с
+  nullable методом; выведенный скалярный ключ добавляет фильтры `IS NOT NULL`, и
+  запрос gamepass превышает границу формы 6000 байт — 6025) и `REFERENCE`
+  (сценарий «явный ключ» three_sources).
+- Копии одного факта (`ImportAStorage`, `OldEvents` в режиме copies,
+  `EventCopies`) — собственная база строк с `load_id` (`inverse = true`), факты —
+  образ скопированного id с агрегатами `min`, как в прежнем декодере. В данные
+  `ImportAStorage` добавлен `load_id`.
+- Сдвиг на параметр (`score - offset`, `id + identity_salt`) не обращается:
+  `with_inverse` принимает только литералы (T3c-5). Хранимое значение стало
+  базовым свойством (`stored_score`, `stored_id`), прежнее свойство — формулой.
+
+Файлы и сценарии:
+- `row_keys`: DEALS (ключ `DEAL_ID`, `BUYER_ID = buyer.id`, `RAW_FLAG = tq.unused`),
+  USERS, DAILY над опубликованным образом `(day, country)` и ENTRIES с явным
+  ключом `(SOURCE, NATIVE_ID)`. Добавлен запрос `daily` (строка JP без сделок
+  доказывает чтение из таблицы); формы проверяют отсутствие `ROW_NUMBER()`,
+  `ARRAY_CONSTRUCT('read:` и `RAW_FLAG`. Сырая база `Event` не нужна: `Entry`
+  восстанавливается из таблицы прямо.
+- `robux`: четыре части; две части таблицы `back_withdrawals` задают условие
+  строк `w:with_inverse(rows.METHOD_ID:is(...))` (строки с методом 3 и `null` —
+  посторонние). `method_id` объявлен, но не обещан (`from` через view без него).
+  Формы проверяют, что `W_NOTE`, `W_WALLET`, `MONTHS`, `CODE` не читаются.
+- `three_sources`: три части, неиспользуемые колонки `tq.unused`.
+- `inverse_keys`: части `PARTIES`/`ARCHIVE`. Ссылка `Order.party`, хранимая
+  компонентами кортежного ключа, не восстанавливается (T3c-2): заказ объявляет
+  `party_src`, `party_nid`, а `party = Party.id:inverse(tuple)` и `party_label`
+  — формулы.
+- `decoded_union`: акторы — каталоги; колонка-различитель `base` (правило 6) и
+  `actor_id = Buyer.key` над опубликованным объединением `Buyer` (пример правила 6
+  из документации не компилируется, T3c-3).
+- `money`: ссылка хранится id валюты (правило 4), кортежи собираются из колонок
+  (правило 2). Компонент `currency` у `RequiredPrice` стал nullable: ненулевая
+  ссылка внутри восстановленного кортежа по-прежнему nullable (T3c-4, скалярная
+  ссылка исправлена).
+- `sample`: ссылки по id (правило 4), `ingestion = tq.unused`;
+  `Reading:from{readings, sensors}` (лишний `sites` снят после исправления T3c-6).
+- `imports`: `A` — образ копий `ARow` (см. выше).
+- `constants`, `products`, `set_union`, `nominal_identity`, `normalization`,
+  `finite_actors`: прямые таблицы и каталоги без изменения сценариев.
+- `reverse_source_model_fixture(label, mode, copies)`: сигнатура и пространства
+  `label.output` прежние. plain/filtered без копий — части с `units = amount * 100`
+  (правило 5); filtered задаёт условия строк `with_inverse` на таблицах. archive
+  (условие читает другую таблицу, T3c-7) и режим copies — базы строк и формулы.
+- `reverse_source_copies_fixture`: база `EventRow`, `Event` — образ `native_id`.
+- `readings_fixture`, `asof_sql_fixtures`: таблицы с колонками свойств; разбиение
+  `asof_sql_fixtures` на `model`/`return {` для `aggregate_rows.rs` сохранено.
+- `compile_models/contracts.lua`: `product_recovery` — payload из колонок, `optional`
+  — формула над `optional_currency` и суммой payload (одна физическая сумма не
+  может быть двумя колонками); `normalized_user` — `lower(email):with_inverse(v→v)`;
+  `buyer_emails` — показ ссылки по раньше объявленной инъективной метрике
+  `id` (B3, T3c-8), явный `_value` не нужен; `literal_decoder_type` — `status` формула;
+  `reverse_builder` — правило 5 вместо деления в builder.
+- `spec.compile_sql_fixtures` `manager_case`: точный SQL обновлён. Причины:
+  хэш чтения — привязка таблицы `(модуль, namespace, имя)`, псевдонимы колонок —
+  физические имена (`"MANAGER_ID" AS "MANAGER_ID"`), порядок колонок чтения.
+  Остальной текст совпадает.
+- `examples/dimensions/storage.lua`: USERS, DEALS (`buyer_id = buyer.id`) и BOTS —
+  та же таблица `Users` с условием строк `kind = 'bot'` (`with_inverse`).
+  `examples/dimensions/schema.lua`: `Bot.name` — формула `'Automated agent'`
+  вместо базового свойства, заполнявшегося константой в декодере. Модуль
+  `storage` возвращает `true` (таблицы не передаются через `return`).
+- `examples/dimensions/builtins.lua`: каталоги `Europe`, `Asia`, `Channels` и таблица
+  `Events`. Повтор `'DE'` в каталоге `Europe` снят: запись каталога — один факт,
+  две записи с одним значением инъективного `value` нарушают ключ (строки
+  `countries` и прежние — без повтора).
+- `examples/reverse_sources.lua`: запись из reverse-sources.md (части, правило 5,
+  `from` со списком).
+- Lua-спеки: `rust_core_spec` «diagnoses a builder in from…» — точный текст
+  `from принимает только список опубликованных таблиц; builder и опции не
+  поддерживаются`. `dimensions_spec` «uses an explicit inverse for a stored
+  normalization»: ошибка вывода не бросается в Lua (диагностика сборки), её текст
+  `User.email: колонка NORMALIZED хранит lower(email); у lower нет обратной,
+  задайте :with_inverse` записан в комментарии; тест проверяет путь с
+  `with_inverse`. `warmup_spec` «records physical representations and one explicit
+  inverse call»: вместо счётчика вызовов builder — счётчик вызовов функции
+  `with_inverse` (ровно один). `named_product_spec`, `set_union_spec`: как
+  `contracts.lua`. `namespaces_spec`: комментарий про `source.columns` заменён.
+- Эталоны редактора `spec/golden/editor/{reverse,schema,dimensions,builtins}.json`
+  сняты заново: изменились исходные файлы примеров (позиции, наведение,
+  дополнение); диагностики пусты, минимумы наведения/дополнения выполнены.
+
+### Исправления T1 по ошибкам T3a/T3b/T3c
+
+- Правило 4 считает выбранные таблицы, хранящие ключ на его точном домене, а не
+  `from`-контракты (B5, T3a-3): найденная таблица читается как собственная
+  реализация ключа (идентичность и ключ; `Recovery.lookups`). Две такие таблицы —
+  ошибка «{свойство}: несколько физических реализаций {K} среди выбранных
+  источников (…)»; таблица без своего `from` тоже считается. Каскад «нет
+  физической реализации» за неоднозначными `from` исчезает.
+  Изменённые ожидания: `physical_bindings::{two_from_recovering_the_label_are_ambiguous,
+  a_property_recovered_by_another_identity_shares_its_key_with_two_from}` (без каскада),
+  `physical_bindings::lookup_over_an_invalid_candidate_keeps_the_same_report_warm_and_cold`
+  (начальный отчёт: две таблицы ключа), `recovery_rebuild::*`: `a.lua` выбирает
+  ORDERS и PEOPLE (вместе с ARCHIVE ключ неоднозначен по B5); поиск не зависит от
+  `from` поставщика, поэтому `retries_unchanged_consumer…` и `reports_removed_provider…`
+  публикуют поиск без ошибки «нет реализации», `firm_ambiguity` сообщает только
+  неоднозначность Firm.id.
+- Ссылка на объявленное подмножество восстанавливается через ключ родителя,
+  ограниченный подмножеством (B1); ссылка без `nil` не расширяется висячим ключом (B2);
+  слово «decoder» убрано из сообщений.
+- Идентичность восстановленного факта и его стандартный показ — первая по месту
+  объявления тотальная инъективная метрика (B3); выбор не зависит от имён.
+- Ключ строки: роли и уровень куба через структурную проекцию `rows.role` (B4);
+  кортежный инъективный ключ, сохранённый покомпонентно или заданный фильтром части (B8, T3c-1).
+- Unit-сводка восстанавливается без идентифицирующей метрики (T3a-4); производное
+  множество обещает видимые поля, сохранённые прямо.
+- Одна причина — одна диагностика: таблица над ошибочной колонкой публикуется
+  с ошибкой и не повторяет причину; ошибка колонки сообщается у колонки и в тёплой
+  сборке (B6, T3a-1). `physical_bindings::schema_reports_a_table_that_became_invalid…`
+  ждёт одну строку `storage.lua:13` вместо 12 и 14. Все `from` одного множества
+  перепроверяются вместе, устаревшая «несколько from» не остаётся.
+- Неизменённый модуль с `from` повторно не создаёт ячеек (B7).
+- `tq.catalog` и `materialized_as` в динамическом чанке снова требуют файл
+  проекта; `tq.catalog` без `schema` — одна диагностика «catalog requires a dimension schema» (T3a-5).
+- `typeql schema` снова показывает `doc` прямо читаемого свойства (T3a-2);
+  ожидание `schema_reads_only_saved_table_bindings_in_the_authors_view` обновлено.
+- Ссылка через кортежный ключ, сохранённый покомпонентно, собирается по правилу 2
+  и обращается по правилу 4 (T3c-2, для таблицы всего множества).
+- `SEMANTICS_VERSION` поднят 36 → 37 (`core/src/storage.rs`, единственная правка
+  T3c в core): эталоны редактора `spec/golden/editor/{reverse,schema,dimensions,
+  builtins}.json` сняты заново после переписывания примеров. В
+  `spec/semantic-goldens.json` добавлен дайджест 37
+  `3ea8d8c3017ef945eb243a7a61f9ed473ddfbb837f1cdefb8bd768ad957a67f5`
+  (`core/tests/semantic_version.rs`); `project.json` не изменился, все пять
+  моделей проходят строгое сравнение.
+- T3c-4 (компонент кортежа): ссылка без `nil` внутри кортежного свойства
+  восстанавливается так же, как скалярная — висячий ключ не расширяет тип
+  компонента (`trusted_subtype`). `spec/sql_models/money.lua`: `B.price` снова
+  `{amount=Number, currency=Currency}` без обхода; 6 проверок money прежние.
+  Тест `tables::a_non_null_reference_inside_a_tuple_is_recovered_through_its_key`.

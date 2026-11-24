@@ -80,6 +80,15 @@ impl Visitor for Validate {
     }
 }
 struct Translate;
+/// Snowflake sorts nulls last in ascending and first in descending order
+/// unless the order names it; SQLite does the opposite.
+fn snowflake_null_order(order: &mut [OrderByExpr]) {
+    for item in order {
+        if item.options.nulls_first.is_none() {
+            item.options.nulls_first = Some(matches!(item.options.sort, Some(OrderBySort::Desc)));
+        }
+    }
+}
 impl VisitorMut for Translate {
     type Break = ();
     fn pre_visit_table_factor(&mut self, table: &mut TableFactor) -> ControlFlow<()> {
@@ -127,6 +136,16 @@ impl VisitorMut for Translate {
         }
         ControlFlow::Continue(())
     }
+    fn post_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
+        if let Some(OrderBy {
+            kind: OrderByKind::Expressions(order),
+            ..
+        }) = &mut query.order_by
+        {
+            snowflake_null_order(order);
+        }
+        ControlFlow::Continue(())
+    }
     fn post_visit_expr(&mut self, e: &mut Expr) -> ControlFlow<()> {
         match e {
             Expr::Cast {
@@ -145,9 +164,17 @@ impl VisitorMut for Translate {
             Expr::BinaryOp {
                 left,
                 op: BinaryOperator::Divide,
-                ..
+                right,
             } => {
+                // Snowflake rejects the whole query on a zero divisor; SQLite
+                // would silently return NULL.
                 **left = expr(&format!("(1.0 * {left})"));
+                **right = expr(&format!("TYPEQL_DIVISOR({right})"));
+            }
+            Expr::Function(f) if f.over.is_some() => {
+                if let Some(WindowType::WindowSpec(spec)) = &mut f.over {
+                    snowflake_null_order(&mut spec.order_by);
+                }
             }
             Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("CONTAINS") => {
                 let a = args(f);
@@ -277,6 +304,8 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
         "TO_JSON" => Json::String(a[0].to_string()),
         "PARSE_JSON" => serde_json::from_str(text(0)?).map_err(|e| e.to_string())?,
         "FLOOR" => json!(a[0].as_f64().ok_or("FLOOR value")?.floor()),
+        "TYPEQL_DIVISOR" if a[0].as_f64() == Some(0.0) => return Err("Division by zero".into()),
+        "TYPEQL_DIVISOR" => a[0].clone(),
         "TO_DOUBLE" => {
             // JSON and SQLite do not share Snowflake's nonfinite FLOAT
             // values. Preserve the sentinel spellings for these comparisons.
@@ -415,6 +444,7 @@ fn register(db: &Connection) {
         ("ARRAY_CONSTRUCT", -1),
         ("GET", 2),
         ("FLOOR", 1),
+        ("TYPEQL_DIVISOR", 1),
         ("TO_VARIANT", 1),
         ("IS_ARRAY", 1),
         ("TYPEOF", 1),
@@ -508,6 +538,13 @@ pub fn sql_metrics(sql: &str) -> BTreeMap<&'static str, usize> {
         ("semi_joins", semi),
         ("variant_joins", joins + semi),
         ("windows", sql.matches(" OVER (").count()),
+        // A row number over all stored columns synthesizing a read identity.
+        // Row keys replace it (semantics §5.4); formula windows stay.
+        (
+            "service_windows",
+            sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(")
+                .count(),
+        ),
         (
             "unions",
             sql.lines().filter(|line| line.trim() == "UNION").count(),
@@ -790,10 +827,13 @@ mod tests {
             ("semi_joins", 1),
             ("variant_joins", 2),
             ("windows", 1),
+            ("service_windows", 0),
             ("unions", 1),
             ("union_alls", 1),
         ]);
         assert_eq!(metrics, expected);
+        let numbered = "SELECT ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(\"t\".\"x\") ORDER BY NULL) FROM \"t\"";
+        assert_eq!(sql_metrics(numbered)["service_windows"], 1);
         let query = json!({"name":"q","shape":{"max_bytes":sql.len(),"metrics":{"variant_joins":2},"counts":{"UNION":2}}});
         check_shape(&query, sql);
     }
@@ -837,6 +877,42 @@ mod tests {
             &json!([]),
             &json!({}),
         );
+    }
+
+    fn run(sql: &str) -> Result<Vec<Json>, String> {
+        let db = Connection::open_in_memory().unwrap();
+        register(&db);
+        let sql = translate(sql, &json!([]), &json!({}));
+        let mut statement = db.prepare(&sql).map_err(|e| e.to_string())?;
+        let width = statement.column_count();
+        let mut cursor = statement.query([]).map_err(|e| e.to_string())?;
+        let mut rows = Vec::new();
+        while let Some(row) = cursor.next().map_err(|e| e.to_string())? {
+            rows.push(Json::Array(
+                (0..width)
+                    .map(|i| json_cell(row.get_ref(i).unwrap()))
+                    .collect(),
+            ));
+        }
+        Ok(rows)
+    }
+
+    #[test]
+    fn raw_division_by_zero_fails_like_snowflake() {
+        assert_eq!(
+            run("SELECT 1 / 0").unwrap_err(),
+            "Division by zero".to_string()
+        );
+        assert_eq!(
+            run("SELECT 1 / NULLIF(0, 0), 3 / 2").unwrap(),
+            vec![json!([null, 1.5])]
+        );
+    }
+
+    #[test]
+    fn default_null_order_matches_snowflake() {
+        let rows = run("WITH \"t\" AS (SELECT NULL AS \"x\" UNION ALL SELECT 1 AS \"x\") SELECT \"x\", ROW_NUMBER() OVER (ORDER BY \"x\"), ROW_NUMBER() OVER (ORDER BY \"x\" DESC) FROM \"t\" ORDER BY \"x\"").unwrap();
+        assert_eq!(rows, vec![json!([1, 1, 2]), json!([null, 2, 1])]);
     }
 
     #[test]

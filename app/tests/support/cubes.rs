@@ -11,18 +11,22 @@ Deal:declare('id',tq.Number,{inverse=true})
 Deal:declare('buyer',schema.User|nil)
 Deal:declare('seller',schema.User|nil)
 Deal:declare('amount',tq.Number|nil)
-local function bind(target, table_name, fields)
-  local source=target:materialized_as{database='main',table=table_name}
-  local decoder=tq.file_namespace(table_name)
-  target:from(source,function(read)
-    local raw=read:with_namespace(source.columns)
-    local out=read:with_namespace(decoder)
-    for _,name in ipairs(fields) do out[name]=raw[name] end
-    return out
-  end,{identity='id'})
+local tables=tq.namespace('trading_tables')
+local selected={}
+local function bind(target, table_name, fields, references)
+  local view=target:with_namespace(schema)
+  local stored=target:materialized_as{database='main',table=table_name}
+  for _,name in ipairs(fields) do stored[name]=view[name] end
+  for _,name in ipairs(references or {}) do stored[name]=view[name]:with_namespace(schema).id end
+  local published='T'..(#selected+1)
+  tables[published]=stored
+  selected[#selected+1]=tables[published]
+  local sources={}
+  for index,source in ipairs(selected) do sources[index]=source end
+  view:from(sources)
 end
-bind(User,'users',{'id','label'})
-bind(Deal,'deals',{'id','buyer','seller','amount'})
+bind(schema.User,'users',{'id','label'})
+bind(schema.Deal,'deals',{'id','amount'},{'buyer','seller'})
 return schema
 "#;
 
@@ -429,10 +433,15 @@ return People
 
 #[test]
 fn reference_display_inherits_a_bound_parent_label_and_rejects_a_nominal_result() {
-    let schema = CUBE_SOURCE.replace(
-        "Deal:declare('seller',schema.User|nil)",
-        "schema.Member=tq.dimension(schema.User)\nDeal:declare('seller',schema.Member|nil)",
-    );
+    let schema = CUBE_SOURCE
+        .replace(
+            "Deal:declare('seller',schema.User|nil)",
+            "schema.Member=tq.dimension(schema.User)\nDeal:declare('seller',schema.Member|nil)",
+        )
+        .replace(
+            "bind(schema.User,'users',{'id','label'})",
+            "bind(schema.User,'users',{'id','label'})\nbind(schema.Member,'users',{'id','label'})",
+        );
     let source = r#"
 local tq=require('typeql')
 local schema=require('demo.trading')
@@ -495,8 +504,8 @@ fn display_label_does_not_merge_independent_roots_with_equal_ids() {
             "local Bot=schema.Bot:with_namespace(schema)\nBot:declare('id',tq.Number,{inverse=true})\nBot:declare('label',tq.String)\nDeal:declare('seller',schema.Bot|nil)",
         )
         .replace(
-            "bind(User,'users',{'id','label'})",
-            "bind(User,'users',{'id','label'})\nbind(Bot,'users',{'id','label'})",
+            "bind(schema.User,'users',{'id','label'})",
+            "bind(schema.User,'users',{'id','label'})\nbind(schema.Bot,'users',{'id','label'})",
         );
     let source = r#"
 local schema=require('demo.trading')
@@ -556,6 +565,10 @@ fn reference_display_uses_exact_union_setting_or_the_common_parent_label() {
         .replace(
             "Deal:declare('seller',schema.User|nil)",
             "schema.Member=tq.dimension(schema.User)\nDeal:declare('seller',schema.Member|nil)",
+        )
+        .replace(
+            "bind(schema.User,'users',{'id','label'})",
+            "bind(schema.User,'users',{'id','label'})\nbind(schema.Guest,'users',{'id','label'})\nbind(schema.Member,'users',{'id','label'})",
         );
     let source = r#"
 local tq=require('typeql')

@@ -43,7 +43,6 @@ fn saved_model_inputs(check_completion: bool, helper_namespace: bool) {
             "padding".repeat(40000),
             r#"
 local tq = require('typeql')
-local builds=assert(io.open('builds','a'));builds:write('x');builds:close()
 local ns=tq.namespace('inputs');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('field',tq.String);ns.Item:with_namespace(ns):declare('number_field',tq.Number)
 tq.use('inputs');tq.use('inputs',{rename={field='renamed'}});local model=ns.Item;tq.namespace('file:demo/model')
 local file=tq.file_namespace()
@@ -481,17 +480,17 @@ return true
                 "{outside_hover}"
             );
             assert!(
-                outside_hover.contains(&format!("Declared at [`Item`]({model_uri}#L5)")),
+                outside_hover.contains(&format!("Declared at [`Item`]({model_uri}#L4)")),
                 "{outside_hover}"
             );
             assert!(
-                outside_hover.contains(&format!("**Binding:** [`inputs.Item`]({model_uri}#L5)")),
+                outside_hover.contains(&format!("**Binding:** [`inputs.Item`]({model_uri}#L4)")),
                 "{outside_hover}"
             );
             assert!(!outside_hover.contains("**Metrics**"), "{outside_hover}");
             assert_eq!(
                 result(46),
-                &json!({"uri":model_uri,"range":{"start":{"line":4,"character":0},"end":{"line":4,"character":0}}})
+                &json!({"uri":model_uri,"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}}})
             );
             assert!(
                 result(43)["contents"]["value"]
@@ -608,14 +607,9 @@ return true
             assert_eq!(report["attempt"]["modules_executed"], 0, "{report}");
             assert_eq!(report["attempt"]["new_cells"], 0, "{report}");
         }
-        let builds = fs::read(root.join("builds")).unwrap();
         assert_eq!(
-            builds,
-            if check_completion {
-                b"xx".as_slice()
-            } else {
-                b"x".as_slice()
-            },
+            crate::executions::module_executions(&root, "demo.model"),
+            if check_completion { 2 } else { 1 },
             "only initial construction and the saved rebind execute model Lua"
         );
         assert_eq!(root.join(".typeql/graph.redb").is_file(), durable);

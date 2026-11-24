@@ -249,7 +249,7 @@ return out
             ("shift_year", "Year"),
             ("duration_sum", "Hours"),
             ("maybe_shift", "Hour|Null"),
-            ("category", "String"),
+            ("category", "Null|String"),
             ("category_nullable", "Null|String"),
             ("First_left", "Hour"),
             ("First_right", "Hour"),
@@ -717,6 +717,97 @@ return out
             ("relation", "Null|input.User"),
             ("buyer", "Null|input.User"),
             ("none", "Null"),
+        ],
+    );
+}
+
+/// Review 7: union normalization (4.7), strict top (4.2), division (4.5),
+/// case exhaustiveness with a dynamic member (4.8), cube axes (4.9) and
+/// exact constant and domain proofs (5.9, 5.11).
+#[test]
+fn saved_types_normalize_unions_and_follow_strict_operations() {
+    types(
+        r#"
+local tq=require('typeql')
+local ns=tq.namespace('input')
+ns.User=tq.dimension()
+ns.Bot=tq.dimension()
+ns.Row=tq.dimension()
+ns.VIP=tq.dimension(ns.User)
+local User=ns.User:with_namespace(ns)
+local Row=ns.Row:with_namespace(ns)
+User:declare('age',tq.Number|nil)
+User:declare('email',tq.String|nil)
+ns.Bot:with_namespace(ns):declare('kind',tq.String)
+Row:declare('qty',tq.Integer)
+Row:declare('note',tq.String|nil)
+Row:declare('day',tq.Day|nil)
+Row:declare('score',tq.Number)
+Row:declare('w',tq.Day|tq.Time)
+Row:declare('x',tq.Integer|tq.Number|nil)
+Row:declare('y',ns.VIP|ns.User)
+Row:declare('z',tq.Empty|ns.User)
+tq.use(ns)
+local obs=tq.namespace('observed')
+tq.use(obs)
+local out=Row:with_namespace(obs)
+out.w=Row.w
+out.x=Row.x
+out.y=Row.y
+out.z=Row.z
+out.top=Row.note:top{by=Row.score,limit=1,other='other'}
+out.ratio=Row.qty/Row.score
+out.half=Row.qty/2
+out.by_zero=Row.qty/0
+out.abs=Row.qty:abs()
+local unit=tq.Unit:with_namespace(obs)
+unit.three=tq.value(tq.Integer,1)+2
+unit.none=tq.Empty:count()
+local Adults=User:filter(User.age:gt(18))
+ns.Act=tq.one_of{Adults,ns.Bot}
+local Act=ns.Act
+local act=Act:with_namespace(obs)
+act.side=Act:case{{Act:is(Adults),1},{Act:is(ns.Bot),2}}
+act.open=Act:case{{Act:is(ns.Bot),2}}
+ns.Only=tq.one_of{ns.User}
+ns.Only:with_namespace(obs).single=1
+ns.Emailed=User.email:defined()
+local Emailed=ns.Emailed
+ns.Both=Emailed & ns.User
+ns.Both:with_namespace(obs).mark=1
+local emailed=Emailed:with_namespace(obs)
+emailed.seen=emailed.mark
+local report=require('spec.grouped_report')
+local cube=report(Row,nil,function(input) return {note=input.note,day=input.day} end,
+  {'note','day'},{{'note','day'},{'note'},{}},
+  {n=function(input,key) return input:count{by=key} end})
+local tagged=Row:case{{Row.qty:is(1),tq.tuple(Row.qty,'k')},default=tq.tuple(Row.qty,'l')}
+local Tagged=tagged:image{'q','src'}
+tq.set_default_namespace(obs)
+ns.Cube=cube
+ns.Tagged=Tagged
+return out
+"#,
+        &[
+            ("w", "Time"),
+            ("x", "Null|Number"),
+            ("y", "input.User"),
+            ("z", "input.User"),
+            ("top", "Null|String"),
+            ("ratio", "Null|Number"),
+            ("half", "Number"),
+            ("by_zero", "Null|Number"),
+            ("abs", "Integer"),
+            ("three", "Integer"),
+            ("none", "Null"),
+            ("side", "Number<1>|Number<2>"),
+            ("open", "Null|Number<2>"),
+            ("single", "Number"),
+            ("seen", "Number"),
+            ("note", "String|Unit"),
+            ("day", "Day|Unit"),
+            ("q", "Integer"),
+            ("src", r#"String<"k">|String<"l">"#),
         ],
     );
 }

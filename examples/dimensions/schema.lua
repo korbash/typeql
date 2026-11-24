@@ -14,7 +14,7 @@ User:declare('kind',tq.String)
 User:declare('confirmed',tq.Bool|nil)
 User.display_name=User.name
 local bots=tq.namespace('bots')
-Bot:with_namespace(bots):declare('name',tq.String)
+Bot:with_namespace(bots).name='Automated agent'
 Bot:with_namespace(bots).upper_name=User:with_namespace(core).name:upper()
 Deal:declare('id',tq.Number,{inverse=true})
 Deal:declare('buyer',User|nil)

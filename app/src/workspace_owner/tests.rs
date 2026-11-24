@@ -1,7 +1,6 @@
 use super::*;
 #[test]
-fn client_sends_only_observed_environment_digests_after_peer_verification() {
-    use sha2::{Digest, Sha256};
+fn client_sends_no_environment_after_peer_verification() {
     let root = std::env::temp_dir().join(format!("typeql-owner-wire-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("typeql.json"), "{}").unwrap();
@@ -25,17 +24,12 @@ fn client_sends_only_observed_environment_digests_after_peer_verification() {
         assert_eq!(request["method"], "hold");
         assert!(request.get("environment").is_none());
         write(&hold, &json!({"result":"client-context"})).unwrap();
-        let (names, _) = listener.accept().unwrap();
-        assert_eq!(read(&names).unwrap()["method"], "environment_names");
-        write(&names, &json!({"result":["OBSERVED","ABSENT"]})).unwrap();
         let (script, _) = listener.accept().unwrap();
         let request = read(&script).unwrap();
         assert_eq!(request["method"], "script");
-        assert_eq!(
-            request["params"]["environment"],
-            json!({"hashes":{"OBSERVED":format!("{:x}",Sha256::digest(b"private-value")),"ABSENT":null}})
-        );
-        assert!(!request.to_string().contains("unused-secret"));
+        // Model code reads no environment (semantics §3.3): a script session
+        // sends only its session.
+        assert_eq!(request["params"], json!({"session":1}));
         write(&script, &json!({"result":7})).unwrap();
         let (engine, _) = listener.accept().unwrap();
         assert_eq!(read(&engine).unwrap()["method"], "connect");
@@ -43,14 +37,7 @@ fn client_sends_only_observed_environment_digests_after_peer_verification() {
     });
     let client = Client::connect(&workspace).unwrap();
     let host = crate::engine_host::Host::remote(client.clone());
-    assert_eq!(
-        host.bind_script_environment(
-            1,
-            json!({"OBSERVED":"private-value","UNUSED":"unused-secret"})
-        )
-        .unwrap(),
-        7
-    );
+    assert_eq!(host.bind_script(1).unwrap(), 7);
     let endpoint = client.endpoint().unwrap();
     assert_eq!(endpoint.session, 42);
     assert_eq!(endpoint.stream.read_timeout().unwrap(), None);

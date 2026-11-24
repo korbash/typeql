@@ -16,38 +16,61 @@ function M.queries(group)
   end
 end
 
-function M.bind(target, storage, decode, identity)
-  local decoder = tq.namespace(storage.namespace .. '.decoder')
-  local source = storage.source
-  target:from(source, function(read)
-    local raw = read:with_namespace(source.columns)
-    local out = read:with_namespace(decoder)
-    decode(out, raw)
-    return out
-  end, {identity=identity or 'id'})
+-- Fill the columns of a local table (docs/reverse-sources.md «Таблица»).
+-- Each entry is {COLUMN} (the metric of the same name), {COLUMN, 'metric'},
+-- or {COLUMN, formula | tq.unused}. Metrics are read through `view`, the
+-- dimension qualified by its schema namespace, so a helper needs no tq.use.
+local function columns(t, view, list)
+  for _, column in ipairs(list) do
+    local name, value = column[1], column[2]
+    if value == nil then
+      t[name] = view[name]
+    elseif type(value) == 'string' then
+      t[name] = view[value]
+    else
+      t[name] = value
+    end
+  end
 end
 
+-- Publish a table storing `dimension` as `namespace.NAME` and return the
+-- published reference for `from`.
+function M.table(dimension, view, namespace, name, options, list)
+  local t = dimension:materialized_as{
+    database=options.database or 'fixture', table=options.table or name, key=options.key,
+  }
+  columns(t, view, list)
+  local registry = tq.namespace(namespace)
+  registry[name] = t
+  return registry[name]
+end
+
+-- A finite catalog of `dimension` whose records are keyed by column names.
+function M.rows(dimension, view, namespace, name, rows, list)
+  local t = tq.catalog{schema=dimension, rows=rows}
+  columns(t, view, list)
+  local registry = tq.namespace(namespace)
+  registry[name] = t
+  return registry[name]
+end
+
+-- A base with an injective id and the given properties, recovered from a
+-- catalog whose columns are named after the properties.
 function M.catalog(schema, namespace, name, id_type, properties, rows)
   schema[name] = tq.dimension()
   local dimension = schema[name]
   local view = dimension:with_namespace(schema)
   view:declare('id', id_type, {inverse=true})
-  for field, dtype in pairs(properties) do view:declare(field, dtype) end
-  local source = tq.catalog{schema=view, rows=rows}
-  M.bind(view, {source=source,namespace=namespace .. '.' .. name}, function(out, raw)
-    out.id = raw.id
-    for field in pairs(properties) do out[field] = raw[field] end
-  end)
+  local list = {{'id'}}
+  local fields = {}
+  for field in pairs(properties) do fields[#fields + 1] = field end
+  table.sort(fields)
+  for _, field in ipairs(fields) do
+    view:declare(field, properties[field])
+    list[#list + 1] = {field}
+  end
+  view:from{M.rows(dimension, view, namespace .. '.tables', name, rows, list)}
   return dimension, view
-end
-
-function M.storage(base, namespace, table_name, fields)
-  local view = base:with_namespace(tq.namespace(namespace))
-  for name, expr in pairs(fields) do view[name] = expr end
-  return {
-    namespace=namespace,
-    source=view:materialized_as{database='fixture', table=table_name},
-  }
 end
 
 return M

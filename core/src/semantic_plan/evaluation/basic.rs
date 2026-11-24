@@ -244,7 +244,11 @@ impl Evaluator {
             operands,
             &self.builtins,
             method.map(|method| kernel::Public { method, precision }),
-        )?;
+        )
+        .map_err(|error| {
+            let name = method.map_or("unary", |method| method.name());
+            super::source_mismatch(error, name, &inputs, &mut *fetch)
+        })?;
         if matches!(
             operation,
             kernel::Operation::Coalesce | kernel::Operation::Choose

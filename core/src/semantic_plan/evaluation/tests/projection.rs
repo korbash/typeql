@@ -215,3 +215,93 @@ fn selected_nullable_tuple_projection_preserves_whole_parent_guard_original_erro
     };
     assert_eq!(dtype.result.hash().unwrap(), types["Null"].hash().unwrap());
 }
+
+/// The fact of an image is the value of its key (semantics §5.4): the stored
+/// projections that cover every role are its identity, without a declared
+/// metric. A scalar image is covered by its identity projection; a base
+/// dimension has no such identity.
+#[test]
+fn image_identity_is_the_tuple_of_its_covering_projections() {
+    let (types, item) = setup();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let domain = domain(&mut cells, &item);
+    let day = constant(&mut cells, &domain, &item, &types["Integer"], 1);
+    let country = constant(&mut cells, &domain, &item, &types["String"], 0);
+    let key = product(
+        &mut e,
+        &mut cells,
+        &[day, country],
+        Some(&["day", "country"]),
+    );
+    let image = |e: &mut Evaluator, cells: &mut Cells, key: &CellId| {
+        let formula = CellFormula {
+            operation: Operation::Image,
+            inputs: vec![CellInput::Cell(*key)],
+        };
+        let completed = evaluate(e, &formula, cells);
+        let StaticType::Set(dtype) = completed.r#type.clone() else {
+            panic!("image is a dimension: {completed:?}")
+        };
+        (insert(cells, formula, completed), dtype)
+    };
+    let prepared = |e: &mut Evaluator, cells: &mut Cells, image: &CellId, path: &[&str]| {
+        let formula = CellFormula {
+            operation: Operation::PreparedProjection(path.iter().map(|s| s.to_string()).collect()),
+            inputs: vec![CellInput::Cell(*image)],
+        };
+        let completed = evaluate(e, &formula, cells);
+        insert(cells, formula, completed)
+    };
+    let identity = |cells: &Cells, dtype: &Type, members: &[(String, CellId)]| {
+        crate::storage::bindings::row_key::fact_projections(dtype, members, &mut |id: &CellId| {
+            Ok(cells[id].clone())
+        })
+        .unwrap()
+    };
+
+    let (days, dtype) = image(&mut e, &mut cells, &key);
+    let roles = match dtype.set_node() {
+        Some(crate::sets::Node::Product { fields, .. }) => fields
+            .iter()
+            .map(|field| (field.name.clone(), field.path.clone()))
+            .collect::<Vec<_>>(),
+        other => panic!("named image key: {other:?}"),
+    };
+    assert_eq!(
+        roles,
+        [
+            ("country".to_owned(), vec!["left".to_owned()]),
+            ("day".to_owned(), vec!["right".to_owned()])
+        ]
+    );
+    let day_field = prepared(&mut e, &mut cells, &days, &["right"]);
+    let country_field = prepared(&mut e, &mut cells, &days, &["left"]);
+    let members = vec![
+        ("day".to_owned(), day_field),
+        ("country".to_owned(), country_field),
+    ];
+    // Both roles are needed, in role order; no logical cell is added.
+    let before = cells.len();
+    assert_eq!(
+        identity(&cells, &dtype, &members),
+        Some(vec![
+            (1, vec!["left".to_owned()]),
+            (0, vec!["right".to_owned()])
+        ])
+    );
+    assert_eq!(cells.len(), before);
+    // One stored role alone does not identify the fact.
+    assert_eq!(identity(&cells, &dtype, &members[..1]), None);
+
+    // A scalar image is identified by its identity projection.
+    let (labels, scalar) = image(&mut e, &mut cells, &country);
+    let label = prepared(&mut e, &mut cells, &labels, &[]);
+    assert_eq!(
+        identity(&cells, &scalar, &[("label".to_owned(), label)]),
+        Some(vec![(0, vec![])])
+    );
+
+    // A base dimension's facts are not key values.
+    assert_eq!(identity(&cells, &item, &[("day".to_owned(), day)]), None);
+}

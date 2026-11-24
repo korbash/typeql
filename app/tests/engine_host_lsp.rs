@@ -65,7 +65,7 @@ fn a_dependency_discovered_during_build_keeps_its_prebuild_input_version() {
     assert!(
         reply["result"]["contents"]["value"]
             .as_str()
-            .is_some_and(|s| s.contains("**metric:** [`false | true`]")),
+            .is_some_and(|s| s.contains("**metric:** [`Bool`]")),
         "{reply}"
     );
     assert_eq!(lsp.report()["attempt"]["status"], "success");
@@ -316,7 +316,9 @@ fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
     fs::write(lsp.root.join("cycle_a.lua"), "return require('cycle_b')").unwrap();
     fs::write(lsp.root.join("cycle_b.lua"), "return require('cycle_a')").unwrap();
     lsp.saved("demo/model.lua", "return require('cycle_a')\n");
-    let model = file_uri(&lsp.root.join("demo/model.lua"));
+    // The cycle is reported once, in the module whose require closes it; a
+    // tail call leaves no frame, so it is located at the file's first line.
+    let model = file_uri(&lsp.root.join("cycle_b.lua"));
     let started = Instant::now();
     let mut report = Value::Null;
     for id in 4..9 {
@@ -333,7 +335,8 @@ fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
             .as_array()
             .is_some_and(|items| items
                 .iter()
-                .any(|item| item["message"] == "cyclic module dependency cycle_a")),
+                .any(|item| item["message"]
+                    == "cyclic module dependency: cycle_a -> cycle_b -> cycle_a")),
         "{report}"
     );
     lsp.stop();

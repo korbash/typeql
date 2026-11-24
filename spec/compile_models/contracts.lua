@@ -17,7 +17,7 @@ do
   Row:declare('name',tq.String)
   Row:declare('kind',tq.Number)
   Row:declare('property',tq.Bool)
-  saved.bind(Row,{'id','name','kind','property'},'ordinary_names')
+  saved.bind(ns.Row,Row,{'id','name','kind','property'},'ordinary_names')
   queries.ordinary = Row
 end
 
@@ -27,7 +27,7 @@ do
   ns.Item=tq.dimension()
   local Item=ns.Item:with_namespace(ns)
   Item:declare('id',tq.String,{inverse=true})
-  saved.bind(Item,{'id'},'summary_source')
+  saved.bind(ns.Item,Item,{'id'},'summary_source')
   local out=tq.Unit:with_namespace(scope('summary'))
   local count=Item:count()
   collectgarbage('collect')
@@ -45,7 +45,7 @@ do
   Item:declare('id',tq.String,{inverse=true})
   Item:declare('hidden',tq.Number)
   local Selected=Item:with_namespace(ns:only{'id'})
-  saved.bind(Selected,{'id'},'selected_source')
+  saved.bind(ns.Item,Selected,{'id'},'selected_source')
   local out=Item:with_namespace(scope('hidden_read'))
   out.value=Item.hidden
   queries.selected = Item
@@ -71,29 +71,24 @@ end
 do
   local ns=scope('product_recovery')
   ns.Row=tq.dimension()
-  ns.Storage=tq.dimension()
   local Row=ns.Row:with_namespace(ns)
-  local Stored=ns.Storage:with_namespace(ns)
   local price=tq.product{amount=tq.Number,currency=tq.String}
   local record=tq.product{enabled=tq.Bool,label=tq.String,price=price}
   Row:declare('id',tq.Number,{inverse=true})
   Row:declare('payload',record)
-  Row:declare('optional',price|nil)
-  Stored:declare('id',tq.Number,{inverse=true})
-  Stored:declare('enabled',tq.Bool)
-  Stored:declare('label',tq.String)
-  Stored:declare('amount',tq.Number)
-  Stored:declare('currency',tq.String)
-  Stored:declare('optional_currency',tq.String|nil)
-  local source=Stored:materialized_as{database='fixture',table='flat_products'}
-  Row:from(source,function(read)
-    local raw=read:with_namespace(source.columns)
-    local out=read:with_namespace(scope('decoded_product'))
-    out.id=raw.id
-    out.payload=tq.tuple{enabled=raw.enabled,label=raw.label,price=tq.tuple{amount=raw.amount,currency=raw.currency}}
-    out.optional=raw.optional_currency:is_not():choose(tq.tuple{amount=raw.amount,currency=raw.optional_currency:coalesce('usd')},nil)
-    return out
-  end,{identity='id'})
+  Row:declare('optional_currency',tq.String|nil)
+  -- The optional price shares the stored amount: it is a formula over the
+  -- stored properties, and the nested payload is assembled from its columns.
+  Row.optional=Row.optional_currency:is_not():choose(tq.tuple{amount=Row.payload.price.amount,currency=Row.optional_currency:coalesce('usd')},nil)
+  local source=ns.Row:materialized_as{database='fixture',table='flat_products'}
+  source.ID=Row.id
+  source.ENABLED=Row.payload.enabled
+  source.LABEL=Row.payload.label
+  source.AMOUNT=Row.payload.price.amount
+  source.CURRENCY=Row.payload.price.currency
+  source.OPTIONAL_CURRENCY=Row.optional_currency
+  ns.FLAT_PRODUCTS=source
+  Row:from{ns.FLAT_PRODUCTS}
   local out=Row:with_namespace(scope('display_product'))
   out.amount=Row.payload.price.amount*2
   out.optional_amount=Row.optional.amount
@@ -112,8 +107,8 @@ do
   User:declare('id',tq.String,{inverse=true})
   User:declare('email',tq.String)
   Flag:declare('id',tq.Bool,{inverse=true})
-  saved.bind(User,{'id','email'},'join_users')
-  saved.bind(Flag,{'id'},'join_flags',{{id=false},{id=true}})
+  saved.bind(ns.User,User,{'id','email'},'join_users')
+  saved.bind(ns.Flag,Flag,{'id'},'join_flags',{{id=false},{id=true}})
   local grid=tq.product{buyer=ns.User,seller=ns.User,enabled=ns.Flag}
   local Buyer,Seller=grid.buyer,grid.seller
   queries:with_fields_in(scope("join_projections")).roles=grid
@@ -139,12 +134,12 @@ do
   ns.Bot=tq.dimension()
   local User=ns.User:with_namespace(ns)
   User:declare('id',tq.String,{inverse=true})
-  saved.bind(User,{'id'},'external_users')
+  saved.bind(ns.User,User,{'id'},'external_users')
   local provider=scope('label_provider')
   User:with_namespace(provider).label=User.id:lower()
   local Bot=ns.Bot:with_namespace(ns)
   Bot:declare('id',tq.String,{inverse=true})
-  saved.bind(Bot,{'id'},'external_bots')
+  saved.bind(ns.Bot,Bot,{'id'},'external_bots')
   local actor=tq.one_of{ns.User,ns.Bot}
   actor.is_bot=actor:is(ns.Bot)
   ns:with_fields_in(provider).Actor=actor
@@ -157,7 +152,7 @@ do
   ns.User=tq.dimension()
   local User=ns.User:with_namespace(ns)
   User:declare('id',tq.String,{inverse=true})
-  saved.bind(User,{'id'},'membership_alias_users',{{id='a'},{id='b'}})
+  saved.bind(ns.User,User,{'id'},'membership_alias_users',{{id='a'},{id='b'}})
   local aliases=scope('fact_aliases')
   local out=User:with_namespace(aliases)
   out.user=User.id:inverse(User.id)
@@ -174,8 +169,8 @@ do
   A:declare('id',tq.Number,{inverse=true})
   A:declare('optional',tq.String|nil)
   B:declare('id',tq.Number,{inverse=true})
-  saved.bind(A,{'id','optional'},'classification_a',{{id=0},{id=5,optional=''}})
-  saved.bind(B,{'id'},'classification_b',{{id=0}})
+  saved.bind(schema.A,A,{'id','optional'},'classification_a',{{id=0},{id=5,optional=''}})
+  saved.bind(schema.B,B,{'id'},'classification_b',{{id=0}})
   local cases=scope('classification_outputs')
   local union=tq.one_of{A,B}
   union.tech=union:case{{union:is(A),'cv'},{union:is(B),'lite'}}
@@ -194,7 +189,7 @@ do
   local Deal=schema.Deal:with_namespace(schema)
   Deal:declare('id',tq.Number,{inverse=true})
   Deal:declare('amount',tq.Number)
-  saved.bind(Deal,{'id','amount'},'subset_deals',{{id=1,amount=5},{id=2,amount=15}})
+  saved.bind(schema.Deal,Deal,{'id','amount'},'subset_deals',{{id=1,amount=5},{id=2,amount=15}})
   local selected=Deal:filter(Deal.amount:gt(0))
   local expensive=selected:filter(Deal.amount:gt(10))
   local fields=scope('subset_output')
@@ -211,7 +206,7 @@ do
   local Deal=ns.Deal:with_namespace(ns)
   Deal:declare('id',tq.Number,{inverse=true})
   Deal:declare('amount',tq.Number)
-  saved.bind(Deal,{'id','amount'},'named_subsets',{{id=1,amount=5},{id=2,amount=15}})
+  saved.bind(ns.Deal,Deal,{'id','amount'},'named_subsets',{{id=1,amount=5},{id=2,amount=15}})
   ns.Cheap=Deal:filter(Deal.amount:lt(10))
   ns.Expensive=Deal:filter(Deal.amount:gte(10))
   ns.Selected=tq.one_of{ns.Cheap,ns.Expensive}
@@ -261,29 +256,23 @@ do
   local User=ns.User:with_namespace(ns)
   User:declare('id',tq.Number,{inverse=true})
   User:declare('confirmed',tq.Bool|nil)
-  saved.bind(User,{'id','confirmed'},'confirmed_users')
+  saved.bind(ns.User,User,{'id','confirmed'},'confirmed_users')
   queries.present = User.confirmed:defined()
 end
 
--- The explicit decoder reads stored normalization without recomputing it.
+-- An explicit inverse reads stored normalization without recomputing it.
 do
   local ns=scope('normalized_user')
   ns.User=tq.dimension()
   local User=ns.User:with_namespace(ns)
   User:declare('id',tq.Number,{inverse=true})
   User:declare('email',tq.String)
-  local storage=scope('user_columns')
-  local stored=User:with_namespace(storage)
-  stored.user_id=User.id
-  stored.normalized=User.email:lower()
-  local source=stored:materialized_as{database='fixture',table='normalized_users'}
-  User:from(source,function(read)
-    local raw=read:with_namespace(source.columns)
-    local out=read:with_namespace(scope('decoded_normalization'))
-    out.id=raw.user_id
-    out.email=raw.normalized
-    return out
-  end,{identity='id'})
+  local source=ns.User:materialized_as{database='fixture',table='normalized_users'}
+  source.USER_ID=User.id
+  -- Stored emails are already lower-case: the trusted inverse is the identity.
+  source.NORMALIZED=User.email:lower():with_inverse(function(v) return v end)
+  ns.NORMALIZED_USERS=source
+  User:from{ns.NORMALIZED_USERS}
   queries.normalized = User
 end
 
@@ -297,15 +286,8 @@ do
   User:declare('email',tq.String,{inverse=true})
   Deal:declare('deal_id',tq.Number,{inverse=true})
   Deal:declare('buyer_email',tq.String|nil)
-  saved.bind(User,{'id','email'},'users_by_email')
-  local source=Deal:materialized_as{database='fixture',table='deals_by_email'}
-  Deal:from(source,function(read)
-    local raw=read:with_namespace(source.columns)
-    local out=read:with_namespace(scope('decoded_deal_email'))
-    out.deal_id=raw.deal_id
-    out.buyer_email=raw.buyer_email
-    return out
-  end,{identity='deal_id'})
+  saved.bind(ns.User,User,{'id','email'},'users_by_email')
+  saved.bind(ns.Deal,Deal,{'deal_id','buyer_email'},'deals_by_email')
   local buyer=User.email:inverse(Deal.buyer_email)
   local ns_out=scope('buyer_email_output')
   local out=Deal:with_namespace(ns_out)
@@ -331,7 +313,7 @@ do
   User:declare('manager_id',tq.Number)
   User:declare('name',tq.String)
   User:declare('active',tq.Bool)
-  saved.bind(User,{'id','manager_id','name','active'},'case_users')
+  saved.bind(ns.User,User,{'id','manager_id','name','active'},'case_users')
   ns.Active=User:filter(User.active)
   local Active=ns.Active
   local Admin=User:filter(User.active:is_not(true))
@@ -353,7 +335,7 @@ do
   Event:declare('day',tq.Day)
   Event:declare('category',tq.String)
   Event:declare('amount',tq.Number)
-  saved.bind(Event,{'id','day','category','amount'},'calendar_events')
+  saved.bind(schema.Event,Event,{'id','day','category','amount'},'calendar_events')
   local key=tq.tuple{day=Event.day,category=Event.category}
   local total=Event.amount:sum{by=key}
   local out=Event:with_namespace(scope('shifted_amount'))
@@ -376,7 +358,7 @@ do
   local Row=schema.Row:with_namespace(schema)
   Row:declare('id',tq.Number,{inverse=true})
   Row:declare('optional',tq.Number|nil)
-  saved.bind(Row,{'id','optional'},'constant_table')
+  saved.bind(schema.Row,Row,{'id','optional'},'constant_table')
   local out=Row:with_namespace(scope('constant_fields'))
   local tuples=Row:with_namespace(scope('constant_tuples'))
   tuples.price=tq.tuple{amount=Row.optional,currency='usd'}
@@ -391,21 +373,14 @@ do
   queries.constants = Row
 end
 
--- Exact decoder literals need no stored status column.
+-- Exact literals of a formula need no stored status column.
 do
   local ns=scope('literal_decoder_type')
   ns.Item=tq.dimension()
   local Item=ns.Item:with_namespace(ns)
   Item:declare('id',tq.String,{inverse=true})
-  Item:declare('status',tq.String)
-  local source=Item:with_namespace(ns:only{'id'}):materialized_as{database='fixture',table='raw_items'}
-  Item:from(source,function(read)
-    local raw=read:with_namespace(source.columns)
-    local out=read:with_namespace(scope('fixed_status_decoder'))
-    out.id=raw.id
-    out.status=read:case{{raw.id:is('first'),'closed'},default='open'}
-    return out
-  end,{identity='id'})
+  Item.status=Item:case{{Item.id:is('first'),'closed'},default='open'}
+  saved.bind(ns.Item,Item,{'id'},'raw_items')
   queries.decoder = Item
 end
 
@@ -421,8 +396,8 @@ do
   Item:declare('amount',tq.Number)
   Archive:declare('amount',tq.Number)
   local bind=require('spec.saved_support').bind
-  bind(Item,{'id','amount'},'current_items',{{id=1,amount=5}})
-  bind(Archive,{'id','amount'},'archived_items',{{id=1,amount=2}})
+  bind(schema.Item,Item,{'id','amount'},'current_items',{{id=1,amount=5}})
+  bind(schema.Archive,Archive,{'id','amount'},'archived_items',{{id=1,amount=2}})
   local ns=tq.namespace('CallableUnionQuery')
   ns.Items=tq.one_of{Item,Archive}
   local out=ns.Items:with_namespace(scope('callable_union_output'))
@@ -438,7 +413,7 @@ do
   local Item=ns.Item:with_namespace(ns)
   Item:declare('id',tq.String,{inverse=true})
   Item:declare('_runtime',tq.Number)
-  saved.bind(Item,{'id','_runtime'},'runtime_named_storage')
+  saved.bind(ns.Item,Item,{'id','_runtime'},'runtime_named_storage')
   queries.runtime = Item
 end
 
@@ -449,7 +424,7 @@ do
   local Item=ns.Item:with_namespace(ns)
   Item:declare('id',tq.Number,{inverse=true})
   Item:declare('amount',tq.Number)
-  saved.bind(Item,{'id','amount'},'formula_items',{{id=1,amount=5}})
+  saved.bind(ns.Item,Item,{'id','amount'},'formula_items',{{id=1,amount=5}})
   local amount=Item.amount
   local condition=amount:gt(0)
   local classified=condition:choose('positive','other')
@@ -471,7 +446,7 @@ do
   local Row=ns.Row:with_namespace(ns)
   Row:declare('id',tq.Number,{inverse=true})
   Row:declare('amount',tq.Number)
-  saved.bind(Row,{'id','amount'},'case_rows',{{id=1,amount=5}})
+  saved.bind(ns.Row,Row,{'id','amount'},'case_rows',{{id=1,amount=5}})
   local result=Row:with_namespace(scope('case_output'))
   result.flag=Row:case{{true,false},default=true}
   result.absent=Row:case{{true,nil},default=1}
@@ -487,7 +462,7 @@ do
   local Item=schema.Item:with_namespace(schema)
   Item:declare('id',tq.Number,{inverse=true})
   Item:declare('optional',tq.String|nil)
-  saved.bind(Item,{'id','optional'},'optional_items',{{id=1,optional='present'},{id=2}})
+  saved.bind(schema.Item,Item,{'id','optional'},'optional_items',{{id=1,optional='present'},{id=2}})
   local selected = Item.optional:defined()
   queries.defined = selected
 end
@@ -497,16 +472,12 @@ do
   local schema=scope('parameterized_facts')
   schema.Row=tq.dimension()
   local Row=schema.Row:with_namespace(schema)
-  Row:declare('id',tq.Number,{inverse=true})
+  Row:declare('stored_id',tq.Number,{inverse=true})
   Row:declare('label',tq.Number)
-  local source=tq.catalog{schema=Row,rows={{id=1,label=5},{id=2,label=5}}}
-  Row:from(source,function(read)
-    local raw=read:with_namespace(source.columns)
-    local out=read:with_namespace(scope('decoded_parameterized_facts'))
-    out.id=raw.id+tq.Number:parameter('identity_salt','Offset applied to fact IDs')
-    out.label=raw.label
-    return out
-  end,{identity='id'})
+  -- with_inverse accepts literals only: the salted id is a formula over the
+  -- stored id (logs/T3c/bugs.md T3c-5).
+  Row.id=Row.stored_id+tq.Number:parameter('identity_salt','Offset applied to fact IDs')
+  saved.bind(schema.Row,Row,{'stored_id','label'},'parameterized_facts',{{stored_id=1,label=5},{stored_id=2,label=5}})
   local first=Row:filter(Row.id:lte(8))
   local second=Row:filter(Row.id:gte(8))
   local both=tq.one_of{first,second}
@@ -516,24 +487,18 @@ do
   queries.id_count = tq.Unit
 end
 
--- A physical decoder retains its explicit arithmetic.
+-- A stored multiple of a property is inverted by rule 5.
 do
   local ns = scope('reverse_builder_item')
   ns.Item = tq.dimension()
   local Item = ns.Item:with_namespace(ns)
   Item:declare('id',tq.String,{inverse=true})
   Item:declare('amount',tq.Number)
-  local view = ns.Item:with_namespace(scope('physical_columns'))
-  view.public_id = Item.id
-  view.amount_cents = Item.amount * 100
-  local source = view:materialized_as{database='fixture',table='reverse_builder'}
-  Item:from({source=source},function(reads)
-    local raw = reads.source:with_namespace(source.columns)
-    local out = reads.source:with_namespace(scope('reverse_builder_output'))
-    out.id = raw.public_id
-    out.amount = raw.amount_cents / 100
-    return out
-  end,{identity='id'})
+  local source = ns.Item:materialized_as{database='fixture',table='reverse_builder'}
+  source.PUBLIC_ID = Item.id
+  source.AMOUNT_CENTS = Item.amount * 100
+  ns.REVERSE_BUILDER = source
+  Item:from{ns.REVERSE_BUILDER}
   queries.reverse_builder = Item
 end
 
@@ -548,7 +513,7 @@ do
   Row:declare('stamp',tq.Time)
   Row:declare('clock',tq.TimeOfDay)
   Row:declare('year',tq.Year)
-  saved.bind(Row,{'id','amount','text','stamp','clock','year'},'converted_inputs')
+  saved.bind(ns.Row,Row,{'id','amount','text','stamp','clock','year'},'converted_inputs')
   local out=Row:with_namespace(scope('converted_outputs'))
   out.rounded=Row.amount:round(2)
   out.epoch=Row.amount:to_datetime{unit='millisecond'}

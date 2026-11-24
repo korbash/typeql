@@ -124,6 +124,8 @@ pub(crate) enum SemanticErrorKind {
     MetricFamily(String),
     InvalidLiteral,
     InvalidBaseDimension,
+    /// A formula chain beyond `semantic_plan::depth::MAX_FORMULA_DEPTH`.
+    NestingDepth,
     AmbiguousPhysicalImplementation {
         binding: String,
         candidates: std::collections::BTreeSet<String>,

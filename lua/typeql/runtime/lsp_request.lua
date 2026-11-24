@@ -46,7 +46,7 @@ function M.evaluate(message)
   local stats=ok and N.request{operation='storage',method='stats'}
   local response=ok and {ok=true,result=result,inputs=inputs,cacheable=cacheable,constructors_executed=require('typeql.runtime.definitions').executed_constructors or 0,constructor_memo_hits=require('typeql.runtime.definitions').constructor_memo_hits or 0,
     storage=stats}
-    or {ok=false,error=tostring(result),cause=N.error_cause(result),code=N.error_code(result)}
+    or {ok=false,error=N.diagnostic_text(tostring(result)),cause=N.diagnostic_text(N.error_cause(result)),code=N.error_code(result)}
   response.dependencies=require('typeql.json').array()
   response.module_events=session and session.module_events
   local dependencies=session and session.dependencies or {}

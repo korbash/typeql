@@ -99,13 +99,14 @@ pub(super) fn read_user(bytes: &[u8]) -> Result<User> {
 }
 // Encode the completed value and type inside a positional result envelope.
 pub(super) fn result(value: &CellResult) -> Result<Vec<u8>> {
-    encode(&(&value.value, &value.r#type, &value.type_hash))
+    encode(&(&value.value, &value.r#type, &value.type_hash, value.depth))
 }
 pub(super) fn read_result(bytes: &[u8]) -> Result<CellResult> {
-    let (value, r#type, type_hash) = decode(bytes)?;
+    let (value, r#type, type_hash, depth) = decode(bytes)?;
     Ok(CellResult {
         value,
         r#type,
         type_hash,
+        depth,
     })
 }

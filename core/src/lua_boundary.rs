@@ -117,6 +117,14 @@ pub(crate) enum NameFact {
         view: NamespaceView,
         location: DeclarationLocation,
     },
+    /// A namespace view created by user code. Its options are validated at the
+    /// creating call, once, whether or not the view is used.
+    NamespaceView {
+        view: NamespaceView,
+        consumer: String,
+        ordinal: u64,
+        location: DeclarationLocation,
+    },
     Export(ExportDeclaration),
     Namespace(NamespaceDeclaration),
     Field(FieldPublication),
@@ -320,6 +328,11 @@ pub(crate) enum SdkOperator {
         operator: String,
     },
     UnpublishedDimension,
+    /// `tq.dimension(parent)` that is never published still checks its parent.
+    LocalDimension {
+        arguments: usize,
+        parent: Option<DimensionInput>,
+    },
     NamedProduct {
         fields: LuaArgument,
     },
@@ -336,24 +349,12 @@ pub(crate) enum SdkOperator {
     Witness {
         value: LuaArgument,
     },
-    BindingSource {
-        domain: DimensionInput,
-        storage: LuaArgument,
-    },
-    BindingCatalog {
-        options: LuaArgument,
-    },
-    BindingRead {
-        source: PhysicalInput,
-    },
+    /// `D:from { tables }`: the published tables, `None` for an entry that
+    /// is not a symbolic reference.
     BindingFrom {
         target: DimensionInput,
         target_scope: DisplayScope,
-        decoded: Option<DimensionInput>,
-        decoded_scope: DisplayScope,
-        sources: Vec<NamedSource>,
-        callable: bool,
-        options: LuaArgument,
+        tables: Vec<Option<DimensionInput>>,
     },
 }
 
@@ -370,14 +371,12 @@ impl SdkOperator {
             Self::Length { .. } => "Lua length",
             Self::UnsupportedOperator { .. } => "Lua operator",
             Self::UnpublishedDimension => "unpublished_dimension",
+            Self::LocalDimension { .. } => "local_dimension",
             Self::NamedProduct { .. } => "named_product",
             Self::WithFieldsIn { .. } => "with_fields_in",
             Self::UnknownApi { .. } => "TypeQL API",
             Self::Invalid { .. } => "declaration",
             Self::Witness { .. } => "witness",
-            Self::BindingSource { .. } => "binding_source",
-            Self::BindingCatalog { .. } => "binding_catalog",
-            Self::BindingRead { .. } => "binding_read",
             Self::BindingFrom { .. } => "binding_from",
         }
     }
@@ -390,8 +389,7 @@ pub(crate) enum SymbolKind {
     Fact,
     Metric,
     Namespace,
-    #[serde(rename = "physical source")]
-    PhysicalSource,
+    Table,
 }
 
 impl SymbolKind {
@@ -401,7 +399,7 @@ impl SymbolKind {
             Self::Fact => "fact",
             Self::Metric => "metric",
             Self::Namespace => "namespace",
-            Self::PhysicalSource => "physical source",
+            Self::Table => "table",
         }
     }
 }
@@ -411,13 +409,38 @@ impl SymbolKind {
 pub(crate) struct TableBinding {
     pub(crate) database: String,
     pub(crate) table: String,
+    /// The trusted row key by physical column names (`key = {...}`).
+    #[serde(default)]
+    pub(crate) key: Option<Vec<String>>,
+}
+
+/// A local table published by `ns.NAME = t` (reverse-sources.md «Таблица»):
+/// its stored dimension, storage and every column, sent together.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TableDeclaration {
+    pub(crate) domain: Option<DimensionInput>,
+    /// `materialized_as { database, table [, key] }`.
+    pub(crate) storage: Option<LuaArgument>,
+    /// `tq.catalog { schema, rows }`.
+    pub(crate) catalog: Option<LuaArgument>,
+    pub(crate) columns: Vec<TableColumn>,
+    /// The condition on rows given by `t:with_inverse(...)`.
+    pub(crate) row_inverse: Option<LuaArgument>,
+    /// The qualified name of an earlier publication of the same table.
+    pub(crate) published: Option<String>,
+    #[serde(default)]
+    pub(crate) scope: DisplayScope,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct NamedSource {
-    pub(crate) name: Option<String>,
-    pub(crate) value: Option<PhysicalInput>,
+pub(crate) struct TableColumn {
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) unused: bool,
+    pub(crate) value: Option<LuaArgument>,
+    pub(crate) location: Option<DeclarationLocation>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -564,6 +587,7 @@ pub(crate) struct ExportDeclaration {
     pub(crate) qualified: bool,
     #[serde(default)]
     pub(crate) invalid: bool,
+    pub(crate) table: Option<TableDeclaration>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -605,7 +629,7 @@ pub enum OutputKey {
 /// Each consumer supplies its symbolic and physical reference types.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", content = "value", deny_unknown_fields)]
-pub enum LuaValue<Input, Physical = PhysicalInput> {
+pub enum LuaValue<Input> {
     Literal(Datum),
     Symbolic {
         input: Input,
@@ -623,37 +647,35 @@ pub enum LuaValue<Input, Physical = PhysicalInput> {
     },
     Namespace(NamespaceView),
     Callable(CallableKey),
-    Physical(Physical),
-    List(Vec<LuaValue<Input, Physical>>),
-    Map(std::collections::BTreeMap<String, LuaValue<Input, Physical>>),
+    List(Vec<LuaValue<Input>>),
+    Map(std::collections::BTreeMap<String, LuaValue<Input>>),
     Container {
         path: Vec<OutputKey>,
-        entries: Vec<(OutputKey, LuaValue<Input, Physical>)>,
+        entries: Vec<(OutputKey, LuaValue<Input>)>,
     },
     Alias(Vec<OutputKey>),
     Argument(Vec<ArgumentKey>),
 }
 
 pub type ModuleInput = LuaValue<DimensionInput>;
-pub type ModuleOutput = LuaValue<CellInput, String>;
+pub type ModuleOutput = LuaValue<CellInput>;
 pub type MemoValue<Input> = LuaValue<Input>;
 
 #[derive(Default)]
 pub(crate) struct OutputTables(std::collections::BTreeSet<Vec<OutputKey>>);
 
 impl OutputTables {
-    pub(crate) fn capture<Input, Physical, Saved, Binding>(
+    pub(crate) fn capture<Input, Saved>(
         &mut self,
-        value: LuaValue<Input, Physical>,
+        value: LuaValue<Input>,
         path: &mut Vec<OutputKey>,
         logical: &mut impl FnMut(
             Input,
             &[OutputKey],
             Option<DeclarationLocation>,
         ) -> Result<Saved, crate::CoreError>,
-        physical: &mut impl FnMut(Physical) -> Result<Binding, crate::CoreError>,
         module: bool,
-    ) -> Result<LuaValue<Saved, Binding>, crate::CoreError> {
+    ) -> Result<LuaValue<Saved>, crate::CoreError> {
         use LuaValue::*;
         Ok(match value {
             Literal(
@@ -688,7 +710,6 @@ impl OutputTables {
             },
             Namespace(view) => Namespace(view),
             Callable(key) if module => Callable(key),
-            Physical(input) if module => Physical(physical(input)?),
             Container {
                 path: address,
                 entries,
@@ -700,7 +721,7 @@ impl OutputTables {
                     .into_iter()
                     .map(|(key, value)| {
                         path.push(key.clone());
-                        let value = self.capture(value, path, logical, physical, module);
+                        let value = self.capture(value, path, logical, module);
                         path.pop();
                         Ok((key, value?))
                     })
@@ -769,16 +790,6 @@ pub enum LogicalShape {
     Metric,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub enum PhysicalInput {
-    Key {
-        #[serde(rename = "$typeql_binding")]
-        key: String,
-    },
-    Address(String),
-}
-
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DisplayScope {
@@ -788,8 +799,6 @@ pub struct DisplayScope {
     pub(crate) namespace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) views: Option<Vec<ViewOptions>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) source: Option<PhysicalInput>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -957,20 +966,6 @@ pub enum CodeFileMode {
     Source,
 }
 
-#[derive(Default)]
-pub enum EnvironmentObservation {
-    #[default]
-    Current,
-    /// An explicitly observed digest, including an explicitly unset variable.
-    Digest(Option<String>),
-}
-
-impl<'de> Deserialize<'de> for EnvironmentObservation {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Option::<String>::deserialize(deserializer).map(Self::Digest)
-    }
-}
-
 #[derive(Clone, Debug, Serialize)]
 pub struct NamespaceCallable {
     pub namespace: String,
@@ -1007,11 +1002,6 @@ pub enum StorageRequest {
     },
     LuaCodeFile {
         path: String,
-    },
-    Environment {
-        name: String,
-        #[serde(default)]
-        hash: EnvironmentObservation,
     },
     RuntimeSource {
         path: String,
@@ -1074,9 +1064,6 @@ impl crate::Engine {
                 StorageRequest::LuaCodeFile { path } => self
                     .observe_code_file(&path, CodeFileMode::Source)
                     .map(acknowledge),
-                StorageRequest::Environment { name, hash } => {
-                    self.observe_environment(&name, hash).map(acknowledge)
-                }
                 StorageRequest::RuntimeSource { path, source } => {
                     self.runtime_source(path, source).map(acknowledge)
                 }

@@ -106,7 +106,7 @@ impl Store {
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 64; // Local dimension provenance is derived from saved recipes.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 35; // Validate Lua operators and file scope at the declaration boundary.
+pub(crate) const SEMANTICS_VERSION: u32 = 37; // Tables as local objects: editor outputs of the rewritten examples.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
@@ -122,7 +122,6 @@ struct Project {
     root: String,
     engine_hash: String,
     input_tree_hash: String,
-    environment: std::collections::BTreeMap<String, Option<String>>,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct FileRecord {
@@ -204,9 +203,10 @@ pub(crate) struct Store {
     cell_deletions: std::cell::Cell<u64>,
     row_write_bytes: std::cell::Cell<u64>,
     command_inputs: RefCell<HashSet<String>>,
-    command_environment: RefCell<HashSet<String>>,
     module_changes: RefCell<std::collections::BTreeSet<String>>,
     module_inputs: RefCell<std::collections::BTreeMap<String, modules::CodeInputs>>,
+    /// Modules each executing module required, in order of the first call.
+    module_required: RefCell<std::collections::BTreeMap<String, Vec<String>>>,
     command_bytes: RefCell<std::collections::BTreeMap<String, Option<String>>>,
     loaded_sources: RefCell<std::collections::HashMap<String, String>>,
     file_cache: RefCell<HashSet<String>>,
@@ -228,7 +228,6 @@ impl Store {
         self.cell_garbage.borrow_mut().clear();
         self.call_frames.borrow_mut().clear();
         self.command_inputs.borrow_mut().clear();
-        self.command_environment.borrow_mut().clear();
         self.module_inputs.borrow_mut().clear();
         self.module_changes.borrow_mut().clear();
         self.command_bytes.borrow_mut().clear();
@@ -355,8 +354,8 @@ impl Store {
             cell_deletions: Default::default(),
             row_write_bytes: Default::default(),
             command_inputs: Default::default(),
-            command_environment: Default::default(),
             module_inputs: Default::default(),
+            module_required: Default::default(),
             module_changes: Default::default(),
             command_bytes: Default::default(),
             loaded_sources: Default::default(),
@@ -449,7 +448,6 @@ impl Store {
                     root: String::new(),
                     engine_hash: String::new(),
                     input_tree_hash: String::new(),
-                    environment: Default::default(),
                 })?;
                 meta.insert("project", bytes.as_slice())
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -820,33 +818,6 @@ impl Store {
         )
         .map_err(crate::CoreError::Storage)
     }
-    pub(crate) fn environment_names(&self) -> Result<Vec<String>> {
-        self.ensure_project()?;
-        Ok(self
-            .project
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .environment
-            .keys()
-            .cloned()
-            .collect())
-    }
-    pub(crate) fn environment_hash(&self, name: &str) -> Option<String> {
-        if let Some(inputs) = self.explicit_inputs.borrow().as_ref() {
-            if let Some(hash) = inputs.environment_hashes.get(name) {
-                return hash.clone();
-            }
-            // An explicit environment is a complete client snapshot. Absence
-            // must not fall back to a different client's owner process.
-            return inputs
-                .environment
-                .get(name)
-                .map(|value| format!("{:x}", Sha256::digest(value.as_bytes())));
-        }
-        std::env::var_os(name)
-            .map(|value| format!("{:x}", Sha256::digest(value.as_encoded_bytes())))
-    }
     fn current_input(&self, path: &Path) -> Result<crate::inputs::File> {
         let cached = self
             .input_snapshot
@@ -920,21 +891,7 @@ impl Store {
                 engine_changed |= previous.hash != self.current_input(&path)?.hash;
             }
         }
-        let environment_changed = self
-            .project
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .environment
-            .iter()
-            .any(|(name, expected)| {
-                self.command_environment.borrow().contains(name)
-                    && self.environment_hash(name) != *expected
-            });
-        if file_changed || bytes_changed || environment_changed || engine_changed {
-            if environment_changed {
-                *self.conflict_reason.borrow_mut() = Some("observed environment changed".into());
-            }
+        if file_changed || bytes_changed || engine_changed {
             if engine_changed {
                 *self.conflict_reason.borrow_mut() = Some("SDK engine changed".into());
             }
@@ -971,18 +928,6 @@ impl Store {
             }
         }
         let input_tree_hash = snapshot.layout_hash.clone();
-        let environment_updates = self
-            .project
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .environment
-            .iter()
-            .filter_map(|(name, old)| {
-                let hash = self.environment_hash(name);
-                (hash != *old).then(|| (name.clone(), hash))
-            })
-            .collect::<Vec<_>>();
         let incompatible = {
             let project = self.project.borrow();
             let project = project.as_ref().unwrap();
@@ -996,16 +941,15 @@ impl Store {
         if incompatible && std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
             let project = self.project.borrow();
             let project = project.as_ref().unwrap();
-            let environment: Vec<_> = project
-                .environment
-                .iter()
-                .filter(|(name, expected)| self.environment_hash(name) != **expected)
-                .map(|(name, _)| name.as_str())
-                .collect();
-            eprintln!("typeql-storage: reset schema={} codec={} layout={} engine={} environment={environment:?}",
-                project.schema_version != SCHEMA_VERSION, project.codec_hash != codec_hash(),
+            eprintln!(
+                "typeql-storage: reset schema={} codec={} layout={} engine={}",
+                project.schema_version != SCHEMA_VERSION,
+                project.codec_hash != codec_hash(),
                 project.input_tree_hash != input_tree_hash,
-                !engine_hash.is_empty() && !project.engine_hash.is_empty() && project.engine_hash != engine_hash);
+                !engine_hash.is_empty()
+                    && !project.engine_hash.is_empty()
+                    && project.engine_hash != engine_hash
+            );
         }
         let policy_changed = !engine_hash.is_empty()
             && self.project.borrow().as_ref().unwrap().engine_hash != engine_hash;
@@ -1145,14 +1089,6 @@ impl Store {
                 .semantic_revision += 1;
             self.changed.set(true);
         }
-        if changed {
-            self.project
-                .borrow_mut()
-                .as_mut()
-                .unwrap()
-                .environment
-                .clear();
-        }
         {
             let mut project = self.project.borrow_mut();
             let project = project.as_mut().unwrap();
@@ -1171,15 +1107,6 @@ impl Store {
             if !engine_hash.is_empty() {
                 project.engine_hash = engine_hash.into();
             }
-        }
-        for (name, hash) in environment_updates {
-            self.changed.set(true);
-            self.project
-                .borrow_mut()
-                .as_mut()
-                .unwrap()
-                .environment
-                .insert(name, hash);
         }
         if self.name_draft.borrow().is_some() {
             let missing: HashSet<_> = current
@@ -1333,51 +1260,6 @@ impl Store {
             .into_iter()
             .map(|file| (file.path, file.active_hash))
             .collect())
-    }
-
-    pub(crate) fn observe_environment(
-        &self,
-        name: &str,
-        observation: crate::lua_boundary::EnvironmentObservation,
-    ) -> Result<()> {
-        use crate::lua_boundary::EnvironmentObservation;
-        self.ensure_project()?;
-        let hash = match observation {
-            EnvironmentObservation::Digest(hash) => {
-                if hash
-                    .as_ref()
-                    .is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
-                {
-                    return Err("Invalid environment digest".into());
-                }
-                if let Some(inputs) = self.explicit_inputs.borrow_mut().as_mut() {
-                    inputs.environment_hashes.insert(name.into(), hash.clone());
-                }
-                hash
-            }
-            EnvironmentObservation::Current => self.environment_hash(name),
-        };
-        {
-            let mut project = self.project.borrow_mut();
-            let project = project.as_mut().unwrap();
-            if project
-                .environment
-                .get(name)
-                .is_some_and(|old| *old != hash)
-            {
-                self.input_conflict.set(true);
-                return Err(crate::CoreError::InputConflict(
-                    "environment changed during semantic command".into(),
-                ));
-            }
-            if !project.environment.contains_key(name) {
-                project.environment.insert(name.into(), hash.clone());
-                self.changed.set(true);
-            }
-        }
-        self.command_environment.borrow_mut().insert(name.into());
-        self.record_code_input(modules::CodeInput::Environment(name.into()), hash);
-        Ok(())
     }
 
     pub(crate) fn observe_code_file(

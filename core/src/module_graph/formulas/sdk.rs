@@ -24,52 +24,17 @@ impl Graph {
     fn sdk_operation(
         &mut self,
         site: &ExpressionSite,
-        scope: &DisplayScope,
+        _scope: &DisplayScope,
         operation: SdkOperator,
         name: &str,
     ) -> Result<()> {
         use SdkOperator::*;
         match operation {
-            BindingSource { domain, storage } => self.binding_source(
-                site,
-                domain,
-                declaration_syntax::table_binding(&storage)?,
-                scope,
-            ),
-            BindingCatalog { options } => {
-                let (domain, rows, label) = declaration_syntax::catalog(&options)?;
-                self.binding_catalog(site, domain, rows, label, scope)
-            }
-            BindingRead { source } => self.binding_read(site, source),
             BindingFrom {
                 target,
                 target_scope,
-                decoded,
-                decoded_scope,
-                sources,
-                callable,
-                options,
-            } => {
-                if !callable {
-                    return Err("from requires an explicit builder function".into());
-                }
-                let message = "from requires an explicit inverse identity metric";
-                let options = declaration_syntax::options(&options, message)?;
-                declaration_syntax::option_names(options, &["identity"], "from")?;
-                let identity = declaration_syntax::option(options, "identity")
-                    .and_then(crate::lua_boundary::LuaArgument::string)
-                    .filter(|name| !name.is_empty())
-                    .ok_or(message)?;
-                self.binding_from(
-                    site,
-                    target,
-                    &target_scope,
-                    decoded,
-                    &decoded_scope,
-                    sources,
-                    identity.to_owned(),
-                )
-            }
+                tables,
+            } => self.binding_from(site, target, &target_scope, tables),
             Literal { value } => self.sdk_literal(
                 site,
                 name,
@@ -97,7 +62,7 @@ impl Graph {
                 self.sdk_literal(site, name, value)
             }
             OneOf { alternatives } => {
-                let message = "tq.one_of expects an array of at least two dimensions";
+                let message = "tq.one_of expects a non-empty array of dimensions";
                 let alternatives = declaration_syntax::options(&alternatives, message)?;
                 let alternatives = declaration_syntax::dense_list(alternatives, message)?
                     .into_iter()
@@ -157,6 +122,25 @@ impl Graph {
             UnpublishedDimension => {
                 Err("local dimension must be exported before its references can be resolved".into())
             }
+            LocalDimension { arguments, parent } => match (arguments, parent) {
+                (1, Some(parent)) => self.complete_expression(
+                    site,
+                    name,
+                    CellFormula {
+                        operation: Operation::Dimension {
+                            declaration: crate::semantic_plan::identity::NominalDeclKey {
+                                namespace: String::new(),
+                                name: site.reference.clone(),
+                            },
+                        },
+                        inputs: vec![CellInput::Cell(self.syntax_cell(parent)?)],
+                    },
+                ),
+                (1, None) => {
+                    Err("dimension parent must be a built-in or declared base dimension".into())
+                }
+                _ => Err("tq.dimension expects zero arguments or one base dimension".into()),
+            },
             NamedProduct { fields } => self.named_product(site, &fields),
             WithFieldsIn { namespace, fields } => self.field_destination(site, namespace, fields),
             UnknownApi { member } => Err(format!("tq.{member} is not part of the API").into()),

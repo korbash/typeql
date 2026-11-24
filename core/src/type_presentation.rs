@@ -115,7 +115,7 @@ fn render_uncached(
         }
     }
     if equal(dtype, boolean)? {
-        return Ok(Form::leaf("false | true".into()));
+        return Ok(Form::leaf("Bool".into()));
     }
     use crate::sets::Node;
     match dtype.set_node() {
@@ -200,8 +200,15 @@ fn render_uncached(
             name.clone()
         } else if let Some(name) = dtype.base_name() {
             name.into()
-        } else if let Some(Node::Literal { value, .. }) = dtype.set_node() {
+        } else if let Some(Node::Literal { primitive, value }) = dtype.set_node() {
             match value {
+                // An instant is shown in its canonical form, not as a string:
+                // a midnight UTC instant as its calendar day.
+                crate::datum::Datum::String(s)
+                    if *primitive.carrier() == Type::builtin(BuiltinKind::Time) =>
+                {
+                    s.strip_suffix("T00:00:00Z").unwrap_or(s).to_owned()
+                }
                 crate::datum::Datum::String(s) => json!(s).to_string(),
                 crate::datum::Datum::Null => "nil".into(),
                 v => v.to_string(),
@@ -262,6 +269,60 @@ pub(crate) fn subject_name(dtype: &Type) -> Result<String, crate::CoreError> {
         return Ok(name);
     }
     Ok(dtype.carrier().base_name().unwrap_or("type").into())
+}
+
+/// A diagnostic name in which every declared base and subset carries its
+/// namespace, as in `shop.User | Null`.
+pub(crate) fn qualified(dtype: &Type) -> Result<String, crate::CoreError> {
+    fn collect(dtype: &Type, names: &mut HashMap<Type, String>) {
+        use crate::semantic_plan::identity::BaseIdentity;
+        use crate::sets::Node;
+        match dtype {
+            Type::Base(BaseIdentity::Declared(key)) => {
+                names.insert(dtype.clone(), format!("{}.{}", key.namespace, key.name));
+            }
+            Type::OpaqueSubset {
+                declaration,
+                parent,
+            } => {
+                names.insert(
+                    dtype.clone(),
+                    format!("{}.{}", declaration.namespace, declaration.name),
+                );
+                collect(parent, names);
+            }
+            Type::Set(node) => match node.as_ref() {
+                Node::Union { parts } | Node::Intersection { parts } => {
+                    parts.iter().for_each(|part| collect(part, names))
+                }
+                Node::Product {
+                    left,
+                    right,
+                    fields,
+                } => {
+                    collect(left, names);
+                    collect(right, names);
+                    fields.iter().for_each(|field| collect(&field.dtype, names));
+                }
+                Node::Literal { primitive, .. } => collect(primitive, names),
+                Node::Refinement { parent, .. } | Node::Negate { parent } => collect(parent, names),
+                Node::Empty | Node::Any => {}
+            },
+            _ => {}
+        }
+    }
+    let mut names = HashMap::new();
+    collect(dtype, &mut names);
+    Ok(render(
+        dtype,
+        &[],
+        &Type::builtin(BuiltinKind::Bool),
+        &names,
+        &mut HashMap::new(),
+        true,
+    )?
+    .name
+    .clone())
 }
 
 pub(crate) fn owned(dtype: &Type, aliases: &[Alias]) -> Result<Rc<Form>, crate::CoreError> {

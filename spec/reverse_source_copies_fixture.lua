@@ -3,23 +3,22 @@
 local tq=require('typeql')
 return function(label)
   local schema=tq.namespace(label)
-  schema.Event=tq.dimension()
-  local Event=schema.Event
-  local event=Event:with_namespace(schema)
-  event:declare('id',tq.String,{inverse=true})
-  event:declare('amount',tq.Number)
-  local storage=tq.namespace(label..'.storage')
-  local physical=Event:with_namespace(storage)
-  physical.native_id=event.id;physical.units=event.amount*100
-  local source=physical:materialized_as{database='DEFAULT',table='EventCopies'}
-  local decoded=tq.namespace(label..'.decoded')
-  Event:with_namespace(schema):from(source,function(read)
-    local raw=read:with_namespace(source.columns)
-    local by=raw.native_id
-    local events=by:image{'id'}
-    events.amount=(raw.units/100):min{by=by}
-    decoded:with_fields_in(decoded).Events=events
-    return decoded.Events:with_namespace(decoded)
-  end,{identity='id'})
-  return Event
+  -- The table keeps copies of one event: its rows are a base of their own
+  -- keyed by the load number, and the events collapse the copies by the
+  -- event identity.
+  schema.EventRow=tq.dimension()
+  local row=schema.EventRow:with_namespace(schema)
+  row:declare('load_id',tq.Integer,{inverse=true})
+  row:declare('native_id',tq.String)
+  row:declare('units',tq.Number)
+  local dwh=tq.namespace(label..'.dwh')
+  local copies=schema.EventRow:materialized_as{database='DEFAULT',table='EventCopies'}
+  copies.load_id=row.load_id;copies.native_id=row.native_id;copies.units=row.units
+  dwh.COPIES=copies
+  row:from{dwh.COPIES}
+  local by=row.native_id
+  local events=by:image{'id'}
+  events.amount=(row.units/100):min{by=by}
+  schema:with_fields_in(schema).Event=events
+  return schema.Event
 end

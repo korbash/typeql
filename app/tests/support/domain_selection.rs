@@ -135,7 +135,7 @@ fn d5_full_coverage_then_specificity_and_partial_nullable_application() {
     let source=format!("{DOMAINS}A.value=10;Bot.value='bot';B.value=false;local out=tq.namespace('out');A:with_namespace(out).wide=A.value;Bot:with_namespace(out).narrow=Bot.value;ns.Union=A|B;ns.Union:with_namespace(out).union=ns.Union.value;return true");
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
-    crate::diagnostic_messages::assert_errors(&report, &["ambiguous metric value"; 2]);
+    crate::diagnostic_messages::assert_errors(&report, &["ambiguous metric value"]);
     let wide = selected_read(&model, &report, "wide");
     let narrow = selected_read(&model, &report, "narrow");
     assert_ne!(wide["formula"]["inputs"][1], narrow["formula"]["inputs"][1]);
@@ -183,7 +183,7 @@ fn d5_null_does_not_fall_back_and_namespaces_have_no_priority() {
     ] {
         let source=format!("{DOMAINS}local left=tq.namespace('left');local right=tq.namespace('right');A:with_namespace(left).value=1;A:with_namespace(right).value=2;{imports};local value='Lua local cannot rank metrics';local out=tq.namespace('out');A:with_namespace(out).answer=A.value;return true");
         let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
-        crate::diagnostic_messages::assert_errors(&report, &["ambiguous metric value"; 2]);
+        crate::diagnostic_messages::assert_errors(&report, &["ambiguous metric value"]);
         let places = report["errors"]
             .as_array()
             .unwrap()
@@ -204,7 +204,7 @@ fn d5_import_diagnostic_sites_move_and_reopen_without_changing_scope_identity() 
     let source=format!("{DOMAINS}\nlocal left=tq.namespace('left')\nlocal right=tq.namespace('right')\nA:with_namespace(left).value=1\nA:with_namespace(right).value=2\ntq.use(left)\ntq.use(right)\nlocal out=tq.namespace('out')\nA:with_namespace(out).answer=A.value\nreturn true\n");
     let model = Model::new(&[("demo/model.lua", &source)]);
     let check = |report: &Value, shift: u64| {
-        crate::diagnostic_messages::assert_errors(report, &["ambiguous metric value"; 2]);
+        crate::diagnostic_messages::assert_errors(report, &["ambiguous metric value"]);
         let places = report["errors"]
             .as_array()
             .unwrap()
@@ -259,7 +259,7 @@ fn d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_
     );
     let empty = "local tq=require('typeql');return true";
     let narrow="local tq=require('typeql');local core=tq.namespace('core');local extra=tq.namespace('extra');core.Bot:with_namespace(extra).value='bot';return true";
-    let consumer="local tq=require('typeql');local core=tq.namespace('core');tq.use('extra');local f=assert(io.open('executions','ab'));f:write('x');f:close();local out=tq.namespace('out');core.Bot:with_namespace(out).chosen=core.Bot.value;return true";
+    let consumer="local tq=require('typeql');local core=tq.namespace('core');tq.use('extra');local out=tq.namespace('out');core.Bot:with_namespace(out).chosen=core.Bot.value;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -303,7 +303,7 @@ fn d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_
         metric(&added, "out", "chosen"),
         metric(&repaired, "out", "chosen")
     );
-    assert_eq!(fs::read(model.0.join("executions")).unwrap(), b"x");
+    assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
     for report in [&added, &removed, &repaired] {
         assert!(
             !report["attempt"]["modules"]
@@ -351,7 +351,7 @@ fn d7_hover_completion_definition_and_execution_share_domain_selection() {
 fn d6_domain_changes_repeat_registration_and_reselect_without_consumer_lua() {
     let base=format!("{DOMAINS}local extra=tq.namespace('extra');ns.Combined=A|B;ns.Combined:with_namespace(extra).value=1;return true");
     let provider="local tq=require('typeql');local core=tq.namespace('core');core.Subject=core.C;core.Subject:with_namespace(tq.namespace('extra')).value=2;return true";
-    let consumer="local tq=require('typeql');local core=tq.namespace('core');tq.use('extra');local f=assert(io.open('executions','ab'));f:write('x');f:close();local out=tq.namespace('out');core.C:with_namespace(out).chosen=core.C.value;return true";
+    let consumer="local tq=require('typeql');local core=tq.namespace('core');tq.use('extra');local out=tq.namespace('out');core.C:with_namespace(out).chosen=core.C.value;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -377,7 +377,7 @@ fn d6_domain_changes_repeat_registration_and_reselect_without_consumer_lua() {
         metric(&first, "out", "chosen"),
         metric(&repaired, "out", "chosen")
     );
-    assert_eq!(fs::read(model.0.join("executions")).unwrap(), b"x");
+    assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
 }
 
 #[test]
@@ -395,7 +395,7 @@ fn d5_aliases_and_repeated_views_of_one_object_do_not_compete() {
 #[test]
 fn d7_selected_name_cycles_keep_the_original_cause_and_repair_without_consumer_lua() {
     let provider = format!("{DOMAINS}A.x=A.y+1;A.y=A.x+1;return true");
-    let consumer="local tq=require('typeql');local ns=tq.use('core');local f=assert(io.open('executions','ab'));f:write('x');f:close();ns.A:with_namespace(tq.namespace('out')).dependent=ns.A.x+3;return true";
+    let consumer="local tq=require('typeql');local ns=tq.use('core');ns.A:with_namespace(tq.namespace('out')).dependent=ns.A.x+3;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -427,13 +427,13 @@ fn d7_selected_name_cycles_keep_the_original_cause_and_repair_without_consumer_l
     );
     let fixed = model.save("demo/provider.lua", &provider.replace("A.x=A.y+1", "A.x=1"));
     assert_eq!(fixed["errors"], json!([]), "{}", fixed["errors"]);
-    assert_eq!(fs::read(model.0.join("executions")).unwrap(), b"x");
+    assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
 }
 #[test]
 fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
     let provider = format!("{DOMAINS}ns.Subject=tq.dimension(A);return true");
-    let consumer="local tq=require('typeql');local core=tq.namespace('core');local f=assert(io.open('executions','ab'));f:write('x');f:close();core.Subject:with_namespace(tq.namespace('out')):declare('value',tq.Number);return true";
-    let reader="local tq=require('typeql');local core=tq.namespace('core');tq.use('out');local f=assert(io.open('reads','ab'));f:write('x');f:close();core.Subject:with_namespace(tq.namespace('results')).dependent=core.Subject.value+1;return true";
+    let consumer="local tq=require('typeql');local core=tq.namespace('core');local marker='x';core.Subject:with_namespace(tq.namespace('out')):declare('value',tq.Number);return true";
+    let reader="local tq=require('typeql');local core=tq.namespace('core');tq.use('out');core.Subject:with_namespace(tq.namespace('results')).dependent=core.Subject.value+1;return true";
     let entry =
         "require('demo.provider');require('demo.consumer');require('demo.reader');return true";
     let model = Model::new(&[
@@ -489,10 +489,10 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
         info["refcount"].as_u64(),
         info["users"].as_array().map(|users| users.len() as u64)
     );
-    assert_eq!(fs::read(model.0.join("executions")).unwrap(), b"x");
+    assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
     let replay = model.save(
         "demo/consumer.lua",
-        &consumer.replace("f:write('x')", "f:write('y')"),
+        &consumer.replace("marker='x'", "marker='y'"),
     );
     assert_eq!(replay["errors"], json!([]), "{}", replay["errors"]);
     assert_eq!(
@@ -500,7 +500,7 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
         metric(&fresh, "out", "value")
     );
     assert_eq!(metric_cells(&replay, "out", "value").len(), 1);
-    assert_eq!(fs::read(model.0.join("executions")).unwrap(), b"xy");
+    assert_eq!(module_executions(&model.0, "demo.consumer"), 2);
     let restored = model.save("demo/provider.lua", &provider);
     assert_eq!(restored["errors"], json!([]), "{}", restored["errors"]);
     assert_eq!(
@@ -509,7 +509,7 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
     );
     assert_eq!(key(&restored), key(&first));
     assert_eq!(metric_cells(&restored, "out", "value").len(), 1);
-    assert_eq!(fs::read(model.0.join("executions")).unwrap(), b"xy");
+    assert_eq!(module_executions(&model.0, "demo.consumer"), 2);
     let collision_source = provider.replace(
         "ns.Subject=tq.dimension(A)",
         "ns.Subject=B;B:with_namespace(tq.namespace('out')).value=2",
@@ -518,8 +518,8 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
     crate::diagnostic_messages::assert_errors(
         &collision,
         &[
-            "duplicate metric domain out.value",
-            "duplicate metric domain out.value",
+            "duplicate export out.value",
+            "duplicate export out.value",
             "ambiguous metric value",
         ],
     );
@@ -534,8 +534,8 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
         metric(&first, "results", "dependent")
     );
     assert_eq!(metric_cells(&fixed, "out", "value").len(), 1);
-    assert_eq!(fs::read(model.0.join("reads")).unwrap(), b"x");
-    assert_eq!(fs::read(model.0.join("executions")).unwrap(), b"xy");
+    assert_eq!(module_executions(&model.0, "demo.reader"), 1);
+    assert_eq!(module_executions(&model.0, "demo.consumer"), 2);
 }
 
 const EXACT_DOMAINS: &str = r#"
@@ -562,16 +562,13 @@ User:with_namespace(slots).value = 1
 Email:with_namespace(slots).value = 2
 core.Email = Email
 User:with_namespace(core):declare('id', tq.Number, {{inverse = true}})
-local target = User:with_namespace(core:only{{'id', 'email'}})
-local data = tq.catalog{{schema = target, rows = {{{{id = 1, email = 'one'}}, {{id = 2, email = 'two'}}}}}}
-local decoded = tq.file_namespace('decoded')
-target:from(data, function(read)
-    local raw = read:with_namespace(data.columns)
-    local out = read:with_namespace(decoded)
-    out.id = raw.id
-    out.email = raw.email
-    return out
-end, {{identity = 'id'}})
+local data = tq.catalog{{schema = User, rows = {{{{id = 1, email = 'one'}}, {{id = 2, email = 'two'}}}}}}
+local declared = User:with_namespace(core)
+data.id = declared.id
+data.email = declared.email
+local tables = tq.namespace('people_tables')
+tables.PEOPLE = data
+User:with_namespace(core:only{{'id', 'email'}}):from{{tables.PEOPLE}}
 return true");
     let reader = r#"
 local tq = require('typeql')
@@ -630,12 +627,10 @@ return true
     // repeated-publication check rejects the second declaration.
     let errors = duplicate["errors"].as_array().unwrap();
     assert!(
-        errors
-            .iter()
-            .any(|error| error["message"].as_str().is_some_and(|message| {
-                message == "duplicate export slots.value"
-                    || message == "duplicate metric domain slots.value"
-            }) && error["related"]
+        errors.iter().any(|error| error["message"]
+            .as_str()
+            .is_some_and(|message| { message == "duplicate export slots.value" })
+            && error["related"]
                 .as_array()
                 .is_some_and(|related| related.len() == 2)),
         "{errors:?}"
@@ -725,8 +720,8 @@ fn d5_exact_filters_prove_equal_disjoint_nested_and_crossing_domains() {
         (
             "User",
             "tq.one_of{User, Email}",
-            "duplicate metric domain slots.value",
-            1,
+            "duplicate export slots.value",
+            2,
         ),
         ("Email", "User:filter(User.email:is())", "", 2),
         ("Email", "tq.one_of{Email, core.Other}", "", 2),
@@ -768,7 +763,7 @@ fn d6_exact_domain_rekey_revalidates_family_and_keeps_the_consumers_saved() {
     let consumer = r#"
 local tq = require('typeql')
 local core = tq.namespace('people')
-local f = assert(io.open('executions', 'ab')); f:write('x'); f:close()
+
 core.Subject:with_namespace(tq.namespace('slots')).value = 2
 return true
 "#;
@@ -776,7 +771,7 @@ return true
 local tq = require('typeql')
 local core = tq.namespace('people')
 tq.use('slots')
-local f = assert(io.open('reads', 'ab')); f:write('x'); f:close()
+
 core.Subject:with_namespace(tq.namespace('out')).chosen = core.Subject.value
 return true
 "#;
@@ -829,8 +824,8 @@ return true
         metric(&first, "out", "chosen"),
         metric(&repaired, "out", "chosen")
     );
-    assert_eq!(fs::read(model.0.join("executions")).unwrap(), b"x");
-    assert_eq!(fs::read(model.0.join("reads")).unwrap(), b"x");
+    assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
+    assert_eq!(module_executions(&model.0, "demo.reader"), 1);
 
     let position = reader
         .lines()
@@ -883,8 +878,8 @@ return true
     crate::diagnostic_messages::assert_errors(
         &collision,
         &[
-            "duplicate metric domain slots.value",
-            "duplicate metric domain slots.value",
+            "duplicate export slots.value",
+            "duplicate export slots.value",
             "ambiguous metric value",
         ],
     );
@@ -917,8 +912,8 @@ return true
         metric(&freed, "out", "chosen"),
         metric(&fresh, "out", "chosen")
     );
-    assert_eq!(fs::read(model.0.join("executions")).unwrap(), b"x");
-    assert_eq!(fs::read(model.0.join("reads")).unwrap(), b"x");
+    assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
+    assert_eq!(module_executions(&model.0, "demo.reader"), 1);
 }
 
 #[test]
@@ -970,7 +965,7 @@ fn d5_reexported_exact_families_are_validated_without_readers() {
 local tq = require('typeql')
 local core = tq.namespace('people')
 local first, second = tq.namespace('first'), tq.namespace('second')
-local f = assert(io.open('bridge-calls', 'ab')); f:write('x'); f:close()
+
 local receiving = tq.namespace('receiving')
 core.Other:with_namespace(receiving).value = 3
 receiving:include(first)
@@ -1025,10 +1020,10 @@ return true
         "incompatible metric domains mirror.value: compatibility is not proved",
         &["first.value", "second.value"],
     );
-    assert_eq!(fs::read(model.0.join("bridge-calls")).unwrap(), b"x");
+    assert_eq!(module_executions(&model.0, "demo.bridge"), 1);
     let repaired = model.save("demo/provider.lua", &provider);
     assert_eq!(repaired["errors"], json!([]), "{}", repaired["errors"]);
-    assert_eq!(fs::read(model.0.join("bridge-calls")).unwrap(), b"x");
+    assert_eq!(module_executions(&model.0, "demo.bridge"), 1);
 
     let direct = model.save(
         "demo/bridge.lua",
@@ -1039,7 +1034,7 @@ return true
     );
     diagnostic(
         &direct,
-        "duplicate metric domain receiving.value",
+        "duplicate export receiving.value",
         &["first.value", "receiving.value"],
     );
     let repaired = model.save("demo/bridge.lua", bridge);
@@ -1065,7 +1060,7 @@ return true
 "#;
     let report = Model::new(&[("demo/model.lua", source)]).rebuild();
     assert!(
-        has_error(&report, "duplicate metric domain empty.value"),
+        has_error(&report, "duplicate export empty.value"),
         "{}",
         report["errors"]
     );

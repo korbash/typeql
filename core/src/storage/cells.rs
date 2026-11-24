@@ -334,13 +334,14 @@ mod tests {
         let creations = db.cell_creations.get();
         db.saved_names_begin("entry").unwrap();
         db.saved_name_scope("model", false, true).unwrap();
-        // Untouched output remains visible during this execution; only the
-        // completed scope proves it was removed by the new code.
-        assert!(db.cell_name("model", "removed").unwrap().is_some());
+        // An output the re-executed code has not declared again is not the
+        // current declaration (a cold build has not seen it); it remains
+        // the previous name until the completed scope removes it.
+        assert!(db.cell_name("model", "removed").unwrap().is_none());
         assert!(db.cell_previous_name("model", "removed").unwrap().is_some());
         assert!(db.cell_name("@sdk", "Integer").unwrap().is_some());
         db.cell_bind("model", "retained", &binding).unwrap();
-        assert_eq!(db.cell_members("model").unwrap().len(), 2);
+        assert_eq!(db.cell_members("model").unwrap().len(), 1);
         db.saved_name_scope_finish("model", false).unwrap();
         assert_eq!(db.cell_members("model").unwrap().len(), 1);
         db.cell_names_finish().unwrap();
@@ -605,13 +606,11 @@ mod tests {
             DiagnosticSubject::Name(metric),
         );
         report(&db, "reader", "reader", dependent, 1, site("filter"));
+        // The publication at line 3 inherits the cause shown at line 1 of the
+        // same file and does not repeat it; another file reports its own site.
         assert_eq!(
             reported(&db),
-            [
-                ("model.lua".to_owned(), 1),
-                ("model.lua".to_owned(), 3),
-                ("reader.lua".to_owned(), 1),
-            ]
+            [("model.lua".to_owned(), 1), ("reader.lua".to_owned(), 1)]
         );
     }
 

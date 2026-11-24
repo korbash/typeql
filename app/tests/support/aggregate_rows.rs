@@ -12,18 +12,17 @@ Observation:declare('amount',tq.Number|nil)
 Observation:declare('flag',tq.Bool|nil)
 Observation:declare('note',tq.String|nil)
 Observation:declare('day',tq.Date|nil)
-local function bind(target, table_name, columns)
-  local source=target:materialized_as{database='main',table=table_name}
-  local decoder=tq.file_namespace(table_name)
-  target:from(source,function(read)
-    local raw=read:with_namespace(source.columns)
-    local out=read:with_namespace(decoder)
-    for _,name in ipairs(columns) do out[name]=raw[name] end
-    return out
-  end,{identity='id'})
-end
-bind(Group,'groups',{'id'})
-bind(Observation,'observations',{'id','group','amount','flag','note','day'})
+local tables=tq.namespace('observation_tables')
+local groups=schema.Group:materialized_as{database='main',table='groups'}
+groups.id=Group.id
+tables.GROUPS=groups
+Group:from{tables.GROUPS}
+local observations=schema.Observation:materialized_as{database='main',table='observations'}
+observations.id=Observation.id
+observations.group=Observation.group:with_namespace(schema).id
+for _,name in ipairs{'amount','flag','note','day'} do observations[name]=Observation[name] end
+tables.OBSERVATIONS=observations
+Observation:from{tables.OBSERVATIONS,tables.GROUPS}
 return schema
 "#;
 
@@ -47,8 +46,8 @@ out.earliest=Observation.day:min(key)
 out.latest=Observation.day:max(key)
 out.month=out.earliest:to_month()
 out.latest_day=out.latest:to_day()
-out.flag_min=Observation.flag:min(key)
-out.flag_max=Observation.flag:max(key)
+out.flags=Observation.flag:count(key)
+out.flag_values=Observation.flag:uniq(key)
 out.notes=Observation.note:count(key)
 out.note_min=Observation.note:min(key)
 require('demo.total_zero')
@@ -116,14 +115,12 @@ ns.Small=tq.dimension(tq.Integer)
 local Row=ns.Row:with_namespace(ns)
 Row:declare('id',tq.Integer,{inverse=true})
 Row:declare('small',ns.Small)
-local rows=Row:materialized_as{database='main',table='integer_observations'}
-Row:from(rows,function(read)
-  local input=read:with_namespace(rows.columns)
-  local out=read:with_namespace(tq.file_namespace('raw'))
-  out.id=input.id
-  out.small=input.small
-  return out
-end,{identity='id'})
+local rows=ns.Row:materialized_as{database='main',table='integer_observations'}
+rows.id=Row.id
+rows.small=Row.small
+local tables=tq.namespace('sum_tables')
+tables.ROWS=rows
+Row:from{tables.ROWS}
 local computed=ns.Row:with_namespace(tq.file_namespace('computed'))
 computed.one=computed:case{{true,1}}
 return {row=Row,one=computed.one}
@@ -218,9 +215,9 @@ row:declare('stamp',tq.Time)
         "row.stamp:diff(row.stamp,{unt='hour'})",
         "row.amount:sum{by=row.stamp}:asof(row.stamp,{fallback='next',falback='none'})",
         "row:case{{true,1},defualt=0}",
-        "row:materialized_as{database='main',table='rows',tabel='rows'}",
-        "row:from(row:materialized_as{database='main',table='rows'},function(read) return read end,{identity='amount',identiy='amount'})",
-        "tq.catalog{schema=ns.Row,rows={},nmae='rows'}",
+        "(function() local t=ns.Row:materialized_as{database='main',table='rows',key={'AMOUNT'},tabel='rows'} t.AMOUNT=row.amount ns.ROWS=t end)()",
+        "row:from({},{identiy='amount'})",
+        "(function() local t=tq.catalog{schema=ns.Row,rows={},nmae='rows'} t.AMOUNT=row.amount ns.ROWS=t end)()",
         "tq.use(ns,{onyl={'amount'}})",
     ]
     .into_iter()
@@ -246,7 +243,7 @@ row:declare('stamp',tq.Time)
             vec!["unknown asof option falback"],
             vec!["unknown case option defualt"],
             vec!["unknown materialized_as option tabel"],
-            vec!["unknown from option identiy"],
+            vec!["from принимает только список опубликованных таблиц; builder и опции не поддерживаются"],
             vec!["unknown catalog option nmae"],
             vec!["unknown namespace view option onyl"],
         ]
@@ -277,8 +274,8 @@ fn e1_e3_aggregate_observations_keep_zero_null_temporal_types_and_unit() {
         "latest",
         "month",
         "latest_day",
-        "flag_min",
-        "flag_max",
+        "flags",
+        "flag_values",
         "notes",
         "note_min",
     ] {
@@ -302,13 +299,13 @@ fn e1_e3_aggregate_observations_keep_zero_null_temporal_types_and_unit() {
     let grouped = json!([
         {"id":1,"total":0,"amounts":2,"distinct_amounts":1,"mean":0,"low":0,"high":0,"facts":2,
          "earliest":"2026-02-03","latest":"2026-02-03","month":"2026-02-01","latest_day":"2026-02-03",
-         "flag_min":false,"flag_max":false,"notes":1,"note_min":""},
+         "flags":1,"flag_values":1,"notes":1,"note_min":""},
         {"id":2,"total":null,"amounts":null,"distinct_amounts":null,"mean":null,"low":null,"high":null,
          "facts":1,"earliest":null,"latest":null,"month":null,"latest_day":null,
-         "flag_min":null,"flag_max":null,"notes":null,"note_min":null},
+         "flags":null,"flag_values":null,"notes":null,"note_min":null},
         {"id":3,"total":null,"amounts":null,"distinct_amounts":null,"mean":null,"low":null,"high":null,
          "facts":null,"earliest":null,"latest":null,"month":null,"latest_day":null,
-         "flag_min":null,"flag_max":null,"notes":null,"note_min":null}
+         "flags":null,"flag_values":null,"notes":null,"note_min":null}
     ]);
     let mut queries = Vec::new();
     for (file, expected) in [
@@ -526,21 +523,25 @@ user:declare('is_bot',tq.Bool)
 deal:declare('id',tq.Number,{inverse=true})
 deal:declare('buyer',User|nil)
 deal:declare('amount',tq.Number|nil)
-local users=user:materialized_as{database='main',table='users'}
-local deals=deal:materialized_as{database='main',table='deals'}
-local function bind(target,source,columns,condition,name)
-  target:from(source,function(read)
-    local raw=read:with_namespace(source.columns)
-    local rows=read
-    if condition then rows=read:filter(raw.is_bot:eq(true)) end
-    local out=rows:with_namespace(tq.file_namespace(name))
-    for _,column in ipairs(columns) do out[column]=raw[column] end
-    return out
-  end,{identity='id'})
-end
-bind(user,users,{'id','is_bot'},false,'user')
-bind(Bot:with_namespace(schema:only{'id'}),users,{'id'},true,'bot')
-bind(deal,deals,{'id','buyer','amount'},false,'deal')
+local tables=tq.namespace('actor_tables')
+local users=User:materialized_as{database='main',table='users'}
+users.id=user.id
+users.is_bot=user.is_bot
+tables.USERS=users
+user:from{tables.USERS}
+local bot_view=Bot:with_namespace(schema)
+local bots=Bot:materialized_as{database='main',table='users'}
+bots.id=bot_view.id
+bots.is_bot=bot_view.is_bot
+bots:with_inverse(function(rows) return rows:filter(rows.is_bot:eq(true)) end)
+tables.BOTS=bots
+Bot:with_namespace(schema:only{'id'}):from{tables.BOTS}
+local deals=Deal:materialized_as{database='main',table='deals'}
+deals.id=deal.id
+deals.buyer=deal.buyer:with_namespace(schema).id
+deals.amount=deal.amount
+tables.DEALS=deals
+deal:from{tables.DEALS,tables.USERS}
 local output=tq.file_namespace('metrics')
 local bot=Bot:with_namespace(output)
 tq.set_default_namespace(tq.file_namespace('group_keys'))
@@ -585,18 +586,16 @@ rate:declare('id',tq.Date,{inverse=true})
 rate:declare('value',tq.Number)
 event:declare('id',tq.Number,{inverse=true})
 event:declare('timestamp',tq.Time|nil)
-local function bind(target,name,field)
+local tables=tq.namespace('calendar_tables')
+local function bind(target,view,name,field)
   local stored=target:materialized_as{database='main',table=name}
-  target:from(stored,function(read)
-    local raw=read:with_namespace(stored.columns)
-    local out=read:with_namespace(tq.file_namespace(name))
-    out.id=raw.id
-    out[field]=raw[field]
-    return out
-  end,{identity='id'})
+  stored.id=view.id
+  stored[field]=view[field]
+  tables[name]=stored
+  view:from{tables[name]}
 end
-bind(rate,'rates','value')
-bind(event,'events','timestamp')
+bind(Rate,rate,'rates','value')
+bind(Event,event,'events','timestamp')
 local mapping=rate.value:min{by=rate.id}
 local out=Event:with_namespace(tq.file_namespace('asof'))
 out.id=event.id

@@ -109,7 +109,15 @@ impl Evaluator {
         };
         let null = self.builtins.require("Null")?;
         let nonnull = receiver_type.without_null(null)?;
-        if !nonnull.subtype(key)? {
+        // `id⁻¹(k) = null` for `k` outside the image: an inverse receiver only
+        // has to overlap the key type, e.g. a tuple with a nullable component
+        // (semantics.md §5.1). An ordered asof key must be a subtype.
+        let compatible = if matches!(lookup, Lookup::Inverse) {
+            nonnull.is_empty()? || !nonnull.intersection(key)?.is_empty()?
+        } else {
+            nonnull.subtype(key)?
+        };
+        if !compatible {
             return Err(format!("{name} receiver is incompatible with the lookup key").into());
         }
         let empty = nonnull.is_empty()?;
@@ -290,6 +298,9 @@ impl Evaluator {
                         }
                     }
                 }
+            }
+            if !defined && plan.properties.nullable {
+                defined = super::support::filter_observes(receiver, selected_id, fetch)?;
             }
             if defined {
                 result = result.without_null(self.builtins.require("Null")?)?;

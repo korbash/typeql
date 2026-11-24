@@ -55,6 +55,20 @@ impl Store {
         if reference.is_some() && candidate.metadata.declaration_ref() == reference {
             return Ok(Some(candidate));
         }
+        // A failed publication only carries its cause to readers; a later
+        // assignment of the key is reported for itself.
+        if self.cell_failed_publication(&candidate)? {
+            return Ok(None);
+        }
+        // Another module's publication of the same key is ordered by the
+        // names table (`cell_put_name`), independently of execution order.
+        if key.public_export()
+            && self
+                .saved_name_context()
+                .is_some_and(|(module, _)| owner(&candidate) != module)
+        {
+            return Ok(None);
+        }
         Err(crate::error::SemanticError::new(
             crate::error::SemanticErrorKind::DuplicateDeclaration,
             format!("duplicate export {key}"),
@@ -62,57 +76,13 @@ impl Store {
         .into())
     }
 
+    /// An exact metric key admits one publication. Equal domains under
+    /// different keys are the family validation's concern (one graph check).
     pub(crate) fn cell_check_metric_declaration(
         &self,
         key: &crate::semantic_plan::identity::MetricDeclKey,
-        domain: &CellId,
     ) -> Result<()> {
-        self.cell_check_export(&key.name_key(), None)?;
-        if self.cell_equal_metric_candidate(key, domain)?.is_some() {
-            return Err(crate::error::SemanticError::new(
-                crate::error::SemanticErrorKind::DuplicateDeclaration,
-                format!("duplicate metric domain {}.{}", key.namespace, key.name),
-            )
-            .into());
-        }
-        Ok(())
-    }
-
-    pub(crate) fn cell_equal_metric_candidate(
-        &self,
-        key: &crate::semantic_plan::identity::MetricDeclKey,
-        domain: &CellId,
-    ) -> Result<Option<Name>> {
-        use crate::semantic_plan::domains::Domain;
-        let domain = self.cell_dimension_domain(domain)?;
-        let namespace = NameNamespace::from(key.namespace.clone());
-        let mut fetch = |id: &CellId| {
-            Ok((
-                self.cell_formula(id)?
-                    .ok_or("missing declaration domain formula")?,
-                self.cell_result_required(id)?,
-            ))
-        };
-        for (existing, candidate) in self.cell_metric_family(&namespace, &key.name)? {
-            if self.saved_name_context().is_some_and(|(module, _)| {
-                owner(&candidate) == module && self.cell_declaration_retiring(&module, &existing)
-            }) {
-                continue;
-            }
-            if existing == key.name_key() {
-                return Ok(Some(candidate));
-            }
-            let Some(domain) = &domain else {
-                continue;
-            };
-            let (formula, value) = fetch(&candidate.cell)?;
-            if let Some(previous) = Domain::metric(&formula, &value, &mut fetch)? {
-                if domain.equivalent(&previous)? {
-                    return Ok(Some(candidate));
-                }
-            }
-        }
-        Ok(None)
+        self.cell_check_export(&key.name_key(), None).map(|_| ())
     }
 
     pub(crate) fn cell_dimension_domain(
@@ -656,12 +626,23 @@ impl Store {
         }
         if let Some(previous) = self.cell_get_name(key)? {
             if key.public_export() {
-                if previous.cell == value.cell && !value.metadata.is_exported() {
-                    self.capture_name(key, &previous);
-                    return Ok(());
-                }
-                if previous.cell != value.cell {
-                    self.cell_check_export(key, value.metadata.declaration_ref())?;
+                if owner(&previous) != owner(&value)
+                    && !self.cell_declaration_retiring(owner(&previous), key)
+                {
+                    // The first module in name order holds the key; any
+                    // other waits on it with a duplicate diagnostic.
+                    if owner(&value) > owner(&previous) {
+                        return self.cell_park_publication(key, &value, &previous);
+                    }
+                    self.cell_park_publication(key, &previous, &value)?;
+                } else {
+                    if previous.cell == value.cell && !value.metadata.is_exported() {
+                        self.capture_name(key, &previous);
+                        return Ok(());
+                    }
+                    if previous.cell != value.cell {
+                        self.cell_check_export(key, value.metadata.declaration_ref())?;
+                    }
                 }
             }
         }
@@ -676,6 +657,112 @@ impl Store {
             }
         }
         self.set_name(key, Some(value))
+    }
+
+    pub(crate) fn cell_failed_publication(&self, candidate: &Name) -> Result<bool> {
+        Ok(
+            matches!(candidate.metadata.provenance, NameProvenance::Export { .. })
+                && matches!(
+                    self.cell_formula(&candidate.cell)?,
+                    Some(Formula {
+                        operation: operation::Operation::Error(_),
+                        ..
+                    })
+                ),
+        )
+    }
+
+    fn parked_key(key: &NameKey, module: &str) -> NameKey {
+        NameKey::Project(ProjectName::Parked {
+            module: module.into(),
+            key: Box::new(key.clone()),
+        })
+    }
+
+    /// Keep `value` at its parked address, subscribed to `key`, and report
+    /// it as a duplicate of the holder's publication.
+    fn cell_park_publication(&self, key: &NameKey, value: &Name, holder: &Name) -> Result<()> {
+        let module = owner(value).to_owned();
+        let parked = Self::parked_key(key, &module);
+        if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+            if let Some(keys) = draft
+                .retiring
+                .get_mut(&(module.clone(), value.metadata.is_factory()))
+            {
+                keys.remove(&parked);
+            }
+            draft
+                .exports
+                .entry(module.clone())
+                .or_default()
+                .insert(parked.clone());
+        }
+        self.cell_remove_parked_diagnostics(&parked)?;
+        let mut waiting = value.clone();
+        waiting.metadata.blocked_metric_key = Some(key.clone());
+        self.capture_name(&parked, &waiting);
+        self.set_name(&parked, Some(waiting))?;
+        let Some(location) = value.metadata.definition().cloned() else {
+            return Ok(());
+        };
+        let message = format!("duplicate export {key}");
+        let cell = self.cell_put(&Formula {
+            operation: operation::Operation::Error(message.clone()),
+            inputs: vec![],
+        })?;
+        self.cell_complete(
+            &cell,
+            &crate::semantic_plan::values::Completed::new(
+                crate::semantic_plan::values::Value::Error(message.into()),
+                crate::semantic_plan::values::StaticType::Error,
+            )?,
+        )?;
+        let mut site = DiagnosticSite::from(location);
+        site.related = holder.metadata.related(None).into_iter().collect();
+        let subject = DiagnosticSubject::Name(parked);
+        let metadata =
+            NameMetadata::diagnostic_name(value.metadata.owner_origin(), site, subject.clone());
+        self.cell_publish_error(&cell, &metadata, subject)?;
+        Ok(())
+    }
+
+    fn cell_remove_parked_diagnostics(&self, parked: &NameKey) -> Result<BTreeSet<NameKey>> {
+        let NameKey::Project(ProjectName::Parked { module, .. }) = parked else {
+            return Ok(BTreeSet::new());
+        };
+        let mut removed = BTreeSet::new();
+        for (key, name) in self.cell_diagnostic_names(Some(module))? {
+            if matches!(name.metadata.diagnostic_subject(), Some(DiagnosticSubject::Name(subject)) if subject == parked)
+            {
+                self.cell_delete_name(&key)?;
+                removed.insert(key);
+            }
+        }
+        Ok(removed)
+    }
+
+    /// A parked publication takes its key once the key is free. Its
+    /// duplicate diagnostic retires with the parked address.
+    pub(super) fn cell_promote_parked(
+        &self,
+        parked: &NameKey,
+        candidate: &Name,
+    ) -> Result<Option<BTreeSet<NameKey>>> {
+        let NameKey::Project(ProjectName::Parked { key, .. }) = parked else {
+            return Ok(None);
+        };
+        if self.cell_get_name(key)?.is_some()
+            || self.cell_declaration_retiring(owner(candidate), parked)
+        {
+            return Ok(Some(BTreeSet::new()));
+        }
+        let mut value = candidate.clone();
+        value.metadata.blocked_metric_key = None;
+        self.cell_delete_name(parked)?;
+        self.cell_put_name(key, &value)?;
+        let mut moved = self.cell_remove_parked_diagnostics(parked)?;
+        moved.extend([parked.clone(), (**key).clone()]);
+        Ok(Some(moved))
     }
 
     pub(crate) fn cell_bind_composition(
@@ -711,7 +798,7 @@ impl Store {
     }
 
     fn set_name(&self, key: &NameKey, value: Option<Name>) -> Result<()> {
-        if canonical_key(&self.cell_get_name(key)?)? == canonical_key(&value)? {
+        if canonical_key(&self.cell_stored_name(key)?)? == canonical_key(&value)? {
             return Ok(());
         }
         if !key.builtin() {
@@ -1032,6 +1119,11 @@ impl Store {
             crate::semantic_plan::values::Value::Error(cause) => cause,
             _ => return Ok(None),
         };
+        // A nesting-depth error relates no cycle or base dimension, and its
+        // cascade is as long as the chain: walking it per cell is quadratic.
+        if cause.kind == crate::error::SemanticErrorKind::NestingDepth {
+            pending.clear();
+        }
         while let Some(input) = pending.pop() {
             if !seen.insert(input.clone()) {
                 continue;
@@ -1218,7 +1310,9 @@ impl Store {
                     .insert(binding.cell);
             }
         }
-        let mut diagnostics = BTreeSet::new();
+        let mut shown = Vec::new();
+        // Unnamed lookups shown in each file.
+        let mut shown_lookups = BTreeMap::<_, BTreeSet<_>>::new();
         for (_, binding) in &names {
             let Some(site) = binding.metadata.diagnostic().cloned() else {
                 continue;
@@ -1226,15 +1320,42 @@ impl Store {
             if path.is_some_and(|path| site.location.path != path) {
                 continue;
             }
-            let named = matches!(
-                binding.metadata.diagnostic_subject(),
-                Some(DiagnosticSubject::Name(_))
+            // A table built over a failed column repeats that column's cause.
+            let table = matches!(
+                self.cell_formula(&binding.cell)?
+                    .map(|formula| formula.operation),
+                Some(operation::Operation::ImplementationRepresentation { .. })
             );
+            let named = !table
+                && matches!(
+                    binding.metadata.diagnostic_subject(),
+                    Some(DiagnosticSubject::Name(_))
+                );
             if (!named || self.cell_domain_failed(&binding.cell)?)
                 && self
                     .cell_inherits_reported_error(&binding.cell, &reported[&site.location.path])?
             {
                 continue;
+            }
+            if !named {
+                shown_lookups
+                    .entry(site.location.path.clone())
+                    .or_default()
+                    .insert(binding.cell);
+            }
+            shown.push((named, site, binding));
+        }
+        let mut diagnostics = BTreeSet::new();
+        for (named, site, binding) in shown {
+            // A publication whose formula inherits the error of a lookup
+            // shown in the same file repeats that cause. A labelled cycle
+            // member keeps its own diagnostic.
+            if named && site.metric.is_none() {
+                if let Some(lookups) = shown_lookups.get(&site.location.path) {
+                    if self.cell_inherits_reported_error(&binding.cell, lookups)? {
+                        continue;
+                    }
+                }
             }
             diagnostics.insert(CellDiagnostic {
                 site,
@@ -1317,11 +1438,32 @@ impl Store {
                 continue;
             };
             for dependency in formula.inputs {
-                if let Input::Cell(id) = dependency {
-                    if self.cell_result(&id)?.is_some_and(
-                        |result| matches!(result.value, Value::Error(ref prev) if prev == &cause),
-                    ) {
-                        pending.push(id);
+                // A checked object name leads to its current candidate, as
+                // the selection that read it did. Metric names are not
+                // followed: a selected metric is already a Cell input.
+                let ids = match dependency {
+                    Input::Cell(id) => vec![id],
+                    Input::Name(key @ NameKey::Object { .. }) => self
+                        .cell_selector_bindings(&key)?
+                        .into_iter()
+                        .map(|binding| binding.cell)
+                        .collect(),
+                    Input::Name(_) => Vec::new(),
+                };
+                for id in ids {
+                    match self.cell_result(&id)?.map(|result| result.value) {
+                        Some(Value::Error(ref prev)) if prev == &cause => pending.push(id),
+                        // A selected view lists its member cells in its value.
+                        Some(Value::Composition { members, .. }) => {
+                            for (_, member) in members {
+                                if self.cell_result(&member)?.is_some_and(|result| {
+                                    matches!(result.value, Value::Error(ref prev) if prev == &cause)
+                                }) {
+                                    pending.push(member);
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -1369,6 +1511,11 @@ impl Store {
         namespace: &NameNamespace,
     ) -> Result<Vec<(NameKey, Name)>> {
         self.cell_name_prefix(&NameKey::namespace_prefix(namespace))
+    }
+
+    /// Every `from` declaration.
+    pub(crate) fn all_recovery_names(&self) -> Result<Vec<(NameKey, Name)>> {
+        self.cell_name_prefix(&[7])
     }
 
     pub(crate) fn recovery_names(&self, source: &str) -> Result<Vec<(NameKey, Name)>> {
@@ -1433,7 +1580,10 @@ impl Store {
                 }
             }
         }
-        Ok(names.into_iter().collect())
+        Ok(names
+            .into_iter()
+            .filter(|(key, value)| !self.cell_declaration_retiring(owner(value), key))
+            .collect())
     }
 
     pub(in crate::storage) fn cell_namespace_functions(&self) -> Result<Vec<(NameKey, Name)>> {
@@ -1482,7 +1632,16 @@ impl Store {
         self.cell_name_prefix(&[])
     }
 
+    /// The current binding of `key`. A declaration that its module is
+    /// replacing and has not declared again in this execution is not
+    /// current: the re-executed module reads what a cold build would.
     pub(crate) fn cell_get_name(&self, key: &NameKey) -> Result<Option<Name>> {
+        Ok(self
+            .cell_stored_name(key)?
+            .filter(|value| !self.cell_declaration_retiring(owner(value), key)))
+    }
+
+    pub(crate) fn cell_stored_name(&self, key: &NameKey) -> Result<Option<Name>> {
         if !key.builtin() {
             if let Some(value) = self
                 .name_draft
@@ -1771,11 +1930,12 @@ mod saved_wave_tests {
         store.saved_name_scope("a", true, true).unwrap();
         store.cell_bind("shared", "a_factory_new", &value).unwrap();
         assert!(store.cell_name("shared", "a_top").unwrap().is_some());
-        assert!(store.cell_name("shared", "a_old").unwrap().is_some());
+        // Declarations not repeated by the running module are not current.
+        assert!(store.cell_name("shared", "a_old").unwrap().is_none());
         assert!(store
             .cell_name("shared", "a_factory_old")
             .unwrap()
-            .is_some());
+            .is_none());
         store.saved_name_scope_finish("a", false).unwrap();
         store.saved_name_scope_finish("a", true).unwrap();
         assert!(store.cell_name("shared", "a_old").unwrap().is_none());

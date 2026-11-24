@@ -64,8 +64,8 @@ function M.restore(state)
   spaces[value]=state;registry[state.name]=value
   return value
 end
-local function namespace(name,borrowed)
-  local err=native.namespace_name(name)
+local function namespace(name,borrowed,file)
+  local err=native.namespace_name(name,file)
   if err then return declarations.invalid(err) end
   local value=registry[name]
   if value then
@@ -84,7 +84,7 @@ function M.namespace(name) return namespace(name,false) end
 -- The native wrapper combines path and optional name into the address.
 M.file_namespace=native.file_context(function(path)
   if type(path)=='table' then return declarations.invalid(path.message,path.site) end
-  return M.namespace(path)
+  return namespace(path,false,true)
 end,'tq.file_namespace')
 M.set_default_namespace=native.file_default(function(path,top_level,ns)
   if type(path)=='table' then return declarations.invalid(path.message,path.site) end
@@ -102,29 +102,32 @@ local view_mt=sets.install_operators({
   __newindex=function() declarations.invalid('namespace views are immutable') end,
   __metatable=false,
 },'namespace')
-local function view(value,options)
+-- A view created by user code (consumer is its creating call) is validated at
+-- that call, whether or not it is used; restored views were validated before.
+local function view(value,options,consumer)
   local state=as_view(value)
   if not state then return declarations.invalid('expected a namespace or namespace view') end
   local chain=J.array();for i,v in ipairs(state.views) do chain[i]=v end
   chain[#chain+1]=options
   local object=setmetatable({}, view_mt)
-  views[object]={namespace=state.namespace,source=state.source,views=chain};return object
+  views[object]={namespace=state.namespace,views=chain}
+  if consumer and state.namespace then
+    local fact=J.array();for i,original in ipairs(chain) do fact[i]=copy(original) end
+    declarations.namespace_view({namespace=state.namespace,views=fact},consumer,D().scope.location())
+  end
+  return object
 end
 for _,key in ipairs{'only','hide','rename','prefix','suffix'} do
   methods[key]=function(self,value)
     local options,err=native.namespace_options(key,value)
     if err then return declarations.invalid(err) end
-    return view(self,options)
+    return view(self,options,'namespace view')
   end
 end
 function M.restore_view(state)
-  local value=namespace(state.namespace,true)
+  local value=namespace(state.namespace,true,true)
   for _,options in ipairs(state.views or {}) do value=view(value,options) end
   return value
-end
-function M.source_columns(source)
-  local object=setmetatable({}, view_mt)
-  views[object]={source=source,views=J.array()};return object
 end
 local function normalize(value,options)
   if type(value)=='string' then
@@ -138,7 +141,7 @@ local function normalize(value,options)
     local err
     options,err=native.namespace_options(nil,options)
     if err then return nil,err end
-    state=as_view(view(value,options))
+    state=as_view(view(value,options,'tq.use'))
   end
   local chain=J.array()
   for i,original in ipairs(state.views) do
@@ -155,7 +158,8 @@ M.use=native.file_use(function(path,value,options)
   local where=D().scope.location();fact.definition={path=where.path,line=where.line}
   imports[#imports+1]=fact
   declarations.file_scope(path,imports)
-  return M.namespace(fact.namespace)
+  -- normalize validated a string name; an object may be a file namespace.
+  return namespace(fact.namespace,false,true)
 end,'tq.use')
 function methods:include(value)
   if not spaces[self] then return declarations.invalid('include requires a namespace') end

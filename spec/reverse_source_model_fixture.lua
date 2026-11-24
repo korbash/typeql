@@ -1,78 +1,143 @@
--- Explicit source selection and decoder formulas. The label gives every factory
--- invocation its own namespace keys; no declaration depends on call order.
+-- Events stored in an old and a current table (docs/reverse-sources.md). The
+-- label gives every factory invocation its own namespace keys; no declaration
+-- depends on call order.
+--
+-- Plain and filtered without copies: Event is a base recovered from two parts
+-- split by the literal of its identity source; OLD stores amount * 100 (rule 5)
+-- and the filtered mode states the row condition of foreign rows with a table
+-- inverse. With copies the old table keeps several rows of one event: its rows
+-- are a base of their own keyed by the load number (a row key distinguishes
+-- rows, not facts, semantics §5.4), and the old events collapse the copies by
+-- the event identity in ordinary formulas. The archive mode keeps old events
+-- absent from the current table; a table inverse cannot read another table
+-- (logs/T3c/bugs.md T3c-7), so it is a formula over the stored rows too.
 local tq=require('typeql')
-local Identity=tq.product{source=tq.String,native_id=tq.String}
-return function(label,mode,copies)
-  assert(type(label)=='string' and label~='','decoder factory requires a namespace name')
+local function literal(value) return tq.value(tq.String,value) end
+local Identity=tq.product{source=literal('old')|literal('current'),native_id=tq.String}
+local fields={'source','native_id','time','amount','comment','enabled'}
+
+local function parts(label,mode)
   local schema=tq.namespace(label)
-  local Event=tq.dimension()
-  schema.Event=Event
+  schema.Event=tq.dimension()
+  local Event=schema.Event
   local event=Event:with_namespace(schema)
   event:declare('id',Identity,{inverse=true})
-  event:declare('source',tq.String)
-  event:declare('native_id',tq.String)
   event:declare('time',tq.Time)
   event:declare('amount',tq.Number)
   event:declare('comment',tq.String|nil)
   event:declare('enabled',tq.Bool|nil)
+  event.source=event.id.source
+  event.native_id=event.id.native_id
 
-  local old_columns=tq.namespace(label..'.old_storage')
-  local old=Event:with_namespace(old_columns)
-  old.legacy_id=event.native_id;old.recorded_at=event.time
-  old.units=event.amount*100;old.note=event.comment;old.enabled=event.enabled
-  local current_columns=tq.namespace(label..'.current_storage')
-  local current=Event:with_namespace(current_columns)
-  current.event_uuid=event.native_id;current.created_at=event.time
-  current.units=event.amount;current.note=event.comment;current.enabled=event.enabled
-  local Old=old:materialized_as{database='DEFAULT',table='OldEvents'}
-  local Current=current:materialized_as{database='DEFAULT',table='CurrentEvents'}
+  local dwh=tq.namespace(label..'.dwh')
+  local function part(source,table_name,key)
+    return Event:filter(event.id.source:eq(source)):materialized_as{database='DEFAULT',table=table_name,key={key}}
+  end
+  local old=part('old','OldEvents','legacy_id')
+  old.legacy_id=event.id.native_id
+  old.recorded_at=event.time
+  old.units=event.amount*100
+  old.note=event.comment
+  old.enabled=event.enabled
+  local current=part('current','CurrentEvents','event_uuid')
+  current.event_uuid=event.id.native_id
+  current.created_at=event.time
+  current.units=event.amount
+  current.note=event.comment
+  current.enabled=event.enabled
+  if mode=='filtered' then
+    old:with_inverse(function(rows) return rows:filter(rows.units:gte(100)) end)
+    current:with_inverse(function(rows) return rows:filter(rows.units:lte(5)) end)
+  end
+  dwh.OLD=old
+  dwh.CURRENT=current
+  event:from{dwh.OLD,dwh.CURRENT}
+  return Event,event
+end
+
+local function rows(label,mode,with_copies)
+  local schema=tq.namespace(label)
+  local dwh=tq.namespace(label..'.dwh')
+  schema.OldRow=tq.dimension()
+  local row=schema.OldRow:with_namespace(schema)
+  local columns={'legacy_id','recorded_at','units','note','enabled'}
+  if with_copies then
+    row:declare('load_id',tq.Integer,{inverse=true})
+    row:declare('legacy_id',tq.String)
+    table.insert(columns,1,'load_id')
+  else
+    row:declare('legacy_id',tq.String,{inverse=true})
+  end
+  row:declare('recorded_at',tq.Time)
+  row:declare('units',tq.Number);row:declare('note',tq.String|nil);row:declare('enabled',tq.Bool|nil)
+  schema.CurrentRow=tq.dimension()
+  local current_row=schema.CurrentRow:with_namespace(schema)
+  current_row:declare('event_uuid',tq.String,{inverse=true});current_row:declare('created_at',tq.Time)
+  current_row:declare('units',tq.Number);current_row:declare('note',tq.String|nil)
+  current_row:declare('enabled',tq.Bool|nil)
+  local old=schema.OldRow:materialized_as{database='DEFAULT',table='OldEvents'}
+  for _,name in ipairs(columns) do old[name]=row[name] end
+  dwh.OLD=old
+  local current=schema.CurrentRow:materialized_as{database='DEFAULT',table='CurrentEvents'}
+  for _,name in ipairs{'event_uuid','created_at','units','note','enabled'} do current[name]=current_row[name] end
+  dwh.CURRENT=current
+  row:from{dwh.OLD}
+  current_row:from{dwh.CURRENT}
+
+  local old_rows,current_rows=schema.OldRow,schema.CurrentRow
+  if mode=='filtered' then
+    old_rows=old_rows:filter(row.units:gte(100))
+    current_rows=current_rows:filter(current_row.units:lte(5))
+  elseif mode=='archive' then
+    old_rows=old_rows:filter(row.legacy_id:is(current_row.event_uuid:image()):not_())
+  end
+  local raw=old_rows:with_namespace(schema)
+  local key=raw.legacy_id
+  local function optional(value)
+    return value:count{by=key}:gt(0):choose(value:min{by=key},nil)
+  end
+  -- Bool is unordered (semantics §3.4); the copy is true when all of its
+  -- non-null values are true, as min over false < true was.
+  local function optional_flag(value)
+    return raw:case{{value:is(true),1},{value:is(false),0}}:min{by=key}:eq(1)
+  end
   local old_decoded=tq.namespace(label..'.old_decoded')
-  local current_decoded=tq.namespace(label..'.current_decoded')
+  old_decoded:with_fields_in(old_decoded).OldRows=key:image{'grouped_native_id'}
+  local OldEvents=old_decoded.OldRows
+  local old_event=OldEvents:with_namespace(old_decoded)
+  local native_id=old_event.grouped_native_id
+  old_event.id=tq.tuple{source='old',native_id=native_id}
+  old_event.source='old';old_event.native_id=native_id
+  old_event.time=raw.recorded_at:min{by=key}
+  old_event.amount=(raw.units/100):min{by=key}
+  old_event.comment=optional(raw.note)
+  old_event.enabled=optional_flag(raw.enabled)
+  local current_event={
+    id=tq.tuple{source='current',native_id=current_row.event_uuid},
+    source='current',native_id=current_row.event_uuid,time=current_row.created_at,
+    amount=current_row.units,comment=current_row.note,enabled=current_row.enabled,
+  }
+  local all=tq.one_of{OldEvents,current_rows}
+  -- one_of combines facts. Each common metric is an explicit case, rather
+  -- than an implicit same-name dispatch between branches.
+  for _,name in ipairs{'id',table.unpack(fields)} do
+    all[name]=all:case{{all:is(OldEvents),old_event[name]},{all:is(current_rows),current_event[name]}}
+  end
   local decoded=tq.namespace(label..'.decoded')
-  Event:with_namespace(schema):from({old=Old,current=Current},function(reads)
-    local a=reads.old:with_namespace(Old.columns)
-    local c=reads.current:with_namespace(Current.columns)
-    local old_rows,current_rows=reads.old,reads.current
-    if mode=='filtered' then
-      old_rows=old_rows:filter(a.units:gte(100))
-      current_rows=current_rows:filter(c.units:lte(5))
-    elseif mode=='archive' then
-      local current_keys=c.event_uuid:image()
-      old_rows=old_rows:filter(a.legacy_id:is(current_keys):not_())
-    end
-    local old_values={id=a.legacy_id,time=a.recorded_at,amount=a.units/100,comment=a.note,enabled=a.enabled}
-    if copies then
-      local raw=old_rows:with_namespace(Old.columns)
-      local key=raw.legacy_id
-      local function optional(value)
-        return value:count{by=key}:gt(0):choose(value:min{by=key},nil)
-      end
-      local image=key:image{'grouped_native_id'}
-      old_decoded:with_fields_in(old_decoded).OldRows=image
-      old_rows=old_decoded.OldRows
-      old_values={time=raw.recorded_at:min{by=key},amount=(raw.units/100):min{by=key},comment=optional(raw.note),enabled=optional(raw.enabled)}
-    end
-    local old=old_rows:with_namespace(old_decoded)
-    if copies then old_values.id=old_rows:with_namespace(old_decoded).grouped_native_id end
-    old.id=tq.tuple{source='old',native_id=old_values.id}
-    old.source='old';old.native_id=old_values.id;old.time=old_values.time
-    old.amount=old_values.amount;old.comment=old_values.comment;old.enabled=old_values.enabled
-    local current=current_rows:with_namespace(current_decoded)
-    current.id=tq.tuple{source='current',native_id=c.event_uuid}
-    current.source='current';current.native_id=c.event_uuid;current.time=c.created_at
-    current.amount=c.units;current.comment=c.note;current.enabled=c.enabled
-    local all=tq.one_of{old_rows,current_rows}
-    -- one_of combines facts. Each common metric is an explicit case, rather
-    -- than an implicit same-name dispatch between decoder branches.
-    for _,name in ipairs{'id','source','native_id','time','amount','comment','enabled'} do
-      all[name]=all:case{{all:is(old_rows),old[name]},{all:is(current_rows),current[name]}}
-    end
-    decoded:with_fields_in(decoded).Rows=all
-    return decoded.Rows:with_namespace(decoded)
-  end,{identity='id'})
-  local output=tq.namespace(label..'.output')
-  local query=Event:with_namespace(output)
+  schema:with_fields_in(decoded).Event=all
+  return schema.Event,schema.Event:with_namespace(decoded)
+end
+
+return function(label,mode,with_copies)
+  assert(type(label)=='string' and label~='','event factory requires a namespace name')
+  local Event,event
+  if with_copies or mode=='archive' then
+    Event,event=rows(label,mode,with_copies)
+  else
+    Event,event=parts(label,mode)
+  end
+  local query=Event:with_namespace(tq.namespace(label..'.output'))
   query.identity_source=event.id.source;query.identity_id=event.id.native_id
-  for _,name in ipairs{'source','native_id','time','amount','comment','enabled'} do query[name]=event[name] end
+  for _,name in ipairs(fields) do query[name]=event[name] end
   return Event
 end

@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 pub(crate) const FACT_IDENTITY: &str = "__typeql_fact_identity";
 pub(crate) const FACT_KEY: &str = "__typeql_fact_key";
 pub(crate) const READ_IDENTITY: &str = "__typeql_read_identity";
+/// The identity column of a recovered image or by-key result: the key value
+/// rebuilt from its decoded projections, typed like the computed key.
+pub(crate) const FACT_VALUE_IDENTITY: &str = "__typeql_fact_value";
 type Id = usize;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(tag = "tag", rename_all = "snake_case")]
@@ -148,10 +151,11 @@ pub struct Relation {
     /// A newly declared dimension has its own fact identity, even when its
     /// fields are projected from another dimension. Views leave this unset.
     pub(crate) fact_domain: Option<FactDomain>,
-    /// A terminal read whose declared unique non-null column identifies its
-    /// rows. Keyless reads number rows over all represented columns.
+    /// The row key of a terminal table read: the schema columns whose values
+    /// identify a row (semantics §5.4). Empty for a single-row table. A
+    /// catalog read is keyed by its record number instead.
     #[serde(default)]
-    pub(crate) read_key: Option<String>,
+    pub(crate) row_key: Option<Vec<String>>,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

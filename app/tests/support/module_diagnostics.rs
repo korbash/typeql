@@ -149,7 +149,7 @@ return f
         sites(&model, &model.rebuild()),
         [
             "demo/model.lua:9: tq.tuple expects at least two values",
-            "demo/model.lua:13: filter predicate on Other is not applicable to receiver domain Item",
+            "demo/model.lua:13: filter predicate on shop.Other is not applicable to receiver domain shop.Item",
         ]
     );
 }
@@ -159,32 +159,20 @@ local shop = tq.namespace('shop')
 shop.Item = tq.dimension()
 local Item = shop.Item:with_namespace(shop)
 Item:declare('id', tq.Integer, {inverse = true})
-local raw = tq.file_namespace('raw')
-raw.Item = tq.dimension()
-local rows = raw.Item:with_namespace(raw)
-rows:declare('id', tq.Integer)
-local items = rows:materialized_as{database = 'fixture', TABLE = 'items'}
-Item:from(items, function(read)
-  local out = read:with_namespace(tq.file_namespace('item_out'))
-  out.id = read:with_namespace(items.columns).id
-  return out
-end, {identity = 'id'})
+local tables = tq.namespace('item_tables')
+local items = shop.Item:materialized_as{database = 'fixture', TABLE = 'items'}
+items.ID = Item.id
+tables.ITEMS = items
+Item:from{tables.ITEMS}
 shop.Order = tq.dimension()
 local Order = shop.Order:with_namespace(shop)
 Order:declare('id', tq.Integer, {inverse = true})
 Order:declare('item', shop.Item | nil)
-raw.Order = tq.dimension()
-local physical = raw.Order:with_namespace(raw)
-physical:declare('id', tq.Integer)
-physical:declare('item_id', tq.Integer)
-local orders = physical:materialized_as{database = 'fixture', table = 'orders'}
-Order:from({orders = orders, items = items}, function(read)
-  local columns = read.orders:with_namespace(orders.columns)
-  local out = read.orders:with_namespace(tq.file_namespace('order_out'))
-  out.id = columns.id
-  out.item = Item.id:inverse(columns.item_id)
-  return out
-end, {identity = 'id'})
+local orders = shop.Order:materialized_as{database = 'fixture', table = 'orders'}
+orders.ID = Order.id
+orders.ITEM_ID = Order.item:with_namespace(shop).id
+tables.ORDERS = orders
+Order:from{tables.ORDERS, tables.ITEMS}
 return Order
 "#;
 
@@ -219,7 +207,7 @@ return v
     let report = failing.rebuild();
     assert_eq!(
         sites(&failing, &report),
-        ["demo/items.lua:10: unknown materialized_as option tabel"],
+        ["demo/items.lua:9: unknown materialized_as option tabel"],
         "{report}"
     );
     assert_eq!(
@@ -312,8 +300,9 @@ return Item
     assert_eq!(sites(&model, &repaired), Vec::<String>::new());
 }
 
-/// Namespace views share the `tq.use` option rule (§7.3): a view used by
-/// `tq.use` or `include` names metrics only, never object-only names.
+/// Namespace views share the `tq.use` option rule (§7.3): a view names metrics
+/// only, never object-only names. It is checked once, at the call that creates
+/// it, whether it is used by `tq.use`, by `include` or not at all.
 #[test]
 fn namespace_view_options_name_only_existing_metrics() {
     let provider = r#"local tq = require('typeql')
@@ -332,9 +321,10 @@ return Item
         ("hide{'name'}", ""),
         ("rename{amount = 'total'}", ""),
     ] {
-        for (consumer, operation) in [
-            ("tq.use(view)", "tq.use"),
-            ("tq.namespace('public'):include(view)", "include"),
+        for consumer in [
+            "tq.use(view)",
+            "tq.namespace('public'):include(view)",
+            "local unused = true",
         ] {
             let source = format!(
                 "local tq = require('typeql')\nrequire('demo.provider')\nlocal view = tq.namespace('shop'):{view}\n{consumer}\nreturn tq.namespace('shop').Item\n"
@@ -344,7 +334,7 @@ return Item
                 Vec::new()
             } else {
                 vec![format!(
-                    "demo/model.lua:4: {operation} option {expected} in namespace shop"
+                    "demo/model.lua:3: namespace view option {expected} in namespace shop"
                 )]
             };
             assert_eq!(

@@ -716,7 +716,7 @@ return true
             "_value is reserved for fact display",
             "cannot set _value through a qualified receiver",
             "duplicate _value display setting for dimension",
-            "no metric _value",
+            "x._value is not available as an operand; publish the display computation as an ordinary metric",
         ]
     );
 }
@@ -737,7 +737,7 @@ return out
     assert!(!raw.status.success());
     assert_eq!(
         String::from_utf8(raw.stderr).unwrap().trim(),
-        "typeql-lsp: display column requires a common SQL scalar type"
+        "typeql-lsp: display column pair requires a common SQL scalar type"
     );
     let configured = source.replace(
         "return out",

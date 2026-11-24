@@ -31,12 +31,12 @@ impl Evaluator {
             value.validate_inputs(&formula)?;
             Ok((cell.clone(), value))
         };
-        if let Operation::ImplementationRepresentation { table } = formula.operation {
+        if let Operation::ImplementationRepresentation { table, key, .. } = &formula.operation {
             let (_, selection) = input(0, fetch)?;
             let Value::Composition { members, .. } = &selection.value else {
                 return match selection.value {
                     Value::Error(cause) => Err(cause.into()),
-                    _ => Err("physical contract has no selected metric view".into()),
+                    _ => Err("table has no column formulas".into()),
                 };
             };
             let mut names = std::collections::BTreeSet::new();
@@ -46,13 +46,27 @@ impl Evaluator {
                 }
                 let (_, value) = fetch(cell)?;
                 let StaticType::Metric(dtype) = value.r#type else {
-                    return Err("stored column must represent a metric".into());
+                    // A failed column definition reports its own cause.
+                    if let Value::Error(cause) = value.value {
+                        return Err(cause.into());
+                    }
+                    return Err(format!(
+                        "колонка {name} должна быть формулой над фактом хранимого множества"
+                    )
+                    .into());
                 };
                 crate::storage::bindings::validate_direct_column_type(name, &dtype.result)?;
             }
-            if table {
-                crate::storage::bindings::table_column_names(members)?;
-            }
+            // Every table representation has a row key (semantics §5.4).
+            let (domain_cell, domain) = input(1, fetch)?;
+            crate::storage::bindings::infer_row_key(
+                table.as_deref(),
+                &domain_cell,
+                &domain,
+                members,
+                key.as_deref(),
+                fetch,
+            )?;
             return Completed::new(
                 Value::Composition {
                     members: vec![],
@@ -87,10 +101,11 @@ impl Evaluator {
             .find(|(column, _)| column == name)
             .ok_or("stored column is absent from the current representation view")?;
         let (_, represented) = fetch(&represented.1)?;
-        let (Value::Metric(plan), StaticType::Metric(dtype)) =
-            (represented.value, represented.r#type)
-        else {
-            return Err("stored column must represent a metric".into());
+        let (plan, dtype) = match (represented.value, represented.r#type) {
+            (Value::Metric(plan), StaticType::Metric(dtype)) => (plan, dtype),
+            // A failed column definition reports its own cause.
+            (Value::Error(cause), _) => return Err(cause.into()),
+            _ => return Err("stored column must represent a metric".into()),
         };
         crate::storage::bindings::validate_direct_column_type(name, &dtype.result)?;
         let source = Source::Input(domain_id);

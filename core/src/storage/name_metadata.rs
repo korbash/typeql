@@ -234,7 +234,8 @@ pub(crate) enum NameProvenance {
         definition: Option<DeclarationLocation>,
     },
     RecoveryDeclaration(Option<DeclarationLocation>),
-    ImplementationColumn,
+    /// A column formula of a published table, at its `t.NAME = ...` line.
+    TableColumn(DeclarationLocation),
     ImplementationInput,
     Builtin {
         definition: Option<DeclarationLocation>,
@@ -304,7 +305,6 @@ impl NameMetadata {
             }
             NameProvenance::CallResult { .. } => Some("call-output"),
             NameProvenance::PhysicalBinding { .. } => Some("physical-binding"),
-            NameProvenance::ImplementationColumn => Some("implementation-column"),
             NameProvenance::ImplementationInput => Some("implementation-input"),
             _ => None,
         };
@@ -498,6 +498,7 @@ impl NameProvenance {
             | Self::Include(definition)
             | Self::DisplayValue(definition)
             | Self::MetricValidation(definition)
+            | Self::TableColumn(definition)
             | Self::ModuleReturn(definition) => Some(definition),
             Self::Builtin { definition, .. }
             | Self::PhysicalBinding { definition, .. }
@@ -610,6 +611,7 @@ impl NameProvenance {
             | Self::DefaultNamespace(location)
             | Self::Include(location)
             | Self::MetricValidation(location)
+            | Self::TableColumn(location)
             | Self::ModuleReturn(location) => visit(location)?,
             Self::RecoveryDeclaration(Some(location))
             | Self::Builtin {

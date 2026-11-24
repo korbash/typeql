@@ -283,7 +283,44 @@ fn projection_paths(
     key: &CellId,
 ) -> Result<Vec<(String, Vec<String>)>> {
     use crate::sets::Node;
-    let paths = if let Some(Node::Product { fields, .. }) = dtype.set_node() {
+    // Alternatives of one tuple shape, such as `{src='k', ...} | {src='l', ...}`,
+    // have the projections of that shape; literal component types do not
+    // change the number of names.
+    let shape = match dtype.set_node() {
+        Some(Node::Union { parts }) => {
+            let mut products = parts
+                .iter()
+                .filter(|part| part.set_node() != Some(&Node::Empty))
+                .filter(|part| {
+                    !matches!(
+                        part,
+                        Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(
+                            crate::semantic_plan::identity::BuiltinKind::Null
+                        ))
+                    )
+                });
+            let first = products.next();
+            match first.and_then(|first| match first.set_node() {
+                Some(Node::Product { fields, .. }) => Some((first, fields)),
+                _ => None,
+            }) {
+                Some((first, fields))
+                    if products.all(|part| match part.set_node() {
+                        Some(Node::Product { fields: other, .. }) => other
+                            .iter()
+                            .map(|f| (&f.name, &f.path))
+                            .eq(fields.iter().map(|f| (&f.name, &f.path))),
+                        _ => false,
+                    }) =>
+                {
+                    first
+                }
+                _ => dtype,
+            }
+        }
+        _ => dtype,
+    };
+    let paths = if let Some(Node::Product { fields, .. }) = shape.set_node() {
         if !fields.is_empty() {
             if names.is_none() {
                 return Ok(fields

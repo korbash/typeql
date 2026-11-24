@@ -66,7 +66,10 @@ impl Evaluator {
         if !other_value.subtype(&category)? {
             return Err("top other must belong to the receiver category type".into());
         }
-        let result = if other.nullable {
+        // Strict: a null category stays null; `other` labels only the
+        // non-null categories outside the leading ones.
+        let nullable = other.nullable || plan.properties.nullable;
+        let result = if nullable {
             category.union(null)?
         } else {
             category
@@ -82,9 +85,7 @@ impl Evaluator {
                 input_source: Some(source.clone()),
             },
         }));
-        let properties = crate::metric_properties::Properties {
-            nullable: other.nullable,
-        };
+        let properties = crate::metric_properties::Properties { nullable };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: plan.shape,

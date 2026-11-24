@@ -15,6 +15,59 @@ use std::{
 };
 
 use crate::local_transport::{self, Listener, Stream};
+/// Process variables a launching client passes to the owner it starts.
+const FORWARDED_ENVIRONMENT: [&str; 39] = [
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "SystemRoot",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "PORT",
+    "TYPEQL_LSP_RESTRICT",
+    "TYPEQL_LSP_TRUST_PROJECT",
+    "TYPEQL_LSP_MEMORY_LIMIT_BYTES",
+    "TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS",
+    "TYPEQL_STORAGE_TRACE",
+    "TYPEQL_WORKER_TIMEOUT_SECONDS",
+    "TYPEQL_REBUILD_TIMEOUT_SECONDS",
+    "TYPEQL_PREVIEW_DIR",
+    "SNOWFLAKE_ACCOUNT",
+    "SNOWFLAKE_USER",
+    "SNOWFLAKE_DATABASE",
+    "SNOWFLAKE_SCHEMA",
+    "SNOWFLAKE_WAREHOUSE",
+    "SNOWFLAKE_ROLE",
+    "SNOWFLAKE_PRIVATE_KEY",
+    "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE",
+    "SNOWFLAKE_STATEMENT_TIMEOUT_SECONDS",
+    "SNOWFLAKE_WAIT_TIMEOUT_SECONDS",
+    "SNOWFLAKE_REQUEST_TIMEOUT_SECONDS",
+    "SNOWFLAKE_ATTEMPTS",
+    "SNOWFLAKE_MAX_ROWS",
+];
+/// The Explorer variables of this process, sent with every Explorer request.
+/// An owner never configures Explorer from its own launch environment, and a
+/// running Explorer configured differently is incompatible with the client.
+pub(crate) fn explorer_environment() -> Value {
+    Value::Object(
+        crate::web::settings::ENVIRONMENT_VARIABLES
+            .iter()
+            .filter_map(|name| Some(((*name).to_owned(), Value::String(std::env::var(name).ok()?))))
+            .collect(),
+    )
+}
 
 const PROTOCOL: u32 = 3;
 fn compatibility(workspace: &Workspace) -> Value {
@@ -73,7 +126,6 @@ fn private_file(path: &Path) -> Result<File, String> {
 }
 struct Lifetime {
     hold: Stream,
-    _launch_inputs: Option<crate::input_provider::Provider>,
 }
 impl Drop for Lifetime {
     fn drop(&mut self) {
@@ -97,7 +149,6 @@ impl Client {
         startup.lock().map_err(|e| e.to_string())?;
         let metadata = directory.join("workspace-owner.json");
         let mut launched = false;
-        let mut launch_inputs = None;
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if let Ok(bytes) = fs::read(&metadata) {
@@ -137,10 +188,7 @@ impl Client {
                                     pid,
                                     compatibility: compatibility(workspace),
                                     owner,
-                                    _lifetime: Arc::new(Lifetime {
-                                        hold: stream,
-                                        _launch_inputs: launch_inputs.take(),
-                                    }),
+                                    _lifetime: Arc::new(Lifetime { hold: stream }),
                                 });
                             }
                         }
@@ -158,60 +206,11 @@ impl Client {
                         .map_err(|e| e.to_string())?;
                     let mut command = Command::new(crate::platform::worker_binary()?);
                     command.env_clear();
-                    for name in [
-                        "PATH",
-                        "HOME",
-                        "USERPROFILE",
-                        "LOCALAPPDATA",
-                        "APPDATA",
-                        "SystemRoot",
-                        "WINDIR",
-                        "COMSPEC",
-                        "PATHEXT",
-                        "TEMP",
-                        "TMP",
-                        "TMPDIR",
-                        "LANG",
-                        "LC_ALL",
-                        "TZ",
-                        "SSL_CERT_FILE",
-                        "SSL_CERT_DIR",
-                        "PORT",
-                        "TYPEQL_LSP_RESTRICT",
-                        "TYPEQL_LSP_TRUST_PROJECT",
-                        "TYPEQL_LSP_MEMORY_LIMIT_BYTES",
-                        "TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS",
-                        "TYPEQL_STORAGE_TRACE",
-                        "TYPEQL_WORKER_TIMEOUT_SECONDS",
-                        "TYPEQL_REBUILD_TIMEOUT_SECONDS",
-                        "TYPEQL_PREVIEW_DIR",
-                        "SNOWFLAKE_ACCOUNT",
-                        "SNOWFLAKE_USER",
-                        "SNOWFLAKE_DATABASE",
-                        "SNOWFLAKE_SCHEMA",
-                        "SNOWFLAKE_WAREHOUSE",
-                        "SNOWFLAKE_ROLE",
-                        "SNOWFLAKE_PRIVATE_KEY",
-                        "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE",
-                        "SNOWFLAKE_STATEMENT_TIMEOUT_SECONDS",
-                        "SNOWFLAKE_WAIT_TIMEOUT_SECONDS",
-                        "SNOWFLAKE_REQUEST_TIMEOUT_SECONDS",
-                        "SNOWFLAKE_ATTEMPTS",
-                        "SNOWFLAKE_MAX_ROWS",
-                    ] {
+                    for name in FORWARDED_ENVIRONMENT {
                         if let Some(value) = std::env::var_os(name) {
                             command.env(name, value);
                         }
                     }
-                    let inputs = crate::input_provider::Provider::start(
-                        &workspace.root,
-                        &format!("owner-launch:{}", uuid::Uuid::new_v4()),
-                    )?;
-                    command.env(
-                        "TYPEQL_INPUT_PROVIDER",
-                        json!({"provider":inputs.descriptor}).to_string(),
-                    );
-                    launch_inputs = Some(inputs);
                     workspace.configure(&mut command);
                     command
                         .arg("--workspace-owner")
@@ -450,22 +449,7 @@ pub fn run(workspace: Workspace) -> Result<i32, String> {
             .as_bytes(),
     )
     .map_err(|e| e.to_string())?;
-    // Keep only values actually requested while the launching client is alive.
-    // Configure before starting semantic/HTTP workers; the new endpoint is not yet used.
-    let _model_inputs = if let Ok(source) = std::env::var("TYPEQL_INPUT_PROVIDER") {
-        let source: Value = serde_json::from_str(&source).map_err(|e| e.to_string())?;
-        let provider = crate::input_provider::Provider::cached(&workspace.root, source)?;
-
-        Some(provider)
-    } else {
-        None
-    };
-    let model = ModelBuilder::owned_with_inputs(
-        workspace.clone(),
-        _model_inputs
-            .as_ref()
-            .map(|provider| json!({"provider":provider.descriptor})),
-    )?;
+    let model = ModelBuilder::owned(workspace.clone())?;
     model.register_owner();
     let service = Arc::new(Service::default());
     let owners: Owners = Default::default();
@@ -622,18 +606,25 @@ fn handle(
                     )?)
                 }
                 "report" => Ok(model.report()?),
-                "rebuild" => model.rebuild(|| false),
+                "rebuild" => {
+                    let peer = PeerWatch::start(&stream, &model)?;
+                    model.rebuild(|| peer.gone())
+                }
                 "explorer" => {
                     let mut web = service.web.lock().unwrap();
                     crate::saved::catch_request_panic("Explorer startup", || {
                         if web.as_ref().is_some_and(|service| service.is_finished()) {
                             web.take();
                         }
+                        let environment = explorer_request_environment(&params)?;
                         if web.is_none() {
-                            *web = Some(crate::web::owned::Service::start(&workspace.root)?);
+                            *web = Some(crate::web::owned::Service::start(
+                                &workspace.root,
+                                environment.clone(),
+                            )?);
                         }
                         let active = web.as_ref().unwrap();
-                        active.ensure_current(&workspace.root)?;
+                        active.ensure_current(&workspace.root, environment)?;
                         serde_json::to_value(&active.explorer).map_err(|e| e.to_string().into())
                     })?
                 }
@@ -700,13 +691,7 @@ fn handle(
                 }
                 "stats" => Ok(model.host.stats()?),
 
-                "environment_names" => Ok(json!(model.host.environment_names()?)),
-                "script" => {
-                    let environment = params["environment"].clone();
-                    Ok(json!(model
-                        .host
-                        .bind_script_context(session, environment)?))
-                }
+                "script" => Ok(json!(model.host.bind_script_context(session)?)),
                 "inputs" => Ok(json!(model.input_version()?)),
                 _ => Err(format!("Unknown workspace owner operation: {method}").into()),
             }
@@ -841,4 +826,24 @@ impl Drop for PeerWatch {
     fn drop(&mut self) {
         self.done.store(true, std::sync::atomic::Ordering::Release);
     }
+}
+
+fn explorer_request_environment(
+    params: &Value,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    params["environment"]
+        .as_object()
+        .ok_or("Explorer request has no client environment")?
+        .iter()
+        .filter(|(name, _)| crate::web::settings::ENVIRONMENT_VARIABLES.contains(&name.as_str()))
+        .map(|(name, value)| {
+            Ok((
+                name.clone(),
+                value
+                    .as_str()
+                    .ok_or("Explorer environment values must be strings")?
+                    .to_owned(),
+            ))
+        })
+        .collect()
 }

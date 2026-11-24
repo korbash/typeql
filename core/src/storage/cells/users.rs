@@ -204,7 +204,7 @@ mod tests {
     fn one_name_keeps_one_owner_and_reference_on_idempotent_assignment() {
         let db = Store::memory().unwrap();
         let value = cell(&db, 1, vec![]);
-        for module in ["one", "one", "two"] {
+        for module in ["one", "one"] {
             db.cell_bind(
                 "shared",
                 "value",
@@ -250,17 +250,39 @@ mod tests {
             },
         )
         .unwrap();
+        // Another module's publication of the held key waits at its parked
+        // address; the first module in name order keeps the key.
+        db.cell_put_name(
+            &key,
+            &Name {
+                source: None,
+                cell: b.clone(),
+                metadata: NameMetadata::fixture("two", None, None),
+            },
+        )
+        .unwrap();
+        let parked = NameKey::Project(ProjectName::Parked {
+            module: "two".into(),
+            key: Box::new(key.clone()),
+        });
+        let waiting = db.cell_get_name(&parked).unwrap().unwrap();
+        assert_eq!(
+            (waiting.cell, waiting.metadata.blocked_metric_key),
+            (b.clone(), Some(key.clone()))
+        );
+        assert_eq!(db.name_users(&key).unwrap().len(), 1);
+        db.cell_delete_name(&parked).unwrap();
         let error = db
             .cell_put_name(
                 &key,
                 &Name {
                     source: None,
                     cell: b.clone(),
-                    metadata: NameMetadata::fixture("two", None, None),
+                    metadata: NameMetadata::fixture("one", None, None),
                 },
             )
             .unwrap_err();
-        assert!(error.to_string().contains("duplicate export shared.value"));
+        assert_eq!(error.to_string(), "duplicate export shared.value");
         assert_eq!(db.cell_name("shared", "value").unwrap().unwrap().cell, a);
         assert_eq!(db.cell_refcount(&a).unwrap(), 1);
         assert_eq!(db.cell_refcount(&b).unwrap(), 0);

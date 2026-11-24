@@ -138,7 +138,7 @@ impl Evaluator {
                     Compatibility::Equal => {
                         return Err(crate::error::SemanticError::new(
                             crate::error::SemanticErrorKind::MetricFamily(name.into()),
-                            format!("duplicate metric domain {namespace}.{name}"),
+                            format!("duplicate export {namespace}.{name}"),
                         )
                         .into())
                     }

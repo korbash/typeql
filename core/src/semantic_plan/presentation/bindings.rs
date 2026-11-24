@@ -1,9 +1,7 @@
 //! Request-local lowering of canonical physical contracts.
 use super::*;
 use crate::formula::ExpressionKind;
-use crate::storage::bindings::{
-    columns, table_column_names, BindingKind, Contract, InverseBinding, Recovery, Storage,
-};
+use crate::storage::bindings::{columns, BindingKind, Contract, InverseBinding, Recovery, Storage};
 
 fn set_source(value: Value) -> Option<Source> {
     match value {
@@ -129,14 +127,11 @@ impl View<'_> {
             .storage
             .table()
             .map(|(database, table)| format!("{database}.{table}"));
-        let names = if table.is_some() {
-            table_column_names(&members)?
-                .into_iter()
-                .map(Some)
-                .collect()
-        } else {
-            vec![None; members.len()]
-        };
+        // A column keeps its physical name; a catalog has no physical names.
+        let names = members
+            .iter()
+            .map(|(name, _)| table.as_ref().map(|_| name.clone()))
+            .collect::<Vec<_>>();
         let mut schema = members
             .iter()
             .zip(names)
@@ -144,17 +139,20 @@ impl View<'_> {
                 self.physical_column(name.clone(), cell, None, physical)
             })
             .collect::<Result<Vec<_>>>()?;
-        // A declared invertible column (unique, never null) is a trusted data
-        // constraint: rows with equal keys cannot exist, so the key identifies
-        // the read row without numbering copies over every column.
-        let read_key = table
-            .as_ref()
-            .and_then(|_| {
-                schema
-                    .iter()
-                    .find(|c| c.unique && !c.nullable && c.physical.is_some())
-            })
-            .map(|c| c.name.clone());
+        // A table row is identified only by its row key (semantics §5.4);
+        // no row number over the stored columns is synthesized.
+        let row_key = match table {
+            Some(_) => Some(
+                store
+                    .row_key(key)?
+                    .ok_or("implementation read is not a representation")?
+                    .parts
+                    .into_iter()
+                    .map(|part| part.name)
+                    .collect::<Vec<_>>(),
+            ),
+            None => None,
+        };
         let identity = Some(crate::model::READ_IDENTITY.into());
         schema.push(model::Column {
             name: crate::model::READ_IDENTITY.into(),
@@ -181,7 +179,7 @@ impl View<'_> {
             schema,
             identity,
             fact_domain: Some(model::FactDomain::PhysicalRead(key.into())),
-            read_key,
+            row_key,
         });
         self.nominal_plans.insert(cache, id);
         Ok(model::Source::relation(id))
@@ -209,7 +207,7 @@ impl View<'_> {
             ..
         } = decoded.value
         else {
-            return Err("decoder does not return a dimension population".into());
+            return Err("recovery does not read a dimension population".into());
         };
         self.source(&id, &formula, &source)
     }
@@ -276,7 +274,7 @@ impl View<'_> {
                 schema,
                 identity: Some(IDENTITY.into()),
                 fact_domain: Some(fact_domain),
-                read_key: None,
+                row_key: None,
             });
             self.active_bindings.remove(&cache);
             self.nominal_plans.insert(cache, id);
@@ -304,8 +302,15 @@ impl View<'_> {
         formula: &CellFormula,
     ) -> Result<Option<model::Source>> {
         let cache = self.source_key(population, formula)?;
-        if let Some(id) = self.nominal_plans.get(&cache) {
-            return Ok(Some(model::Source::relation(*id)));
+        let wanted = self.wanted_metric.take();
+        let cached = self.nominal_plans.get(&cache).copied();
+        if let Some(id) = cached {
+            if wanted.as_ref().is_none_or(|metric| {
+                self.physical_columns
+                    .contains_key(&(cache.clone(), metric.clone()))
+            }) {
+                return Ok(Some(model::Source::relation(id)));
+            }
         }
         let store = self.physical;
         let mut candidates = Vec::new();
@@ -329,6 +334,25 @@ impl View<'_> {
                     .all(|read| scope.sources.values().any(|selected| selected == read))
             });
         }
+        // A read of one declared metric selects the implementation of that
+        // metric, as model validation does (reverse-sources.md, «Свойство
+        // найденного факта»).
+        if let (true, Some(metric)) = (candidates.len() > 1, &wanted) {
+            let metric = store.physical_declared_metric(metric)?;
+            let mut implementing = Vec::new();
+            for (key, recovery) in candidates {
+                if columns(store, &recovery.target_selection.cell(store)?)?
+                    .iter()
+                    .any(|(_, cell)| *cell == metric)
+                {
+                    implementing.push((key, recovery));
+                }
+            }
+            candidates = implementing;
+        }
+        if let (Some(id), true) = (cached, candidates.is_empty()) {
+            return Ok(Some(model::Source::relation(id)));
+        }
         if candidates.is_empty() {
             // A recovery over a failed source is the target's implementation;
             // readers get the source's cause.
@@ -348,32 +372,67 @@ impl View<'_> {
             );
         }
         let (key, recovery) = candidates.pop().unwrap();
-        let fact_domain = self.recovered_fact_domain(population, formula, cache.clone())?;
+        let implementation = format!("implementation:{key}:{cache}");
+        if let Some(id) = self.nominal_plans.get(&implementation) {
+            return Ok(Some(model::Source::relation(*id)));
+        }
+        // A fact-valued target is identified by the value of its key, as the
+        // computed population is: no separate fact domain tags its keys.
+        let fact_domain = if recovery.is_fact_value() {
+            None
+        } else {
+            Some(self.recovered_fact_domain(population, formula, cache.clone())?)
+        };
+        let fact_type = match self.load(&recovery.target.cell(store)?)?.1.r#type {
+            StaticType::Set(dtype) => dtype,
+            _ => return Err("recovered target is not a dimension".into()),
+        };
         if !self.active_bindings.insert(key.clone()) {
             return Err("cycle in physical implementation without a terminal read".into());
         }
         let target = columns(store, &recovery.target_selection.cell(store)?)?;
-        let decoded = columns(store, &recovery.decoded_selection.cell(store)?)?
-            .into_iter()
-            .collect::<BTreeMap<_, _>>();
+        let decoded = store.recovery_fields(&recovery)?;
         let (source, schema, projections, identity) =
             self.with_decoder(&key, &recovery, |view| {
                 let source = view.decoded_source(&recovery)?;
                 let mut schema = Vec::new();
                 let mut projections = Vec::new();
                 let mut identity = None;
+                let mut values = BTreeMap::new();
                 for (name, cell) in target {
                     let result = view.cell(
                         decoded
                             .get(&name)
-                            .ok_or("decoder is missing a selected target metric")?,
+                            .ok_or("recovery is missing a promised property")?,
                     )?;
                     let column = format!("metric_{cell}");
                     if name == recovery.identity {
                         identity = Some(column.clone());
                     }
+                    values.insert(name, result);
                     view.decoded_columns(column.clone(), &cell, result, &mut schema)?;
                     projections.push((cell, column));
+                }
+                if recovery.is_fact_value() {
+                    let value = view.fact_value(&fact_type, &recovery.fact_value, &values)?;
+                    let key = format!("{FACT_VALUE}_fact_key");
+                    schema.push(model::Column {
+                        name: key.clone(),
+                        kind: model::StorageKind::Any,
+                        nullable: false,
+                        expression: Some(view.exact_key(value)?),
+                        ..Default::default()
+                    });
+                    schema.push(model::Column {
+                        name: FACT_VALUE.into(),
+                        kind: model::StorageKind::Any,
+                        nullable: false,
+                        unique: true,
+                        expression: Some(value),
+                        fact_key_column: Some(key),
+                        ..Default::default()
+                    });
+                    identity = Some(FACT_VALUE.into());
                 }
                 Ok((source, schema, projections, identity))
             })?;
@@ -386,16 +445,120 @@ impl View<'_> {
             name: "bound_dimension".into(),
             schema,
             identity,
-            fact_domain: Some(fact_domain),
-            read_key: None,
+            fact_domain,
+            row_key: None,
         });
         for (cell, column) in projections {
             self.physical_columns
-                .insert((cache.clone(), cell), (id, column));
+                .entry((cache.clone(), cell))
+                .or_insert((id, column));
         }
-        self.nominal_plans.insert(cache, id);
+        self.nominal_plans.insert(implementation, id);
+        self.nominal_plans.entry(cache).or_insert(id);
         self.active_bindings.remove(&key);
         Ok(Some(model::Source::relation(id)))
+    }
+}
+
+const FACT_VALUE: &str = crate::model::FACT_VALUE_IDENTITY;
+
+impl View<'_> {
+    /// The value of a recovered fact of an image or a by-key result: its key,
+    /// rebuilt from the decoded projections with the roles and nesting of the
+    /// key type, so its fact key equals that of the computed population.
+    fn fact_value(
+        &mut self,
+        dtype: &Type,
+        projections: &[crate::storage::bindings::FactProjection],
+        values: &BTreeMap<String, usize>,
+    ) -> Result<usize> {
+        let null = Type::builtin(super::super::identity::BuiltinKind::Null);
+        let mut leaves = BTreeMap::new();
+        let fields = match dtype.set_node() {
+            Some(crate::sets::Node::Product { fields, .. }) => fields.clone(),
+            _ => Vec::new(),
+        };
+        if fields.is_empty() || projections.iter().any(|p| p.path.is_empty()) {
+            return self.fact_value_at(
+                dtype,
+                &mut Vec::new(),
+                projections,
+                values,
+                &null,
+                &mut leaves,
+            );
+        }
+        // A named key carries its roles on the outer tuple, as `tq.tuple` does.
+        let mut parts = Vec::new();
+        for side in ["left", "right"] {
+            let component = dtype
+                .component(side, true, &null)?
+                .ok_or("fact value role is not stored")?;
+            let mut path = vec![side.to_owned()];
+            parts.push(self.fact_value_at(
+                &component,
+                &mut path,
+                projections,
+                values,
+                &null,
+                &mut leaves,
+            )?);
+        }
+        let mut named = Vec::new();
+        for field in &fields {
+            let value = *leaves
+                .get(&field.path)
+                .ok_or("fact value role is not a decoded projection")?;
+            named.push(crate::formula::NamedField {
+                name: field.name.clone(),
+                value,
+            });
+        }
+        let mut meta = crate::formula::Metadata::default();
+        meta.named_fields = Some(named);
+        self.allocate(crate::formula::Expression {
+            meta,
+            kind: ExpressionKind::Call {
+                name: "tuple".into(),
+                arguments: parts,
+            },
+        })
+    }
+
+    fn fact_value_at(
+        &mut self,
+        dtype: &Type,
+        path: &mut Vec<String>,
+        projections: &[crate::storage::bindings::FactProjection],
+        values: &BTreeMap<String, usize>,
+        null: &Type,
+        leaves: &mut BTreeMap<Vec<String>, usize>,
+    ) -> Result<usize> {
+        if let Some(projection) = projections.iter().find(|p| p.path == *path) {
+            let value = *values
+                .get(&projection.field)
+                .ok_or("recovery is missing a fact value projection")?;
+            leaves.insert(path.clone(), value);
+            return Ok(value);
+        }
+        let mut parts = Vec::new();
+        for side in ["left", "right"] {
+            let component = dtype
+                .component(side, true, null)?
+                .ok_or("fact value role is not stored")?;
+            path.push(side.into());
+            parts.push(self.fact_value_at(&component, path, projections, values, null, leaves)?);
+            path.pop();
+        }
+        let value = self.allocate(crate::formula::Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Call {
+                name: "tuple".into(),
+                arguments: parts,
+            },
+        })?;
+        leaves.insert(path.clone(), value);
+        Ok(value)
     }
 }
 

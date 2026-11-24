@@ -30,20 +30,16 @@ impl Fixture {
             root.join("lua/demo/model.lua"),
             r#"
 local tq=require('typeql')
-local record=assert(io.open("builds","a"));record:write("x");record:close()
 local ns=tq.namespace('core')
+tq.use(ns)
 ns.Item=tq.dimension()
 local Item=ns.Item:with_namespace(ns)
 Item:declare('id',tq.Number,{inverse=true})
 Item:declare('field',tq.String)
-local source=Item:materialized_as{database='main',table='items'}
-local decoded=tq.file_namespace('decoded')
-Item:from(source,function(read)
-  local raw=read:with_namespace(source.columns)
-  local out=read:with_namespace(decoded)
-  out.id=raw.id;out.field=raw.field
-  return out
-end,{identity='id'})
+local source=ns.Item:materialized_as{database='main',table='items'}
+source.id=source.id;source.field=source.field
+tq.namespace('dwh').ITEMS=source
+ns.Item:from{tq.namespace('dwh').ITEMS}
 local observed=Item.field
 return Item
 "#,
@@ -91,7 +87,7 @@ return Item
         output
     }
     fn runs(&self) -> usize {
-        fs::read(self.0.join("builds")).unwrap().len()
+        crate::executions::module_executions(&self.0, "demo.model")
     }
 }
 impl Drop for Fixture {
@@ -262,17 +258,15 @@ fn initialize_and_shutdown_remain_responsive_while_preparation_waits_for_databas
 fn set_union_fact_identity_survives_saved_plan_and_result_restarts() {
     let fixture = Fixture::new();
     let model = fixture.0.join("lua/demo/model.lua");
+    // Item is assembled from two parts; the raw part is listed twice and
+    // read once.
     let source = fs::read_to_string(&model)
         .unwrap()
         .replace(
-            "Item:from(source,function(read)",
-            "ns.Raw=tq.dimension()\nlocal Raw=ns.Raw:with_namespace(ns)\nRaw:declare('raw_id',tq.Number);Raw:declare('raw_field',tq.String)\nlocal raw_source=Raw:materialized_as{database='main',table='raw_items'}\nItem:from({a=raw_source,b=raw_source,c=source},function(reads)\n  local read=tq.one_of{reads.a,reads.b,reads.c}\n  local keyed=reads.c:with_namespace(source.columns)",
-        )
-        .replace("local raw=read:with_namespace(source.columns)", "local raw=reads.a:with_namespace(raw_source.columns)")
-        .replace(
-            "out.id=raw.id;out.field=raw.field",
-            "out.id=read:case{{read:is(reads.a),raw.raw_id},{read:is(reads.c),keyed.id}}\n  out.field=read:case{{read:is(reads.a),raw.raw_field},{read:is(reads.c),keyed.field}}",
+            "local source=ns.Item:materialized_as{database='main',table='items'}\nsource.id=source.id;source.field=source.field\ntq.namespace('dwh').ITEMS=source\nns.Item:from{tq.namespace('dwh').ITEMS}\n",
+            "Item:declare('kind',tq.value(tq.String,'raw')|tq.value(tq.String,'keyed'))\nlocal dwh=tq.namespace('dwh')\nlocal raw=ns.Item:filter(ns.Item.kind:eq('raw')):materialized_as{database='main',table='raw_items'}\nraw.raw_id=raw.id;raw.raw_field=raw.field\ndwh.RAW=raw\nlocal source=ns.Item:filter(ns.Item.kind:eq('keyed')):materialized_as{database='main',table='items'}\nsource.id=source.id;source.field=source.field\ndwh.ITEMS=source\nns.Item:from{dwh.RAW,dwh.RAW,dwh.ITEMS}\n",
         );
+    assert!(source.contains("dwh.RAW,dwh.RAW"));
     fs::write(&model, source).unwrap();
     let first = fixture.run(&["sql"]).stdout;
     let sql = String::from_utf8_lossy(&first);
@@ -282,11 +276,12 @@ fn set_union_fact_identity_survives_saved_plan_and_result_restarts() {
             && sql.contains("\"field\""),
         "{sql}"
     );
-    // Both reads of the keyless handle share one numbered row identity.
+    // The repeated part is one branch keyed by its stored identity: no
+    // numbered row identity.
     assert_eq!(
         sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(")
             .count(),
-        1,
+        0,
         "{sql}"
     );
     fixture.run(&["owner", "stop"]);

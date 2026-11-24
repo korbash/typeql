@@ -1,23 +1,22 @@
--- Literal catalogs are physical inputs. The logical schema and every decoder
--- remain explicit; repeated inputs become set members through a grouped key.
+-- Literal catalogs are physical inputs. The logical schema stays independent
+-- of the tables; each table states its columns as formulas.
 local tq=require('typeql')
 local objects=require('examples.dimensions.builtin_schema')
 local ns=tq.namespace('builtin_schema')
 tq.use(ns)
+local dwh=tq.namespace('builtin_tables')
 local function catalog(name,values)
-  local dimension=objects[name];local schema=dimension:with_namespace(ns)
+  local dimension=objects[name]
   local rows={};for _,value in ipairs(values) do rows[#rows+1]={value=value} end
-  local source=tq.catalog{schema=schema,rows=rows}
-  local decoded=tq.file_namespace(name)
-  schema:from(source,function(read)
-    local raw=read:with_namespace(source.columns)
-    local grouped=raw.value:image{'value'}
-    decoded:with_fields_in(decoded).Values=grouped
-    return decoded.Values:with_namespace(decoded)
-  end,{identity='value'})
+  local source=tq.catalog{schema=dimension,rows=rows}
+  source.value=source.value
+  dwh[name]=source
+  dimension:from{dwh[name]}
   return dimension
 end
-local Europe=catalog('Europe',{'DE','FR','DE'})
+-- A catalog record is one fact: repeated values of the injective value would be
+-- copies of one fact, so each country is listed once.
+local Europe=catalog('Europe',{'DE','FR'})
 local Asia=catalog('Asia',{'JP','SG'})
 local Channels=catalog('Channels',{'email','bot'})
 local Countries=tq.one_of{Europe,Asia}
@@ -34,17 +33,11 @@ local Grid=tq.product{country=Countries,channel=Channels}
 local CountryPairs=tq.product{origin=Europe,destination=Europe}
 local Nested=tq.product{market=tq.product{country=Europe,channel=Channels},asia=Asia}
 local Event=objects.Event;local event=Event:with_namespace(ns)
-local physical=tq.namespace('builtin_storage');local stored=Event:with_namespace(physical)
-stored.id=event.id;stored.label=event.label;stored.amount=event.amount;stored.active=event.active
-stored.happened_at=event.at;stored.work_seconds=event.work;stored.optional_at=event.optional_at
-local Events=stored:materialized_as{database='DEFAULT',table='Events'}
-local decoded=tq.file_namespace('events')
-event:from(Events,function(read)
-  local raw=read:with_namespace(Events.columns);local out=read:with_namespace(decoded)
-  out.id=raw.id;out.label=raw.label;out.amount=raw.amount;out.active=raw.active
-  out.at=raw.happened_at;out.work=raw.work_seconds;out.optional_at=raw.optional_at
-  return out
-end,{identity='id'})
+local stored=Event:materialized_as{database='DEFAULT',table='Events'}
+stored.id=stored.id;stored.label=stored.label;stored.amount=stored.amount;stored.active=stored.active
+stored.happened_at=stored.at;stored.work_seconds=stored.work;stored.optional_at=stored.optional_at
+dwh.Events=stored
+Event:from{dwh.Events}
 local exports=tq.namespace('builtin_queries')
 exports.countries=Countries
 local countries=exports.countries:with_namespace(tq.namespace('builtin_query.countries'));countries.country=Countries:with_namespace(combined).value

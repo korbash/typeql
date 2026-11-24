@@ -3,7 +3,7 @@ use super::*;
 fn provider(value: &str, key: &str) -> String {
     format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension()\ncore.Deal=tq.dimension()\ncore.Deal:with_namespace(core):declare('base',tq.Integer)\ncore.Key={key}\ncore.Deal:with_namespace(core):declare('key',core.Key|nil)\ncore.Deal:with_namespace(core):declare('flag',tq.Bool)\ntq.use('core')\ncore.Deal:with_namespace(core).value={value}\nreturn true\n")
 }
-const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\nlocal Key=tq.namespace('core').Key\nlocal core=tq.namespace('core');core.Pair=Key*tq.Bool\nlocal Pair=core.Pair\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\ntq.set_default_namespace(tq.file_namespace('group_keys'))\nKey:with_namespace(out).total=Deal.value:sum{by=Deal.key}\nPair:with_namespace(out).paired=Deal.value:sum{by=tq.tuple(Deal.key,Deal.flag)}\ntq.Unit:with_namespace(out).all=Deal:count()\nKey:with_namespace(out).values=Deal.value:count{by=Deal.key}\nKey:with_namespace(out).distinct=Deal.value:uniq{by=Deal.key}\nKey:with_namespace(out).minimum=Deal.value:min{by=Deal.key}\nKey:with_namespace(out).maximum=Deal.value:max{by=Deal.key}\nKey:with_namespace(out).average=Deal.value:avg{by=Deal.key}\nKey:with_namespace(out).flags=Deal.flag:max{by=Deal.key}\nKey:with_namespace(out).dependent=Key.total+1\ntq.use('out',{only={'total'}})\nlocal observed_total=Key.total\nreturn true\n";
+const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\nlocal Key=tq.namespace('core').Key\nlocal core=tq.namespace('core');core.Pair=Key*tq.Bool\nlocal Pair=core.Pair\n\nlocal out=tq.namespace('out')\ntq.set_default_namespace(tq.file_namespace('group_keys'))\nKey:with_namespace(out).total=Deal.value:sum{by=Deal.key}\nPair:with_namespace(out).paired=Deal.value:sum{by=tq.tuple(Deal.key,Deal.flag)}\ntq.Unit:with_namespace(out).all=Deal:count()\nKey:with_namespace(out).values=Deal.value:count{by=Deal.key}\nKey:with_namespace(out).distinct=Deal.value:uniq{by=Deal.key}\nKey:with_namespace(out).minimum=Deal.value:min{by=Deal.key}\nKey:with_namespace(out).maximum=Deal.value:max{by=Deal.key}\nKey:with_namespace(out).average=Deal.value:avg{by=Deal.key}\nKey:with_namespace(out).flags=Deal.flag:count{by=Deal.key}\nKey:with_namespace(out).dependent=Key.total+1\ntq.use('out',{only={'total'}})\nlocal observed_total=Key.total\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     published_body(
         model,
@@ -13,11 +13,11 @@ fn inspect(model: &Model, report: &Value, name: &str) -> Value {
 fn assert_consumer_unchanged(model: &Model, report: &Value) {
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.provider"]),
+        json!(["demo.provider", "demo.model"]),
         "{report}"
     );
-    assert_eq!(report["attempt"]["modules_executed"], 1);
-    assert_eq!(fs::read(model.0.join("consumer-calls")).unwrap(), b"x");
+    assert_eq!(report["attempt"]["modules_executed"], 2);
+    assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
 }
 #[test]
 fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execution() {
@@ -138,17 +138,18 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     // Changing the key type revises the shared group recipe without executing the consumer.
     // The aggregates introduce no declarations for group keys.
     // Pair is explicitly exported, so its name participates in domain rekeying.
-    // The cold build loads one fewer SDK module after removing dimensions/schema.
-    counters(&first, 3, 93, 655, 0);
-    counters(&changed, 1, 30, 381, 29);
-    counters(&changed_key, 1, 40, 514, 36);
-    counters(&failed, 1, 30, 416, 30);
-    counters(&repaired, 1, 31, 416, 30);
+    // The cold build loads one fewer SDK module after removing dimensions/schema
+    // and one more since tables are table.lua and table_inverse.lua.
+    counters(&first, 3, 92, 656, 0);
+    counters(&changed, 2, 30, 382, 29);
+    counters(&changed_key, 2, 40, 515, 36);
+    counters(&failed, 2, 30, 417, 30);
+    counters(&repaired, 2, 31, 417, 30);
     assert_eq!(
         first["attempt"]["write_tables"],
         json!({
             "cells.formulas":91,"cells.refcount":91,"cells.results":91,"cells.users":179,
-            "files":34,"meta":2,"modules":3,"names":72,"names.users":53,
+            "files":35,"meta":2,"modules":3,"names":72,"names.users":53,
             "regions":18,"regions.by_file":18,"scopes":3
         })
     );
@@ -156,19 +157,19 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
         changed["attempt"]["write_tables"],
         json!({
             "cells.formulas":58,"cells.refcount":58,"cells.results":58,"cells.users":134,
-            "files":1,"meta":2,"modules":1,"names":23,"names.users":46
+            "files":1,"meta":2,"modules":2,"names":23,"names.users":46
         })
     );
     assert_eq!(
         changed_key["attempt"]["write_tables"],
         json!({
             "cells.formulas":72,"cells.refcount":74,"cells.results":72,"cells.users":166,
-            "files":1,"meta":2,"modules":2,"names":36,"names.users":53,"regions":18,"regions.by_file":18
+            "files":1,"meta":2,"modules":3,"names":36,"names.users":53,"regions":18,"regions.by_file":18
         })
     );
     let repair_tables = json!({
         "cells.formulas":60,"cells.refcount":63,"cells.results":60,"cells.users":145,
-        "files":1,"meta":2,"modules":1,"names":29,"names.users":52,"regions":2,"regions.by_file":1
+        "files":1,"meta":2,"modules":2,"names":29,"names.users":52,"regions":2,"regions.by_file":1
     });
     assert_eq!(failed["attempt"]["write_tables"], repair_tables);
     assert_eq!(repaired["attempt"]["write_tables"], repair_tables);
@@ -177,7 +178,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
 #[test]
 fn owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover() {
     let provider="local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension();local Row=core.User:with_namespace(core);Row:declare('raw',tq.String)\n--- Main score\nRow.score=Row.raw\n--- Alias score\nRow.alias=Row.raw\nreturn true\n";
-    let consumer="local tq=require('typeql')\ntq.use('core',{only={'alias'}})\nlocal input=tq.namespace('core').User\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal value=input.alias\nlocal lowered=input.alias:lower()\nreturn true\n";
+    let consumer="local tq=require('typeql')\ntq.use('core',{only={'alias'}})\nlocal input=tq.namespace('core').User\n\nlocal value=input.alias\nlocal lowered=input.alias:lower()\nreturn true\n";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -216,7 +217,7 @@ fn owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover()
             );
         }
         assert_eq!(named(&report, "core", "alias"), cell);
-        assert_eq!(fs::read(model.0.join("consumer-calls")).unwrap(), b"x");
+        assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
         let (_, hover) = hover_type(&model, "demo/consumer.lua", consumer, "input.alias");
         assert!(hover.contains(doc) && !hover.contains(main), "{hover}");
         let (_, main_hover) = hover_type(&model, "demo/provider.lua", &source, "Row.score");

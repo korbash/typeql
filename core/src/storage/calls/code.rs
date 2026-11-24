@@ -84,11 +84,7 @@ fn module(db: &Store, name: &str, versions: &mut BTreeMap<String, String>) -> Re
     let module = db
         .module_definition(name)?
         .ok_or_else(|| unavailable(format!("module code unavailable: {name}")))?;
-    if let Some(bindings) = module.binding_addresses() {
-        if !bindings.is_empty() {
-            let hash = format!("{:x}", Sha256::digest(canonical_key(&bindings)?));
-            versions.insert(format!("module:{name}"), hash);
-        }
+    if module.symbolic_output() {
         return Ok(());
     }
     source(db, &module.path, versions)
@@ -109,7 +105,7 @@ fn source(db: &Store, path: &str, versions: &mut BTreeMap<String, String>) -> Re
         file.semantic_hash
             .ok_or_else(|| unavailable("semantic source hash unavailable"))?,
     );
-    for child in policy.value_imports {
+    for child in policy.imports {
         module(db, &child, versions)?;
     }
     Ok(())
@@ -251,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn write_only_code_does_not_disable_memo_or_add_output_files_to_its_key() {
+    fn unrelated_project_files_do_not_enter_an_exported_function_key() {
         let root = std::env::temp_dir().join(format!(
             "typeql-call-code-{}-{}",
             std::process::id(),
@@ -262,7 +258,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("consumer.lua");
-        std::fs::write(&path,"return function() local out=assert(io.open('witness','ab'));out:write('x');out:close();return 1 end\n").unwrap();
+        std::fs::write(&path, "return function() return 1 end\n").unwrap();
         let db = Store::memory().unwrap();
         db.prepare(root.to_str().unwrap(), "engine").unwrap();
         db.file(path.to_str().unwrap()).unwrap();
@@ -288,7 +284,7 @@ mod tests {
             db.source_record(root.join("witness").to_str().unwrap())
                 .unwrap()
                 .is_none(),
-            "write-only outputs are not source inputs"
+            "files the code does not require are not source inputs"
         );
         save_code(true);
         assert!(signature()

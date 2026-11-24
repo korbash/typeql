@@ -25,7 +25,7 @@ describe('Warmup caches',function()
   it('matches construction errors only inside the asserted callback',function()
     scoped_construction_errors()
   end)
-  it('records physical representations and one explicit decoder call',function()
+  it('records physical representations and one explicit inverse call',function()
     local native=require('typeql.native')
     local ns=tq.file_namespace('reverse_builder_item')
     local dimension=tq.dimension()
@@ -35,18 +35,15 @@ describe('Warmup caches',function()
     Item:declare('amount',tq.Number)
     local calls=0
     native.construction_scope(function()
-      local view=dimension:with_namespace(tq.file_namespace('physical_columns'))
-      view.public_id=Item.id
-      view.amount_cents=Item.amount*100
-      local source=view:materialized_as{database='fixture',table='reverse_builder'}
-      Item:from({source=source},function(reads)
+      local source=dimension:materialized_as{database='fixture',table='reverse_builder'}
+      source.PUBLIC_ID=Item.id
+      source.AMOUNT_TENTHS=(Item.amount/10):with_inverse(function(v)
         calls=calls+1
-        local raw=reads.source:with_namespace(source.columns)
-        local out=reads.source:with_namespace(tq.file_namespace('reverse_builder_output'))
-        out.id=raw.public_id
-        out.amount=raw.amount_cents/100
-        return out
-      end,{identity='id'})
+        return v*10
+      end)
+      local tables=tq.file_namespace('physical_tables')
+      tables.REVERSE_BUILDER=source
+      Item:from{tables.REVERSE_BUILDER}
     end)
     expect.equal(calls,1)
   end)

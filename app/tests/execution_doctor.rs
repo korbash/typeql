@@ -70,3 +70,106 @@ fn doctor_prints_each_effective_execution_limit_with_its_source() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn configuration_errors_name_key_and_source_and_affect_only_execution() {
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let root =
+        std::env::temp_dir().join(format!("typeql-execution-shape-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("model.lua"),
+        "local tq=require('typeql');tq.namespace('shape');return true",
+    )
+    .unwrap();
+    let library = serde_json::to_string(sdk).unwrap();
+    let descriptor = |execution: &str| {
+        fs::write(
+            root.join("typeql.json"),
+            format!(r#"{{"library":{library},"entrypoint":"model","execution":{execution}}}"#),
+        )
+        .unwrap();
+    };
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
+            .arg("check")
+            .current_dir(&root)
+            .env("TYPEQL_SELECTED_LAUNCHER", "test")
+            .env("TYPEQL_STORE_FILE", ":memory:")
+            .env("TYPEQL_EXPLORER_AUTOSTART", "0")
+            .env("TYPEQL_EDITOR_BRIDGE", "0")
+            .env_remove("TYPEQL_ROOT")
+            .output()
+            .unwrap()
+    };
+    let rows = "Некорректная настройка execution.max_rows (typeql.json): ожидается целое число от 1 до 100000";
+    for (execution, expected) in [
+        (r#"{"max_rows":"10"}"#, rows),
+        (r#"{"max_rows":null}"#, rows),
+        (r#"{"max_rows":2000.0}"#, rows),
+        (r#"{"max_rows":1e3}"#, rows),
+        (r#"{"max_rows":18446744073709551616}"#, rows),
+        // A typeql.json error is reported even when the environment overrides the key.
+        (r#"{"attempts":0}"#, "Некорректная настройка execution.attempts (typeql.json): ожидается целое число от 1 до 10"),
+        (
+            r#"{"retries":3}"#,
+            "Неизвестная настройка execution.retries (typeql.json): допустимы statement_timeout_seconds, wait_timeout_seconds, request_timeout_seconds, attempts, max_rows",
+        ),
+        (r#"[120]"#, "Некорректная настройка execution (typeql.json): ожидается объект"),
+        (
+            r#"{"max_rows":10,"max_rows":20}"#,
+            "Повторная настройка execution.max_rows (typeql.json)",
+        ),
+    ] {
+        descriptor(execution);
+        assert_eq!(
+            doctor(&root, &[("SNOWFLAKE_ATTEMPTS", "2")]),
+            (1, json!({"error": expected})),
+            "{execution}"
+        );
+        let checked = check();
+        assert_eq!(
+            checked.status.code(),
+            Some(0),
+            "{execution}: {}",
+            String::from_utf8_lossy(&checked.stderr)
+        );
+    }
+    descriptor("{}");
+    let invalid_rows = "Некорректная настройка SNOWFLAKE_MAX_ROWS (.env.local): ожидается целое число от 1 до 100000";
+    for (content, expected) in [
+        (&b"SNOWFLAKE_MAX_ROWS=+50\n"[..], invalid_rows),
+        (b"SNOWFLAKE_MAX_ROWS=00050\n", invalid_rows),
+        (
+            b"SNOWFLAKE_MAX_ROWS=\"12\n",
+            "Не удалось прочитать .env.local: незакрытая кавычка \" в значении SNOWFLAKE_MAX_ROWS (строка 1)",
+        ),
+        (
+            b"SNOWFLAKE_USER=caf\xe9\n",
+            "Не удалось прочитать .env.local: файл не в кодировке UTF-8",
+        ),
+    ] {
+        fs::write(root.join(".env.local"), content).unwrap();
+        assert_eq!(
+            doctor(&root, &[]),
+            (1, json!({"error": expected})),
+            "{}",
+            String::from_utf8_lossy(content)
+        );
+    }
+    fs::write(root.join(".env.local"), "SNOWFLAKE_MAX_ROWS=50\n").unwrap();
+    assert_eq!(
+        doctor(&root, &[]).1["max_rows"],
+        json!({"value": 50, "source": ".env.local"})
+    );
+    fs::remove_file(root.join(".env.local")).unwrap();
+    fs::create_dir(root.join(".env.local")).unwrap();
+    assert_eq!(
+        doctor(&root, &[]),
+        (
+            1,
+            json!({"error": "Не удалось прочитать .env.local: это каталог, а не файл"})
+        )
+    );
+    fs::remove_dir_all(root).unwrap();
+}

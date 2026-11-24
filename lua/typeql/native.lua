@@ -31,9 +31,25 @@ local function failure(message,code)
   if not code then return message end
   return setmetatable({message=message,cause=message,code=code},error_mt)
 end
+-- Text of an arbitrary error value; a table address would make it nondeterministic.
+local function error_text(value)
+  local kind=type(value)
+  if kind=='string' or kind=='number' then return tostring(value) end
+  local metatable=getmetatable(value)
+  if type(metatable)=='table' and rawget(metatable,'__tostring') then return tostring(value) end
+  if kind=='userdata' then return tostring(value) end
+  return '(error object is a '..kind..' value)'
+end
+-- Runs at the failing frame: a message without a source position (error({}),
+-- error(nil), level 0) is located at the innermost model frame.
 function M.capture_failure(value)
   if getmetatable(value)==error_mt then return value end
-  local message=tostring(value)
+  local message=error_text(value)
+  if not message:match('^[^\n]-%.lua:%d+: ') then
+    local scope=package.loaded['typeql.dimensions.scope']
+    local where=scope and scope.location()
+    if where and where.path~='<runtime>' then message=where.path..':'..where.line..': '..message end
+  end
   return setmetatable({cause=message,message=debug.traceback(message,2),original=value},error_mt)
 end
 function M.error_cause(value) return getmetatable(value)==error_mt and value.cause or tostring(value) end
@@ -42,6 +58,11 @@ function M.error_value(value)
   return value
 end
 M.execute_code=native.execute_code
+-- Valid UTF-8 of bounded size: user error values may be arbitrary bytes.
+M.diagnostic_text=native.diagnostic_text
+-- Each module execution has its own Lua instruction budget (semantics §3.3).
+M.budget_enter=native.budget_enter
+M.budget_leave=native.budget_leave
 M.project_chunk=native.project_chunk
 M.method_construction=native.method_construction
 M.node_reference=native.node_reference;M.reference_generation=native.reference_generation
@@ -192,6 +213,7 @@ function M.nominal_references(send)
           channel.append{kind='sdk',name='unpublished_dimension',ref=root.ref,location=root.location}
         else
           waiting[root.ref]=nil
+          if root.unpublished then channel.append(root.unpublished()) end
         end
       end
     end

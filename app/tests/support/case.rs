@@ -3,7 +3,7 @@ use super::*;
 fn provider(offset: u32, kind: &str) -> String {
     format!("local tq=require('typeql');local ns=tq.namespace('cases');ns.User=tq.dimension();ns.Bot=tq.dimension(ns.User);ns.Contact=tq.dimension();ns.Bot:with_namespace(ns):declare('owner',ns.Contact);ns.User:with_namespace(ns):declare('contact',ns.Contact);ns.Contact:with_namespace(ns):declare('email',tq.String);ns.User:with_namespace(ns):declare('flag',tq.Bool|nil);ns.Bot:with_namespace(ns):declare('only',tq.True);ns.User:with_namespace(ns):declare('amount',tq.Number);ns.Bot:with_namespace(ns):declare('raw',tq.{kind});tq.use('cases');ns.Bot:with_namespace(ns).value=ns.Bot.raw+{offset};return true")
 }
-const CONSUMER:&str="local tq=require('typeql');tq.use('cases');local User=tq.namespace('cases').User;local Bot=tq.namespace('cases').Bot;local f=assert(io.open('case-calls','ab'));f:write('x');f:close();local out=User:with_namespace(tq.namespace('case_out'));out.email=User:case{{User:is(Bot),Bot.owner.email},default=User.contact.email};out.value=User:case{{User:is(Bot),Bot.value},default=0};out.scalar=User:case{{User.flag,User.amount},default=0};out.false_key=User:case{{false,99},{User.flag:is(tq.False),0},{User.flag:is(tq.True),1},default=2};out.missing=User:case{{User.flag}};out.partial=User:case{{Bot.only,1}};tq.namespace('case_out').defined=tq.one_of{User.flag,User.amount,User.flag};tq.namespace('case_out').empty=tq.one_of{User.flag:choose(nil,nil),User.flag:choose(nil,nil)};return true";
+const CONSUMER:&str="local tq=require('typeql');tq.use('cases');local User=tq.namespace('cases').User;local Bot=tq.namespace('cases').Bot;local out=User:with_namespace(tq.namespace('case_out'));out.email=User:case{{User:is(Bot),Bot.owner.email},default=User.contact.email};out.value=User:case{{User:is(Bot),Bot.value},default=0};out.scalar=User:case{{User.flag,User.amount},default=0};out.false_key=User:case{{false,99},{User.flag:is(tq.False),0},{User.flag:is(tq.True),1},default=2};out.missing=User:case{{User.flag}};out.partial=User:case{{Bot.only,1}};tq.namespace('case_out').defined=tq.one_of{User.flag,User.amount,User.flag};tq.namespace('case_out').empty=tq.one_of{User.flag:choose(nil,nil),User.flag:choose(nil,nil)};return true";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     published_body(
         model,
@@ -21,7 +21,7 @@ fn saved(model: &Model, report: &Value) {
             .contains(&json!("demo.consumer")),
         "{report}"
     );
-    assert_eq!(fs::read(model.0.join("case-calls")).unwrap(), b"x");
+    assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
 }
 #[test]
 fn case_narrowing_keeps_the_receiver_domain_and_repairs_saved_names_without_consumer_lua() {

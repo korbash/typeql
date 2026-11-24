@@ -57,7 +57,7 @@ fn private_engine_commit_keeps_the_saved_publication() {
     let (root, host) = fixture();
     drop(host);
     let workspace = fixture_workspace(root.clone());
-    let mut state = State::new(workspace.clone(), None).unwrap();
+    let mut state = State::new(workspace.clone()).unwrap();
     state.start_rebuild().unwrap();
     let snapshot =
         crate::inputs::Snapshot::scan(&workspace.root, Some(&workspace.library), &[], None, &[])
@@ -84,7 +84,7 @@ fn private_engine_commit_keeps_the_saved_publication() {
             engine: Some(id),
             binding: None,
             builder: false,
-            script: Some(ScriptEnvironment::Inherited),
+            script: true,
             handshake: true,
             aborted: false,
             cancel: Default::default(),
@@ -124,7 +124,7 @@ fn another_session_cannot_finish_the_rebuild_unit() {
     let (root, host) = fixture();
     drop(host);
     let workspace = fixture_workspace(root.clone());
-    let mut state = State::new(workspace, None).unwrap();
+    let mut state = State::new(workspace).unwrap();
     state.start_rebuild().unwrap();
     for session in [2, 3] {
         state.sessions.insert(
@@ -133,7 +133,7 @@ fn another_session_cannot_finish_the_rebuild_unit() {
                 engine: Some(1),
                 binding: None,
                 builder: true,
-                script: None,
+                script: false,
                 handshake: true,
                 aborted: false,
                 cancel: Default::default(),

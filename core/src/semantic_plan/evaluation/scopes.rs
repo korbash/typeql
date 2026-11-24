@@ -79,21 +79,23 @@ impl Evaluator {
             .map(|(_, name)| name)
             .collect::<std::collections::BTreeSet<_>>();
         let mut unknown = Vec::new();
-        for view in &import.views {
-            let listed = [
-                ("only", view.only.iter().flatten().collect::<Vec<_>>()),
-                ("hide", view.hide.iter().collect()),
-                ("rename", view.rename.keys().collect()),
-            ];
-            for (option, names) in listed {
-                for name in names.into_iter().filter(|name| !available.contains(*name)) {
-                    unknown.push((option.to_owned(), name.clone()));
-                }
-            }
+        // Earlier steps were checked at their own creating calls.
+        let (newest, earlier) = import.views.split_last().ok_or("empty namespace view")?;
+        for view in earlier {
             available = available
                 .iter()
                 .filter_map(|name| view.name(name))
                 .collect();
+        }
+        let listed = [
+            ("only", newest.only.iter().flatten().collect::<Vec<_>>()),
+            ("hide", newest.hide.iter().collect()),
+            ("rename", newest.rename.keys().collect()),
+        ];
+        for (option, names) in listed {
+            for name in names.into_iter().filter(|name| !available.contains(*name)) {
+                unknown.push((option.to_owned(), name.clone()));
+            }
         }
         let mut result = formula.clone();
         if let Operation::ImportOptions { unknown: slot, .. } = &mut result.operation {

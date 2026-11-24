@@ -1,3 +1,4 @@
+use crate::executions::{wait_worker_running, worker_units};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -19,12 +20,15 @@ fn cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests() {
         json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
     )
     .unwrap();
-    fs::write(root.join("demo/model.lua"), "local f=assert(io.open('running','w')); f:write('x'); f:close(); local last=os.clock();while true do if os.clock()-last>0.05 then local tick=assert(io.open('heartbeat','w'));tick:write(os.clock());tick:close();last=os.clock() end end").unwrap();
+    fs::write(
+        root.join("demo/model.lua"),
+        "local n=0 while true do n=n+1 end",
+    )
+    .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
         .arg("--stdio")
         .current_dir(&root)
         .env("TYPEQL_SELECTED_LAUNCHER", "test")
-        .env("TYPEQL_LSP_TRUST_PROJECT", "1")
         .env("TYPEQL_EXPLORER_AUTOSTART", "0")
         .env("TYPEQL_EDITOR_BRIDGE", "0")
         .env_remove("TYPEQL_ROOT")
@@ -66,11 +70,7 @@ fn cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests() {
             &json!({"id":2,"method":"typeql/explorer","params":params}),
         )
         .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !root.join("running").exists() {
-            assert!(Instant::now() < deadline, "worker did not start user code");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let started = wait_worker_running(&root, "module", Duration::from_secs(10));
         write_message(
             &mut input,
             &json!({"id":3,"method":"typeql/explorer","params":params}),
@@ -95,23 +95,31 @@ fn cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests() {
             cancelled.push(reply["id"].clone());
         }
         assert!(cancelled.contains(&json!(2)) && cancelled.contains(&json!(3)));
-        // The independent saved builder is still running after both requests
-        // were cancelled. A later request waits for it rather than rebuilding.
+        // Nobody waits for the rebuild any more: the owner interrupts its Lua
+        // (semantics §3.3), long before the execution budget would end it.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let units = loop {
+            let units = worker_units(&root, "module");
+            if units.len() > started {
+                break units;
+            }
+            assert!(Instant::now() < deadline, "cancelled rebuild kept running");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            units[started - 1..],
+            [None, Some("TypeQL request cancelled".to_owned())]
+        );
+        // A later request starts the interrupted rebuild again.
         write_message(
             &mut input,
             &json!({"id":4,"method":"typeql/explorer","params":params}),
         )
         .unwrap();
-        let heartbeat = root.join("heartbeat");
-        let before = fs::read(&heartbeat).unwrap_or_default();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while fs::read(&heartbeat).unwrap_or_default() == before {
-            assert!(
-                Instant::now() < deadline,
-                "saved builder stopped after request cancellation"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        assert_eq!(
+            wait_worker_running(&root, "module", Duration::from_secs(10)),
+            started + 2
+        );
         write_message(
             &mut input,
             &json!({"id":5,"method":"shutdown","params":null}),

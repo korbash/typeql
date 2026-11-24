@@ -214,6 +214,13 @@ pub(super) fn source_covers(
             return Ok(true);
         }
     }
+    // A filter whose predicate is proven true keeps its whole input, as in
+    // `Emailed & User` for `Emailed ⊆ User`.
+    if let Source::Filter { input, predicate } = domain {
+        if constant(predicate) == Some(true) && source_covers(input, receiver, upper)? {
+            return Ok(true);
+        }
+    }
     if let (Some((input, key)), Some((candidate, other_key))) =
         (domain.observed_key(), receiver.observed_key())
     {
@@ -573,5 +580,47 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
                 )?))
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
+
+    fn literal(value: bool) -> Expr {
+        Expr::Node(Box::new(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Literal {
+                value: value.into(),
+            },
+        }))
+    }
+
+    /// Review 7, 5.11: `Emailed & User` filters Emailed by a predicate that
+    /// is proven true, so the intersection equals Emailed in both directions.
+    #[test]
+    fn a_filter_proven_true_equals_its_input() {
+        let user = Type::Base(BaseIdentity::Declared(NominalDeclKey {
+            namespace: "shop".into(),
+            name: "User".into(),
+        }));
+        let emailed = Source::Filter {
+            input: Box::new(Source::Nominal {
+                domain: user.clone(),
+            }),
+            predicate: Expr::Input(CellId::fixture("email-defined")),
+        };
+        let both = Source::Filter {
+            input: Box::new(emailed.clone()),
+            predicate: literal(true),
+        };
+        assert!(source_covers(&emailed, &both, Some(&user)).unwrap());
+        assert!(source_covers(&both, &emailed, Some(&user)).unwrap());
+        let none = Source::Filter {
+            input: Box::new(emailed.clone()),
+            predicate: literal(false),
+        };
+        assert!(!source_covers(&none, &emailed, Some(&user)).unwrap());
     }
 }

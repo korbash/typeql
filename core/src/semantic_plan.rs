@@ -7,6 +7,7 @@ pub(crate) mod aggregate;
 pub(crate) mod application;
 pub(crate) mod basic;
 pub(crate) mod dates;
+pub(crate) mod depth;
 pub(crate) mod domains;
 pub(crate) mod evaluation;
 pub(crate) mod identity;
@@ -136,7 +137,12 @@ pub(crate) fn binary(
             crate::metrics::require_kind(kind, &[accepted], &operand.dtype, name)?;
         }
     }
-    let nullable = left.nullable || right.nullable;
+    let mut nullable = left.nullable || right.nullable;
+    // `x / 0 = null`: the result includes Null unless the divisor is
+    // proven nonzero (§3.4).
+    if operator == Operator::Divide && !nonzero(&right.value_type, types)? {
+        nullable = true;
+    }
     let returns = if let Some(plan) = &temporal {
         plan.returns.clone()
     } else {
@@ -216,6 +222,20 @@ pub(crate) fn binary(
         returns,
         nullable,
     })
+}
+
+/// Whether no value of this type is zero. A union or another set without
+/// one scalar carrier is not proven nonzero.
+fn nonzero(dtype: &Type, types: &crate::temporal::Types) -> Result<bool, crate::CoreError> {
+    let value = dtype.without_null(types.require("Null")?)?;
+    let carrier = match value.set_node() {
+        Some(crate::sets::Node::Literal { primitive, .. }) => primitive.carrier(),
+        _ => value.carrier(),
+    };
+    if !matches!(carrier, Type::Base(_)) {
+        return Ok(false);
+    }
+    value.disjoint(&carrier.literal(&crate::datum::Datum::Integer(0))?)
 }
 
 #[cfg(test)]

@@ -102,6 +102,49 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
                 None => raw.clone(),
             },
         ),
+        Check::Carrier(crate::membership::Carrier::Unit) => {
+            total(Expr::call("is_unit_key", vec![raw.clone()]))
+        }
+        Check::Carrier(carrier) => {
+            let tag = || Expr::call("typeof", vec![Expr::call("to_variant", vec![raw.clone()])]);
+            let mut parts = carrier
+                .sql_types()
+                .iter()
+                .map(|name| equal(tag(), literal((*name).into())));
+            let first = parts.next().ok_or("carrier has no SQL type")?;
+            parts.fold(first, |left, right| {
+                node(Expression {
+                    meta: Metadata::default(),
+                    kind: ExpressionKind::Boolean {
+                        operator: Operator::Or,
+                        left,
+                        right,
+                    },
+                })
+            })
+        }
+        Check::Guarded(guard, check) => {
+            // Inside its carrier the VARIANT value is read as that scalar.
+            use crate::membership::Carrier;
+            let value = match guard.as_ref() {
+                Check::Carrier(Carrier::String) => Expr::call("to_varchar", vec![raw.clone()]),
+                Check::Carrier(Carrier::Number) => Expr::call("to_double", vec![raw.clone()]),
+                Check::Carrier(Carrier::Instant) => {
+                    Expr::call("to_timestamp_tz", vec![raw.clone()])
+                }
+                _ => raw.clone(),
+            };
+            node(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Case {
+                    branches: vec![crate::formula::Branch {
+                        when: build(guard, raw, populations)?,
+                        then_value: build(check, &value, populations)?,
+                    }],
+                    default: literal(false.into()),
+                },
+            })
+        }
         Check::Lookup(target) => {
             let population = populations
                 .iter()

@@ -55,14 +55,6 @@ impl Lsp {
         } else {
             source
         };
-        let source = if restricted {
-            source.replace(
-                "local f=assert(io.open('builds','a'));f:write('x');f:close();",
-                "",
-            )
-        } else {
-            source
-        };
         fs::write(root.join("demo/model.lua"), source).unwrap();
         Self::connect(root, restricted)
     }
@@ -177,15 +169,8 @@ impl Lsp {
         assert!(reply.get("error").is_none(), "{reply}");
         reply
     }
-    pub(super) fn wait_file(&self, name: &str) {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while !matches!(fs::read(self.root.join(name)),Ok(bytes) if !bytes.is_empty()) {
-            assert!(Instant::now() < deadline, "missing {name}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
     pub(super) fn builds(&self) -> usize {
-        fs::read(self.root.join("builds")).unwrap_or_default().len()
+        crate::executions::module_executions(&self.root, "demo.model")
     }
     pub(super) fn stop(&mut self) {
         self.send(json!({"id":99,"method":"shutdown","params":null}));
@@ -236,13 +221,17 @@ impl Drop for Lsp {
         }
     }
 }
+/// `delay` keeps the build busy for about that many seconds or longer. Model
+/// code has no clock (semantics §3.3): each round copies a megabyte in one Lua
+/// instruction, far below the execution budget.
 pub(super) fn model(delay: f64, dtype: &str) -> String {
     let delay = if delay == 0.0 {
         String::new()
     } else {
-        format!("local until_time=os.clock()+{delay};while os.clock()<until_time do end;")
+        let rounds = (delay * 300.0).ceil();
+        format!("for i=1,{rounds} do local s=string.rep('x',1048576) end;")
     };
-    format!("local tq=require('typeql');\ntq.use('demo')\nlocal f=assert(io.open('builds','a'));f:write('x');f:close();{delay}\nlocal ns=tq.namespace('demo');ns.Item=tq.dimension()\nns.Item:with_namespace(ns):declare('field',tq.{dtype})\nlocal field=ns.Item.field\nreturn true\n")
+    format!("local tq=require('typeql');\ntq.use('demo')\n{delay}\nlocal ns=tq.namespace('demo');ns.Item=tq.dimension()\nns.Item:with_namespace(ns):declare('field',tq.{dtype})\nlocal field=ns.Item.field\nreturn true\n")
 }
 
 pub(super) fn string_hover(reply: &Value) {

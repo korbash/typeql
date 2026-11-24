@@ -112,8 +112,21 @@ impl Workspace {
         Err("typeql.json project redirects form a cycle".into())
     }
     /// The `execution` section of the resolved project's `typeql.json`.
+    /// Errors inside the section are left to the limits resolution, except a
+    /// repeated key, which the parsed value no longer shows.
     pub fn execution(&self) -> Result<Option<serde_json::Value>, String> {
-        Ok(descriptor(&self.root.join("typeql.json"))?.execution)
+        let path = self.root.join("typeql.json");
+        let execution = descriptor(&path)?.execution;
+        if execution.is_some() {
+            let source = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if let Some(key) = contract::first_duplicate_key(&String::from_utf8_lossy(&source)) {
+                return Err(format!(
+                    "Повторная настройка {} (typeql.json)",
+                    key.join(".")
+                ));
+            }
+        }
+        Ok(execution)
     }
     pub fn discover() -> Result<Self, String> {
         if let Some(root) = std::env::var_os("TYPEQL_ROOT") {

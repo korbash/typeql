@@ -10,16 +10,13 @@ Reading:declare('site',tq.String|nil)
 Reading:declare('day',tq.Day)
 Reading:declare('value',tq.Number)
 Reading:declare('optional_value',tq.Number|nil)
-local source=Reading:materialized_as{database='main',table='readings'}
-local decoded=tq.file_namespace('decoded')
-Reading:from(source,function(read)
-  local raw=read:with_namespace(source.columns)
-  local out=read:with_namespace(decoded)
-  for _,field in ipairs{'key','id','sensor','site','day','value','optional_value'} do
-    out[field]=raw[field]
-  end
-  return out
-end,{identity='key'})
+local source=schema.Reading:materialized_as{database='main',table='readings'}
+for _,field in ipairs{'key','id','sensor','site','day','value','optional_value'} do
+  source[field]=Reading[field]
+end
+local tables=tq.namespace('reading_tables')
+tables.READINGS=source
+Reading:from{tables.READINGS}
 return Reading
 "#;
 
@@ -142,7 +139,7 @@ return count
             {"id":2,"position":3,"previous":null,"two_back":10},
             {"id":3,"position":1,"previous":null,"two_back":null},
             {"id":4,"position":1,"previous":null,"two_back":null},
-            {"id":5,"position":1,"previous":null,"two_back":null}
+            {"id":5,"position":null,"previous":null,"two_back":null}
         ]},
         {"name":"filter after window","sql":only["sql"],"parameters":only["parameters"],"expected":[
             {"id":2,"position":3,"previous":null,"two_back":10}

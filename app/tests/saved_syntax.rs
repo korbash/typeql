@@ -9,8 +9,8 @@ ns.Item=tq.dimension();local Item=ns.Item\n\
 Item:declare('id',tq.Number,{inverse=true})\n\
 Item:declare('field',tq.String)\n\
 local view=ns:only{'id','field'};local target=Item:with_namespace(view)\n\
-local source=target:materialized_as{database='main',table='items'}\n\
-target:from(source,function(read) local raw=read:with_namespace(source.columns);local out=read:with_namespace(tq.file_namespace('decoded'));out.id=raw.id;out.field=raw.field;return out end,{identity='id'})\n";
+local source=ns.Item:materialized_as{database='main',table='items'};source.id=source.id;source.field=source.field\n\
+tq.namespace('dwh').ITEMS=source;target:from{tq.namespace('dwh').ITEMS}\n";
 const READER: &str = "local tq=require('typeql')\n\
 local ns=tq.use('bad');tq.set_default_namespace(ns)\n\
 local Item=ns.Item;local i=Item\n\
@@ -147,10 +147,15 @@ fn saved_syntax_reaches_graph_users_and_editor_queries_with_the_current_span() {
                 .values()
                 .flat_map(|row| row.as_array().unwrap())
                 .collect::<Vec<_>>();
-            let expected = if module == "demo.reader" { 2 } else { 1 };
+            // The entry point requires the broken module, so it executes again
+            // and stops there (§4.3): like a cold build, it never reaches
+            // demo.reader, which therefore has no declarations of its own.
+            if module == "demo.reader" {
+                assert!(candidates.is_empty(), "{module}: {errors}");
+                continue;
+            }
             assert!(
-                candidates.len() >= expected
-                    && candidates.iter().all(|row| row["message"] == cause),
+                !candidates.is_empty() && candidates.iter().all(|row| row["message"] == cause),
                 "{module}: {errors}"
             );
         }
@@ -177,7 +182,8 @@ fn saved_syntax_reaches_graph_users_and_editor_queries_with_the_current_span() {
     crate::diagnostic_messages::assert_cli_model_error(
         lsp.cli("check"),
         lsp.cli("sql"),
-        &[cause.as_str().unwrap(); 5],
+        // demo.reader is not reached (§4.3), so it adds no inherited error.
+        &[cause.as_str().unwrap(); 4],
     );
 
     let workspace = typeql_lsp::workspace::Workspace::load(&lsp.root).unwrap();
@@ -194,7 +200,7 @@ fn saved_syntax_reaches_graph_users_and_editor_queries_with_the_current_span() {
     assert!(
         repaired["result"]["contents"]["value"]
             .as_str()
-            .is_some_and(|text| text.contains("false | true")),
+            .is_some_and(|text| text.contains("**metric:** [`Bool`]")),
         "{repaired}"
     );
     for (id, module) in [

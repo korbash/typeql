@@ -11,12 +11,8 @@ local function base(namespace, table_name)
   Fact:declare('id', tq.Number, {inverse=true})
   Fact:declare('amount', tq.Number)
   Fact:declare('optional', tq.Bool | nil)
-  local source = Fact:materialized_as{database='fixture',table=table_name}
-  fixture.bind(Fact, {namespace=namespace,source=source}, function(out, raw)
-    out.id = raw.id
-    out.amount = raw.amount
-    out.optional = raw.optional
-  end)
+  Fact:from{fixture.table(schema.Fact, Fact, namespace .. '.tables', 'Facts',
+    {table=table_name}, {{'id'}, {'amount'}, {'optional'}})}
   return Fact, schema.Fact
 end
 
@@ -59,10 +55,7 @@ tq.use(tags)
 tags.Tag = tq.dimension()
 local Tag = tags.Tag:with_namespace(tags)
 Tag:declare('label', tq.String, {inverse=true})
-local tag_source = tq.catalog{schema=Tag, rows={{label='tag'}}}
-fixture.bind(Tag, {namespace='sql.union.tags',source=tag_source}, function(out, raw)
-  out.label = raw.label
-end, 'label')
+Tag:from{fixture.rows(tags.Tag, Tag, 'sql.union.tables', 'Tags', {{label='tag'}}, {{'label'}})}
 
 local grid = tq.product{item=first_base,tag=tags.Tag}
 tags:with_fields_in(tq.file_namespace("grid_fields")).Grid = grid
@@ -75,10 +68,7 @@ query('empty_projection', overlap, {})
 tags.Letter = tq.dimension()
 local Letter = tags.Letter:with_namespace(tags)
 Letter:declare('id', tq.String, {inverse=true})
-local letters = tq.catalog{schema=Letter,rows={{id='a'},{id='b'},{id='c'}}}
-fixture.bind(Letter, {namespace='sql.union.letters',source=letters}, function(out,raw)
-  out.id = raw.id
-end)
+Letter:from{fixture.rows(tags.Letter, Letter, 'sql.union.tables', 'Letters', {{id='a'},{id='b'},{id='c'}}, {{'id'}})}
 local ab = Letter:filter(Letter.id:lte('b'))
 local bc = Letter:filter(Letter.id:gte('b'))
 local finite = tq.one_of{ab,bc}

@@ -1,22 +1,28 @@
 local tq=require('typeql')
 local M={}
 
--- Bind a fixture whose columns already have the selected logical names.
-function M.bind(row, fields, table_name, rows)
+-- Store `dimension` in a table (or a catalog of `rows`, keyed by field names)
+-- whose columns are the upper-case field names holding the metrics of the
+-- same names read through `view`; publish it as saved_tables.TABLE and recover
+-- the view from it.
+function M.bind(dimension, view, fields, table_name, rows)
   local source
   if rows then
-    source=tq.catalog{schema=row,name=table_name,rows=rows}
+    local records={}
+    for i,row in ipairs(rows) do
+      local record={}
+      for field,value in pairs(row) do record[field:upper()]=value end
+      records[i]=record
+    end
+    source=tq.catalog{schema=dimension,rows=records}
   else
-    source=row:materialized_as{database='fixture',table=table_name}
+    source=dimension:materialized_as{database='fixture',table=table_name}
   end
-  local decoded=tq.file_namespace(table_name..'_decoder')
-  row:from(source,function(read)
-    local raw=read:with_namespace(source.columns)
-    local out=read:with_namespace(decoded)
-    for _,field in ipairs(fields) do out[field]=raw[field] end
-    return out
-  end,{identity='id'})
-  return source
+  for _,field in ipairs(fields) do source[field:upper()]=view[field] end
+  local tables=tq.namespace('saved_tables')
+  tables[table_name]=source
+  view:from{tables[table_name]}
+  return tables[table_name]
 end
 
 return M

@@ -9,6 +9,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use typeql_core::read_model::{InspectTarget, Inspection};
 
+#[path = "../../tests/support/executions.rs"]
+mod executions;
+
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone)]
 struct EditorFixture {
@@ -120,7 +123,7 @@ impl Fixture {
             r#"
 local tq = require("typeql")
 local field_type = require("external")
-local count = io.open("builds", "a"); count:write("x"); count:close()
+
 print("builder diagnostic")
 local ns=tq.namespace('fixture')
 ns.Model=tq.dimension()
@@ -135,7 +138,7 @@ return true
     }
 
     fn builds(&self) -> usize {
-        fs::read(self.root.join("builds")).unwrap().len()
+        executions::module_executions(&self.root, "sample.project")
     }
 
     fn hover(&self, worker: &mut Worker, source: &str, saved_inputs: Value) -> Value {
@@ -748,7 +751,7 @@ fn saved_failure_before_late_import_keeps_original_cause_and_repairs() {
     ] {
         let fixture = Fixture::new();
         let path = fixture.root.join("lua/sample/project.lua");
-        let valid = "local count=assert(io.open('builds','a'));count:write('x');count:close()\nlocal tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension()\nlocal Row=ns.Model:with_namespace(ns);Row:declare('field',tq.String)\nRow.applied=ns.Model.field\ntq.use(ns)\ntq.use(ns,{only={'field'}})\nreturn true\n";
+        let valid = "\nlocal tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension()\nlocal Row=ns.Model:with_namespace(ns);Row:declare('field',tq.String)\nRow.applied=ns.Model.field\ntq.use(ns)\ntq.use(ns,{only={'field'}})\nreturn true\n";
         fs::write(&path, valid).unwrap();
         let mut worker = fixture.worker();
         let initial = fixture.hover_at(
@@ -814,8 +817,8 @@ fn repaired_disk_module_is_not_poisoned_by_previous_wave_failure() {
     assert_eq!(
         rebuilt["errors"],
         json!([
+            // One cause, reported once at its origin.
             {"code":"module_failure","line":1,"message":"broken module","path":crate::platform::normalized(&path)},
-            {"code":"module_failure","line":1,"message":"broken module","path":crate::platform::normalized(&fixture.root.join("lua/sample/project.lua"))}
         ]),
         "{rebuilt}"
     );
@@ -871,7 +874,8 @@ fn dynamic_require_failure_tracks_the_current_cause_while_other_modules_advance(
         for path in [&child, &independent] {
             publish_saved_change(&worker, path).unwrap();
         }
-        let diagnostics = diagnostic(&mut worker, &fixture.root, &consumer);
+        // The cause is reported once, at its origin in the required file.
+        let diagnostics = diagnostic(&mut worker, &fixture.root, &child);
         assert_eq!(
             diagnostics["items"]
                 .as_array()
@@ -887,12 +891,12 @@ fn dynamic_require_failure_tracks_the_current_cause_while_other_modules_advance(
             "lua/sample/z_independent.lua",
             "observed=ns.Row.field",
         );
-        let expected = if dtype == "Bool" {
-            "false | true"
-        } else {
-            dtype
-        };
-        assert!(hover.to_string().contains(expected), "{hover}");
+        assert!(
+            hover
+                .to_string()
+                .contains(&format!("**metric:** [`{dtype}`]")),
+            "{hover}"
+        );
     }
 
     fs::write(&child, "return 'Number'").unwrap();
@@ -1302,32 +1306,6 @@ fn reuses_project_and_invalidates_disk_dependencies_even_at_the_same_length() {
 }
 
 #[test]
-fn saved_user_byte_reads_invalidate_after_function_metadata_scans() {
-    let fixture = Fixture::new();
-    let path = fixture.root.join("lua/sample/project.lua");
-    let source = fs::read_to_string(&path).unwrap().replace(
-            "local field_type = require(\"external\")",
-            "local f=assert(io.open('external.lua','r'));local field_type=f:read('*a'):match(\"'(%w+)'\");f:close()",
-        );
-    fs::write(&path, source).unwrap();
-    let mut worker = fixture.worker();
-    let first = fixture.hover(&mut worker, SOURCE, json!([]));
-    assert!(first["contents"]["value"]
-        .as_str()
-        .unwrap()
-        .contains("String"));
-    let before = fixture.builds();
-    fs::write(fixture.root.join("external.lua"), "return 'Number'").unwrap();
-    publish_saved_change(&worker, &fixture.root.join("external.lua")).unwrap();
-    let second = fixture.hover(&mut worker, SOURCE, json!([]));
-    assert!(second["contents"]["value"]
-        .as_str()
-        .unwrap()
-        .contains("Number"));
-    assert_eq!(fixture.builds(), before + 1);
-}
-
-#[test]
 fn opening_and_closing_saved_builders_preserves_the_graph() {
     for directory in ["lua/sample", "sample"] {
         let fixture = Fixture::new();
@@ -1494,7 +1472,7 @@ fn editing_a_required_module_refreshes_declarations() {
         result["contents"]["value"]
             .as_str()
             .unwrap_or("")
-            .contains("true"),
+            .contains("**metric:** [`Bool`]"),
         "{result}"
     );
     let trivia = format!("-- moved declaration\n{edited}");
@@ -1559,7 +1537,7 @@ fn unchanged_module_constructors_reuse_saved_cell_outputs() {
         hover["contents"]["value"]
             .as_str()
             .unwrap_or("")
-            .contains("false | true"),
+            .contains("**metric:** [`Bool`]"),
         "{hover}"
     );
 }

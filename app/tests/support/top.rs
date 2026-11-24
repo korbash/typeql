@@ -119,11 +119,12 @@ fn saved_top_ranks_summed_categories_and_labels_every_original_row() {
     };
     let query = |name: &str, compiled: &Value, expected: Value| json!({"name":name,"sql":compiled["sql"],"parameters":compiled["parameters"],"expected":expected});
     let fixture = json!({"tables":window_tables(),"queries":[
-        query("sensor buckets", &grouped, json!([group("s1",40),group("Other",15)])),
-        query("sensor cube", &cube, json!([rollup(Some("s1"),40),rollup(Some("Other"),15),rollup(None,55)])),
+        // A reading without a sensor keeps a null bucket (strict top) and leaves the groups.
+        query("sensor buckets", &grouped, json!([group("s1",40),group("Other",10)])),
+        query("sensor cube", &cube, json!([rollup(Some("s1"),40),rollup(Some("Other"),10),rollup(None,50)])),
         query("missing category keys leave the cube", &no_bucket, json!([rollup(Some("s1"),40),rollup(None,40)])),
         query("rank on filtered input", &filtered_input, json!([
-            {"key":13,"bucket":"s2"},{"key":14,"bucket":"Other"},{"key":15,"bucket":"Other"}
+            {"key":13,"bucket":"s2"},{"key":14,"bucket":"Other"},{"key":15,"bucket":null}
         ])),
         query("rank on grouped input", &grouped_input, json!([
             {"category":"s1","score":40,"bucket":"s1"},{"category":"s2","score":7,"bucket":"Other"},
@@ -157,7 +158,7 @@ fn saved_top_ranks_summed_categories_and_labels_every_original_row() {
     let tie = json!({"tables":purchases,"queries":[
         query("category tie and null key", &rows, json!([
             {"key":1,"bucket":"A"},{"key":2,"bucket":"A"},
-            {"key":3,"bucket":"Other"},{"key":4,"bucket":"Other"}
+            {"key":3,"bucket":"Other"},{"key":4,"bucket":null}
         ]))
     ]});
     assert_eq!(sql_execution::check(&tie, false), 1);
@@ -168,19 +169,24 @@ local tq=require('typeql')
 local ns=tq.namespace('rank_fixture')
 ns.Sensor=tq.dimension()
 ns.Reading=tq.dimension()
+ns.Sensor:with_namespace(ns):declare('id',tq.String,{inverse=true})
 local Reading=ns.Reading:with_namespace(ns)
 Reading:declare('key',tq.Integer,{inverse=true})
 Reading:declare('sensor',ns.Sensor|nil)
 Reading:declare('fallback',ns.Sensor)
 Reading:declare('value',tq.Number)
-local storage=Reading:materialized_as{database='main',table='readings'}
-local decoder=tq.file_namespace('decoder')
-Reading:from(storage,function(read)
-  local raw=read:with_namespace(storage.columns)
-  local out=read:with_namespace(decoder)
-  for _,field in ipairs{'key','sensor','fallback','value'} do out[field]=raw[field] end
-  return out
-end,{identity='key'})
+local tables=tq.namespace('rank_tables')
+local sensors=ns.Sensor:materialized_as{database='main',table='sensors'}
+sensors.id=ns.Sensor:with_namespace(ns).id
+tables.SENSORS=sensors
+ns.Sensor:with_namespace(ns):from{tables.SENSORS}
+local storage=ns.Reading:materialized_as{database='main',table='readings'}
+storage.key=Reading.key
+storage.sensor=Reading.sensor:with_namespace(ns).id
+storage.fallback=Reading.fallback:with_namespace(ns).id
+storage.value=Reading.value
+tables.READINGS=storage
+Reading:from{tables.READINGS,tables.SENSORS}
 local out=Reading:with_namespace(tq.file_namespace('result'))
 out.key=Reading.key
 out.bucket=Reading.sensor:top{by=Reading.value,limit=1,other=Reading.fallback}
@@ -196,13 +202,16 @@ fn saved_top_requires_a_compatible_fallback_and_positive_limit() {
     let bucket = &shown["columns"][0];
     assert_eq!(bucket["name"], "bucket");
     assert_eq!(bucket["value"]["kind"], "reference");
-    assert_eq!(bucket["nullable"], false);
+    // A reading without a sensor keeps a null bucket (strict top).
+    assert_eq!(bucket["nullable"], true);
     let compiled = aggregate_sql(&model, "demo/model.lua");
     let fixture = json!({
         "tables":[{"database":"main","name":"readings","fields":[
             {"name":"key","kind":"number"},{"name":"value","kind":"number"},
             {"name":"sensor","kind":"string"},{"name":"fallback","kind":"string"}],
-            "rows":[{"key":1,"sensor":"A","value":12,"fallback":"F"},{"key":2,"sensor":"B","value":11,"fallback":"F"}]}],
+            "rows":[{"key":1,"sensor":"A","value":12,"fallback":"F"},{"key":2,"sensor":"B","value":11,"fallback":"F"}]},
+            {"database":"main","name":"sensors","fields":[{"name":"id","kind":"string"}],
+            "rows":[{"id":"A"},{"id":"B"},{"id":"F"}]}],
         "queries":[{"name":"declared nominal fallback","sql":compiled["sql"],"parameters":compiled["parameters"],
                     "expected":[{"key":1,"bucket":"A"},{"key":2,"bucket":"F"}]}]
     });

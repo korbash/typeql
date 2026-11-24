@@ -240,11 +240,7 @@ fn changed_code_refreshes_policy_and_an_incompatible_engine_resets_the_cache() {
             .unwrap();
         store.commit().unwrap();
     }
-    std::fs::write(
-        &input,
-        "module_state=os.getenv('TYPEQL_POLICY_TEST');return module_state",
-    )
-    .unwrap();
+    std::fs::write(&input, "module_state=1;return module_state").unwrap();
     {
         let store = Store::open(&database).unwrap();
         store.prepare("test-root", crate::ENGINE_HASH).unwrap();

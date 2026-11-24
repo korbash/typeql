@@ -11,16 +11,11 @@ local Row=raw.Row:with_namespace(raw)
 Row:declare('id',tq.Number,{inverse=true})
 Row:declare('flag',tq.Bool|nil)
 Row:declare('country',tq.String|nil)
-local stored=tq.catalog{schema=Row,rows={{id=1,flag=false,country='DE'},{id=2}}}
-local decoder=tq.file_namespace('decoded')
-Row:from(stored,function(read)
-  local source=read:with_namespace(stored.columns)
-  local target=read:with_namespace(decoder)
-  target.id=source.id
-  target.flag=source.flag
-  target.country=source.country
-  return target
-end,{identity='id'})
+local stored=tq.catalog{schema=raw.Row,rows={{id=1,flag=false,country='DE'},{id=2}}}
+stored.id=Row.id;stored.flag=Row.flag;stored.country=Row.country
+local tables=tq.namespace('witness_tables')
+tables.ROWS=stored
+Row:from{tables.ROWS}
 local output=tq.file_namespace('witness_output')
 local shown=Row:with_namespace(output)
 shown.key=Row.id
@@ -85,14 +80,11 @@ local declared=Row:with_namespace(ns)
 declared:declare('id',tq.Number,{inverse=true})
 declared:declare('optional',tq.String|nil)
 declared:declare('parent',Row|nil)
-local stored=declared:materialized_as{database='fixture',table='optional_rows'}
-local decoder=tq.file_namespace('decoded')
-declared:from(stored,function(read)
-  local raw=read:with_namespace(stored.columns)
-  local out=read:with_namespace(decoder)
-  out.id=raw.id;out.optional=raw.optional;out.parent=raw.parent
-  return out
-end,{identity='id'})
+local stored=Row:materialized_as{database='fixture',table='optional_rows'}
+stored.id=declared.id;stored.optional=declared.optional;stored.parent=declared.parent.id
+local tables=tq.namespace('optional_tables')
+tables.ROWS=stored
+declared:from{tables.ROWS}
 return Row.optional:defined():with_namespace(ns:only{'id','optional'})
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
@@ -132,7 +124,7 @@ return Row.optional:defined():with_namespace(ns:only{'id','optional'})
 }
 
 #[test]
-fn selected_inverse_key_changes_recovered_facts_and_invalid_key_repairs() {
+fn inverse_key_recovers_catalog_facts_and_an_invalid_key_repairs() {
     let source = r#"
 local tq=require('typeql')
 local ns=tq.namespace('inverse_source')
@@ -140,14 +132,11 @@ ns.Item=tq.dimension()
 local Item=ns.Item:with_namespace(ns)
 Item:declare('id',tq.Number,{inverse=true})
 Item:declare('account',tq.Number,{inverse=true})
-local stored=tq.catalog{schema=Item,rows={{id=1,account=99}}}
-local decoder=tq.file_namespace('decoded')
-Item:from(stored,function(read)
-  local raw=read:with_namespace(stored.columns)
-  local out=read:with_namespace(decoder)
-  out.id=raw.id;out.account=raw.account
-  return out
-end,{identity='id'})
+local stored=tq.catalog{schema=ns.Item,rows={{id=1}}}
+stored.id=Item.id
+local tables=tq.namespace('inverse_tables')
+tables.ITEMS=stored
+Item:with_namespace(ns:only{'id'}):from{tables.ITEMS}
 local key=Item.id:inverse(Item.id)
 return key:image{'key'}
 "#;
@@ -155,7 +144,7 @@ return key:image{'key'}
     let read_key = |expected| {
         let query = aggregate_sql(&model, "demo/model.lua");
         let fixtures = json!({"tables":[],"queries":[{
-            "name":"selected inverse key",
+            "name":"inverse key",
             "sql":query["sql"],"parameters":query["parameters"],"expected":[{"key":expected}]
         }]});
         assert_eq!(sql_execution::check(&fixtures, false), 1);
@@ -164,8 +153,16 @@ return key:image{'key'}
     let initial = model.rebuild();
     assert_eq!(initial["errors"], json!([]), "{initial}");
     let original_sql = read_key(1);
-    let changed_source = source.replace("identity='id'", "identity='account'");
-    let changed = model.save("demo/model.lua", &changed_source);
+    // Only the account is stored: it is the identity of the recovered facts.
+    let account_source = source
+        .replace("rows={{id=1}}", "rows={{account=99}}")
+        .replace("stored.id=Item.id", "stored.account=Item.account")
+        .replace("ns:only{'id'}", "ns:only{'account'}")
+        .replace(
+            "Item.id:inverse(Item.id)",
+            "Item.account:inverse(Item.account)",
+        );
+    let changed = model.save("demo/model.lua", &account_source);
     assert_eq!(changed["errors"], json!([]), "{changed}");
     for field in ["id", "account"] {
         assert_eq!(
@@ -176,16 +173,15 @@ return key:image{'key'}
     let changed_sql = read_key(99);
     assert_ne!(changed_sql, original_sql);
     let broken =
-        changed_source.replace("'account',tq.Number,{inverse=true}", "'account',tq.Number");
-    let report = model.save("demo/model.lua", &broken);
-    assert!(
-        has_error(
-            &report,
-            "identity must explicitly select a declared invertible nonnull metric"
-        ),
-        "{report}"
+        account_source.replace("'account',tq.Number,{inverse=true}", "'account',tq.Number");
+    assert_errors(
+        &model.save("demo/model.lua", &broken),
+        &[
+            "Item: from не восстанавливает идентичность: среди обещанных свойств нет тотальной инъективной метрики; объявите её с inverse = true",
+            "metric is not invertible",
+        ],
     );
-    let restored = model.save("demo/model.lua", &changed_source);
+    let restored = model.save("demo/model.lua", &account_source);
     assert_eq!(restored["errors"], json!([]), "{restored}");
     assert_eq!(read_key(99), changed_sql);
 }
@@ -265,14 +261,11 @@ ns.Item=tq.dimension()
 local Item=ns.Item:with_namespace(ns)
 Item:declare('id',tq.Number,{inverse=true})
 Item:declare('amount',tq.Number)
-local source=tq.catalog{schema=Item,rows={{id=1,amount=data.amount}}}
-local decoded=tq.file_namespace('decoded')
-Item:from(source,function(read)
-  local raw=read:with_namespace(source.columns)
-  local out=read:with_namespace(decoded)
-  out.id=raw.id;out.amount=raw.amount
-  return out
-end,{identity='id'})
+local source=tq.catalog{schema=ns.Item,rows={{id=1,amount=data.amount}}}
+source.id=Item.id;source.amount=Item.amount
+local tables=tq.namespace('shared_tables')
+tables.ITEMS=source
+Item:from{tables.ITEMS}
 if data.marker then ns.Marker=tq.String end
 ns.query=function() return Item:with_namespace(ns:only{'amount'}) end
 return ns

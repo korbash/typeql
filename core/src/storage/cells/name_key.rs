@@ -7,7 +7,6 @@ pub(crate) const SDK_NAMESPACE: &str = "@sdk";
 #[serde(untagged)]
 pub enum NameNamespace {
     Public(String),
-    Columns { binding: String },
 }
 
 impl From<String> for NameNamespace {
@@ -41,7 +40,6 @@ impl NameNamespace {
     pub(crate) fn public(&self) -> Option<&str> {
         match self {
             Self::Public(name) => Some(name),
-            Self::Columns { .. } => None,
         }
     }
 
@@ -55,10 +53,6 @@ impl NameNamespace {
                 key.push(0);
                 push_segment(&mut key, namespace);
             }
-            Self::Columns { binding } => {
-                key.push(1);
-                push_segment(&mut key, binding);
-            }
         }
         key
     }
@@ -70,14 +64,32 @@ pub enum ProjectName {
     Namespace(String),
     DefaultNamespace(String),
     Binding(String),
-    BindingInput { binding: String, slot: String },
-    Recovery { source: String, binding: String },
+    BindingInput {
+        binding: String,
+        slot: String,
+    },
+    Recovery {
+        source: String,
+        binding: String,
+    },
     RecoverySource(String),
     ModuleReturn(String),
-    CallOutput { call: String, name: String },
-    LocalDimension { path: String, reference: String },
+    CallOutput {
+        call: String,
+        name: String,
+    },
+    LocalDimension {
+        path: String,
+        reference: String,
+    },
     Composition(CellId),
     DisplayValue(CellId),
+    /// A publication of a public key that another module holds. It waits on
+    /// that key through `names.users` and takes it once the key is free.
+    Parked {
+        module: String,
+        key: Box<NameKey>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -291,7 +303,6 @@ impl std::fmt::Display for NameNamespace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Public(name) => f.write_str(name),
-            Self::Columns { binding } => write!(f, "columns of {binding}"),
         }
     }
 }
@@ -333,6 +344,9 @@ impl std::fmt::Display for NameKey {
                 ProjectName::LocalDimension { path, .. } => write!(f, "local dimension in {path}"),
                 ProjectName::Composition(cell) => write!(f, "composition {cell}"),
                 ProjectName::DisplayValue(_) => write!(f, "_value display setting"),
+                ProjectName::Parked { module, key } => {
+                    write!(f, "{key} published by module {module}")
+                }
             },
         }
     }

@@ -24,7 +24,7 @@ impl Graph {
         scope: &DisplayScope,
         path: Option<&str>,
     ) -> crate::storage::CellNameKey {
-        if scope.namespace.is_some() || scope.source.is_some() {
+        if scope.namespace.is_some() {
             crate::storage::CellNameKey::QualifiedScope
         } else {
             Self::file_scope_key(scope.path.as_deref().or(path).unwrap_or(""))
@@ -51,13 +51,8 @@ impl Graph {
         input: &DisplayScope,
         path: Option<&str>,
     ) -> Result<(CellId, crate::scope::FileScope)> {
-        let namespace = if let Some(source) = &input.source {
-            Some(crate::storage::NameNamespace::Columns {
-                binding: self.physical_binding_key(source.clone())?,
-            })
-        } else {
-            input.namespace.clone().map(Into::into)
-        };
+        let namespace: Option<crate::storage::NameNamespace> =
+            input.namespace.clone().map(Into::into);
         let scope = if let Some(namespace) = namespace {
             crate::scope::FileScope {
                 imports: vec![crate::scope::Import {
@@ -168,7 +163,7 @@ impl Graph {
             operation: {
                 let scope = cell_operation::AccessScope {
                     key: scope_key.clone(),
-                    qualified: context.namespace.is_some() || context.source.is_some(),
+                    qualified: context.namespace.is_some(),
                 };
                 if interface {
                     Operation::Interface(cell_operation::Interface::new(scope))

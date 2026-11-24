@@ -218,7 +218,7 @@ impl Type {
         }
     }
 
-    pub(super) fn is_unit_carrier(&self) -> bool {
+    pub(crate) fn is_unit_carrier(&self) -> bool {
         let dtype = self.carrier();
         match dtype {
             Self::Base(BaseIdentity::Builtin(BuiltinKind::Unit)) => true,
@@ -432,7 +432,8 @@ impl Type {
             let Some(value) = part.component(side, internal, null)? else {
                 return Ok(None);
             };
-            result = result.union(&value)?;
+            // Component alternatives are kept in normal form (§4.2).
+            result = result.join(&value)?;
         }
         Ok(Some(result))
     }
@@ -507,13 +508,22 @@ impl Type {
     }
 
     pub(crate) fn public_union(&self, other: &Self, null: &Self) -> Result<Self> {
+        // Empty is the identity of `|`; any other operand is checked.
+        let empty = |dtype: &Self| matches!(dtype.set_node(), Some(Node::Empty));
+        if empty(self) {
+            return Ok(other.clone());
+        }
+        if empty(other) {
+            return Ok(self.clone());
+        }
         if self != null
             && other != null
             && !(self.permits_union_operand() && other.permits_union_operand())
         {
             return Err("| accepts base dimensions, products and their unions; use intersection for derived dimensions".into());
         }
-        self.union(other)
+        // Written and declared unions are stored in normal form (§4.2).
+        self.join(other)
     }
 
     pub(crate) fn union(&self, other: &Self) -> Result<Self> {
@@ -557,8 +567,32 @@ impl Type {
                 kept.push(part.clone());
             }
         }
-        kept.iter()
-            .try_fold(Self::empty(), |acc, part| acc.union(part))
+        let joined = kept
+            .iter()
+            .try_fold(Self::empty(), |acc, part| acc.union(part))?;
+        // `A | (B & ~A)` for `A ⊆ B` is `B`: a narrowed alternative and the
+        // value it excluded together restore the wider type.
+        if kept.len() > 1 {
+            for part in &kept {
+                let Some(Node::Intersection { parts }) = part.set_node() else {
+                    continue;
+                };
+                let positive = parts
+                    .iter()
+                    .filter(|part| !matches!(part.set_node(), Some(Node::Negate { .. })))
+                    .collect::<Vec<_>>();
+                if positive.len() == parts.len() || positive.is_empty() {
+                    continue;
+                }
+                let wider = positive
+                    .into_iter()
+                    .try_fold(Self::any(), |acc, part| acc.meet(part))?;
+                if joined.subtype(&wider)? && wider.subtype(&joined)? {
+                    return Ok(wider);
+                }
+            }
+        }
+        Ok(joined)
     }
 
     /// Intersection in normal form: disjoint operands give `Empty` and an
@@ -580,6 +614,12 @@ impl Type {
     /// The user-facing name of this type, as inspection prints it.
     pub(crate) fn presentation(&self) -> Result<String> {
         Ok(crate::type_presentation::owned(self, &[])?.name.clone())
+    }
+
+    /// The presentation with namespace-qualified declared names, for
+    /// diagnostics that compare types.
+    pub(crate) fn qualified(&self) -> Result<String> {
+        crate::type_presentation::qualified(self)
     }
 
     /// The name of this type as the subject of a diagnostic: its presentation

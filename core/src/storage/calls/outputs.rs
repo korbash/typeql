@@ -67,7 +67,6 @@ pub(super) fn capture(
                 value,
                 &mut vec![Key::Return(index)],
                 &mut |input, path, construction| capture.leaf(resolve(input)?, path, construction),
-                &mut |_| Err("memo outputs cannot contain physical bindings".into()),
                 false,
             )
         })

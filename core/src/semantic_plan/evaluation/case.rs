@@ -118,6 +118,23 @@ impl BranchBounds {
             self.types.insert(test.subject, refined);
         }
 
+        // A failed static test also rules out the population alternatives
+        // that lie inside its target, so `x:is(Adults)` then `x:is(Bot)`
+        // exhausts `one_of{Adults, Bot}` (§3.2).
+        if !member && self.reachable && !test.static_target.is_empty()? {
+            if let Some(population) = self.populations.get_mut(&test.subject) {
+                for bound in &mut population.included {
+                    let mut kept = Vec::new();
+                    for part in std::mem::take(bound) {
+                        if !within(&part, &test.static_target)? {
+                            kept.push(part);
+                        }
+                    }
+                    self.reachable &= !kept.is_empty();
+                    *bound = kept;
+                }
+            }
+        }
         if !test.dynamic.is_empty() && self.reachable {
             let population = self.populations.entry(test.subject).or_default();
             if member {
@@ -160,6 +177,23 @@ impl BranchBounds {
                 || !population.excluded.is_empty()
         })
     }
+}
+
+/// Whether every fact of this population alternative belongs to the type.
+fn within(source: &Source, target: &Type) -> Result<bool> {
+    Ok(match source {
+        Source::Nominal { domain } => domain.subtype(target)?,
+        Source::Filter { input, .. } => within(input, target)?,
+        Source::Union(parts) => {
+            for part in parts {
+                if !within(part, target)? {
+                    return Ok(false);
+                }
+            }
+            true
+        }
+        _ => false,
+    })
 }
 
 fn covers_any(domains: &[Source], source: &Source) -> Result<bool> {

@@ -1,7 +1,7 @@
 //! HTTP lives inside the workspace owner; starting Explorer creates no daemon.
 use super::{settings::Settings, ApiError, ApiResult, QueryBackend, Snowflake};
 use crate::protocol::Explorer;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 pub struct Service {
@@ -11,8 +11,14 @@ pub struct Service {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Service {
-    pub fn ensure_current(&self, root: &std::path::Path) -> Result<(), String> {
-        let settings = Settings::load(root).map_err(|e| e.message)?;
+    /// `environment` holds the requesting client's Explorer variables; the
+    /// owner's own launch environment never configures Explorer.
+    pub fn ensure_current(
+        &self,
+        root: &std::path::Path,
+        environment: HashMap<String, String>,
+    ) -> Result<(), String> {
+        let settings = Settings::with_environment(root, environment).map_err(|e| e.message)?;
         super::freshness::ensure_frontend(&settings)?;
         if super::freshness::service_revision(&settings)? != self.revision {
             return Err("В workspace запущен несовместимый Explorer. Выполните typeql owner stop перед обновлением конфигурации или SDK.".into());
@@ -24,8 +30,11 @@ impl Service {
             .as_ref()
             .is_none_or(|thread| thread.is_finished())
     }
-    pub fn start(root: &std::path::Path) -> Result<Self, String> {
-        let settings = Settings::load(root).map_err(|e| e.message)?;
+    pub fn start(
+        root: &std::path::Path,
+        environment: HashMap<String, String>,
+    ) -> Result<Self, String> {
+        let settings = Settings::with_environment(root, environment).map_err(|e| e.message)?;
         super::freshness::ensure_frontend(&settings)?;
         let revision = super::freshness::service_revision(&settings)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()

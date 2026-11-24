@@ -90,6 +90,10 @@ pub struct Completed {
     pub(crate) value: Value,
     pub(crate) r#type: StaticType,
     pub type_hash: String,
+    /// Length of the longest input chain ending at this result (see
+    /// `depth::MAX_FORMULA_DEPTH`).
+    #[serde(default)]
+    pub(crate) depth: u32,
 }
 impl Completed {
     pub(crate) fn new(value: Value, r#type: StaticType) -> Result<Self> {
@@ -102,6 +106,7 @@ impl Completed {
             value,
             r#type,
             type_hash,
+            depth: 0,
         })
     }
     pub(crate) fn validate_inputs(&self, formula: &CellFormula) -> Result<()> {

@@ -9,13 +9,9 @@ return function(name)
   Reading:declare('country',tq.String|nil)
   Reading:declare('sensor',tq.String)
   Reading:declare('amount',tq.Number|nil)
-  local source=Reading:materialized_as{database='fixture',table='cube_readings'}
-  local decoder=tq.file_namespace(name..'_decoder')
-  Reading:from(source,function(read)
-    local raw=read:with_namespace(source.columns)
-    local out=read:with_namespace(decoder)
-    for _,field in ipairs{'id','day','country','sensor','amount'} do out[field]=raw[field] end
-    return out
-  end,{identity='id'})
+  local source=ns.Reading:materialized_as{database='fixture',table='cube_readings'}
+  for _,field in ipairs{'id','day','country','sensor','amount'} do source[field:upper()]=Reading[field] end
+  ns.CUBE_READINGS=source
+  Reading:from{ns.CUBE_READINGS}
   return Reading, ns
 end

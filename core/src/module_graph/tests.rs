@@ -2,97 +2,56 @@ use super::identity_tests::{append_fixture, reference};
 use super::*;
 use crate::formula::ExpressionKind;
 
-#[test]
-fn invalid_materialized_columns_leave_the_saved_schema_readable() {
-    use crate::lua_boundary::{DimensionInput, DisplayScope, ExpressionSite, TableBinding};
+/// `dwh.<table> = Row:materialized_as{database='main', table=<table>, key={}}`
+/// with `columns`, as Lua sends the publication of a local table.
+fn table_records(table: &str, columns: Value) -> Vec<Value> {
+    vec![
+        json!({"kind":"namespace","ref":format!("@typeql:dwh_{table}"),"name":"dwh",
+            "location":{"path":"/model.lua","line":1}}),
+        json!({"kind":"export","ref":format!("@typeql:export_{table}"),
+            "namespace":format!("@typeql:dwh_{table}"),"name":table,
+            "location":{"path":"/model.lua","line":7},
+            "table":{"domain":"@typeql:d","storage":{"kind":"table","entries":{
+                "s:database":{"value":"main"},"s:table":{"value":table},
+                // A trusted empty key: these fixture tables store no metric.
+                "s:key":{"kind":"table","entries":{}}}},
+              "columns":columns,"scope":{}}}),
+    ]
+}
 
+fn row_fixture(mut records: Vec<Value>) -> Value {
+    records.insert(
+        0,
+        json!({"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0}),
+    );
+    super::identity_tests::proven_fixture(json!({ "records": records }))
+}
+
+#[test]
+fn a_failed_column_fails_its_table_once_and_leaves_the_schema_readable() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command(crate::Transaction::Begin).unwrap();
     engine.saved_names_begin("model").unwrap();
-    append_fixture(
-        &engine,
-        super::identity_tests::proven_fixture(json!({"records":[
-            {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0}
-        ]})),
-    )
-    .unwrap();
+    let mut records = table_records("valid", json!([]));
+    records.push(json!({"kind":"sdk","name":"invalid","ref":"@typeql:broken",
+        "message":"invalid declaration","location":{"path":"/model.lua","line":5}}));
+    records.extend(table_records(
+        "invalid",
+        json!([{"name":"BAD","value":{"reference":"@typeql:broken"}}]),
+    ));
+    append_fixture(&engine, row_fixture(records)).unwrap();
     engine
         .with(|| {
             crate::context::with(|context| {
-                let site = DeclarationLocation {
-                    path: "/model.lua".into(),
-                    line: 7,
-                };
-                let mut graph = context.module_graph.borrow_mut();
-                let source = |graph: &mut Graph, input: &str, table: &str| {
-                    graph.binding_source(
-                        &ExpressionSite {
-                            reference: format!("@typeql:{table}"),
-                            location: Some(site.clone()),
-                        },
-                        DimensionInput::Address(input.into()),
-                        TableBinding {
-                            database: "main".into(),
-                            table: table.into(),
-                        },
-                        &DisplayScope::default(),
-                    )
-                };
-                source(&mut graph, "@typeql:d", "valid")?;
-                let domain = graph.syntax_cell(DimensionInput::Address("@typeql:d".into()))?;
-                let broken = complete(CellFormula {
-                    operation: Operation::Error("invalid declaration".into()),
-                    inputs: vec![],
-                })?;
-                let column = complete(CellFormula {
-                    operation: Operation::Formula { unique: false },
-                    inputs: vec![
-                        crate::storage::CellInput::Cell(domain),
-                        crate::storage::CellInput::Cell(broken),
-                    ],
-                })?;
-                let key = crate::storage::CellNameKey::metric(
-                    "fixture",
-                    "bad",
-                    context
-                        .store
-                        .cell_dimension_domain(&domain)?
-                        .unwrap()
-                        .key()?,
-                );
-                context.store.cell_put_name(
-                    &key,
-                    &CellName {
-                        cell: column,
-                        source: None,
-                        metadata: NameMetadata::fixture("model", None, None),
-                    },
-                )?;
-                graph.binding_source(
-                    &ExpressionSite {
-                        reference: "@typeql:invalid".into(),
-                        location: Some(site),
-                    },
-                    DimensionInput::Address("@typeql:d".into()),
-                    TableBinding {
-                        database: "main".into(),
-                        table: "invalid".into(),
-                    },
-                    &DisplayScope {
-                        namespace: Some("fixture".into()),
-                        ..Default::default()
-                    },
-                )?;
-                drop(graph);
                 let schema =
                     serde_json::to_value(crate::read_model::inspect_schema(&context.store)?)
                         .unwrap();
                 assert_eq!(
                     schema,
                     json!([
-                        {"schema":"main","table":"invalid",
-                         "skipped":"stored column must represent a metric"},
-                        {"schema":"main","table":"valid","name":"Row","fields":[]}
+                        {"schema":"main","table":"invalid","skipped":"invalid declaration"},
+                        {"schema":"main","table":"valid","name":"Row","fields":[],
+                         "row_key":{"rule":"explicit key","columns":[],"premises":[]}}
                     ])
                 );
                 assert_eq!(
@@ -102,7 +61,8 @@ fn invalid_materialized_columns_leave_the_saved_schema_readable() {
                         .into_iter()
                         .map(|error| error.message)
                         .collect::<Vec<_>>(),
-                    ["stored column must represent a metric"]
+                    // The table forwards the column cause without a second diagnostic.
+                    ["invalid declaration"]
                 );
                 Ok::<_, CoreError>(())
             })
@@ -114,106 +74,55 @@ fn invalid_materialized_columns_leave_the_saved_schema_readable() {
 
 #[test]
 fn schema_skips_each_broken_table_and_reads_the_others() {
-    use crate::lua_boundary::{DimensionInput, DisplayScope, ExpressionSite, TableBinding};
-
     let mut engine = crate::Engine::memory().unwrap();
     engine.command(crate::Transaction::Begin).unwrap();
     engine.saved_names_begin("model").unwrap();
-    append_fixture(
-        &engine,
-        super::identity_tests::proven_fixture(json!({"records":[
-            {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0}
-        ]})),
-    )
-    .unwrap();
+    let mut records = table_records("valid", json!([]));
+    records.extend(table_records("nonset", json!([])));
+    append_fixture(&engine, row_fixture(records)).unwrap();
     engine
         .with(|| {
             crate::context::with(|context| {
-                let mut graph = context.module_graph.borrow_mut();
-                let fixture = DisplayScope {
-                    namespace: Some("fixture".into()),
-                    ..Default::default()
-                };
-                let source =
-                    |graph: &mut Graph, table: &str, scope: &DisplayScope| -> Result<String> {
-                        let site = ExpressionSite {
-                            reference: format!("@typeql:{table}"),
-                            location: None,
-                        };
-                        graph.binding_source(
-                            &site,
-                            DimensionInput::Address("@typeql:d".into()),
-                            TableBinding {
-                                database: "main".into(),
-                                table: table.into(),
-                            },
-                            scope,
-                        )?;
-                        match graph.values.get(&site.reference) {
-                            Some(AddressValue::Physical(key)) => Ok(key.clone()),
-                            _ => Err("materialized fixture has no handle".into()),
-                        }
-                    };
-                source(&mut graph, "valid", &DisplayScope::default())?;
-                let nonset = source(&mut graph, "nonset", &DisplayScope::default())?;
-                let domain = graph.syntax_cell(DimensionInput::Address("@typeql:d".into()))?;
-                let domain_key = context
-                    .store
-                    .cell_dimension_domain(&domain)?
-                    .unwrap()
-                    .key()?;
                 let number = type_cell_for(
                     &crate::semantic_plan::Type::builtin(
                         crate::semantic_plan::identity::BuiltinKind::Number,
                     ),
                     &mut complete,
                 )?;
-                let literal = |value: i64| {
-                    complete(CellFormula {
-                        operation: Operation::Literal(crate::storage::cell_operation::Datum::from(
-                            json!(value),
-                        )),
-                        inputs: vec![crate::storage::CellInput::Cell(number)],
-                    })
+                let literal = complete(CellFormula {
+                    operation: Operation::Literal(crate::storage::cell_operation::Datum::from(
+                        json!(2),
+                    )),
+                    inputs: vec![crate::storage::CellInput::Cell(number)],
+                })?;
+                let table = context
+                    .store
+                    .cell_get_name(&crate::storage::CellNameKey::object("dwh", "nonset"))?
+                    .expect("nonset table");
+                let Some(Operation::ImplementationRepresentation {
+                    binding: nonset, ..
+                }) = context
+                    .store
+                    .cell_formula(&table.cell)?
+                    .map(|formula| formula.operation)
+                else {
+                    panic!("nonset is a table");
                 };
-                let metric = |name: &str| -> Result<()> {
-                    let cell = complete(CellFormula {
-                        operation: Operation::Formula { unique: false },
-                        inputs: vec![
-                            crate::storage::CellInput::Cell(domain),
-                            crate::storage::CellInput::Cell(literal(1)?),
-                        ],
-                    })?;
-                    context.store.cell_put_name(
-                        &crate::storage::CellNameKey::metric("fixture", name, domain_key.clone()),
-                        &CellName {
-                            cell,
-                            source: None,
-                            metadata: NameMetadata::fixture("model", None, None),
-                        },
-                    )
-                };
-                metric("id")?;
-                source(&mut graph, "mismatch", &fixture)?;
-                // The stored selection of "mismatch" predates this name.
-                metric("extra")?;
                 // The representation of "nonset" now names a value, not a dimension.
                 let origin = context.store.name_owner(None)?;
                 context
                     .store
-                    .physical_input(&nonset, "domain", literal(2)?, origin)?;
-                drop(graph);
+                    .physical_input(&nonset, "domain", literal, origin)?;
                 let schema =
                     serde_json::to_value(crate::read_model::inspect_schema(&context.store)?)
                         .unwrap();
                 assert_eq!(
                     schema,
                     json!([
-                        {"schema":"main","table":"mismatch",
-                         "skipped":"physical selection is missing column bindings"},
                         {"schema":"main","table":"nonset",
                          "skipped":"physical representation has no dimension type"},
-                        {"schema":"main","table":"valid","name":"Row","fields":[]}
+                        {"schema":"main","table":"valid","name":"Row","fields":[],
+                         "row_key":{"rule":"explicit key","columns":[],"premises":[]}}
                     ])
                 );
                 Ok::<_, CoreError>(())
@@ -225,42 +134,17 @@ fn schema_skips_each_broken_table_and_reads_the_others() {
 
 #[test]
 fn failed_module_discards_new_binding_before_schema_reads() {
-    use crate::lua_boundary::{DimensionInput, DisplayScope, ExpressionSite, TableBinding};
-
     let mut engine = crate::Engine::memory().unwrap();
     engine.command(crate::Transaction::Begin).unwrap();
     engine.saved_names_begin("valid").unwrap();
-    append_fixture(
-        &engine,
-        super::identity_tests::proven_fixture(json!({"records":[
-            {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0}
-        ]})),
-    )
-    .unwrap();
-    let materialize = |table: &str| {
-        engine
-            .with(|| {
-                crate::context::with(|context| {
-                    context.module_graph.borrow_mut().binding_source(
-                        &ExpressionSite {
-                            reference: format!("@typeql:{table}"),
-                            location: None,
-                        },
-                        DimensionInput::Address("@typeql:d".into()),
-                        TableBinding {
-                            database: "main".into(),
-                            table: table.into(),
-                        },
-                        &DisplayScope::default(),
-                    )
-                })
-            })
-            .unwrap();
-    };
-    materialize("valid");
+    append_fixture(&engine, row_fixture(table_records("valid", json!([])))).unwrap();
     engine.saved_name_scope_finish("valid", false).unwrap();
     engine.saved_name_scope("failed", false, true).unwrap();
-    materialize("discarded");
+    append_fixture(
+        &engine,
+        json!({ "records": table_records("discarded", json!([])) }),
+    )
+    .unwrap();
     // The owner receives this failure immediately after the module's Lua error.
     engine.saved_name_failure("failed", false).unwrap();
     engine.saved_names_finish().unwrap();
@@ -270,7 +154,8 @@ fn failed_module_discards_new_binding_before_schema_reads() {
             let schema = crate::read_model::inspect_schema(&context.store).unwrap();
             assert_eq!(
                 serde_json::to_value(schema).unwrap(),
-                json!([{"schema":"main","table":"valid","name":"Row","fields":[]}]),
+                json!([{"schema":"main","table":"valid","name":"Row","fields":[],
+                    "row_key":{"rule":"explicit key","columns":[],"premises":[]}}]),
             );
             assert_eq!(context.store.physical_bindings().unwrap().len(), 1);
         })
@@ -414,28 +299,15 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     })).unwrap()
     };
     let original = snapshot(&engine);
+    append_fixture(
+        &engine,
+        json!({ "records": table_records("stored", json!([])) }),
+    )
+    .unwrap();
     engine
         .with(|| {
             crate::context::with(|c| -> Result<()> {
-                use crate::lua_boundary::{
-                    DeclarationLocation, DimensionInput, DisplayScope, ExpressionSite, TableBinding,
-                };
                 use crate::storage::bindings::{Contract, Storage};
-                c.module_graph.borrow_mut().binding_source(
-                    &ExpressionSite {
-                        reference: "@typeql:stored".into(),
-                        location: Some(DeclarationLocation {
-                            path: "/virtual/cell-model.lua".into(),
-                            line: 4,
-                        }),
-                    },
-                    DimensionInput::Address("@typeql:d".into()),
-                    TableBinding {
-                        database: "main".into(),
-                        table: "stored".into(),
-                    },
-                    &DisplayScope::default(),
-                )?;
                 let mut bindings = c.store.physical_bindings()?;
                 assert_eq!(bindings.len(), 1);
                 let (key, mut binding) = bindings.pop().unwrap();
@@ -446,6 +318,8 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
                 source.storage = Storage::Table {
                     database: "main".into(),
                     table: "updated".into(),
+                    // A trusted empty key: these fixture tables store no metric.
+                    key: Some(vec![]),
                 };
                 let origin = NameOwner::from_module(binding.owner.clone());
                 use crate::storage::{CellNameKey, ProjectName};

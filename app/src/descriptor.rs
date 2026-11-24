@@ -1,15 +1,12 @@
 //! Pure descriptor contract shared by the native runtime and WASM editor adapter.
-/// Snowflake execution limits accepted in the project's `typeql.json` `execution` section.
-pub const EXECUTION_FIELDS: [&str; 5] = [
-    "statement_timeout_seconds",
-    "wait_timeout_seconds",
-    "request_timeout_seconds",
-    "attempts",
-    "max_rows",
-];
 pub fn parse(source: &str) -> Result<serde_json::Value, String> {
     let value: serde_json::Value = serde_json::from_str(source).map_err(|e| e.to_string())?;
     let object = value.as_object().ok_or("descriptor must be an object")?;
+    // The execution section belongs to Snowflake execution alone; its errors,
+    // including repeated keys, are reported when the limits are resolved.
+    if let Some(path) = first_duplicate_key(source).filter(|path| path[0] != "execution") {
+        return Err(format!("duplicate descriptor field: {}", path.join(".")));
+    }
     for (key, value) in object {
         if !matches!(
             key.as_str(),
@@ -18,17 +15,7 @@ pub fn parse(source: &str) -> Result<serde_json::Value, String> {
             return Err(format!("unknown descriptor field: {key}"));
         }
         if key == "execution" {
-            let execution = value
-                .as_object()
-                .ok_or("descriptor execution must be an object")?;
-            for (field, value) in execution {
-                if !EXECUTION_FIELDS.contains(&field.as_str()) {
-                    return Err(format!("unknown execution field: {field}"));
-                }
-                if !value.is_i64() && !value.is_u64() {
-                    return Err(format!("execution {field} must be an integer"));
-                }
-            }
+            continue;
         } else if key == "sdk" {
             let sdk = value
                 .as_object()
@@ -66,6 +53,74 @@ pub fn parse(source: &str) -> Result<serde_json::Value, String> {
         }
     }
     Ok(value)
+}
+/// Path of the first object key repeated within one JSON object, or None for
+/// valid JSON without repetitions. Plain text scan: the editor adapter shares
+/// this file and depends on serde_json alone.
+pub fn first_duplicate_key(source: &str) -> Option<Vec<String>> {
+    serde_json::from_str::<serde_json::Value>(source).ok()?;
+    enum Frame {
+        Object {
+            keys: std::collections::BTreeSet<String>,
+            key: Option<String>,
+            expecting_key: bool,
+        },
+        Array(usize),
+    }
+    let mut stack: Vec<Frame> = Vec::new();
+    let path = |stack: &[Frame]| {
+        stack
+            .iter()
+            .map(|frame| match frame {
+                Frame::Object { key, .. } => key.clone().unwrap_or_default(),
+                Frame::Array(index) => index.to_string(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let bytes = source.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => {
+                let begin = at;
+                at += 1;
+                while bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                if let Some(Frame::Object {
+                    keys,
+                    key,
+                    expecting_key: expecting @ true,
+                }) = stack.last_mut()
+                {
+                    let name: String = serde_json::from_str(&source[begin..=at]).ok()?;
+                    *expecting = false;
+                    let repeated = !keys.insert(name.clone());
+                    *key = Some(name);
+                    if repeated {
+                        return Some(path(&stack));
+                    }
+                }
+            }
+            b'{' => stack.push(Frame::Object {
+                keys: Default::default(),
+                key: None,
+                expecting_key: true,
+            }),
+            b'[' => stack.push(Frame::Array(0)),
+            b'}' | b']' => {
+                stack.pop();
+            }
+            b',' => match stack.last_mut() {
+                Some(Frame::Object { expecting_key, .. }) => *expecting_key = true,
+                Some(Frame::Array(index)) => *index += 1,
+                None => {}
+            },
+            _ => {}
+        }
+        at += 1;
+    }
+    None
 }
 pub fn library<'a>(
     explicit: Option<&'a str>,
@@ -108,33 +163,34 @@ mod tests {
         assert_eq!(library(None, false, None, Some("installed")), "installed");
     }
     #[test]
-    fn execution_section_accepts_only_known_integer_limits() {
-        assert!(parse(
-            r#"{"execution":{"statement_timeout_seconds":120,"wait_timeout_seconds":180,"request_timeout_seconds":10,"attempts":3,"max_rows":2000}}"#
-        )
-        .is_ok());
-        // Ranges are checked with the value's source when the limits are resolved.
-        assert!(parse(r#"{"execution":{"attempts":-1}}"#).is_ok());
-        for (source, error) in [
-            (
-                r#"{"execution":{"retries":3}}"#,
-                "unknown execution field: retries",
-            ),
-            (
-                r#"{"execution":{"max_rows":"2000"}}"#,
-                "execution max_rows must be an integer",
-            ),
-            (
-                r#"{"execution":{"wait_timeout_seconds":1.5}}"#,
-                "execution wait_timeout_seconds must be an integer",
-            ),
-            (
-                r#"{"execution":[120]}"#,
-                "descriptor execution must be an object",
-            ),
+    fn execution_section_is_left_to_execution_and_other_keys_are_unique() {
+        // Shapes of the execution section are checked with their source when
+        // the limits are resolved; they never prevent loading the project.
+        for source in [
+            r#"{"execution":{"retries":3,"max_rows":"10"}}"#,
+            r#"{"execution":{"max_rows":1,"max_rows":2}}"#,
+            r#"{"execution":[120]}"#,
         ] {
-            assert_eq!(parse(source).unwrap_err(), error, "{source}");
+            assert!(parse(source).is_ok(), "{source}");
         }
+        assert_eq!(
+            parse(r#"{"entrypoint":"a","entrypoint":"b"}"#).unwrap_err(),
+            "duplicate descriptor field: entrypoint"
+        );
+        assert_eq!(
+            first_duplicate_key(r#"{"execution":{"max_rows":1,"max_rows":2}}"#),
+            Some(vec!["execution".to_owned(), "max_rows".to_owned()])
+        );
+        assert_eq!(
+            first_duplicate_key(r#"{"a":[{"b":1},{"b":2,"c":{"d":1,"d":1}}]}"#),
+            Some(
+                vec!["a", "1", "c", "d"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            )
+        );
+        assert_eq!(first_duplicate_key(r#"{"a":{"b":1},"c":{"b":1}}"#), None);
     }
     #[test]
     fn dependency_requires_an_exact_complete_declaration() {

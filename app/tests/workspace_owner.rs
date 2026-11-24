@@ -37,8 +37,7 @@ impl Fixture {
             .env("TYPEQL_TEST_UNRELATED_SECRET", "must-not-reach-owner")
             .env_remove("TYPEQL_ROOT")
             .env_remove("TYPEQL_STORE_FILE")
-            .env_remove("TYPEQL_STORE_INPUTS")
-            .env_remove("TYPEQL_INPUT_PROVIDER");
+            .env_remove("TYPEQL_STORE_INPUTS");
         command
     }
     fn run(&self, args: &[&str]) -> Output {
@@ -117,6 +116,65 @@ fn explorer_is_owned_and_stop_closes_http_and_all_client_sessions() {
 }
 
 #[test]
+fn explorer_uses_the_requesting_client_environment_or_is_incompatible() {
+    let fixture = Fixture::new();
+    let run = |args: &[&str], environment: &[(&str, &str)]| {
+        let mut command = fixture.command();
+        for name in typeql_lsp::web::settings::ENVIRONMENT_VARIABLES {
+            command.env_remove(name);
+        }
+        command
+            .args(args)
+            .envs(environment.iter().copied())
+            .output()
+            .unwrap()
+    };
+    let stderr = |output: Output| {
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    // The owner is launched without Explorer settings; the first Explorer
+    // request supplies its own.
+    assert!(run(&["rebuild"], &[]).status.success());
+    let limited = [("SNOWFLAKE_MAX_ROWS", "55")];
+    let first = run(&["--web-start"], &limited);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let second = run(&["--web-start"], &limited);
+    assert_eq!(first.stdout, second.stdout);
+    let incompatible = "typeql-lsp: В workspace запущен несовместимый Explorer. Выполните typeql owner stop перед обновлением конфигурации или SDK.\n";
+    assert_eq!(stderr(run(&["--web-start"], &[])), incompatible);
+    assert_eq!(
+        stderr(run(
+            &["--web-start"],
+            &[
+                ("SNOWFLAKE_MAX_ROWS", "55"),
+                ("SNOWFLAKE_DATABASE", "OTHER")
+            ]
+        )),
+        incompatible
+    );
+    assert_eq!(
+        stderr(run(&["--web"], &[("SNOWFLAKE_MAX_ROWS", "0")])),
+        "typeql-lsp: Некорректная настройка SNOWFLAKE_MAX_ROWS (environment): ожидается целое число от 1 до 100000\n"
+    );
+    // doctor reports the values this client's Explorer uses.
+    let doctor: Value = serde_json::from_slice(&run(&["doctor"], &limited).stdout).unwrap();
+    assert_eq!(
+        doctor["execution"]["max_rows"],
+        json!({"value": 55, "source": "environment"})
+    );
+    fixture.success(&["owner", "stop"]);
+    assert_eq!(
+        stderr(run(&["--web"], &[("SNOWFLAKE_MAX_ROWS", "0")])),
+        "typeql-lsp: Некорректная настройка SNOWFLAKE_MAX_ROWS (environment): ожидается целое число от 1 до 100000\n"
+    );
+}
+
+#[test]
 fn knowing_the_http_port_does_not_grant_workspace_access() {
     let fixture = Fixture::new();
     let launch: Value = serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
@@ -132,8 +190,7 @@ fn knowing_the_http_port_does_not_grant_workspace_access() {
             403
         );
     }
-    let source =
-        "local f=assert(io.open('unauthorized-write','w'));f:write('bad');f:close();local result=1";
+    let source = "local result=1";
     let input = json!({"operation":"hover","path":"attack.lua","source":source,"position":{"line":0,"character":5}});
     for token in [None, Some("guessed")] {
         let mut request = anonymous
@@ -144,7 +201,6 @@ fn knowing_the_http_port_does_not_grant_workspace_access() {
         }
         assert_eq!(request.send().unwrap().status(), 403);
     }
-    assert!(!fixture.0.join("unauthorized-write").exists());
     #[cfg(target_os = "linux")]
     {
         let pid = fixture.info()["pid"].as_u64().unwrap();
@@ -284,18 +340,18 @@ fn http_uses_saved_files_and_exposes_no_environment() {
 fn semantic_errors_commit_but_executor_failures_roll_back_until_retry() {
     for failure in ["error", "timeout", "exit"] {
         let fixture = Fixture::new();
+        // Model code reads no files (semantics §3.3): the failure is a constant
+        // in the saved source. Each megabyte copy is one Lua instruction, so the
+        // busy loop meets the rebuild deadline long before the execution budget.
         let model = r#"
 local tq=require('typeql')
-local input=assert(io.open('repair.txt')):read('*a')
-  local log=assert(io.open('runs','a'));log:write('x');log:close()
   if input=='error' then error('deliberately broken model') end
-  if input=='timeout' then while true do end end
-  if input=='exit' then os.exit(7) end
+  if input=='timeout' or input=='exit' then while true do local s=string.rep('x',1048576) end end
   tq.namespace('failures')
 return true
 "#;
-        fs::write(fixture.0.join("lua/demo/model.lua"), model).unwrap();
-        fs::write(fixture.0.join("repair.txt"), "ok").unwrap();
+        let source = |input: &str| format!("local input={input:?}\n{model}");
+        fs::write(fixture.0.join("lua/demo/model.lua"), source("ok")).unwrap();
         // The owner keeps the execution budget of the command that started it.
         let started = fixture
             .command()
@@ -309,28 +365,42 @@ return true
         let errors =
             |client: &Client| client.call("rebuild", Value::Null).unwrap()["errors"].clone();
         assert_eq!(errors(&client), json!([]));
-        let runs = || fs::read(fixture.0.join("runs")).unwrap().len();
+        // Started module executions, including ones that never reported back.
+        let runs = || {
+            crate::executions::worker_units(&fixture.0, "module")
+                .iter()
+                .filter(|unit| unit.is_none())
+                .count()
+        };
         let initial = runs();
         let save = |client: &Client, text: &str| {
-            fs::write(fixture.0.join("repair.txt"), text).unwrap();
-            fs::write(
-                fixture.0.join("lua/demo/model.lua"),
-                // A real code change keeps rollback coverage independent of
-                // deferred byte-input-only scheduling (migration step 2).
-                format!("local saved_generation={text:?}\n{model}"),
-            )
-            .unwrap();
+            fs::write(fixture.0.join("lua/demo/model.lua"), source(text)).unwrap();
             client
                 .call(
                     "saved",
-                    json!({"paths":[fixture.0.join("lua/demo/model.lua"),fixture.0.join("repair.txt")]}),
+                    json!({"paths":[fixture.0.join("lua/demo/model.lua")]}),
                 )
                 .unwrap();
         };
         save(&client, failure);
         let before = client.call("report", Value::Null).unwrap();
+        // Model code cannot exit its process (no os): the executor dies from outside.
+        #[cfg(target_os = "linux")]
+        let killer = (failure == "exit").then(|| {
+            let root = fixture.0.clone();
+            std::thread::spawn(move || {
+                crate::executions::wait_worker_running(&root, "module", Duration::from_secs(20));
+                let workers = crate::executions::worker_processes(&root);
+                assert_eq!(workers.len(), 1, "{workers:?}");
+                assert_eq!(unsafe { libc::kill(workers[0], libc::SIGKILL) }, 0);
+            })
+        });
         let start = Instant::now();
         let result = client.wait(|| start.elapsed() > Duration::from_secs(20));
+        #[cfg(target_os = "linux")]
+        if let Some(killer) = killer {
+            killer.join().unwrap();
+        }
         assert_eq!(runs(), initial + 1, "{failure}");
         if failure == "error" {
             // A module error is a committed result: the rebuild succeeds and

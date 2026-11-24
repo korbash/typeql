@@ -250,6 +250,7 @@ fn bind(
             Storage::Table {
                 database: database.into(),
                 table: table.into(),
+                key: None,
             }
         }
         crate::model::Plan::Values { rows } => {
@@ -283,7 +284,19 @@ fn bind(
         other => panic!("unsupported fixture plan {other:?}"),
     };
     let target_selection = selection(store, &format!("{key}:target"), &target_fields)?;
-    let decoded_selection = selection(store, &format!("{key}:decoded"), &decoded)?;
+    let mut fields = Vec::new();
+    for (name, cell) in &decoded {
+        fields.push(crate::storage::bindings::FieldDerivation {
+            field: name.clone(),
+            subject: name.clone(),
+            rule: "direct read".into(),
+            source: Some("rows".into()),
+            columns: vec![],
+            premises: vec![],
+            keys: vec![],
+            cell: Some(named(store, &key, &format!("field:{name}"), *cell)?),
+        });
+    }
     let represented_selection = selection(store, &format!("{read_key}:represented"), &represented)?;
     store.stage_physical_binding(
         &read_key,
@@ -293,6 +306,9 @@ fn bind(
             selection: named(store, &read_key, "selection", represented_selection)?,
             scope: scope.clone(),
             storage,
+            name: "fixture.rows".into(),
+            unused: vec![],
+            row_inverse: None,
         }),
         owner.clone(),
         None,
@@ -305,10 +321,12 @@ fn bind(
             target_selection: named(store, &key, "target_selection", target_selection)?,
             target_view: scope.clone(),
             identity: identity.into(),
+            fact_value: vec![],
             decoded: named(store, &key, "decoded", read)?,
-            decoded_selection: named(store, &key, "decoded_selection", decoded_selection)?,
-            decoded_view: scope,
             sources: [("rows".into(), read_key)].into(),
+            fields,
+            tables: vec![],
+            lookups: vec![],
         }),
         owner,
         None,

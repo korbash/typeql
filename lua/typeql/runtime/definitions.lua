@@ -25,6 +25,8 @@ local function encode_optional(encode,...)
 end
 function M.begin_request()
   module_wrappers={};loaded_sources={}
+  -- Per-request counts: the worker sums them over a rebuild wave.
+  M.executed_constructors=0;M.constructor_memo_hits=0
   NS.begin_request();require('typeql.runtime.declarations').begin_request();D.scope.begin_request()
 end
 -- Weak facade metadata belongs to its live object (including CLI transport
@@ -215,9 +217,6 @@ local function encoder(mode,context)
     end
     if D.is_value(input) then return {kind='Fact',value=fact_output(input)} end
     if module then
-      if require('typeql.source').state(input) then
-        return {kind='Physical',value=require('typeql.runtime.declarations').reference(input)}
-      end
       if kind=='function' then
         local old=functions[input]
         local key=old and old.code or named_functions[input] or context.bound[input]
@@ -255,7 +254,6 @@ local function decoder(tables,args)
     if kind=='Literal' then return clean(value) end
     if kind=='Callable' then return module_function(value) end
     if kind=='Namespace' then return NS.restore_view(value) end
-    if kind=='Physical' then return require('typeql.source').new(value) end
     if kind=='Fact' then return restore_fact(value) end
     if kind=='Argument' then
       local argument=args

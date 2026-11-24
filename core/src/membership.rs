@@ -141,6 +141,16 @@ pub(crate) fn typed_literal(
     } else {
         value.clone()
     };
+    // An integer outside the 64-bit range has no exact Integer carrier.
+    if let Datum::Number(number) = &value {
+        let integral = declared.without_null(types.require("Null")?)?;
+        if !integral.is_empty()?
+            && integral.subtype(types.require("Integer")?)?
+            && !(number.fract() == 0. && *number >= i64::MIN as f64 && *number < i64::MAX as f64)
+        {
+            return Err(invalid());
+        }
+    }
     if !accepts(declared, &value, types)? {
         return Err(invalid());
     }
@@ -155,9 +165,14 @@ pub(crate) fn typed_literal(
 #[derive(Clone, Debug)]
 pub(crate) enum Check {
     Constant(bool),
-    Null { negated: bool },
+    Null {
+        negated: bool,
+    },
     Equal(Datum),
-    EqualInstant { value: Datum, input_date: bool },
+    EqualInstant {
+        value: Datum,
+        input_date: bool,
+    },
     Not(Box<Check>),
     Union(Vec<Check>),
     Intersection(Vec<Check>),
@@ -165,6 +180,93 @@ pub(crate) enum Check {
     Modulo(f64),
     UtcAlignment(Option<String>),
     Lookup(Type),
+    /// The value's runtime carrier in a heterogeneous scalar union.
+    Carrier(Carrier),
+    /// The second check, evaluated only when the first one holds.
+    Guarded(Box<Check>, Box<Check>),
+}
+/// Scalar carriers that a heterogeneous union keeps distinguishable at runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Carrier {
+    Unit,
+    String,
+    Number,
+    Boolean,
+    Instant,
+    TimeOfDay,
+}
+impl Carrier {
+    fn of(dtype: &Type) -> Result<Option<Self>, crate::CoreError> {
+        use crate::storage_kind::StorageKind as Kind;
+        if dtype.is_unit_carrier() {
+            return Ok(Some(Self::Unit));
+        }
+        Ok(match dtype.storage_kind()? {
+            Kind::String => Some(Self::String),
+            Kind::Number => Some(Self::Number),
+            Kind::Boolean => Some(Self::Boolean),
+            Kind::DateTime | Kind::Date => Some(Self::Instant),
+            Kind::Time => Some(Self::TimeOfDay),
+            _ => None,
+        })
+    }
+    /// SQL `TYPEOF` names of this carrier inside a VARIANT.
+    pub(crate) fn sql_types(self) -> &'static [&'static str] {
+        match self {
+            Self::Unit => &[],
+            Self::String => &["VARCHAR"],
+            Self::Number => &["INTEGER", "DECIMAL", "DOUBLE"],
+            Self::Boolean => &["BOOLEAN"],
+            Self::Instant => &["DATE", "TIMESTAMP_TZ", "TIMESTAMP_LTZ", "TIMESTAMP_NTZ"],
+            Self::TimeOfDay => &["TIME"],
+        }
+    }
+}
+/// Membership in a union of distinct scalar carriers tests the carrier first,
+/// then the target within that carrier's alternatives (§3.1).
+fn carriers(
+    dtype: &Type,
+    clean: &Type,
+    target: &Type,
+    types: &Types,
+) -> Result<Option<Check>, crate::CoreError> {
+    let Some(Node::Union { parts }) = clean.set_node() else {
+        return Ok(None);
+    };
+    let mut groups = std::collections::BTreeMap::<Carrier, Type>::new();
+    for part in parts {
+        let Some(carrier) = Carrier::of(part)? else {
+            return Ok(None);
+        };
+        let group = groups.entry(carrier).or_insert_with(Type::empty);
+        *group = group.join(part)?;
+    }
+    if groups.len() < 2 {
+        return Ok(None);
+    }
+    let mut checks = Vec::new();
+    for (carrier, group) in groups {
+        if group.disjoint(target)? {
+            continue;
+        }
+        checks.push(if group.subtype(target)? {
+            Check::Carrier(carrier)
+        } else {
+            Check::Guarded(
+                Box::new(Check::Carrier(carrier)),
+                Box::new(symbolic(&group, target, types, false)?),
+            )
+        });
+    }
+    let null = types.require("Null")?;
+    if !dtype.disjoint(null)? && !target.disjoint(null)? {
+        checks.push(Check::Null { negated: false });
+    }
+    Ok(Some(match checks.len() {
+        0 => Check::Constant(false),
+        1 => checks.pop().unwrap(),
+        _ => Check::Union(checks),
+    }))
 }
 pub(crate) fn symbolic(
     dtype: &Type,
@@ -196,6 +298,14 @@ pub(crate) fn symbolic(
         }
         if dtype.disjoint(target)? {
             return Ok(Check::Constant(false));
+        }
+        if !matches!(
+            target.set_node(),
+            Some(Node::Union { .. } | Node::Intersection { .. } | Node::Negate { .. })
+        ) {
+            if let Some(check) = carriers(dtype, &clean, target, types)? {
+                return Ok(check);
+            }
         }
         match target.set_node() {
             Some(Node::Literal { primitive, value }) => {

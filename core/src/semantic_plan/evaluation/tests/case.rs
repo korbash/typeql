@@ -128,9 +128,15 @@ fn ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filteri
             sql.contains("CASE WHEN FALSE") && sql.contains("WHEN TRUE"),
             "{sql}"
         );
-        assert!(
-            !sql.contains("WHERE"),
+        // The only filter drops read rows whose declared key is null.
+        assert_eq!(
+            sql.matches("WHERE").collect::<Vec<_>>(),
+            ["WHERE"],
             "branch conditions cannot select root rows: {sql}"
+        );
+        assert!(
+            sql.contains("WHERE \"read_fixture_5a1e\".\"fixture_id\" IS NOT NULL\n"),
+            "{sql}"
         );
         assert_ne!(sql, compile("two.items"));
     }

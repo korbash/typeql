@@ -8,9 +8,6 @@ use bindings::{fresh_export_table, lexical_identifier};
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModulePolicy {
     pub imports: Vec<String>,
-    /// Static require calls whose result is available to ordinary Lua code.
-    #[serde(default)]
-    pub value_imports: Vec<String>,
     pub conservative: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module_conservative: Option<Vec<String>>,
@@ -238,15 +235,7 @@ fn policy(source: &str, constructors: bool) -> ModulePolicy {
                     }
                 });
             match imported {
-                Some(name) => {
-                    if !call
-                        .and_then(|call| call.parent())
-                        .is_some_and(|parent| matches!(parent.kind(), "chunk" | "block"))
-                    {
-                        p.value_imports.push(name.clone());
-                    }
-                    p.imports.push(name);
-                }
+                Some(name) => p.imports.push(name),
                 None => p.conservative.push("dynamic or aliased require".into()),
             }
         }
@@ -318,8 +307,6 @@ fn policy(source: &str, constructors: bool) -> ModulePolicy {
     }
     policy.imports.sort();
     policy.imports.dedup();
-    policy.value_imports.sort();
-    policy.value_imports.dedup();
     policy.conservative.sort();
     policy.conservative.dedup();
     policy

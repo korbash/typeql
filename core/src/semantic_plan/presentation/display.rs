@@ -11,6 +11,7 @@ const DISPLAY_TYPE_ERROR: &str = "display column requires a common SQL scalar ty
 impl View<'_> {
     pub(super) fn display_value(
         &mut self,
+        name: &str,
         column: &CellId,
         dtype: &Type,
         receiver: Option<&CellId>,
@@ -26,6 +27,12 @@ impl View<'_> {
             }
         }
         self.display_type(carrier, dtype)
+            .map_err(|error| match error {
+                crate::CoreError::Invalid(message) if message == DISPLAY_TYPE_ERROR => {
+                    format!("display column {name} requires a common SQL scalar type").into()
+                }
+                error => error,
+            })
     }
 
     fn display_type(&mut self, carrier: usize, dtype: &Type) -> Result<usize> {
@@ -223,7 +230,8 @@ impl View<'_> {
                 let Some(domain) = self.physical.cell_dimension_domain(&target)? else {
                     continue;
                 };
-                if !requested.equivalent(&domain)? {
+                // A fact-valued recovery shows the key itself, not an identity.
+                if !requested.equivalent(&domain)? || recovery.is_fact_value() {
                     continue;
                 }
                 let selection = recovery.target_selection.cell(self.physical)?;

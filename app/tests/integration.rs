@@ -11,16 +11,20 @@ mod file_visibility;
 mod lsp_cancellation;
 mod lsp_inputs;
 mod lsp_security;
+mod model_sandbox;
 mod packaging;
 mod persistent_model;
 mod project_layout;
 mod saved_rebuild;
 mod saved_syntax;
 mod target_acceptance;
+mod warm_cold;
 mod workspace_owner;
 
 #[path = "support/diagnostic_messages.rs"]
 mod diagnostic_messages;
+#[path = "support/executions.rs"]
+mod executions;
 #[path = "support/lsp_binary.rs"]
 mod lsp_binary;
 #[path = "support/saved_lsp.rs"]

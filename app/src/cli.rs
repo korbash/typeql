@@ -325,9 +325,12 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         fixtures(&w, args.first().ok_or("fixtures requires MODULE")?)?
     } else if command == "schema" {
         let model = crate::model_builder::ModelBuilder::shared(w)?;
-        model
+        let schema = model
             .execute_saved(SavedRequest::Schema, || false)?
-            .wire()?
+            .wire()?;
+        // The printed schema follows protocol/explorer.schema.json.
+        typeql_protocol::contract::validate("Schema", &schema)?;
+        schema
     } else {
         return Err(format!("unknown command: {command}"));
     };

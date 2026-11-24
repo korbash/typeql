@@ -22,8 +22,6 @@ pub mod lua_worker;
 
 mod local_transport;
 
-mod input_provider;
-
 pub mod journal;
 
 #[cfg(test)]

@@ -14,15 +14,14 @@ end
 local schema = tq.namespace('sql.decoded_union.schema')
 tq.set_default_namespace(tq.file_namespace('prepared'))
 
+local tables = 'sql.decoded_union.tables'
 local function actor(name, rows)
   schema[name] = tq.dimension()
   local dimension = schema[name]
   local view = dimension:with_namespace(schema)
   view:declare('id', tq.Integer, {inverse=true})
-  local source = tq.catalog{schema=view, rows=rows or {{id=42}}}
-  fixture.bind(view, {source=source, namespace='sql.decoded_union.' .. name}, function(out,raw)
-    out.id = raw.id
-  end)
+  local source = fixture.rows(dimension, view, tables, name, rows or {{id=42}}, {{'id'}})
+  view:from{source}
   return dimension, view, source
 end
 local User, user, people = actor('User')
@@ -37,35 +36,18 @@ Order:declare('email', tq.String)
 Order:declare('amount', tq.Number)
 Order:declare('booked', tq.Day | nil)
 Order:declare('fixed', tq.Number)
-schema.RawOrder = tq.dimension()
-local raw_order = schema.RawOrder:with_namespace(schema)
-raw_order:declare('id', tq.Integer)
-raw_order:declare('base', tq.String)
-raw_order:declare('actor_id', tq.Integer)
-raw_order:declare('year', tq.Integer)
-raw_order:declare('stamp', tq.Time | nil)
-raw_order:declare('email', tq.String)
-raw_order:declare('amount', tq.Number)
-raw_order:declare('booked', tq.Day | nil)
-raw_order:declare('fixed', tq.Number)
-local orders = raw_order:materialized_as{database='fixture',table='decoder_orders'}
-local decoded = tq.file_namespace('decoded')
-Order:from({orders=orders, people=people, bots=bots}, function(read)
-  local raw = read.orders:with_namespace(orders.columns)
-  local out = read.orders:with_namespace(decoded)
-  out.id = raw.id
-  out.year = raw.year
-  out.stamp = raw.stamp
-  out.email = raw.email
-  out.amount = raw.amount
-  out.booked = raw.booked
-  out.fixed = raw.fixed
-  out.buyer = read.orders:case{
-    {raw.base:eq('user'), user.id:inverse(raw.actor_id)},
-    {raw.base:eq('bot'), bot.id:inverse(raw.actor_id)},
-  }
-  return read.orders:with_namespace(decoded)
-end, {identity='id'})
+-- The orders table stores the buyer as a branch discriminator and the id of
+-- the branch base (rule 6): equal ids 42 of a user and a bot stay different.
+local buyer = Order.buyer
+schema.Buyer = tq.one_of{User, Bot}
+local Buyer = schema.Buyer
+Buyer:with_namespace(schema).key = Buyer:case{{Buyer:is(User), user.id}, {Buyer:is(Bot), bot.id}}
+local orders = fixture.table(schema.Order, Order, tables, 'Orders', {table='decoder_orders'}, {
+  {'id'}, {'year'}, {'stamp'}, {'email'}, {'amount'}, {'booked'}, {'fixed'},
+  {'base', schema.Order:case{{buyer:is(User), 'user'}, {buyer:is(Bot), 'bot'}}},
+  {'actor_id', buyer:with_namespace(schema).key},
+})
+Order:from{orders, people, bots}
 
 local Buyers = Order.buyer:image{'buyer'}
 query('buyers', Buyers, {label=Buyers.buyer}, true)

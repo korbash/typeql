@@ -152,6 +152,18 @@ impl Compiler {
                 };
                 if exact {
                     fact_field(plan)
+                } else if population.identity.as_deref() == Some(crate::model::FACT_VALUE_IDENTITY)
+                {
+                    // A recovered image is identified by its rebuilt key,
+                    // typed exactly as the computed image's key.
+                    let identity = self.graph.expressions.add(Expression {
+                        meta: Default::default(),
+                        kind: ExpressionKind::Field {
+                            plan,
+                            name: crate::model::FACT_VALUE_IDENTITY.into(),
+                        },
+                    })?;
+                    return self.column_fact_key(plan, crate::model::FACT_VALUE_IDENTITY, identity);
                 } else if has_fact_domain(&population) {
                     return Ok(Some(self.tag_fact(id, population.fact_domain.unwrap())?));
                 } else {
@@ -776,18 +788,23 @@ impl Compiler {
         })
     }
 
-    /// Branches whose facts are unique and carry pairwise disjoint tags.
-    fn disjoint_union(&mut self, branches: &[Id]) -> Result<bool> {
-        let mut seen = BTreeSet::new();
+    /// Branches whose facts are unique and pairwise cannot share a fact:
+    /// they carry disjoint literal tags, or they filter one input by
+    /// provably disjoint literal sets of one column.
+    pub(super) fn disjoint_union(&mut self, branches: &[Id]) -> Result<bool> {
+        let mut tags = Vec::new();
         for branch in branches {
             if !self.unique_facts(*branch)? {
                 return Ok(false);
             }
-            let Some(tags) = self.fact_tags(*branch)? else {
+            let Some(branch_tags) = self.fact_tags(*branch)? else {
                 return Ok(false);
             };
-            for tag in tags {
-                if !seen.insert(tag) {
+            tags.push(branch_tags);
+        }
+        for (i, left) in branches.iter().enumerate() {
+            for (j, right) in branches.iter().enumerate().skip(i + 1) {
+                if !tags[i].is_disjoint(&tags[j]) && !self.disjoint_filters(*left, *right)? {
                     return Ok(false);
                 }
             }
@@ -831,10 +848,23 @@ impl Compiler {
         if name != FACT || candidate != FACT || !self.disjoint_union(&branches)? {
             return Ok(None);
         }
-        for branch in branches {
-            if let Plan::Project { input, conditions } = self.plan(branch)?.plan {
+        for branch in &branches {
+            if let Plan::Project { input, conditions } = self.plan(*branch)?.plan {
                 if input == population && conditions == filter.into_iter().collect::<Vec<_>>() {
-                    return self.fact_tags(branch);
+                    // A tag shared with another branch does not identify it.
+                    let Some(tags) = self.fact_tags(*branch)? else {
+                        return Ok(None);
+                    };
+                    for other in &branches {
+                        if other != branch
+                            && self
+                                .fact_tags(*other)?
+                                .is_none_or(|other| !other.is_disjoint(&tags))
+                        {
+                            return Ok(None);
+                        }
+                    }
+                    return Ok(Some(tags));
                 }
             }
         }

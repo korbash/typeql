@@ -38,7 +38,6 @@ enum AddressValue {
         namespace: String,
         fields: String,
     },
-    Physical(String),
 }
 impl AddressValue {
     fn cell(&self) -> Option<&CellId> {
@@ -50,6 +49,8 @@ impl AddressValue {
 }
 mod cell_build;
 mod declaration_syntax;
+mod derivation;
+pub(crate) use derivation::metric_name;
 mod dimensions;
 mod executor;
 mod fields;

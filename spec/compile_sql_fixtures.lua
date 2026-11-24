@@ -67,7 +67,7 @@ return {
     },
     queries={
       query('ordinary','ordinary_names',{{id='x',name='ordinary',kind=2,property=false}},{
-        contains={'"PROPERTY"'},column_types={name={type='String'},kind={type='Number'},property={type='false | true'}},
+        contains={'"PROPERTY"'},column_types={name={type='String'},kind={type='Number'},property={type='Bool'}},
       }),
       query('summary','summary_display',{{count=2}},{contains={'COUNT('}}),
       query('selected','selected_source',{{id='visible'}},{contains={'"ID"'},excludes={'"HIDDEN"'}},{{only={'id'}}}),
@@ -105,25 +105,27 @@ return {
       },{
         fields={['/sql']=[=[
 WITH
-"__typeql_1_read_e9e879fb08a5" AS (
+"__typeql_1_read_78f159bd5402" AS (
   SELECT
-    "read_e9e879fb08a5"."ACTIVE" AS "active",
-    "read_e9e879fb08a5"."MANAGER_ID" AS "manager_id"
-  FROM "fixture"."case_users" AS "read_e9e879fb08a5"
+    "read_78f159bd5402"."MANAGER_ID" AS "MANAGER_ID",
+    "read_78f159bd5402"."ACTIVE" AS "ACTIVE"
+  FROM "fixture"."case_users" AS "read_78f159bd5402"
+  WHERE "read_78f159bd5402"."ID" IS NOT NULL
 ),
 
-"__typeql_2_read_e9e879fb08a5" AS (
+"__typeql_2_read_78f159bd5402" AS (
   SELECT
-    "read_e9e879fb08a5"."ACTIVE" AS "active",
-    "read_e9e879fb08a5"."ID" AS "id"
-  FROM "fixture"."case_users" AS "read_e9e879fb08a5"
+    "read_78f159bd5402"."ID" AS "ID",
+    "read_78f159bd5402"."ACTIVE" AS "ACTIVE"
+  FROM "fixture"."case_users" AS "read_78f159bd5402"
+  WHERE "read_78f159bd5402"."ID" IS NOT NULL
 ),
 
 "__typeql_3_bound_dimension" AS (
   SELECT
-    "q1"."active" AS "metric_58d6f7eb507ec0c8e7d1ae44efdf37755b70e705c35e8bdfe88f81ff8cb6cb49",
-    "q1"."id" AS "metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217"
-  FROM "__typeql_2_read_e9e879fb08a5" AS "q1"
+    "q1"."ACTIVE" AS "metric_58d6f7eb507ec0c8e7d1ae44efdf37755b70e705c35e8bdfe88f81ff8cb6cb49",
+    "q1"."ID" AS "metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217"
+  FROM "__typeql_2_read_78f159bd5402" AS "q1"
 ),
 
 "__typeql_4_candidates" AS (
@@ -133,16 +135,17 @@ WITH
   WHERE (NOT COALESCE(("q2"."metric_58d6f7eb507ec0c8e7d1ae44efdf37755b70e705c35e8bdfe88f81ff8cb6cb49" = TRUE), FALSE))
 ),
 
-"__typeql_5_read_e9e879fb08a5" AS (
+"__typeql_5_read_78f159bd5402" AS (
   SELECT
-    "read_e9e879fb08a5"."ID" AS "id"
-  FROM "fixture"."case_users" AS "read_e9e879fb08a5"
+    "read_78f159bd5402"."ID" AS "ID"
+  FROM "fixture"."case_users" AS "read_78f159bd5402"
+  WHERE "read_78f159bd5402"."ID" IS NOT NULL
 ),
 
 "__typeql_6_bound_dimension" AS (
   SELECT
-    "q1"."id" AS "metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217"
-  FROM "__typeql_5_read_e9e879fb08a5" AS "q1"
+    "q1"."ID" AS "metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217"
+  FROM "__typeql_5_read_78f159bd5402" AS "q1"
 ),
 
 "__typeql_7_inverse" AS (
@@ -168,23 +171,24 @@ WITH
 
 "__typeql_10_bound_dimension" AS (
   SELECT
-    "q1"."active" AS "metric_58d6f7eb507ec0c8e7d1ae44efdf37755b70e705c35e8bdfe88f81ff8cb6cb49",
-    "q1"."manager_id" AS "metric_33d0917783568ae9347803956573de1ab162487d090aff3eb2f00ee19e94067a"
-  FROM "__typeql_1_read_e9e879fb08a5" AS "q1"
+    "q1"."ACTIVE" AS "metric_58d6f7eb507ec0c8e7d1ae44efdf37755b70e705c35e8bdfe88f81ff8cb6cb49",
+    "q1"."MANAGER_ID" AS "metric_33d0917783568ae9347803956573de1ab162487d090aff3eb2f00ee19e94067a"
+  FROM "__typeql_1_read_78f159bd5402" AS "q1"
 ),
 
-"__typeql_11_read_e9e879fb08a5" AS (
+"__typeql_11_read_78f159bd5402" AS (
   SELECT
-    "read_e9e879fb08a5"."ID" AS "id",
-    "read_e9e879fb08a5"."NAME" AS "name"
-  FROM "fixture"."case_users" AS "read_e9e879fb08a5"
+    "read_78f159bd5402"."ID" AS "ID",
+    "read_78f159bd5402"."NAME" AS "NAME"
+  FROM "fixture"."case_users" AS "read_78f159bd5402"
+  WHERE "read_78f159bd5402"."ID" IS NOT NULL
 ),
 
 "__typeql_12_bound_dimension" AS (
   SELECT
-    "q1"."id" AS "metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217",
-    "q1"."name" AS "metric_e9e4842ed551bb58d49bcf89184752cc91bfd48654f224367e318701eb678e0d"
-  FROM "__typeql_11_read_e9e879fb08a5" AS "q1"
+    "q1"."ID" AS "metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217",
+    "q1"."NAME" AS "metric_e9e4842ed551bb58d49bcf89184752cc91bfd48654f224367e318701eb678e0d"
+  FROM "__typeql_11_read_78f159bd5402" AS "q1"
 ),
 
 "__typeql_13_rows" AS (
@@ -203,7 +207,7 @@ LEFT JOIN "__typeql_7_inverse" AS "inverse_1" ON "q2"."metric_33d0917783568ae934
 LEFT JOIN "__typeql_8_inverse" AS "inverse_2" ON "q2"."metric_33d0917783568ae9347803956573de1ab162487d090aff3eb2f00ee19e94067a" = "inverse_2"."__key"
 LEFT JOIN "__typeql_13_rows" AS "bound_dimension_3" ON "inverse_1"."__value" = "bound_dimension_3"."__typeql_fact_identity"
 WHERE "q2"."metric_58d6f7eb507ec0c8e7d1ae44efdf37755b70e705c35e8bdfe88f81ff8cb6cb49"]=]},
-        column_types={status={type='"active" | "other"',nullable=false},is_active={type='false | true',nullable=false},
+        column_types={status={type='"active" | "other"',nullable=false},is_active={type='Bool',nullable=false},
           admin_name={type='Null | String',nullable=true}},
       }),
       query('calendar','shifted_amount',{
@@ -217,7 +221,8 @@ WHERE "q2"."metric_58d6f7eb507ec0c8e7d1ae44efdf37755b70e705c35e8bdfe88f81ff8cb6c
       query('constants','constant_fields',{
         {zero=0,flag=false,note='',price_amount=7,price_currency='usd',fixed_amount=0,fixed_currency='usd'},
         {zero=0,flag=false,note='',price_amount=null,price_currency='usd',fixed_amount=0,fixed_currency='usd'},
-      },{contains={'"constant_table"','ARRAY_CONSTRUCT('},excludes={'JOIN','WHERE'}}),
+      -- The only filter drops read rows with a null declared key.
+      },{contains={'"constant_table"','ARRAY_CONSTRUCT(','."ID" IS NOT NULL'},excludes={'JOIN'},counts={WHERE=1}}),
       query('decoder','literal_decoder_type',{{id='first',status='closed'},{id='other',status='open'}},{
         contains={"'closed'","'open'"},excludes={'"STATUS"'},
       }),

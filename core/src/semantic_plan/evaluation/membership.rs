@@ -48,8 +48,8 @@ impl Evaluator {
         if applies.disjoint(domain)? {
             return Err(format!(
                 "filter predicate on {} is not applicable to receiver domain {}",
-                applies.presentation()?,
-                domain.presentation()?
+                applies.qualified()?,
+                domain.qualified()?
             )
             .into());
         }
@@ -176,6 +176,23 @@ impl Evaluator {
                 let mut value = self.aggregate_input(input, fetch)?;
                 value.shape = crate::model::MetricShape::Scalar;
                 Ok(value)
+            }
+            // The Unit dimension has exactly one fact, the unit fact.
+            (Value::Set { source: None, .. }, StaticType::Set(dtype))
+                if dtype == self.builtins.require("Unit")? =>
+            {
+                Ok(Operand {
+                    expression: Expr::unit(),
+                    dtype: dtype.clone(),
+                    value_type: dtype.clone(),
+                    shape: crate::model::MetricShape::Scalar,
+                    nullable: false,
+                    source: Source::Unit,
+                    source_key: Source::Unit.comparison_key()?,
+                    parameter: false,
+                    literal: false,
+                    literal_integral: None,
+                })
             }
             _ => Err("contains expects a scalar value or a dimension with a logical source".into()),
         }

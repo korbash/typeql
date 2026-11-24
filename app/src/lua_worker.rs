@@ -118,18 +118,10 @@ fn attested_records(sources: &Sources, request: &Value) -> Result<(), CoreError>
             "formula" => sources.consume(&Attestation::Access {
                 path: text(&record["access_path"]),
             }),
-            "sdk" if record["name"] == "binding_catalog" => sources.consume(&Attestation::Access {
-                path: text(&record["scope"]["path"]),
-            }),
             "file_scope" => sources.is_project_file(&text(&record["path"])),
             _ => true,
         };
         if !attested {
-            let kind = if kind == "sdk" {
-                "binding_catalog"
-            } else {
-                kind
-            };
             return Err(CoreError::Invalid(format!(
                 "Lua file fact is not attested by the executing frame: {kind}"
             )));
@@ -163,27 +155,26 @@ impl Drop for ConstructionScope {
 fn external(error: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::runtime(error.to_string())
 }
-fn observe_file(channel: &Channel, method: &str, path: &mlua::String) -> mlua::Result<()> {
-    let path = std::path::absolute(Path::new(path.to_str()?.as_ref())).map_err(external)?;
-    channel
-        .borrow_mut()
-        .exchange(json!({
-            "operation": "storage",
-            "method": method,
-            "path": crate::platform::normalized(&path),
-        }))
-        .map_err(external)?;
-    Ok(())
+/// Longest user error text that crosses the process boundary.
+const DIAGNOSTIC_TEXT_BYTES: usize = 64 * 1024;
+/// User error values are arbitrary Lua bytes. Diagnostics carry valid UTF-8 of
+/// bounded size so that the real cause, not a transport failure, is reported.
+fn diagnostic_text(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    if text.len() <= DIAGNOSTIC_TEXT_BYTES {
+        return text.into_owned();
+    }
+    let mut end = DIAGNOSTIC_TEXT_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{}… [error message truncated from {} bytes]",
+        &text[..end],
+        bytes.len()
+    )
 }
-
-fn observe_code_inputs(
-    lua: &Lua,
-    module: &Table,
-    channel: &Channel,
-    sources: Rc<Sources>,
-) -> mlua::Result<()> {
-    let executing = Rc::new(Cell::new(false));
-    let code_scope = executing.clone();
+fn observe_code_execution(lua: &Lua, module: &Table, sources: Rc<Sources>) -> mlua::Result<()> {
     module.set(
         "execute_code",
         lua.create_function(move |_, mut args: MultiValue| {
@@ -197,58 +188,73 @@ fn observe_code_inputs(
                     _ => None,
                 })
                 .map(|path| sources.enter(path));
-            let _scope = ConstructionScope::enter(&code_scope);
             body.call::<MultiValue>(args)
         })?,
     )?;
-
-    let globals = lua.globals();
-    let os: Table = globals.get("os")?;
-    let getenv: Function = os.get("getenv")?;
-    let scope = executing.clone();
-    let transport = channel.clone();
-    module.set("code_getenv", lua.create_function(move |_, name: mlua::String| {
-        let value: Option<mlua::String> = getenv.call(name.clone())?;
-        if scope.get() {
-            use sha2::{Digest, Sha256};
-            let digest = value.as_ref().map(|value| format!("{:x}", Sha256::digest(value.as_bytes())));
-            transport.borrow_mut().exchange(json!({
-                "operation": "storage", "method": "environment", "name": name.to_str()?.as_ref(), "hash": digest
-            })).map_err(external)?;
-        }
-        Ok(value)
-    })?)?;
-
-    let io: Table = globals.get("io")?;
-    for (table, name, method) in [
-        (&io, "open", "file_bytes"),
-        (&io, "lines", "file_bytes"),
-        (&globals, "loadfile", "lua_code_file"),
-        (&globals, "dofile", "lua_code_file"),
-    ] {
-        let reader: Function = table.get(name)?;
-        let scope = executing.clone();
-        let transport = channel.clone();
-        module.set(
-            format!("code_{name}"),
-            lua.create_function(move |_, args: MultiValue| {
-                if scope.get() {
-                    if let Some(LuaValue::String(path)) = args.front() {
-                        let reads = name != "open"
-                            || match args.get(1) {
-                                None | Some(LuaValue::Nil) => true,
-                                Some(LuaValue::String(mode)) => mode.as_bytes().starts_with(b"r"),
-                                _ => false,
-                            };
-                        if reads {
-                            observe_file(&transport, method, path)?;
-                        }
-                    }
+    Ok(())
+}
+/// Lua instructions one module execution may perform, including the SDK code it
+/// calls and excluding the modules it requires, which have their own budgets.
+/// The count is deterministic: the same saved sources stop at the same place.
+pub(crate) const LUA_INSTRUCTION_BUDGET: u64 = 1 << 30;
+const BUDGET_STEP: u32 = 1024;
+#[derive(Default)]
+struct Budget {
+    /// Remaining instructions of each active module execution, innermost last.
+    active: Vec<u64>,
+    /// The innermost execution exhausted its budget. Sticky until it leaves,
+    /// so a protected call cannot resume the module.
+    exhausted: Option<String>,
+}
+fn install_execution_budget(lua: &Lua, module: &Table, sources: Rc<Sources>) -> mlua::Result<()> {
+    let budget = Rc::new(RefCell::new(Budget::default()));
+    let state = budget.clone();
+    lua.set_global_hook(
+        mlua::HookTriggers::new().every_nth_instruction(BUDGET_STEP),
+        move |lua, debug| {
+            let mut budget = state.borrow_mut();
+            if let Some(message) = &budget.exhausted {
+                // Model frames cannot continue; the SDK unwinds the module.
+                if sources.is_sdk_source(debug.source().source.as_deref()) {
+                    return Ok(mlua::VmState::Continue);
                 }
-                reader.call::<MultiValue>(args)
-            })?,
-        )?;
-    }
+                return Err(mlua::Error::runtime(message.clone()));
+            }
+            let Some(remaining) = budget.active.last_mut() else {
+                return Ok(mlua::VmState::Continue);
+            };
+            *remaining = remaining.saturating_sub(BUDGET_STEP.into());
+            if *remaining > 0 {
+                return Ok(mlua::VmState::Continue);
+            }
+            let site = sources.stack_site(lua, None, false);
+            let location = Sources::diagnostic_location(&site)
+                .map(|(path, line)| format!("{path}:{line}: "))
+                .unwrap_or_default();
+            let message = format!(
+                "{location}Lua execution budget of {LUA_INSTRUCTION_BUDGET} instructions exhausted"
+            );
+            budget.exhausted = Some(message.clone());
+            Err(mlua::Error::runtime(message))
+        },
+    )?;
+    let state = budget.clone();
+    module.set(
+        "budget_enter",
+        lua.create_function(move |_, ()| {
+            let mut budget = state.borrow_mut();
+            budget.active.push(LUA_INSTRUCTION_BUDGET);
+            Ok(budget.active.len())
+        })?,
+    )?;
+    module.set(
+        "budget_leave",
+        lua.create_function(move |_, depth: usize| {
+            let mut budget = budget.borrow_mut();
+            budget.active.truncate(depth.saturating_sub(1));
+            Ok(budget.exhausted.take())
+        })?,
+    )?;
     Ok(())
 }
 mod protected_call;
@@ -406,30 +412,6 @@ impl Vm {
     fn new(transport: Channel, redirect: bool) -> mlua::Result<Self> {
         // SDK declarations report executing source files and diagnostic locations.
         let lua = unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) };
-        if let Ok(source) = std::env::var("TYPEQL_INPUT_PROVIDER") {
-            let source: Value = serde_json::from_str(&source).map_err(external)?;
-            let os: Table = lua.globals().get("os")?;
-            os.set(
-                "getenv",
-                lua.create_function(move |_, name: String| {
-                    if matches!(
-                        name.as_str(),
-                        "TYPEQL_LSP_RESTRICT"
-                            | "TYPEQL_EXPLORER_TOKEN"
-                            | "TYPEQL_EXPLORER_URL"
-                            | "TYPEQL_ROOT"
-                            | "TYPEQL_LIBRARY_ROOT"
-                            | "TYPEQL_STORE_FILE"
-                            | "TYPEQL_PROJECT_MODULE"
-                            | "TYPEQL_LSP_BIN"
-                            | "PWD"
-                    ) {
-                        return Ok(std::env::var(name).ok());
-                    }
-                    crate::input_provider::value(Some(&source), &name).map_err(external)
-                })?,
-            )?;
-        }
         let exhausted = Rc::new(Cell::new(false));
         let memory = if std::env::var("TYPEQL_LSP_RESTRICT").as_deref() == Ok("1") {
             let limit = std::env::var("TYPEQL_LSP_MEMORY_LIMIT_BYTES")
@@ -451,6 +433,10 @@ impl Vm {
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
         module.set(
+            "diagnostic_text",
+            lua.create_function(|_, value: mlua::String| Ok(diagnostic_text(&value.as_bytes())))?,
+        )?;
+        module.set(
             "method_construction",
             lua.create_function(|_, (name, dimension): (String, bool)| {
                 Ok(typeql_core::builtin_method_construction(&name, dimension))
@@ -458,7 +444,7 @@ impl Vm {
         )?;
         source_files::detach_dynamic_load(&lua)?;
         source_files::text_only_loaders(&lua)?;
-        observe_code_inputs(&lua, &module, &transport, sources.clone())?;
+        observe_code_execution(&lua, &module, sources.clone())?;
         let files = sources.clone();
         module.set(
             "project_chunk",
@@ -517,6 +503,7 @@ impl Vm {
                 Ok(())
             })?,
         )?;
+        install_execution_budget(&lua, &module, sources.clone())?;
         sdk_syntax::install(&lua, &module, sources.clone())?;
         let construction = Rc::new(Cell::new(false));
         let building = construction.clone();

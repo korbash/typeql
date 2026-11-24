@@ -1,31 +1,25 @@
--- Capabilities for editor evaluation. SDK internals keep their own environment;
--- drafts, imported project chunks and restored closures share this environment.
+-- Model code runs in a sandbox (semantics §3.3). It sees the pure parts of the
+-- standard library and `tq`; there is no `io` or `os`. Every module receives its
+-- own copies of those tables, so a change made by one module, including rawset,
+-- is invisible to other modules, to later rebuilds and to the SDK itself, which
+-- keeps its own references. Trusted SDK specifications keep the process globals.
 local M={}
 local base=_G
-local host=require('typeql._host')
 local getenv=os.getenv
 local prefix=string.sub
+local load_text=load
 function M.enabled() return getenv('TYPEQL_LSP_RESTRICT')=='1' end
 local function copy(value) local result={};for k,v in pairs(value) do result[k]=v end;return result end
-local code_os,code_io=copy(os),copy(io)
-code_os.getenv=host.code_getenv
-code_io.open=host.code_open
-code_io.lines=host.code_lines
-function M.standard_module(name)
-  if M.enabled() and ({math=true,string=true,table=true,utf8=true})[name] then return copy(base[name]) end
-  if not M.enabled() then
-    if name=='os' then return code_os end
-    if name=='io' then return code_io end
-  end
-end
+local pure_libraries={'string','table','math','utf8','coroutine'}
+local pure_library={};for _,name in ipairs(pure_libraries) do pure_library[name]=true end
+local base_functions={'assert','error','pcall','xpcall','ipairs','pairs','next','select','tonumber','tostring','type',
+  'rawequal','rawget','rawset','rawlen','setmetatable','print','collectgarbage','_VERSION'}
 -- Model code reaches the SDK only through its public modules. Debug and package
--- tables would expose SDK upvalues, loaded internals and the native host.
-local model_hidden={debug=true,package=true}
-local model_standards=setmetatable({}, {__index=function(_,name)
-  if not model_hidden[name] then return base[name] end
-end})
+-- tables would expose SDK upvalues, loaded internals and the native host; io and
+-- os are external inputs and effects.
+local model_hidden={debug=true,package=true,io=true,os=true,_G=true}
 function M.model_module(name)
-  if model_hidden[name] or name=='_G' or (prefix(name,1,7)=='typeql.' and name~='typeql.json') then
+  if model_hidden[name] or (prefix(name,1,7)=='typeql.' and name~='typeql.json') then
     local where=require('typeql.dimensions.scope').location()
     error(where.path..':'..where.line..': module is unavailable to model code: '..name,0)
   end
@@ -42,61 +36,50 @@ local function strict(env,standards)
     __newindex=function(self,name,value) declared[name]=true;rawset(self,name,value) end,
   })
 end
--- Trusted SDK specifications keep the process globals; model code gets only text
--- chunks whose default environment is the model environment.
-function M.environment(require_module,values,trusted)
-  if not M.enabled() then
-    values=values or {};values.require=require_module;values._G=values
-    values.os=values.os or code_os;values.io=values.io or code_io
-    if trusted then
-      values.loadfile=values.loadfile or host.code_loadfile
-      values.dofile=values.dofile or host.code_dofile
-      return strict(values,base)
+-- Fresh public modules for one model module: a frozen `tq` and a copy of the
+-- JSON helpers. The SDK keeps the originals in package.loaded.
+local function public_modules()
+  local modules={}
+  return function(name)
+    local value=modules[name]
+    if value==nil then
+      if name=='typeql' then value=require('typeql.api')()
+      else value=copy(require('typeql.json')) end
+      modules[name]=value
     end
-    values.load=function(chunk,name,_,environment)
-      if environment==nil then environment=values end
-      return load(chunk,name,'t',environment)
-    end
-    values.loadfile=function(path,_,environment)
-      if environment==nil then environment=values end
-      return host.code_loadfile(path,'t',environment)
-    end
-    values.dofile=function(path)
-      local chunk,message=values.loadfile(path)
-      if not chunk then error(message,2) end
-      return chunk()
-    end
-    return strict(values,model_standards)
+    return value
   end
+end
+function M.environment(require_module,values,trusted)
   local env=values or {}
-  for _,name in ipairs{'assert','error','pcall','xpcall','ipairs','pairs','next','select','tonumber','tostring','type','rawequal','rawget','rawset','rawlen','setmetatable','print','_VERSION'} do
+  if trusted then
+    env.require=require_module;env._G=env
+    return strict(env,base)
+  end
+  for _,name in ipairs(base_functions) do
     if env[name]==nil then env[name]=base[name] end
   end
-  for _,name in ipairs{'math','string','table','utf8'} do env[name]=copy(base[name]) end
-  env.os={getenv=host.code_getenv,clock=os.clock,date=os.date,time=os.time,difftime=os.difftime}
-  env.io={open=function(path,mode)
-    if mode~=nil and mode~='r' and mode~='rb' then error('LSP evaluation permits only reading files; set TYPEQL_LSP_TRUST_PROJECT=1 to enable project IO',2) end
-    return host.code_open(path,mode)
-  end}
-  env.require=require_module
+  local libraries={}
+  for _,name in ipairs(pure_libraries) do libraries[name]=copy(base[name]);env[name]=libraries[name] end
+  local public=public_modules()
+  env.require=function(name)
+    if pure_library[name] then return libraries[name] end
+    if name=='typeql' or name=='typeql.json' then
+      require_module(name)
+      return public(name)
+    end
+    return require_module(name)
+  end
   env._G=env
-  env.load=function(source,name,mode,environment)
-    assert(type(source)=='string','LSP load requires text')
-    assert(mode==nil or mode=='t','LSP cannot load bytecode')
-    return load(source,name,'t',environment or env)
+  env.load=function(chunk,name,_,environment)
+    return load_text(chunk,name,'t',environment or env)
   end
-  env.loadfile=function(path,mode,environment)
-    local file,failure=env.io.open(path,'rb');if not file then return nil,failure end
-    local source=file:read('*a');file:close()
-    return env.load(source,'@'..path,mode,environment)
-  end
-  env.dofile=function(path) return assert(env.loadfile(path))() end
   return strict(env)
 end
 function M.allow_module(name,path)
   if not M.enabled() then return end
   assert(type(name)=='string','module name must be a string')
-  if prefix(name,1,7)=='typeql.' or (not path and not ({math=true,string=true,table=true,utf8=true})[name]) then
+  if prefix(name,1,7)=='typeql.' or (not path and not pure_library[name]) then
     error('module is unavailable during restricted LSP evaluation: '..tostring(name),2)
   end
 end

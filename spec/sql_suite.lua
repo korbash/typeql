@@ -2,11 +2,12 @@
 local json = require('typeql.json')
 local null = json.null
 local day = '2026-01-01T00:00:00Z'
+-- Two copies of the event 'duplicate': rows are keyed by their load number.
 local old = {
-  {legacy_id='same', recorded_at=day, units=200, note='old', enabled=false},
-  {legacy_id='old-only', recorded_at=day, units=0, note='', enabled=false},
-  {legacy_id='duplicate', recorded_at=day, units=100},
-  {legacy_id='duplicate', recorded_at=day, units=100},
+  {load_id=1, legacy_id='same', recorded_at=day, units=200, note='old', enabled=false},
+  {load_id=2, legacy_id='old-only', recorded_at=day, units=0, note='', enabled=false},
+  {load_id=3, legacy_id='duplicate', recorded_at=day, units=100},
+  {load_id=4, legacy_id='duplicate', recorded_at=day, units=100},
 }
 local current = {
   {event_uuid='same', created_at=day, units=3, note='current', enabled=true},
@@ -45,7 +46,7 @@ local function reverse(mode, expected)
   return {
     normalize_dates=false,
     tables={
-      table_seed('OldEvents', {'legacy_id','recorded_at','units','note','enabled'}, old),
+      table_seed('OldEvents', {'load_id','legacy_id','recorded_at','units','note','enabled'}, old),
       table_seed('CurrentEvents', {'event_uuid','created_at','units','note','enabled'}, current),
     },
     queries={
@@ -81,8 +82,9 @@ local function actor_cube_row(buyer, seller, level, total)
   }
 end
 
--- Three raw sources (two keyed, one keyless) in one decoded one_of with a date
--- filter. Shapes bound SQL size and VARIANT joins of this query shape.
+-- Three raw sources (two keyed by an injective id, one by an explicit key) in
+-- one decoded one_of with a date filter. Shapes bound SQL size and VARIANT
+-- joins of this query shape.
 local function three_sources()
   local function seed(name, columns, rows)
     local fields = {}
@@ -112,16 +114,17 @@ local function three_sources()
     row('withdrawal', 'w1', 'u2', '2026-01-05T00:00:00Z', 50, 'paid'),
     row('withdrawal', 'g2', 'u4', '2026-01-06T00:00:00Z', 7, null),
   }
-  -- Keyed reads use their declared key (no row window); only the keyless read
-  -- numbers copies. Branches carry distinct tags: UNION ALL without a conflict
-  -- window, and `all:is(branch)` tests the tag instead of a semi-join.
+  -- Branches carry distinct tags, so no two share a fact: every branch
+  -- evaluates its values next to its read and the branches are concatenated
+  -- with UNION ALL. No read identity is numbered or joined back, and no
+  -- branch choice is repeated per column.
   local function shape(max_bytes)
     return {
       max_bytes=max_bytes,
-      metrics={variant_joins=3, fact_joins=3, semi_joins=0, windows=1, unions=0, union_alls=2},
+      metrics={variant_joins=0, fact_joins=0, semi_joins=0, windows=0, service_windows=0, unions=0, union_alls=2},
       counts={
-        ["ARRAY_CONSTRUCT('read:"]=5,
-        ['ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(']=1,
+        ["ARRAY_CONSTRUCT('read:"]=0,
+        ['ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(']=0,
         ['COUNT(*) OVER']=0,
         ['_candidates"']=0,
         ['TypeQL one_of: conflicting']=0,
@@ -147,8 +150,193 @@ local function three_sources()
       }),
     },
     queries={
-      {selector='sql.three_sources.queries.recent', view='sql.three_sources.output', expected=recent, shape=shape(11500)},
-      {selector='sql.three_sources.queries.count', view='sql.three_sources.count', expected={{value=#recent}}, shape=shape(6500)},
+      {selector='sql.three_sources.queries.recent', view='sql.three_sources.output', expected=recent, shape=shape(5500)},
+      {selector='sql.three_sources.queries.count', view='sql.three_sources.count', expected={{value=#recent}}, shape=shape(2500)},
+    },
+  }
+end
+
+-- RobuxPurchase shape: two parts of one withdrawal table with disjoint
+-- method row conditions, two other part tables with explicit row keys and a
+-- tuple identity. Unused columns are never read. Every branch
+-- evaluates its own values next to its read: no read identity, no join back,
+-- no branch choice per column, and a preview filter moves into the branches.
+local function robux()
+  local function seed(name, columns, rows)
+    local fields = {}
+    for _, field in ipairs(columns) do fields[#fields + 1] = {name=field, kind='any'} end
+    return {database='fixture', name=name, fields=fields, rows=rows}
+  end
+  local function withdrawal(id, method, user, amount, status, created)
+    return {withdrawal_id=id, method_id=method, w_user=user, w_amount=amount,
+      w_status=status, w_created=created, w_note='n', w_wallet=null}
+  end
+  local function purchase(source, id, user, time, total, status)
+    return {identity_source=source, identity_id=id, user=user, time=time, total=total, status=status}
+  end
+  local all = {
+    purchase('gamepass', 'w1', 'u1', '2026-01-03T00:00:00Z', 10, 'ok'),
+    purchase('gamepass', 'w2', null, '2026-01-01T00:00:00Z', 20, null),
+    purchase('fastpass', 'w3', 'u2', '2026-01-04T00:00:00Z', 5, 'paid'),
+    purchase('fastpass', 'w1', 'u3', '2026-01-06T00:00:00Z', 7, null),
+    purchase('superpass', 'p1', 'u1', '2026-01-02T00:00:00Z', 4.99, 'active'),
+    purchase('superpass', 'p2', 'u3', '2026-01-01T00:00:00Z', 12.5, null),
+    purchase('giftcard', 'g1', 'u1', '2026-01-02T10:00:00Z', 6, 'done'),
+    purchase('giftcard', 'g2', null, '2025-12-31T00:00:00Z', 1, null),
+  }
+  local recent, gamepass = {}, {}
+  for _, row in ipairs(all) do
+    if row.time >= '2026-01-02' then recent[#recent + 1] = row end
+    if row.identity_source == 'gamepass' then gamepass[#gamepass + 1] = row end
+  end
+  local function ranked(source, id, rank, user_rank, status_rank, share)
+    return {identity_source=source, identity_id=id, rank=rank, user_rank=user_rank,
+      status_rank=status_rank, share=share}
+  end
+  -- Ranks count every purchase although only recent ones are shown.
+  local ranks = {
+    ranked('gamepass', 'w1', 6, 3, 3, null),
+    ranked('fastpass', 'w3', 3, 1, 4, 5 / -5),
+    ranked('fastpass', 'w1', 5, 1, 6, 7 / -3),
+    ranked('superpass', 'p1', 2, 1, 1, 4.99 / -5.01),
+    ranked('giftcard', 'g1', 4, 2, 2, 6 / -4),
+  }
+  local filter = ">= TO_TIMESTAMP_TZ('2026-01-02T00:00:00Z')"
+  local function shape(max_bytes, filters)
+    return {
+      max_bytes=max_bytes,
+      metrics={variant_joins=0, fact_joins=0, semi_joins=0, windows=0, service_windows=0, unions=0, union_alls=3},
+      counts={
+        ["ARRAY_CONSTRUCT('read:"]=0,
+        ['COUNT(*) OVER']=0,
+        ['_candidates"']=0,
+        ['W_NOTE']=0, ['W_WALLET']=0, ['MONTHS']=0, ['CODE']=0,
+        ['TypeQL one_of: conflicting']=0,
+        [filter]=filters,
+      },
+    }
+  end
+  return {
+    normalize_dates=false,
+    tables={
+      seed('back_withdrawals', {'withdrawal_id','method_id','w_user','w_amount','w_status','w_created','w_note','w_wallet'}, {
+        withdrawal('w1', 1, 'u1', 10, 'ok', '2026-01-03T00:00:00Z'),
+        withdrawal('w2', 2, null, 20, null, '2026-01-01T00:00:00Z'),
+        withdrawal('w3', 5, 'u2', 5, 'paid', '2026-01-04T00:00:00Z'),
+        withdrawal('w1', 5, 'u3', 7, null, '2026-01-06T00:00:00Z'),
+        withdrawal('w4', 3, 'u1', 99, 'ok', '2026-01-05T00:00:00Z'),
+        withdrawal('w9', null, 'u1', 98, 'ok', '2026-01-05T00:00:00Z'),
+      }),
+      seed('superpasses', {'pass_id','pass_user','pass_price','pass_status','pass_created','months'}, {
+        {pass_id='p1', pass_user='u1', pass_price=4.99, pass_status='active', pass_created='2026-01-02T00:00:00Z', months=1},
+        {pass_id='p2', pass_user='u3', pass_price=12.5, pass_status=null, pass_created='2026-01-01T00:00:00Z', months=3},
+      }),
+      seed('gift_cards', {'gift_id','gift_user','gift_price','gift_status','gift_created','code'}, {
+        {gift_id='g1', gift_user='u1', gift_price=6, gift_status='done', gift_created='2026-01-02T10:00:00Z', code='A'},
+        {gift_id='g2', gift_user=null, gift_price=1, gift_status=null, gift_created='2025-12-31T00:00:00Z', code='B'},
+      }),
+    },
+    queries={
+      {selector='sql.robux.queries.recent', view='sql.robux.output', expected=recent, shape=shape(6000, 4)},
+      {selector='sql.robux.queries.gamepass', view='sql.robux.output', expected=gamepass, shape=shape(6000, 0)},
+      {selector='sql.robux.queries.count', view='sql.robux.count', expected={{value=#all}}, shape=shape(4000, 0)},
+      -- Windows rank the whole population in their own stages; the filter
+      -- only moves into the branches of the displayed rows.
+      {selector='sql.robux.queries.recent', view='sql.robux.ranked', expected=ranks, shape={
+        metrics={variant_joins=0, windows=3, service_windows=0, unions=0},
+        counts={[filter]=4, ['ASC NULLS LAST']=4},
+        column_types={rank={nullable=false}, user_rank={nullable=true}},
+      }},
+      -- A filter on a window is not moved below it: per branch the window
+      -- would rank only that branch.
+      {selector='sql.robux.queries.top3', view='sql.robux.output', expected={all[8], all[5], all[3]},
+        shape={counts={['<= 3)']=1}}},
+    },
+  }
+end
+
+-- Inverse by a tuple key with a null component, and a keyed read row whose
+-- declared key is null: that row is not a fact of the decoder population.
+local function inverse_keys()
+  local function seed(name, columns, rows)
+    local fields = {}
+    for _, field in ipairs(columns) do fields[#fields + 1] = {name=field, kind='any'} end
+    return {database='fixture', name=name, fields=fields, rows=rows}
+  end
+  return {
+    normalize_dates=false,
+    tables={
+      seed('key_parties', {'pid', 'plabel'}, {{pid='p1', plabel='One'}, {pid=null, plabel='Nobody'}}),
+      seed('key_archive', {'aid', 'alabel'}, {{aid='a1', alabel='Arch'}, {aid='a2', alabel=null}}),
+      seed('key_orders', {'oid', 'osrc', 'fk'}, {
+        {oid='o1', osrc='p', fk='p1'}, {oid='o2', osrc='a', fk='a1'}, {oid='o3', osrc='p', fk=null},
+        {oid='o4', osrc='p', fk='zz'}, {oid='o5', osrc='a', fk=null},
+      }),
+    },
+    queries={
+      {selector='sql.inverse_keys.queries.orders', view='sql.inverse_keys.orders', expected={
+        {id='o1', label='One', nid='p1'}, {id='o2', label='Arch', nid='a1'},
+        {id='o3', label=null, nid=null}, {id='o4', label=null, nid=null}, {id='o5', label=null, nid=null},
+      }},
+      {selector='sql.inverse_keys.queries.parties', view='sql.inverse_keys.parties', expected={
+        {src='p', nid='p1', label='One'}, {src='a', nid='a1', label='Arch'}, {src='a', nid='a2', label=null},
+      }},
+    },
+  }
+end
+
+-- Row keys (semantics §5.4): DEALS keyed by DEAL_ID, a dangling BUYER_ID gives
+-- a null buyer, a null scalar key row is not a fact, the unused RAW_FLAG is
+-- never read, DAILY is read by its (DAY, COUNTRY) projections (its JP row has
+-- no deals: the image comes from the table), and an explicit tuple key with a
+-- null component keeps its rows. No service window numbers rows.
+local function row_keys()
+  local function seed(name, columns, rows)
+    local fields = {}
+    for _, field in ipairs(columns) do fields[#fields + 1] = {name=field, kind='any'} end
+    return {database='fixture', name=name, fields=fields, rows=rows}
+  end
+  local function shape(max_bytes)
+    return {
+      max_bytes=max_bytes,
+      metrics={service_windows=0, windows=0},
+      counts={['ROW_NUMBER()']=0, ['RAW_FLAG']=0, ["ARRAY_CONSTRUCT('read:"]=0},
+    }
+  end
+  return {
+    normalize_dates=false,
+    tables={
+      seed('row_users', {'user_id', 'user_name'}, {
+        {user_id='u1', user_name='Ann'}, {user_id='u2', user_name='Bob'},
+      }),
+      seed('row_deals', {'deal_id', 'amount', 'buyer_id', 'country', 'created_at', 'raw_flag'}, {
+        {deal_id=1, amount=10, buyer_id='u1', country='DE', created_at='2026-01-01T10:00:00Z', raw_flag='x'},
+        {deal_id=2, amount=20, buyer_id='zz', country='DE', created_at='2026-01-01T12:00:00Z', raw_flag='y'},
+        {deal_id=3, amount=5, buyer_id=null, country='FR', created_at='2026-01-02T00:00:00Z', raw_flag=null},
+        {deal_id=null, amount=99, buyer_id='u2', country='FR', created_at='2026-01-02T00:00:00Z', raw_flag='z'},
+      }),
+      seed('row_daily', {'day', 'country', 'revenue'}, {
+        {day='2026-01-01', country='DE', revenue=30},
+        {day='2026-01-02', country='FR', revenue=5},
+        {day='2026-01-03', country='JP', revenue=7},
+      }),
+      seed('row_events', {'source', 'native_id', 'units'}, {
+        {source='a', native_id='x', units=1}, {source='a', native_id=null, units=2},
+        {source='b', native_id=null, units=3},
+      }),
+    },
+    queries={
+      {selector='sql.row_keys.queries.deals', view='sql.row_keys.deals', expected={
+        {id=1, amount=10, buyer='Ann'}, {id=2, amount=20, buyer=null}, {id=3, amount=5, buyer=null},
+      }, shape=shape(4000)},
+      {selector='sql.row_keys.queries.daily', view='sql.row_keys.daily', expected={
+        {day='2026-01-01', country='DE', revenue=30}, {day='2026-01-02', country='FR', revenue=5},
+        {day='2026-01-03', country='JP', revenue=7},
+      }, shape=shape(4000)},
+      {selector='sql.row_keys.queries.entries', view='sql.row_keys.entries', expected={
+        {source='a', native_id='x', units=1}, {source='a', native_id=null, units=2},
+        {source='b', native_id=null, units=3},
+      }, shape=shape(4000)},
     },
   }
 end
@@ -200,8 +388,9 @@ return {
         {selector='sql.nominal_identity.ranked_actors',expected={
           {id=6,actor=null,kind=null},{id=7,actor='shared',kind='interactive'},{id=8,actor=null,kind=null},
         }},
+        -- Deal 8 has no actor: a null partition key gives a null position.
         {selector='sql.nominal_identity.actor_positions',expected={
-          {id=6,position=1},{id=7,position=1},{id=8,position=1},
+          {id=6,position=1},{id=7,position=1},{id=8,position=null},
         }},
         {selector='sql.nominal_identity.compare_references',expected={
           {id=1,same=false,different=true,is_user=true},
@@ -266,5 +455,8 @@ return {
     reverse_sources_filtered=reverse('filtered', {a,d,c,e}),
     reverse_sources_archive=reverse('archive', {b,d,c,n,e}),
     three_sources=three_sources(),
+    robux=robux(),
+    inverse_keys=inverse_keys(),
+    row_keys=row_keys(),
   },
 }

@@ -1023,32 +1023,3 @@ fn completed_saved_script_does_not_block_rebuild_while_connected() {
     drop((script, host));
     std::fs::remove_dir_all(root).unwrap();
 }
-
-#[test]
-fn saved_script_restores_engine_inputs_after_commit_abort_and_disconnect() {
-    let (root, host) = fixture();
-    let name = "TYPEQL_ENGINE_ID";
-    let observe = json!({"operation":"storage","method":"environment","name":name});
-    let unset = json!({"operation":"storage","method":"environment","name":name,"hash":null});
-    let mut ordinary = Client::bind(&host, false);
-    for finish in [Some("commit"), Some("abort"), None] {
-        let mut script = Client::from_endpoint(host.connect().unwrap());
-        script.engine = host
-            .bind_script_environment(script.session, json!({}))
-            .unwrap();
-        assert_eq!(script.engine, 1);
-        script.command("begin");
-        assert!(script.call(observe.clone()).ok);
-        if let Some(finish) = finish {
-            script.command(finish);
-        }
-        drop(script);
-        ordinary.command("begin");
-        assert!(ordinary.call(observe.clone()).ok);
-        let result = ordinary.call(unset.clone());
-        assert!(result.ok, "{finish:?}: {:?}", result.error);
-        ordinary.command("abort");
-    }
-    drop((ordinary, host));
-    std::fs::remove_dir_all(root).unwrap();
-}

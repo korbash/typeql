@@ -1,0 +1,631 @@
+//! Row keys of stored representations (semantics §5.4, architecture §3.10).
+//!
+//! A key is inferred from the exact represented set and the stored logical
+//! expressions, never from column names: it is a list of roles of stored
+//! metric cells mapped to their current physical columns. Renaming a column
+//! changes only that mapping.
+use super::*;
+use crate::semantic_plan::{identity::BuiltinKind, values::Completed};
+use crate::sets::Node;
+use cell_operation::Member;
+
+/// How a row key was obtained.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RowKeyRule {
+    /// A stored total injective metric of the represented dimension.
+    InjectiveMetric,
+    /// Stored projections of the fact values of an image, a grouping or a
+    /// cube: one column per role of the `by` key.
+    Projections,
+    /// A dimension with exactly one fact (`Unit`, a grand total): the empty key.
+    SingleRow,
+    /// `materialized_as { key = {...} }`: a trusted uniqueness condition.
+    Explicit,
+    /// A finite catalog: the record number, written into SQL as a literal.
+    Ordinal,
+    /// A union of bases with overlapping IDs: the stored branch
+    /// discriminators and the common key decoded per branch.
+    BranchDiscriminator,
+}
+
+impl RowKeyRule {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::InjectiveMetric => "injective metric",
+            Self::Projections => "key projections",
+            Self::SingleRow => "single row",
+            Self::Explicit => "explicit key",
+            Self::Ordinal => "catalog ordinal",
+            Self::BranchDiscriminator => "branch discriminator",
+        }
+    }
+}
+
+/// One column of a row key.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RowKeyPart {
+    /// The stored metric's name in the representation view: the column of
+    /// the physical read.
+    pub name: String,
+    /// The physical column the role currently maps to.
+    pub column: String,
+    /// The stored logical metric cell.
+    pub metric: CellId,
+    /// The role of the fact value this column holds, as a product path
+    /// (`left`/`right`); empty for a scalar key or an explicit column.
+    pub role: Vec<String>,
+    /// The user-facing role name: a named tuple field, or the metric name.
+    pub role_name: String,
+    /// Result type of the stored metric.
+    pub dtype: Type,
+}
+
+/// The row key of a stored representation.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RowKey {
+    pub rule: RowKeyRule,
+    /// Key columns. Empty for a single-row representation and for a catalog,
+    /// whose key is the record number.
+    pub parts: Vec<RowKeyPart>,
+    /// Declared metrics (`inverse = true`) an injective-metric key relies on.
+    pub premises: Vec<CellId>,
+}
+
+type Fetch<'a> = dyn FnMut(&CellId) -> Result<(CellFormula, Completed)> + 'a;
+
+/// The metric under a selected member, a saved alias or a prepared or
+/// published formula, which restricts its body to its domain.
+fn underlying(metric: CellId, fetch: &mut Fetch) -> Result<(CellId, CellFormula)> {
+    let mut metric = metric;
+    loop {
+        let (formula, value) = fetch(&metric)?;
+        let Value::Metric(plan) = value.value else {
+            return Ok((metric, formula));
+        };
+        if let (Operation::Formula { unique: false }, Some(CellInput::Cell(body))) =
+            (&formula.operation, formula.inputs.get(1))
+        {
+            metric = *body;
+            continue;
+        }
+        match (&formula.operation, plan.expression) {
+            (Operation::NamedValue { .. }, Expr::Input(input))
+            | (
+                Operation::Member(_),
+                Expr::Apply {
+                    function: input, ..
+                },
+            ) => metric = input,
+            _ => return Ok((metric, formula)),
+        }
+    }
+}
+
+/// The role path of the represented fact value that a stored metric holds.
+/// A prepared projection of an image holds its role. A cube combines the
+/// branch images with `case`: when every arm is the same projection of its
+/// branch, the default is null, the role is never null and neither is the
+/// result, every fact gets its own role value.
+fn projection(
+    domain: &Type,
+    metric: &CellId,
+    null: &Type,
+    fetch: &mut Fetch,
+) -> Result<Option<Vec<String>>> {
+    let (_, formula) = underlying(*metric, fetch)?;
+    let (path, case) = match formula.operation {
+        Operation::PreparedProjection(path) => (path, false),
+        // `rows.role` on the facts themselves: the structural projection of
+        // that role of the fact value.
+        Operation::Member(Member {
+            projection: true,
+            name: Some(name),
+            ..
+        }) => {
+            let receiver = formula.inputs.iter().find_map(|input| match input {
+                CellInput::Cell(cell) => Some(*cell),
+                CellInput::Name(_) => None,
+            });
+            let Some(receiver) = receiver else {
+                return Ok(None);
+            };
+            if !matches!(fetch(&receiver)?.1.value, Value::Set { .. }) {
+                return Ok(None);
+            }
+            match crate::semantic_plan::product::projection_path(domain, &name, null)? {
+                Some(path) => (path, false),
+                None => return Ok(None),
+            }
+        }
+        Operation::Case => {
+            let values = formula
+                .inputs
+                .iter()
+                .map(|input| match input {
+                    CellInput::Cell(cell) => Some(*cell),
+                    CellInput::Name(_) => None,
+                })
+                .collect::<Option<Vec<_>>>();
+            let Some([_, arms @ .., default]) = values.as_deref() else {
+                return Ok(None);
+            };
+            if arms.is_empty() || arms.len() % 2 != 0 {
+                return Ok(None);
+            }
+            let (_, default) = fetch(default)?;
+            let default_null = match &default.r#type {
+                StaticType::Metric(dtype) => dtype.result.subtype(null)?,
+                StaticType::Literal(dtype) => dtype.subtype(null)?,
+                _ => false,
+            };
+            if !default_null {
+                return Ok(None);
+            }
+            let mut path = None;
+            for value in arms.iter().skip(1).step_by(2) {
+                let (_, formula) = underlying(*value, fetch)?;
+                let Operation::PreparedProjection(arm) = formula.operation else {
+                    return Ok(None);
+                };
+                if path.get_or_insert_with(|| arm.clone()) != &arm {
+                    return Ok(None);
+                }
+            }
+            (path.expect("a case arm"), true)
+        }
+        _ => return Ok(None),
+    };
+    let (_, value) = fetch(metric)?;
+    let Value::Metric(plan) = value.value else {
+        return Ok(None);
+    };
+    let mut role = domain.clone();
+    for side in &path {
+        let Some(component) = role.component(side, true, null)? else {
+            return Ok(None);
+        };
+        role = component;
+    }
+    // A null where the role is never null would lose the role value; a
+    // nullable role is accepted only from a projection itself.
+    let total = !plan.properties.nullable || !role.disjoint(null)?;
+    let exact = !case || (!plan.properties.nullable && role.disjoint(null)?);
+    Ok((total && exact).then_some(path))
+}
+
+/// A total metric marked unique, through published aliases: a published
+/// formula restricts its body to its declared domain, which keeps
+/// injectivity (semantics §5.4.1, rule 3).
+fn declared_unique(metric: &CellId, fetch: &mut Fetch) -> Result<bool> {
+    let mut metric = *metric;
+    loop {
+        let (formula, value) = fetch(&metric)?;
+        let Value::Metric(plan) = value.value else {
+            return Ok(false);
+        };
+        if plan.properties.nullable {
+            return Ok(false);
+        }
+        if plan.unique {
+            return Ok(true);
+        }
+        metric = match (&formula.operation, formula.inputs.get(1), plan.expression) {
+            (Operation::Formula { unique: false }, Some(CellInput::Cell(body)), _) => *body,
+            (Operation::NamedValue { .. }, _, Expr::Input(input)) => input,
+            _ => return Ok(false),
+        };
+    }
+}
+
+/// Whether the stored role paths determine every value of `dtype` at `path`.
+fn covered(
+    dtype: &Type,
+    path: &mut Vec<String>,
+    stored: &BTreeSet<Vec<String>>,
+    null: &Type,
+) -> Result<bool> {
+    if stored.contains(path.as_slice()) {
+        return Ok(true);
+    }
+    // A role of a null value is null; only a product decomposes.
+    if path.len() > 64 || dtype.subtype(null)? {
+        return Ok(false);
+    }
+    for side in ["left", "right"] {
+        let Some(component) = dtype.component(side, true, null)? else {
+            return Ok(false);
+        };
+        path.push(side.into());
+        let result = covered(&component, path, stored, null)?;
+        path.pop();
+        if !result {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Named fields of a product type or of the products of a union.
+fn named_fields(dtype: &Type) -> Vec<crate::sets::Component<Type>> {
+    match dtype.set_node() {
+        Some(Node::Product { fields, .. }) => fields.clone(),
+        Some(Node::Union { parts }) => parts
+            .iter()
+            .map(named_fields)
+            .find(|fields| !fields.is_empty())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn is_product(dtype: &Type, null: &Type) -> Result<bool> {
+    Ok(!dtype.subtype(null)?
+        && dtype.component("left", true, null)?.is_some()
+        && dtype.component("right", true, null)?.is_some())
+}
+
+/// Infers the row key of a representation of `domain` storing `members`.
+/// `table` is `None` for a finite catalog.
+pub(crate) fn infer_row_key(
+    table: Option<&str>,
+    domain_cell: &CellId,
+    domain: &Completed,
+    members: &[(String, CellId)],
+    explicit: Option<&[String]>,
+    fetch: &mut Fetch,
+) -> Result<RowKey> {
+    let Some(table) = table else {
+        return Ok(RowKey {
+            rule: RowKeyRule::Ordinal,
+            parts: vec![],
+            premises: vec![],
+        });
+    };
+    let physical = members
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect::<Vec<_>>();
+    let part = |index: usize,
+                role: Vec<String>,
+                role_name: Option<String>,
+                fetch: &mut Fetch|
+     -> Result<RowKeyPart> {
+        let (name, metric) = &members[index];
+        let (_, value) = fetch(metric)?;
+        let StaticType::Metric(dtype) = value.r#type else {
+            return Err("stored column must represent a metric".into());
+        };
+        Ok(RowKeyPart {
+            name: name.clone(),
+            column: physical[index].clone(),
+            metric: *metric,
+            role,
+            role_name: role_name.unwrap_or_else(|| name.clone()),
+            dtype: dtype.result,
+        })
+    };
+    if let Some(explicit) = explicit {
+        let mut parts = Vec::new();
+        for column in explicit {
+            let index = physical
+                .iter()
+                .position(|name| name == column)
+                .ok_or_else(|| {
+                    format!("row key column {column} is not a stored column of table {table}")
+                })?;
+            parts.push(part(index, vec![], None, fetch)?);
+        }
+        return Ok(RowKey {
+            rule: RowKeyRule::Explicit,
+            parts,
+            premises: vec![],
+        });
+    }
+    let StaticType::Set(dtype) = &domain.r#type else {
+        return Err(match &domain.value {
+            Value::Error(cause) => cause.clone().into(),
+            _ => "materialized_as expects a dimension".into(),
+        });
+    };
+    let null = Type::builtin(BuiltinKind::Null);
+    if !dtype.is_empty()? && dtype.subtype(&Type::builtin(BuiltinKind::Unit))? {
+        return Ok(RowKey {
+            rule: RowKeyRule::SingleRow,
+            parts: vec![],
+            premises: vec![],
+        });
+    }
+    // A stored total injective metric (declared or derived by rule 3 of
+    // semantics §5.4.1) identifies each fact by one column.
+    // A declared inverse, its restriction or a published alias of one is
+    // marked unique by the evaluator; the invertibility rules add derived ones.
+    for (index, (_, metric)) in members.iter().enumerate() {
+        let unique = declared_unique(metric, fetch)?;
+        let proof = crate::invertibility::invertibility(metric, fetch)?;
+        if unique || proof.is_some() {
+            return Ok(RowKey {
+                rule: RowKeyRule::InjectiveMetric,
+                parts: vec![part(index, vec![], None, fetch)?],
+                premises: proof.map(|proof| proof.premises).unwrap_or_default(),
+            });
+        }
+    }
+    if let Some(key) = tuple_key(domain_cell, members, &part, fetch)? {
+        return Ok(key);
+    }
+    let name = dtype.subject_name()?;
+    if let Some(key) = branch_key(table, dtype, members, &part, fetch)? {
+        return Ok(key);
+    }
+    if !is_product(dtype, &null)? {
+        return Err(format!(
+            "ключ строки {table} не выведен: не сохранена ни одна тотальная инъективная метрика {name}; сохраните её или укажите key"
+        )
+        .into());
+    }
+    // The facts of an image, a grouping or a cube are values of their `by`
+    // key: the stored projections of every role determine the fact.
+    let fields = named_fields(dtype);
+    if let Some(projections) = fact_projections(dtype, members, fetch)? {
+        let mut parts = Vec::new();
+        for (index, path) in projections {
+            let role_name = fields
+                .iter()
+                .find(|field| field.path == path)
+                .map(|field| field.name.clone());
+            parts.push(part(index, path, role_name, fetch)?);
+        }
+        return Ok(RowKey {
+            rule: RowKeyRule::Projections,
+            parts,
+            premises: vec![],
+        });
+    }
+    let mut paths = BTreeSet::new();
+    for (_, metric) in members {
+        if let Some(path) = projection(dtype, metric, &null, fetch)? {
+            paths.insert(path);
+        }
+    }
+    let mut missing = Vec::new();
+    if fields.is_empty() {
+        for side in ["left", "right"] {
+            let component = dtype
+                .component(side, true, &null)?
+                .ok_or("not a product component")?;
+            if !covered(&component, &mut vec![side.into()], &paths, &null)? {
+                missing.push(side.to_owned());
+            }
+        }
+    } else {
+        for field in &fields {
+            if !covered(&field.dtype, &mut field.path.clone(), &paths, &null)? {
+                missing.push(field.name.clone());
+            }
+        }
+    }
+    Err(format!(
+        "ключ строки {table} не выведен: не сохранены роли ключа {} множества {name}; сохраните их или укажите key",
+        missing.join(", ")
+    )
+    .into())
+}
+
+/// A total injective tuple-valued metric of the stored set whose roles are
+/// stored component by component (rule 2 with the injective metric), or
+/// fixed by the literal filter of a stored part (rule 7). A tuple with a
+/// null component is still a value of the key.
+fn tuple_key(
+    domain: &CellId,
+    members: &[(String, CellId)],
+    part: &dyn Fn(usize, Vec<String>, Option<String>, &mut Fetch) -> Result<RowKeyPart>,
+    fetch: &mut Fetch,
+) -> Result<Option<RowKey>> {
+    use crate::recoverability::{literal_part, term, Term};
+    let mut groups: BTreeMap<CellId, BTreeMap<String, usize>> = BTreeMap::new();
+    for (index, (_, metric)) in members.iter().enumerate() {
+        if let Term::Project { parent, role } = term(metric, fetch)? {
+            if let Term::Leaf(parent) = *parent {
+                groups
+                    .entry(parent)
+                    .or_default()
+                    .entry(role)
+                    .or_insert(index);
+            }
+        }
+    }
+    let fixed = match literal_part(domain, fetch)? {
+        Some(part) if part.literals.len() == 1 => match part.term {
+            Term::Project { parent, role } => match *parent {
+                Term::Leaf(parent) => Some((parent, role)),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    };
+    let null = Type::builtin(BuiltinKind::Null);
+    for (parent, roles) in groups {
+        let Some(proof) = crate::invertibility::invertibility(&parent, fetch)? else {
+            continue;
+        };
+        let StaticType::Metric(dtype) = fetch(&parent)?.1.r#type else {
+            continue;
+        };
+        let fields = named_fields(&dtype.result.without_null(&null)?);
+        if fields.is_empty() {
+            continue;
+        }
+        let covered = fields.iter().all(|field| {
+            roles.contains_key(&field.name)
+                || fixed
+                    .as_ref()
+                    .is_some_and(|(cell, role)| *cell == parent && *role == field.name)
+        });
+        if !covered {
+            continue;
+        }
+        let mut parts = Vec::new();
+        for field in &fields {
+            if let Some(index) = roles.get(&field.name) {
+                parts.push(part(*index, vec![], Some(field.name.clone()), fetch)?);
+            }
+        }
+        return Ok(Some(RowKey {
+            rule: RowKeyRule::InjectiveMetric,
+            parts,
+            premises: proof.premises,
+        }));
+    }
+    Ok(None)
+}
+
+/// The row key of a union of bases (semantics §5.4): a common key whose
+/// restriction to every branch is a total injective metric of that branch,
+/// with stored `fact:is(Branch)` discriminators for every branch but one.
+/// Equal IDs of different branches stay different rows.
+fn branch_key(
+    table: &str,
+    dtype: &Type,
+    members: &[(String, CellId)],
+    part: &dyn Fn(usize, Vec<String>, Option<String>, &mut Fetch) -> Result<RowKeyPart>,
+    fetch: &mut Fetch,
+) -> Result<Option<RowKey>> {
+    use crate::recoverability::{bases, branch_keys, term, Term};
+    let Some(bases) = bases(dtype)? else {
+        return Ok(None);
+    };
+    if bases.len() < 2 {
+        return Ok(None);
+    }
+    let mut common = None;
+    'members: for (index, (_, metric)) in members.iter().enumerate() {
+        let Some(cases) = branch_keys(metric, fetch)? else {
+            continue;
+        };
+        if cases.len() != bases.len() {
+            continue;
+        }
+        let mut premises = Vec::new();
+        for (_, key) in &cases {
+            match crate::invertibility::invertibility(key, fetch)? {
+                Some(proof) => premises.extend(proof.premises),
+                None => continue 'members,
+            }
+        }
+        common = Some((index, cases, premises));
+        break;
+    }
+    let union = dtype.presentation()?;
+    let missing = || -> crate::CoreError {
+        format!(
+            "ключ строки {table} не выведен: {union} имеют пересекающиеся ID; нужен различитель ветви или key"
+        )
+        .into()
+    };
+    let Some((index, cases, premises)) = common else {
+        return Err(missing());
+    };
+    let mut discriminators = Vec::new();
+    let mut undiscriminated = 0;
+    for (set, _) in &cases {
+        let mut found = None;
+        'columns: for (position, (_, metric)) in members.iter().enumerate() {
+            // A stored `fact:is(Branch)` or a rule-6 `case` column (T2).
+            let stored_term = term(metric, fetch)?;
+            for (value, stored) in crate::recoverability::discriminated(&stored_term, fetch)? {
+                let fact = match value {
+                    Term::Leaf(cell) => matches!(fetch(&cell)?.1.value, Value::Set { .. }),
+                    _ => false,
+                };
+                if fact && stored == *set {
+                    found = Some(position);
+                    break 'columns;
+                }
+            }
+        }
+        match found {
+            Some(position) if discriminators.contains(&position) => {}
+            Some(position) => discriminators.push(position),
+            None => undiscriminated += 1,
+        }
+    }
+    if undiscriminated > 1 {
+        return Err(missing());
+    }
+    let mut parts = Vec::new();
+    for position in discriminators {
+        parts.push(part(position, vec![], None, fetch)?);
+    }
+    parts.push(part(index, vec![], None, fetch)?);
+    Ok(Some(RowKey {
+        rule: RowKeyRule::BranchDiscriminator,
+        parts,
+        premises,
+    }))
+}
+
+/// The stored projections that determine every fact of an image, a
+/// grouping or a cube, whose fact is the value of its `by` key: a minimal
+/// covering set as (member index, role path), in role order. A scalar image
+/// is covered by its identity projection (the empty path).
+pub(crate) fn fact_projections(
+    dtype: &Type,
+    members: &[(String, CellId)],
+    fetch: &mut Fetch,
+) -> Result<Option<Vec<(usize, Vec<String>)>>> {
+    let null = Type::builtin(BuiltinKind::Null);
+    let mut stored = BTreeMap::<Vec<String>, usize>::new();
+    for (index, (_, metric)) in members.iter().enumerate() {
+        if let Some(path) = projection(dtype, metric, &null, fetch)? {
+            stored.entry(path).or_insert(index);
+        }
+    }
+    let mut paths = stored.keys().cloned().collect::<BTreeSet<_>>();
+    if !covered(dtype, &mut vec![], &paths, &null)? {
+        return Ok(None);
+    }
+    for path in stored.keys() {
+        let mut needed = paths.clone();
+        needed.remove(path);
+        if covered(dtype, &mut vec![], &needed, &null)? {
+            paths = needed;
+        }
+    }
+    Ok(Some(
+        stored
+            .into_iter()
+            .filter(|(path, _)| paths.contains(path))
+            .map(|(path, index)| (index, path))
+            .collect(),
+    ))
+}
+
+impl Store {
+    /// The row key of a current representation binding (`None` for a
+    /// recovery). Inference reads the current logical cells, so it follows
+    /// their changes without re-executing Lua.
+    pub(crate) fn row_key(&self, binding: &str) -> Result<Option<RowKey>> {
+        let Some(binding) = self.physical_binding(binding)? else {
+            return Err("selected physical source no longer exists".into());
+        };
+        let Contract::Representation(source) = binding.contract else {
+            return Ok(None);
+        };
+        let members = columns(self, &source.selection.cell(self)?)?;
+        let domain_cell = source.domain.cell(self)?;
+        let domain = self.cell_result_required(&domain_cell)?;
+        let (table, explicit) = match &source.storage {
+            Storage::Table { table, key, .. } => (Some(table.as_str()), key.as_deref()),
+            Storage::Finite { .. } => (None, None),
+        };
+        let mut fetch = |id: &CellId| -> Result<(CellFormula, Completed)> {
+            Ok((
+                self.cell_formula(id)?
+                    .ok_or("missing stored column formula")?,
+                self.cell_result_required(id)?,
+            ))
+        };
+        infer_row_key(table, &domain_cell, &domain, &members, explicit, &mut fetch).map(Some)
+    }
+}

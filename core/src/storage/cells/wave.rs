@@ -214,6 +214,15 @@ impl Store {
                 let Some(candidate) = self.cell_get_name(key)? else {
                     continue;
                 };
+                if let Some(moved) = self.cell_promote_parked(key, &candidate)? {
+                    if !moved.is_empty() {
+                        self.cell_sync_wave_roots(&moved)?;
+                        keys.extend(self.cell_name_dependents(moved.iter().cloned())?);
+                        changed.extend(moved);
+                        continue 'bindings;
+                    }
+                    continue;
+                }
                 if let Some(target) = &candidate.metadata.blocked_metric_key {
                     if self.cell_get_name(target)?.is_none()
                         && !self.cell_declaration_retiring(candidate.metadata.owner(), key)

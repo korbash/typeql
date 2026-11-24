@@ -43,32 +43,25 @@ describe('Named Cartesian products',function()
     expect.raises_exact('named product field name must be an identifier',function() tq.product{['a,b']=tq.Number,c=tq.String} end)
   end)
 
-  it('projects arbitrary arity and nested fields through an explicit decoder',function()
+  it('projects arbitrary arity and nested fields from stored components',function()
     local ns=tq.file_namespace('product_recovery')
     ns.Row=tq.dimension()
-    ns.Storage=tq.dimension()
     local Row=ns.Row:with_namespace(ns)
-    local Stored=ns.Storage:with_namespace(ns)
     local price=tq.product{amount=tq.Number,currency=tq.String}
     local record=tq.product{enabled=tq.Bool,label=tq.String,price=price}
     Row:declare('id',tq.Number,{inverse=true})
     Row:declare('payload',record)
-    Row:declare('optional',price|nil)
-    Stored:declare('id',tq.Number,{inverse=true})
-    Stored:declare('enabled',tq.Bool)
-    Stored:declare('label',tq.String)
-    Stored:declare('amount',tq.Number)
-    Stored:declare('currency',tq.String)
-    Stored:declare('optional_currency',tq.String|nil)
-    local source=Stored:materialized_as{database='fixture',table='flat_products'}
-    Row:from(source,function(read)
-      local raw=read:with_namespace(source.columns)
-      local out=read:with_namespace(tq.file_namespace('decoded_product'))
-      out.id=raw.id
-      out.payload=tq.tuple{enabled=raw.enabled,label=raw.label,price=tq.tuple{amount=raw.amount,currency=raw.currency}}
-      out.optional=raw.optional_currency:is_not():choose(tq.tuple{amount=raw.amount,currency=raw.optional_currency:coalesce('usd')},nil)
-      return out
-    end,{identity='id'})
+    Row:declare('optional_currency',tq.String|nil)
+    Row.optional=Row.optional_currency:is_not():choose(tq.tuple{amount=Row.payload.price.amount,currency=Row.optional_currency:coalesce('usd')},nil)
+    local source=ns.Row:materialized_as{database='fixture',table='flat_products'}
+    source.ID=Row.id
+    source.ENABLED=Row.payload.enabled
+    source.LABEL=Row.payload.label
+    source.AMOUNT=Row.payload.price.amount
+    source.CURRENCY=Row.payload.price.currency
+    source.OPTIONAL_CURRENCY=Row.optional_currency
+    ns.FLAT_PRODUCTS=source
+    Row:from{ns.FLAT_PRODUCTS}
     local out=Row:with_namespace(tq.file_namespace('display_product'))
     out.amount=Row.payload.price.amount*2
     out.optional_amount=Row.optional.amount
@@ -87,8 +80,8 @@ describe('Named Cartesian products',function()
     User:declare('email',tq.String)
     Flag:declare('id',tq.Bool,{inverse=true})
     local saved=require('spec.saved_support')
-    saved.bind(User,{'id','email'},'join_users')
-    saved.bind(Flag,{'id'},'join_flags',{{id=false},{id=true}})
+    saved.bind(ns.User,User,{'id','email'},'join_users')
+    saved.bind(ns.Flag,Flag,{'id'},'join_flags',{{id=false},{id=true}})
     local grid=tq.product{buyer=ns.User,seller=ns.User,enabled=ns.Flag}
     local Buyer,Seller=grid.buyer,grid.seller
     ns:with_fields_in(tq.file_namespace("join_projections")).Grid=grid

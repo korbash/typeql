@@ -80,7 +80,7 @@ describe('Rust core boundary',function()
     local Row=ns.Row:with_namespace(ns)
     Row:declare('id',tq.Number,{inverse=true})
     Row:declare('amount',tq.Number)
-    require('spec.saved_support').bind(Row,{'id','amount'},'case_rows',{{id=1,amount=5}})
+    require('spec.saved_support').bind(ns.Row,Row,{'id','amount'},'case_rows',{{id=1,amount=5}})
     native.construction_scope(function()
       local result=Row:with_namespace(tq.file_namespace('case_output'))
       result.flag=Row:case{{true,false},default=true}
@@ -104,14 +104,16 @@ describe('Rust core boundary',function()
     expect.truthy(symbolic.is_expr(Input.expanded))
     expect.truthy(symbolic.is_expr(Input.distinct))
   end)
-  it('diagnoses an unqualified builder result without aborting other declarations',function()
+  it('diagnoses a builder in from without aborting other declarations',function()
     local ns=tq.namespace('BuilderResultValidation')
     ns.Row=tq.dimension()
     local row=ns.Row:with_namespace(ns)
     row:declare('id',tq.Number,{inverse=true})
-    local source=tq.catalog{schema=row,rows={}}
-    expect.raises_exact('from builder must return a dimension qualified with its decoded namespace/view',function()
-      row:from(source,function(read) return read end,{identity='id'})
+    local source=tq.catalog{schema=ns.Row,rows={}}
+    source.ID=row.id
+    ns.ROWS=source
+    expect.raises_exact('from принимает только список опубликованных таблиц; builder и опции не поддерживаются',function()
+      row:from({ns.ROWS},function(read) return read end)
     end)
     row.after=7
   end)

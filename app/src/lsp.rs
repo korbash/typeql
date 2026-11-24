@@ -35,6 +35,53 @@ fn response(id: Value, result: Value) -> Value {
 fn error(id: Value, code: i64, message: impl Into<String>) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message.into()}})
 }
+/// JSON-RPC 2.0 request envelope: the method and the id of a request (None
+/// for a notification). `Err` carries the Invalid Request reply, or None for a
+/// client response, which needs no reply.
+fn envelope(message: &Value) -> Result<(&str, Option<Value>), Option<Value>> {
+    let Some(object) = message.as_object() else {
+        return Err(Some(error(
+            Value::Null,
+            -32600,
+            "Invalid Request: expected an object",
+        )));
+    };
+    let id = object.get("id");
+    if id.is_some_and(|id| !(id.is_string() || id.is_number() || id.is_null())) {
+        return Err(Some(error(
+            Value::Null,
+            -32600,
+            "Invalid Request: id must be a string, a number or null",
+        )));
+    }
+    match object.get("method") {
+        Some(Value::String(method)) => Ok((method, id.cloned())),
+        None if id.is_some() && (object.contains_key("result") || object.contains_key("error")) => {
+            Err(None)
+        }
+        _ => Err(Some(error(
+            id.cloned().unwrap_or(Value::Null),
+            -32600,
+            "Invalid Request: method must be a string",
+        ))),
+    }
+}
+/// LSP has no batches. Each request of a JSON-RPC batch is rejected in one
+/// batch reply; notifications and client responses get no entry.
+fn batch_reply(batch: &[Value]) -> Option<Value> {
+    if batch.is_empty() {
+        return Some(error(Value::Null, -32600, "Invalid Request: empty batch"));
+    }
+    let replies = batch
+        .iter()
+        .filter_map(|message| match envelope(message) {
+            Ok((_, Some(id))) => Some(error(id, -32600, "Batch requests are not supported")),
+            Ok((_, None)) => None,
+            Err(reply) => reply,
+        })
+        .collect::<Vec<_>>();
+    (!replies.is_empty()).then_some(Value::Array(replies))
+}
 fn request_error(id: Value, failure: RequestFailure) -> Value {
     let code = match failure.reason {
         FailureReason::Cancelled => -32800,
@@ -342,11 +389,32 @@ fn serve_inner<W: Write + Send + 'static>(
         pending: pending.clone(),
     };
     let mut shutdown = false;
-    while let Some(message) = protocol::read_message(input)? {
-        let Some(method) = message["method"].as_str() else {
-            continue;
+    while let Some(incoming) = protocol::read_incoming(input)? {
+        let message = match incoming {
+            protocol::Incoming::Message(Value::Array(batch)) => {
+                if let Some(reply) = batch_reply(&batch) {
+                    protocol::write_message(&mut *output.lock().unwrap(), &reply)?;
+                }
+                continue;
+            }
+            protocol::Incoming::Message(message) => message,
+            protocol::Incoming::Malformed(failure) => {
+                protocol::write_message(
+                    &mut *output.lock().unwrap(),
+                    &error(Value::Null, -32700, format!("Parse error: {failure}")),
+                )?;
+                continue;
+            }
         };
-        let id = message.get("id").cloned();
+        let (method, id) = match envelope(&message) {
+            Ok(envelope) => envelope,
+            Err(reply) => {
+                if let Some(reply) = reply {
+                    protocol::write_message(&mut *output.lock().unwrap(), &reply)?;
+                }
+                continue;
+            }
+        };
         let params = message
             .get("params")
             .cloned()
@@ -565,4 +633,66 @@ fn saved_notification_and_report_preserve_order_without_blocking_lsp_reader() {
     assert_eq!(report["result"]["revision"], 0);
     let _ = client.shutdown(std::net::Shutdown::Write);
     serving.join().unwrap();
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn malformed_json_rpc_gets_spec_replies_and_the_server_continues() {
+    use std::{io::BufReader, os::unix::net::UnixStream, time::Duration};
+
+    let fixture = crate::model_builder::tests::Fixture::new();
+    let (mut client, server) = UnixStream::pair().unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    let mut replies = BufReader::new(client.try_clone().unwrap());
+    let root = fixture.root.clone();
+    let serving = std::thread::spawn(move || {
+        let mut messages = BufReader::new(server.try_clone().unwrap());
+        serve_inner(root, &mut messages, server, None).unwrap()
+    });
+    let truncated = br#"{"jsonrpc":"2.0","id":99,"method":"#;
+    let mut frames = format!("Content-Length: {}\r\n\r\n", truncated.len()).into_bytes();
+    frames.extend_from_slice(truncated);
+    frames.extend_from_slice(b"Content-Length: abc\r\n\r\n");
+    client.write_all(&frames).unwrap();
+    for message in [
+        json!([
+            {"jsonrpc":"2.0","id":5,"method":"shutdown"},
+            {"jsonrpc":"2.0","method":"initialized"},
+            3
+        ]),
+        json!([{"jsonrpc":"2.0","method":"initialized"}]),
+        json!([]),
+        json!({"jsonrpc":"2.0","id":{"x":1},"method":"initialize"}),
+        json!({"jsonrpc":"2.0","id":[1],"method":"initialize"}),
+        json!({"jsonrpc":"2.0","id":8,"method":7}),
+        json!(17),
+        json!({"jsonrpc":"2.0","id":9,"result":null}),
+        json!({"jsonrpc":"2.0","id":"last","method":"shutdown"}),
+    ] {
+        protocol::write_message(&mut client, &message).unwrap();
+    }
+    let expected = [
+        json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error: EOF while parsing a value at line 1 column 34"}}),
+        json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error: invalid Content-Length header \"abc\""}}),
+        json!([
+            {"jsonrpc":"2.0","id":5,"error":{"code":-32600,"message":"Batch requests are not supported"}},
+            {"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request: expected an object"}}
+        ]),
+        json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request: empty batch"}}),
+        json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request: id must be a string, a number or null"}}),
+        json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request: id must be a string, a number or null"}}),
+        json!({"jsonrpc":"2.0","id":8,"error":{"code":-32600,"message":"Invalid Request: method must be a string"}}),
+        json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request: expected an object"}}),
+        json!({"jsonrpc":"2.0","id":"last","result":null}),
+    ];
+    for expected in expected {
+        assert_eq!(
+            protocol::read_message(&mut replies).unwrap().unwrap(),
+            expected
+        );
+    }
+    let _ = client.shutdown(std::net::Shutdown::Write);
+    assert_eq!(serving.join().unwrap(), 0);
 }

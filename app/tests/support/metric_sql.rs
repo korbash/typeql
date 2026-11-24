@@ -7,14 +7,11 @@ Deal:declare('id',tq.Number,{inverse=true})
 Deal:declare('country',tq.String|nil)
 Deal:declare('buyer',tq.String|nil)
 Deal:declare('amount',tq.Number|nil)
-local stored=Deal:materialized_as{database='main',table='deals'}
-local decoded=tq.file_namespace('decoded')
-Deal:from(stored,function(read)
-  local raw=read:with_namespace(stored.columns)
-  local out=read:with_namespace(decoded)
-  out.id=raw.id;out.country=raw.country;out.buyer=raw.buyer;out.amount=raw.amount
-  return out
-end,{identity='id'})
+local stored=ns.Deal:materialized_as{database='main',table='deals'}
+stored.id=Deal.id;stored.country=Deal.country;stored.buyer=Deal.buyer;stored.amount=Deal.amount
+local tables=tq.namespace('metric_sql_tables')
+tables.DEALS=stored
+Deal:from{tables.DEALS}
 return Deal
 "#;
 
@@ -37,15 +34,11 @@ tq.set_default_namespace(tq.file_namespace('group_keys'))
 ns.Country=tq.dimension()
 local Country=ns.Country:with_namespace(ns)
 Country:declare('id',tq.String,{inverse=true})
-local identity=Country:with_namespace(ns:only{'id'})
-local catalog=tq.catalog{schema=identity,rows={{id='FR'},{id='RU'}}}
-local decoded=tq.file_namespace('decoded_countries')
-identity:from(catalog,function(read)
-  local raw=read:with_namespace(catalog.columns)
-  local out=read:with_namespace(decoded)
-  out.id=raw.id
-  return out
-end,{identity='id'})
+local catalog=tq.catalog{schema=ns.Country,rows={{id='FR'},{id='RU'}}}
+catalog.id=Country.id
+local tables=tq.namespace('country_tables')
+tables.COUNTRIES=catalog
+Country:with_namespace(ns:only{'id'}):from{tables.COUNTRIES}
 local key=Country.id:inverse(Deal.country)
 local revenue=Deal.amount:sum{by=key}
 Country.revenue=revenue

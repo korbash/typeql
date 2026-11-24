@@ -12,8 +12,9 @@ end
 
 return {
   tables={
-    table_seed('ImportAStorage', {id='number',amount='number',backend='string'}, {
-      {id=1,amount=2,backend='hidden'},{id=1,amount=2,backend='hidden'},
+    -- Two copies of one fact of A, told apart by their load number.
+    table_seed('ImportAStorage', {load_id='number',id='number',amount='number',backend='string'}, {
+      {load_id=1,id=1,amount=2,backend='hidden'},{load_id=2,id=1,amount=2,backend='hidden'},
     }),
     table_seed('ImportBStorage', {id='string',amount='number',extra='boolean'}, {{id='b',amount=3,extra=true}}),
     table_seed('ImportPeople', {id='string'}, {{id='u1'},{id='u2'}}),

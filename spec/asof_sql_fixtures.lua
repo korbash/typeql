@@ -12,18 +12,15 @@ local function model()
   Rate:declare('value',tq.Number|nil)
   Event:declare('id',tq.Number,{inverse=true})
   Event:declare('day',tq.Number|nil)
-  local function bind(target,name,identity,properties)
-    local table=target:materialized_as{database='main',table=name}
-    local decoded=tq.file_namespace(name)
-    target:from(table,function(read)
-      local raw=read:with_namespace(table.columns)
-      local out=read:with_namespace(decoded)
-      for _,property in ipairs(properties) do out[property]=raw[property] end
-      return out
-    end,{identity=identity})
+  local tables=tq.file_namespace('tables')
+  local function bind(dimension,target,name,properties)
+    local table=dimension:materialized_as{database='main',table=name}
+    for _,property in ipairs(properties) do table[property]=target[property] end
+    tables[name]=table
+    target:from{tables[name]}
   end
-  bind(Rate,'RateHistory','day',{'day','value'})
-  bind(Event,'RateEvents','id',{'id','day'})
+  bind(rate_dimension,Rate,'RateHistory',{'day','value'})
+  bind(event_dimension,Event,'RateEvents',{'id','day'})
   local mapping=Rate.value:min{by=Rate.day}
   local empty=Rate:filter(Rate.day:lt(0)):with_namespace(schema)
   local empty_mapping=empty.value:min{by=empty.day}

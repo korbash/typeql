@@ -3,6 +3,9 @@ use super::*;
 use mlua::ChunkMode;
 use std::collections::HashSet;
 
+/// Largest model source file. Its text is part of a transport frame.
+pub(super) const MODULE_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+
 pub(super) struct Sources {
     sdk_root: PathBuf,
     files: RefCell<HashSet<String>>,
@@ -103,6 +106,13 @@ impl Sources {
         Some((frame.path.clone(), frame.line))
     }
 
+    /// A frame of the SDK's own compiled sources.
+    pub fn is_sdk_source(&self, source: Option<&str>) -> bool {
+        source
+            .and_then(source_path)
+            .is_some_and(|path| Path::new(&path).starts_with(&self.sdk_root))
+    }
+
     pub fn register(&self, path: &str, chunk: &Function) -> mlua::Result<()> {
         let info = chunk.info();
         let Some(source) = info.source.as_deref().and_then(source_path) else {
@@ -120,9 +130,27 @@ impl Sources {
         lua: &Lua,
         path: String,
         environment: Table,
-    ) -> mlua::Result<(Function, mlua::String)> {
+    ) -> mlua::Result<(Option<Function>, mlua::String)> {
         let path = absolute(&path)?;
         let source = std::fs::read(&path).map_err(external)?;
+        // An unusable source is the module's own failure, reported as text.
+        // The source crosses the process boundary with the module's declarations.
+        let unusable = if source.len() > MODULE_SOURCE_BYTES {
+            Some(format!(
+                "module source has {} bytes; the limit is {MODULE_SOURCE_BYTES}",
+                source.len()
+            ))
+        } else {
+            std::str::from_utf8(&source).err().map(|error| {
+                format!(
+                    "module source is not valid UTF-8 at byte {}",
+                    error.valid_up_to()
+                )
+            })
+        };
+        if let Some(message) = unusable {
+            return Ok((None, lua.create_string(message)?));
+        }
         let chunk = lua
             .load(&source)
             .set_name(format!("@{path}"))
@@ -130,7 +158,7 @@ impl Sources {
             .set_environment(environment)
             .into_function()?;
         self.register(&path, &chunk)?;
-        Ok((chunk, lua.create_string(&source)?))
+        Ok((Some(chunk), lua.create_string(&source)?))
     }
 
     pub fn callable_file(&self, callable: &Function) -> Option<String> {

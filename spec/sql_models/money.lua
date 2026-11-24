@@ -10,10 +10,13 @@ local B = input.B:with_namespace(input)
 local Currency = input.Currency
 local currency = Currency:with_namespace(input)
 currency:declare('id', tq.String, {inverse=true})
-local currencies = tq.catalog{schema=currency,rows={{id='rub'},{id='usd'}}}
-fixture.bind(currency, {namespace='sql.money.currency',source=currencies}, function(out,raw) out.id=raw.id end)
+local tables = 'sql.money.tables'
+local currencies = fixture.rows(Currency, currency, tables, 'Currencies', {{id='rub'},{id='usd'}}, {{'id'}})
+currency:from{currencies}
 local Price = tq.product{amount=tq.Number | nil,currency=Currency | nil}
 local Nested = tq.product{price=Price,enabled=tq.Bool}
+-- A non-null reference inside a recovered tuple stays non-null: a dangling
+-- currency id would violate the trusted contract of the stored composition.
 local RequiredPrice = tq.product{amount=tq.Number,currency=Currency}
 A:declare('id', tq.Number, {inverse=true})
 A:declare('price', Price)
@@ -22,23 +25,17 @@ B:declare('id', tq.String, {inverse=true})
 B:declare('price', RequiredPrice)
 B:declare('only_b', tq.Bool)
 
-local a = fixture.storage(A, 'sql.money.a', 'MoneyA', {
-  id=A.id,amount=A.price.amount,currency=A.price.currency,nested_amount=A.nested.price.amount,
-  nested_currency=A.nested.price.currency,flag=A.nested.enabled,
-})
-fixture.bind(A, a, function(out,raw)
-  out.id = raw.id
-  out.price = tq.tuple{amount=raw.amount,currency=raw.currency}
-  out.nested = tq.tuple{price=tq.tuple{amount=raw.nested_amount,currency=raw.nested_currency},enabled=raw.flag}
-end)
-local b = fixture.storage(B, 'sql.money.b', 'MoneyB', {
-  id=B.id,amount=B.price.amount,currency=B.price.currency,only_b=B.only_b,
-})
-fixture.bind(B, b, function(out,raw)
-  out.id = raw.id
-  out.price = tq.tuple{amount=raw.amount,currency=raw.currency}
-  out.only_b = raw.only_b
-end)
+-- A reference is stored as the id of its currency (rule 4); tuples are
+-- assembled from their stored components (rule 2).
+local function currency_id(value) return value:with_namespace(input).id end
+A:from{fixture.table(input.A, A, tables, 'MoneyA', {}, {
+  {'id'}, {'amount', A.price.amount}, {'currency', currency_id(A.price.currency)},
+  {'nested_amount', A.nested.price.amount}, {'nested_currency', currency_id(A.nested.price.currency)},
+  {'flag', A.nested.enabled},
+}), currencies}
+B:from{fixture.table(input.B, B, tables, 'MoneyB', {}, {
+  {'id'}, {'amount', B.price.amount}, {'currency', currency_id(B.price.currency)}, {'only_b'},
+}), currencies}
 
 query('scalar', A, {amount=A.price.amount,currency=A.price.currency})
 query('nested', A, {amount=A.nested.price.amount,currency=A.nested.price.currency,flag=A.nested.enabled})

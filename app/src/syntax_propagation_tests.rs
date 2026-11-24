@@ -152,7 +152,13 @@ fn a_broken_constructor_invalidates_the_whole_module_without_replay() {
     let counts = fixture.counts();
     assert_eq!(counts["status"], "success", "{counts}");
     assert_eq!(counts["factory_calls"], 0, "{counts}");
-    assert_eq!(counts["modules"], json!([]), "{counts}");
+    // A failed required module executes its requirers again (§4.3); they
+    // stop at the require and inherit the original syntax error.
+    assert_eq!(
+        counts["modules"],
+        json!(["sample.alias", "sample.project"]),
+        "{counts}"
+    );
 
     let host = worker.read_handle().unwrap();
     for name in ["sample.models", "sample.alias", "sample.project"] {
@@ -178,10 +184,7 @@ fn a_broken_constructor_invalidates_the_whole_module_without_replay() {
         );
     }
     fixture.save(&broken.replace("lfield.field=foo.", "lfield.field=lfield.raw"));
-    current(
-        &fixture.hover(&mut worker, "Right"),
-        "**metric:** [`false | true`]",
-    );
+    current(&fixture.hover(&mut worker, "Right"), "**metric:** [`Bool`]");
 }
 
 #[test]
@@ -192,7 +195,13 @@ fn an_unclosed_comment_replaces_the_previous_module_result_with_an_error() {
     fixture.save(&format!("{MODELS}--[[ unfinished"));
     assert!(fixture.hover(&mut worker, "Right").is_null());
     let counts = fixture.counts();
-    assert_eq!(counts["modules"], json!([]), "{counts}");
+    // A failed required module executes its requirers again (§4.3); they
+    // stop at the require and inherit the original syntax error.
+    assert_eq!(
+        counts["modules"],
+        json!(["sample.alias", "sample.project"]),
+        "{counts}"
+    );
     let diagnostics = typeql_lsp::requests::diagnostic_report(
         &mut worker,
         &fixture.0,

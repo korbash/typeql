@@ -10,7 +10,6 @@ use typeql_protocol::engine::{Reply, VERSION};
 
 pub(super) fn run_actor(
     workspace: Workspace,
-    model_inputs: Option<Value>,
     mut receiver: channel::UnboundedReceiver<Message>,
     send: channel::UnboundedSender<Message>,
     stopping: Arc<std::sync::atomic::AtomicBool>,
@@ -23,7 +22,7 @@ pub(super) fn run_actor(
         .unwrap();
     let tasks = tokio::task::LocalSet::new();
     tasks.block_on(&runtime, async {
-        let (mut state, files) = match State::initialize(workspace, model_inputs, read_models) {
+        let (mut state, files) = match State::initialize(workspace, read_models) {
             Ok(initial) => initial,
             Err(error) => {
                 let _ = initialized.send(Err(error.to_string()));
@@ -54,8 +53,8 @@ pub(super) fn run_actor(
                 Some(Message::Bind(session, builder, answer)) => {
                     state.bindings.push_back((session, builder, answer))
                 }
-                Some(Message::Script(session, environment, answer)) => {
-                    state.scripts.push_back((session, environment, answer));
+                Some(Message::Script(session, answer)) => {
+                    state.scripts.push_back((session, answer));
                 }
                 Some(Message::Batch(session, calls, answer)) => state.pending.push_back(Batch {
                     session,
@@ -125,11 +124,6 @@ pub(super) fn run_actor(
                     let _ =
                         answer.send(guard(|| Ok(state.stats())).map_err(|error| error.to_string()));
                 }
-                Some(Message::EnvironmentNames(answer)) => {
-                    let _ = answer.send(
-                        guard(|| state.environment_names()).map_err(|error| error.to_string()),
-                    );
-                }
                 Some(Message::Stop) => break,
                 None => {}
             }
@@ -192,39 +186,11 @@ struct Session {
     engine: Option<u64>,
     binding: Option<Binding>,
     builder: bool,
-    script: Option<ScriptEnvironment>,
+    script: bool,
     handshake: bool,
     aborted: bool,
     cancel: Arc<std::sync::atomic::AtomicBool>,
 }
-pub(super) enum ScriptEnvironment {
-    Inherited,
-    Values(HashMap<String, String>),
-    Hashes(HashMap<String, Option<String>>),
-}
-
-impl From<Value> for ScriptEnvironment {
-    fn from(environment: Value) -> Self {
-        if let Some(hashes) = environment["hashes"].as_object() {
-            return Self::Hashes(
-                hashes
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.as_str().map(str::to_owned)))
-                    .collect(),
-            );
-        }
-        let Value::Object(values) = environment else {
-            return Self::Inherited;
-        };
-        Self::Values(
-            values
-                .into_iter()
-                .filter_map(|(name, value)| Some((name, value.as_str()?.to_owned())))
-                .collect(),
-        )
-    }
-}
-
 struct Batch {
     session: u64,
     calls: VecDeque<IncomingCall>,
@@ -233,7 +199,6 @@ struct Batch {
 }
 struct State {
     published: Published,
-    model_inputs: Option<Value>,
     workspace: Workspace,
     engines: HashMap<u64, OwnedEngine>,
     sessions: HashMap<u64, Session>,
@@ -251,7 +216,7 @@ struct State {
         crate::inputs::Snapshot,
         Answer<(), RequestFailure>,
     )>,
-    scripts: VecDeque<(u64, ScriptEnvironment, Answer<u64>)>,
+    scripts: VecDeque<(u64, Answer<u64>)>,
     rebuilds: VecDeque<oneshot::Sender<Result<(), String>>>,
     rebuilding: bool,
     rebuild_failure: Option<CoreError>,
@@ -262,10 +227,9 @@ struct State {
 impl State {
     fn initialize(
         workspace: Workspace,
-        model_inputs: Option<Value>,
         published: Published,
     ) -> Result<(Self, typeql_core::SavedFiles), CoreError> {
-        let mut state = Self::new(workspace, model_inputs)?;
+        let mut state = Self::new(workspace)?;
         let engine = &state.engines[&1].engine;
         let files = engine.saved_files()?;
         *published.write().unwrap() = Some(PublishedRevision {
@@ -276,23 +240,22 @@ impl State {
         Ok((state, files))
     }
 
-    fn script(&mut self, session: u64, environment: ScriptEnvironment) -> Result<u64, CoreError> {
+    fn script(&mut self, session: u64) -> Result<u64, CoreError> {
         if !self.sessions.contains_key(&session) {
             return Err("Client context closed".into());
         }
         if self.workspace.store_path() != std::path::Path::new(":memory:") {
-            let inputs = self.script_inputs(session, 1, &environment);
+            let inputs = self.inputs();
             let engine = self.engines.get_mut(&1).unwrap();
             Self::start_saved_script(engine, session, inputs, self.snapshot.clone())?;
             let entry = self.sessions.get_mut(&session).unwrap();
             entry.binding = None;
             entry.engine = Some(1);
-            entry.script = Some(environment);
+            entry.script = true;
             return Ok(1);
         }
         let mut engine = Engine::memory()?;
-        let inputs = self.script_inputs(session, self.sequence + 1, &environment);
-        engine.configure_snapshot(inputs, self.snapshot.clone())?;
+        engine.configure_snapshot(self.inputs(), self.snapshot.clone())?;
         self.sequence += 1;
         let id = self.sequence;
         self.engines.insert(
@@ -308,7 +271,7 @@ impl State {
         );
         let entry = self.sessions.get_mut(&session).unwrap();
         entry.engine = Some(id);
-        entry.script = Some(environment);
+        entry.script = true;
         Ok(id)
     }
     fn start_saved_script(
@@ -324,109 +287,12 @@ impl State {
         engine.engine.configure_command(inputs, snapshot)
     }
 
-    fn script_inputs(
-        &self,
-        session: u64,
-        engine_id: u64,
-        environment: &ScriptEnvironment,
-    ) -> EngineInputs {
-        let mut inputs = self.inputs();
-        Self::client_environment(&mut inputs, environment);
-        inputs
-            .environment
-            .insert("TYPEQL_ENGINE_SESSION".into(), session.to_string());
-        inputs
-            .environment
-            .insert("TYPEQL_ENGINE_ID".into(), engine_id.to_string());
-        inputs
-    }
-
     fn inputs(&self) -> EngineInputs {
-        let mut inputs = EngineInputs {
+        EngineInputs {
             root: self.workspace.root.clone(),
             library: Some(self.workspace.library.clone()),
             artifacts: Vec::new(),
             engine_hash: self.engine_hash.clone(),
-            environment: std::env::vars().collect(),
-            ..Default::default()
-        };
-        if let (Some(source), Some(saved)) = (&self.model_inputs, self.engines.get(&1)) {
-            if let Ok(names) = saved.engine.environment_names() {
-                use sha2::{Digest, Sha256};
-                for name in names {
-                    if matches!(
-                        name.as_str(),
-                        "TYPEQL_ROOT"
-                            | "TYPEQL_LIBRARY_ROOT"
-                            | "TYPEQL_PROJECT_MODULE"
-                            | "TYPEQL_LSP_BIN"
-                            | "TYPEQL_STORE_FILE"
-                    ) {
-                        continue;
-                    }
-                    if let Ok(value) = crate::input_provider::value(Some(&source), &name) {
-                        inputs.environment_hashes.insert(
-                            name,
-                            value.map(|v| format!("{:x}", Sha256::digest(v.as_bytes()))),
-                        );
-                    }
-                }
-            }
-        }
-        // These values must describe the embedded project, not the LSP's cwd.
-        inputs.environment.insert(
-            "TYPEQL_PROJECT_MODULE".into(),
-            self.workspace.entrypoint.clone(),
-        );
-        for (name, value) in [
-            ("TYPEQL_ROOT", &self.workspace.root),
-            ("PWD", &self.workspace.root),
-            ("TYPEQL_LIBRARY_ROOT", &self.workspace.library),
-        ] {
-            inputs
-                .environment
-                .insert(name.into(), crate::platform::normalized(value));
-        }
-        inputs.environment.insert(
-            "TYPEQL_STORE_FILE".into(),
-            crate::platform::normalized(&self.workspace.store_path()),
-        );
-        inputs.environment.insert(
-            "TYPEQL_LSP_BIN".into(),
-            crate::platform::normalized(&self.workspace.syntax_helper_path()),
-        );
-        inputs
-    }
-    fn client_environment(inputs: &mut EngineInputs, environment: &ScriptEnvironment) {
-        if let ScriptEnvironment::Hashes(hashes) = environment {
-            inputs.environment_hashes.clone_from(hashes);
-            inputs.environment.retain(|name, _| {
-                matches!(
-                    name.as_str(),
-                    "TYPEQL_ROOT"
-                        | "TYPEQL_LIBRARY_ROOT"
-                        | "TYPEQL_PROJECT_MODULE"
-                        | "TYPEQL_LSP_BIN"
-                        | "TYPEQL_STORE_FILE"
-                        | "PWD"
-                )
-            });
-            return;
-        }
-        if let ScriptEnvironment::Values(environment) = environment {
-            let configured = std::mem::take(&mut inputs.environment);
-            inputs.environment.clone_from(environment);
-            for name in [
-                "TYPEQL_ROOT",
-                "TYPEQL_LIBRARY_ROOT",
-                "TYPEQL_PROJECT_MODULE",
-                "TYPEQL_LSP_BIN",
-                "TYPEQL_STORE_FILE",
-            ] {
-                if let Some(value) = configured.get(name) {
-                    inputs.environment.insert(name.into(), value.clone());
-                }
-            }
         }
     }
     fn saved_available(&self) -> bool {
@@ -435,7 +301,7 @@ impl State {
     fn script_available(&self) -> bool {
         self.saved_available() && !self.rebuilding
     }
-    fn new(workspace: Workspace, model_inputs: Option<Value>) -> Result<Self, CoreError> {
+    fn new(workspace: Workspace) -> Result<Self, CoreError> {
         let snapshot = crate::inputs::Snapshot {
             root: workspace.root.clone(),
             library: Some(workspace.library.clone()),
@@ -448,7 +314,6 @@ impl State {
         let saved = Engine::open(workspace.store_path())?;
         let mut state = Self {
             published: Default::default(),
-            model_inputs,
             workspace,
             engines: HashMap::new(),
             sessions: HashMap::new(),
@@ -521,7 +386,7 @@ impl State {
                 engine: None,
                 binding: None,
                 builder: false,
-                script: None,
+                script: false,
                 handshake: false,
                 aborted: false,
                 cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -609,7 +474,7 @@ impl State {
         });
         entry.engine = Some(1);
         entry.builder = builder;
-        entry.script = None;
+        entry.script = false;
         Ok(EngineBinding { engine: 1, reset })
     }
 
@@ -817,7 +682,7 @@ impl State {
             && self
                 .sessions
                 .get(&session)
-                .is_some_and(|entry| entry.script.is_some())
+                .is_some_and(|entry| entry.script)
             && matches!(
                 &call.request,
                 Ok(IncomingRequest::Lua(LuaRequest::Storage(
@@ -883,8 +748,8 @@ impl State {
                         }
                     }
                     progress = true;
-                } else if let Some((session, environment, answer)) = self.scripts.pop_front() {
-                    let result = guard(|| self.script(session, environment));
+                } else if let Some((session, answer)) = self.scripts.pop_front() {
+                    let result = guard(|| self.script(session));
                     if result.is_err() {
                         self.recover_session(session);
                     }
@@ -1068,10 +933,7 @@ impl State {
         let begin = transaction.is_some_and(|(command, _)| command == Transaction::Begin);
         let resumed_script =
             if begin && engine_id == 1 && !self.rebuilding && self.saved_available() {
-                entry
-                    .script
-                    .as_ref()
-                    .map(|environment| self.script_inputs(session, 1, environment))
+                entry.script.then(|| self.inputs())
             } else {
                 None
             };
@@ -1081,12 +943,12 @@ impl State {
         }
         let engine = self.engines.get_mut(&engine_id).ok_or("unknown engine")?;
         if let Some((command, script)) = transaction {
-            if script.is_some() && entry.script.is_none() {
+            if script.is_some() && !entry.script {
                 return Err("script execution context requires a script session".into());
             }
             // A binding that kept its references is valid only for the context
             // it was bound to; another session or a refresh may have replaced it.
-            let bound = engine_id == 1 && command == Transaction::Begin && entry.script.is_none();
+            let bound = engine_id == 1 && command == Transaction::Begin && !entry.script;
             if bound
                 && entry.binding.as_ref().is_some_and(|binding| {
                     !binding.reset && binding.generation != engine.context_generation
@@ -1122,10 +984,7 @@ impl State {
                 };
             }
             // The initial bind already started the first disk script command.
-            if command == Transaction::Begin
-                && entry.script.is_some()
-                && engine.owner == Some(session)
-            {
+            if command == Transaction::Begin && entry.script && engine.owner == Some(session) {
                 if let Some(path) = script {
                     engine.engine.script_module_begin(path)?;
                 }
@@ -1296,19 +1155,10 @@ impl State {
         let script_reserved = self.engines[&1]
             .owner
             .and_then(|session| self.sessions.get(&session))
-            .is_some_and(|session| session.script.is_some());
+            .is_some_and(|session| session.script);
         json!({"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"methods":self.methods,"saved_script_reserved":script_reserved})
     }
 
-    fn environment_names(&self) -> Result<BTreeSet<String>, CoreError> {
-        let mut names = BTreeSet::new();
-        for engine in self.engines.values() {
-            if let Ok(found) = engine.engine.environment_names() {
-                names.extend(found);
-            }
-        }
-        Ok(names)
-    }
     fn shutdown(&mut self) {
         self.published.write().unwrap().take();
         let sessions: Vec<_> = self.sessions.keys().copied().collect();

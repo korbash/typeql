@@ -9,6 +9,8 @@ use crate::semantic_plan::{
 };
 use cell_operation::{Method, Operation};
 use std::collections::BTreeMap;
+pub(crate) mod row_key;
+pub(crate) use row_key::infer_row_key;
 pub(super) const BINDINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("bindings");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct BindingCell(pub CellNameKey);
@@ -107,7 +109,11 @@ mod tests {
                             storage: Storage::Table {
                                 database: "db".into(),
                                 table: version.to_string(),
+                                key: None,
                             },
+                            name: String::new(),
+                            unused: vec![],
+                            row_inverse: None,
                         }),
                         NameOwner::from_module("storage"),
                         None,
@@ -185,7 +191,11 @@ mod tests {
                 storage: Storage::Table {
                     database: "db".into(),
                     table: "first".into(),
+                    key: None,
                 },
+                name: String::new(),
+                unused: vec![],
+                row_inverse: None,
             }),
         };
         store
@@ -204,6 +214,7 @@ mod tests {
         source.storage = Storage::Table {
             database: "db".into(),
             table: "second".into(),
+            key: None,
         };
         store
             .stage_physical_binding(
@@ -290,34 +301,120 @@ impl BindingCell {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Storage {
-    Table { database: String, table: String },
-    Finite { rows: Vec<BTreeMap<String, Datum>> },
+    Table {
+        database: String,
+        table: String,
+        /// The trusted explicit row key by physical column names.
+        #[serde(default)]
+        key: Option<Vec<String>>,
+    },
+    Finite {
+        rows: Vec<BTreeMap<String, Datum>>,
+    },
 }
 impl Storage {
     pub(crate) fn table(&self) -> Option<(&str, &str)> {
         match self {
-            Self::Table { database, table } => Some((database, table)),
+            Self::Table {
+                database, table, ..
+            } => Some((database, table)),
             Self::Finite { .. } => None,
         }
     }
 }
+/// A published table (architecture §3.10 `tables`). `selection` is the
+/// composition of the column formulas by physical column name; `unused`
+/// columns have no formula and are never read.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Representation {
     pub domain: BindingCell,
     pub selection: BindingCell,
     pub scope: crate::scope::FileScope,
     pub storage: Storage,
+    /// `(namespace, name)` of the table object, `namespace.name`.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub unused: Vec<String>,
+    /// The condition on rows given by `t:with_inverse(...)` (rule 7).
+    #[serde(default)]
+    pub row_inverse: Option<BindingCell>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Recovery {
     pub target: BindingCell,
     pub target_selection: BindingCell,
     pub target_view: crate::scope::FileScope,
+    /// The name of the identifying total injective metric in the target
+    /// view; empty when the fact is the value of its key (`fact_value`).
     pub identity: String,
+    /// The fact of an image or a by-key result is the value of its key: the
+    /// tuple of these target projections (the identity projection of a
+    /// scalar image) is its total injective identity without a declaration
+    /// (semantics §5.4, rules 2 and 3). It exists only in the implementation.
+    #[serde(default)]
+    pub fact_value: Vec<FactProjection>,
+    /// The decoded population: the read of the selected table that
+    /// represents the target.
     pub decoded: BindingCell,
-    pub decoded_selection: BindingCell,
-    pub decoded_view: crate::scope::FileScope,
+    /// Selected tables: `namespace.name` to the binding key.
     pub sources: BTreeMap<String, String>,
+    /// How each promised property is recovered (architecture §3.10
+    /// `property_derivations`).
+    #[serde(default)]
+    pub fields: Vec<FieldDerivation>,
+    /// The table objects `from` names, resolved through the name graph:
+    /// a table published later or elsewhere reaches the recovery by Name.
+    #[serde(default)]
+    pub tables: Vec<CellNameKey>,
+    /// Rule 4: for each inverse key a derived field needs, the one selected
+    /// table that stores it (semantics §5.4.1), read as its own recovery.
+    #[serde(default)]
+    pub lookups: Vec<KeyLookup>,
+}
+
+/// The implementation of an inverse key `key` (a declared metric) on the
+/// stored set of one selected table: the identity and the key read from it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct KeyLookup {
+    pub key: CellId,
+    /// The table, `namespace.name`.
+    pub table: String,
+    pub recovery: Recovery,
+}
+
+/// A target projection of a fact-valued recovery: the field and its role
+/// path in the fact value (empty for a scalar image's identity projection).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct FactProjection {
+    pub field: String,
+    pub path: Vec<String>,
+}
+
+impl Recovery {
+    pub(crate) fn is_fact_value(&self) -> bool {
+        !self.fact_value.is_empty()
+    }
+}
+
+/// The explanation and implementation of one target field of a recovery.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct FieldDerivation {
+    /// The field's name in the target view.
+    pub field: String,
+    /// `Target.field`, the diagnostic subject.
+    pub subject: String,
+    /// The derivation rule (semantics §5.4.1).
+    pub rule: String,
+    /// The selected source whose stored columns the recipe reads.
+    pub source: Option<String>,
+    /// Physical names of the columns the recipe reads.
+    pub columns: Vec<String>,
+    pub premises: Vec<String>,
+    /// Inverse lookup keys the recipe needs, rendered as `Base.metric`.
+    pub keys: Vec<String>,
+    /// The implementation cell of the derived field.
+    pub cell: Option<BindingCell>,
 }
 
 impl Recovery {
@@ -340,6 +437,9 @@ impl Recovery {
     }
 }
 
+const MISSING_INVERSE_IMPLEMENTATION: &str =
+    "inverse lookup needs an explicitly selected physical implementation";
+
 #[derive(Default)]
 pub(crate) struct RecoveryCheck {
     pub(crate) dependencies: BTreeSet<String>,
@@ -358,13 +458,9 @@ pub(crate) struct InverseField {
     pub decoded: CellId,
 }
 
-/// A lookup a decoder needs from another implementation.
-enum DecoderLookup {
-    /// `Metric:inverse(key)`: the implementation that decodes the key.
-    Inverse(CellId),
-    /// A declared property of a fact found by `inverse`.
-    Property(CellId),
-}
+/// A lookup a derived field needs from another implementation:
+/// `Metric:inverse(key)`, decoded by the implementation of the key.
+struct DecoderLookup(CellId);
 
 fn ambiguous_implementations(
     binding: &str,
@@ -397,6 +493,33 @@ pub(crate) fn inverse_ambiguity(error: &crate::CoreError) -> Option<(&str, &BTre
         _ => None,
     }
 }
+/// Whether a recovered type fits the promised one when the nulls a lookup
+/// adds for a dangling key are ignored, also inside the components of a
+/// tuple: a dangling key of a promised exact composition violates the
+/// trusted contract (reverse-sources.md «Ключ, образ и показ»).
+fn trusted_subtype(actual: &Type, target: &Type, null: &Type, depth: usize) -> Result<bool> {
+    let actual = actual.without_null(null)?;
+    if actual.subtype(target)? {
+        return Ok(true);
+    }
+    if depth > 64 || actual.subtype(null)? {
+        return Ok(false);
+    }
+    let target = target.without_null(null)?;
+    for side in ["left", "right"] {
+        let (Some(actual), Some(target)) = (
+            actual.component(side, true, null)?,
+            target.component(side, true, null)?,
+        ) else {
+            return Ok(false);
+        };
+        if !trusted_subtype(&actual, &target, null, depth + 1)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Contract {
     Representation(Representation),
@@ -477,22 +600,6 @@ pub(crate) fn validate_direct_column_type(name: &str, dtype: &Type) -> Result<()
         .into());
     }
     Ok(())
-}
-
-pub(crate) fn table_column_names(columns: &[(String, CellId)]) -> Result<Vec<String>> {
-    let mut selected = BTreeMap::new();
-    let mut names = Vec::with_capacity(columns.len());
-    for (name, _) in columns {
-        let physical = name.to_uppercase();
-        if let Some(previous) = selected.insert(physical.clone(), name) {
-            return Err(format!(
-                "metrics {previous} and {name} map to the same physical column {physical}"
-            )
-            .into());
-        }
-        names.push(physical);
-    }
-    Ok(names)
 }
 
 impl Store {
@@ -650,6 +757,29 @@ impl Store {
             Ok(())
         })
     }
+    /// The declared metric selected by a member or a saved alias.
+    pub(crate) fn physical_declared_metric(&self, function: &CellId) -> Result<CellId> {
+        let mut metric = *function;
+        loop {
+            let formula = self
+                .cell_formula(&metric)?
+                .ok_or("missing inverse key formula")?;
+            let Value::Metric(plan) = self.cell_result_required(&metric)?.value else {
+                return Err("inverse lookup requires a metric".into());
+            };
+            match (formula.operation, plan.expression) {
+                (Operation::NamedValue { .. }, Expr::Input(input))
+                | (
+                    Operation::Member(_),
+                    Expr::Apply {
+                        function: input, ..
+                    },
+                ) => metric = input,
+                _ => return Ok(metric),
+            }
+        }
+    }
+
     pub(crate) fn physical_inverse(
         &self,
         binding: &str,
@@ -696,48 +826,12 @@ impl Store {
         let mut selected =
             self.physical_implementations(binding, scope, function, true, available)?;
         match selected.len() {
-            0 => Err("inverse lookup needs an explicitly selected physical implementation".into()),
+            0 => Err(MISSING_INVERSE_IMPLEMENTATION.into()),
             1 => Ok(selected.pop().expect("one implementation")),
             _ => Err(ambiguous_implementations(
                 binding,
                 selected,
                 "ambiguous physical implementations for inverse lookup".into(),
-            )),
-        }
-    }
-
-    /// The implementation of a declared property read on a fact found by
-    /// `inverse` in a decoder: exactly one decoder among the selected sources.
-    fn physical_property_among(
-        &self,
-        binding: &str,
-        scope: &Recovery,
-        function: &CellId,
-        available: impl Fn(&str) -> Result<bool>,
-    ) -> Result<InverseBinding> {
-        let name = match self
-            .cell_formula(function)?
-            .map(|formula| formula.operation)
-        {
-            Some(Operation::SourceField { key, .. }) => key.name,
-            _ => {
-                return Err(crate::CoreError::Internal(
-                    "property read is not a declared property".into(),
-                ))
-            }
-        };
-        let mut selected =
-            self.physical_implementations(binding, scope, function, false, available)?;
-        match selected.len() {
-            0 => Err(format!(
-                "property {name} of an inverse fact needs an explicitly selected physical implementation"
-            )
-            .into()),
-            1 => Ok(selected.pop().expect("one implementation")),
-            _ => Err(ambiguous_implementations(
-                binding,
-                selected,
-                format!("ambiguous physical implementations for property {name} of an inverse fact"),
             )),
         }
     }
@@ -785,6 +879,45 @@ impl Store {
             }
         }
 
+        // Rule 4: the selected table that stores the key, fixed when the
+        // recovery was derived.
+        for (index, lookup) in scope.lookups.iter().enumerate() {
+            if lookup.key != metric {
+                continue;
+            }
+            let Some(candidate) =
+                self.cell_dimension_domain(&lookup.recovery.target.cell(self)?)?
+            else {
+                continue;
+            };
+            if !domain.equivalent(&candidate)? {
+                continue;
+            }
+            let target = columns(self, &lookup.recovery.target_selection.cell(self)?)?;
+            let decoded = self.recovery_fields(&lookup.recovery)?;
+            let field = |(name, declared): &(String, CellId)| -> Result<InverseField> {
+                Ok(InverseField {
+                    declared: *declared,
+                    decoded: *decoded
+                        .get(name)
+                        .ok_or("recovery lost its inverse key field")?,
+                })
+            };
+            let key = target
+                .iter()
+                .find(|(_, cell)| *cell == metric)
+                .ok_or("recovery lost its inverse key field")?;
+            let identity = target
+                .iter()
+                .find(|(name, _)| *name == lookup.recovery.identity)
+                .ok_or("recovery lost its identity field")?;
+            return Ok(vec![InverseBinding {
+                binding: format!("{binding}:lookup:{index}"),
+                recovery: lookup.recovery.clone(),
+                metric: field(key)?,
+                identity: field(identity)?,
+            }]);
+        }
         let sources = scope.sources.values().collect::<BTreeSet<_>>();
         let mut candidates = vec![(binding.into(), scope.clone())];
         for source in sources {
@@ -819,24 +952,22 @@ impl Store {
                 continue;
             }
             let target = columns(self, &recovery.target_selection.cell(self)?)?;
-            if !target.iter().any(|(_, cell)| cell == &metric) {
+            if !target.iter().any(|(_, cell)| cell == &metric) || recovery.is_fact_value() {
                 continue;
             }
-            let decoded = columns(self, &recovery.decoded_selection.cell(self)?)?
-                .into_iter()
-                .collect::<BTreeMap<_, _>>();
+            let decoded = self.recovery_fields(&recovery)?;
             let field = |(name, declared): &(String, CellId)| -> Result<InverseField> {
                 Ok(InverseField {
                     declared: *declared,
                     decoded: *decoded
                         .get(name)
-                        .ok_or("decoder lost its selected inverse field")?,
+                        .ok_or("recovery lost its inverse key field")?,
                 })
             };
             let identity = target
                 .iter()
                 .find(|(name, _)| name == &recovery.identity)
-                .ok_or("decoder lost its selected inverse identity")?;
+                .ok_or("recovery lost its identity field")?;
             for key_field in target.iter().filter(|(_, cell)| cell == &metric) {
                 selected.push(InverseBinding {
                     binding: key.to_owned(),
@@ -847,6 +978,49 @@ impl Store {
             }
         }
         Ok(selected)
+    }
+
+    /// The inverse keys (`Metric:inverse(...)` functions) an implementation
+    /// cell reads, without descending into stored column formulas.
+    pub(crate) fn inverse_functions(&self, cell: &CellId) -> Result<Vec<CellId>> {
+        let mut pending = vec![*cell];
+        let mut seen = BTreeSet::new();
+        let mut functions = Vec::new();
+        while let Some(cell) = pending.pop() {
+            if !seen.insert(cell) {
+                continue;
+            }
+            let formula = self
+                .cell_formula(&cell)?
+                .ok_or("missing recovery formula")?;
+            match formula.operation {
+                Operation::ImplementationColumn(_) | Operation::ImplementationRead(_) => {}
+                Operation::Call {
+                    method: Method::Inverse,
+                    ..
+                } => {
+                    if let Value::Metric(plan) = self.cell_result_required(&cell)?.value {
+                        if let Expr::Lookup {
+                            function,
+                            receiver,
+                            lookup: Lookup::Inverse,
+                        } = plan.expression
+                        {
+                            if !functions.contains(&function) {
+                                functions.push(function);
+                            }
+                            pending.push(receiver);
+                        }
+                    }
+                }
+                Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_) => {}
+                _ => pending.extend(formula.inputs.into_iter().filter_map(|input| match input {
+                    CellInput::Cell(cell) => Some(cell),
+                    CellInput::Name(_) => None,
+                })),
+            }
+        }
+        Ok(functions)
     }
 
     fn physical_decoder_lookups(
@@ -860,22 +1034,13 @@ impl Store {
             if !seen.insert(cell) {
                 continue;
             }
-            let formula = self.cell_formula(&cell)?.ok_or("missing decoder formula")?;
-            let property = match formula.operation {
-                Operation::Member(_) => self.inverse_fact_property(&formula)?,
-                _ => None,
-            };
-            if let Some((receiver, function)) = property {
-                // The property comes from its own implementation; the
-                // inverse that found the fact is validated as usual.
-                lookups.push(DecoderLookup::Property(function));
-                pending.push(receiver);
-                continue;
-            }
+            let formula = self
+                .cell_formula(&cell)?
+                .ok_or("missing recovery formula")?;
             match formula.operation {
                 Operation::ImplementationRead(key) => {
                     if !scope.sources.values().any(|source| source == &key) {
-                        return Err("decoder reads an unselected physical source".into());
+                        return Err("recovery reads a table that its from does not select".into());
                     }
                 }
                 Operation::ImplementationColumn(_) => {
@@ -884,7 +1049,7 @@ impl Store {
                     }
                 }
                 Operation::SourceField { .. } => {
-                    return Err("decoder needs an explicitly selected physical read; logical properties are not physical inputs".into());
+                    return Err("a table inverse reads only its rows: logical properties of other sets are not physical inputs".into());
                 }
                 Operation::Call {
                     method: Method::Inverse,
@@ -901,7 +1066,7 @@ impl Store {
                     else {
                         continue;
                     };
-                    lookups.push(DecoderLookup::Inverse(function));
+                    lookups.push(DecoderLookup(function));
                     pending.push(receiver);
                 }
                 Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_) => {}
@@ -914,33 +1079,6 @@ impl Store {
         Ok(lookups)
     }
 
-    /// `fact.property` where the fact is the result of `inverse` and the
-    /// selected metric is a declared property: (receiver, property).
-    fn inverse_fact_property(&self, formula: &CellFormula) -> Result<Option<(CellId, CellId)>> {
-        let (Some(CellInput::Cell(receiver)), Some(CellInput::Cell(function))) =
-            (formula.inputs.first(), formula.inputs.get(1))
-        else {
-            return Ok(None);
-        };
-        let is = |cell: &CellId, test: fn(&Operation) -> bool| -> Result<bool> {
-            Ok(self
-                .cell_formula(cell)?
-                .is_some_and(|formula| test(&formula.operation)))
-        };
-        Ok((is(function, |operation| {
-            matches!(operation, Operation::SourceField { .. })
-        })? && is(receiver, |operation| {
-            matches!(
-                operation,
-                Operation::Call {
-                    method: Method::Inverse,
-                    ..
-                }
-            )
-        })?)
-        .then_some((*receiver, *function)))
-    }
-
     fn physical_validate_lookups(
         &self,
         binding: &str,
@@ -951,20 +1089,8 @@ impl Store {
         validated: &mut BTreeSet<(String, CellId)>,
     ) -> Result<RecoveryCheck> {
         let mut check = RecoveryCheck::default();
-        // A property read needs the fact first: report a missing or invalid
-        // inverse before the property read on its result.
-        let (inverses, properties): (Vec<_>, Vec<_>) = lookups
-            .into_iter()
-            .partition(|lookup| matches!(lookup, DecoderLookup::Inverse(_)));
-        for lookup in inverses.into_iter().chain(properties) {
-            let selected = match lookup {
-                DecoderLookup::Inverse(function) => {
-                    self.physical_inverse_among(binding, scope, &function, available)
-                }
-                DecoderLookup::Property(function) => {
-                    self.physical_property_among(binding, scope, &function, available)
-                }
-            };
+        for DecoderLookup(function) in lookups {
+            let selected = self.physical_inverse_among(binding, scope, &function, available);
             let selected = match selected {
                 Err(error) if inverse_ambiguity(&error).is_some() => {
                     check.ambiguities.push(error);
@@ -1009,10 +1135,65 @@ impl Store {
     }
 
     fn recovery_decoder_cells(&self, recovery: &Recovery) -> Result<Vec<CellId>> {
-        Ok(vec![
-            recovery.decoded.cell(self)?,
-            recovery.decoded_selection.cell(self)?,
-        ])
+        let mut cells = vec![recovery.decoded.cell(self)?];
+        for field in &recovery.fields {
+            if let Some(cell) = &field.cell {
+                cells.push(cell.cell(self)?);
+            }
+        }
+        Ok(cells)
+    }
+
+    /// The implementation cell of every promised property.
+    pub(crate) fn recovery_fields(&self, recovery: &Recovery) -> Result<BTreeMap<String, CellId>> {
+        let mut fields = BTreeMap::new();
+        for field in &recovery.fields {
+            if let Some(cell) = &field.cell {
+                fields.insert(field.field.clone(), cell.cell(self)?);
+            }
+        }
+        Ok(fields)
+    }
+
+    /// A derived reference names its field and the missing lookup premise
+    /// (reverse-sources.md, «Восстановление: выведенная и ручная форма»).
+    fn physical_validate_derived(
+        &self,
+        binding: &str,
+        recovery: &Recovery,
+        available: &impl Fn(&str) -> Result<bool>,
+    ) -> Result<()> {
+        for field in &recovery.fields {
+            let Some(cell) = field.cell.as_ref().filter(|_| !field.keys.is_empty()) else {
+                continue;
+            };
+            let lookups = self.physical_decoder_lookups(recovery, vec![cell.cell(self)?])?;
+            let error = match self.physical_validate_lookups(
+                binding,
+                recovery,
+                lookups,
+                available,
+                &mut BTreeSet::new(),
+                &mut BTreeSet::new(),
+            ) {
+                Err(error)
+                    if !error.invalidates_command() && inverse_ambiguity(&error).is_none() =>
+                {
+                    error
+                }
+                Err(error) if error.invalidates_command() => return Err(error),
+                _ => continue,
+            };
+            let premise = match error.to_string().as_str() {
+                MISSING_INVERSE_IMPLEMENTATION => format!(
+                    "нет физической реализации {} среди выбранных источников",
+                    field.keys.join(", ")
+                ),
+                other => other.to_owned(),
+            };
+            return Err(format!("{}: {premise}", field.subject).into());
+        }
+        Ok(())
     }
 
     pub(crate) fn physical_validate_decoder_inputs(&self, recovery: &Recovery) -> Result<()> {
@@ -1029,6 +1210,7 @@ impl Store {
         recovery: &Recovery,
         available: impl Fn(&str) -> Result<bool>,
     ) -> Result<RecoveryCheck> {
+        self.physical_validate_derived(binding, recovery, &available)?;
         let functions =
             self.physical_decoder_lookups(recovery, self.recovery_decoder_cells(recovery)?)?;
         self.physical_validate_lookups(
@@ -1043,32 +1225,52 @@ impl Store {
 
     pub(crate) fn physical_validate_columns(&self, recovery: &Recovery) -> Result<()> {
         let target = columns(self, &recovery.target_selection.cell(self)?)?;
-        let decoded = columns(self, &recovery.decoded_selection.cell(self)?)?
-            .into_iter()
-            .collect::<BTreeMap<_, _>>();
-        let identity = target
-            .iter()
-            .find(|(name, _)| name == &recovery.identity)
-            .ok_or("selected inverse identity metric is absent from target view")?;
-        if !matches!(self.cell_result_required(&identity.1)?.value,Value::Metric(plan) if plan.unique && !plan.properties.nullable)
-        {
-            return Err(
-                "identity must explicitly select a declared invertible nonnull metric".into(),
-            );
+        let decoded = self.recovery_fields(recovery)?;
+        // An empty identity without a fact value: a single-fact (Unit) set.
+        if !recovery.is_fact_value() && !recovery.identity.is_empty() {
+            let identity = target
+                .iter()
+                .find(|(name, _)| name == &recovery.identity)
+                .ok_or("selected inverse identity metric is absent from target view")?;
+            if self.invertibility(&identity.1)?.is_none() {
+                return Err(
+                    "identity must explicitly select a declared invertible nonnull metric".into(),
+                );
+            }
         }
         for (name, cell) in target {
             let source = decoded
                 .get(&name)
-                .ok_or_else(|| format!("decoder is missing target metric {name}"))?;
-            let (StaticType::Metric(target), StaticType::Metric(actual)) = (
-                self.cell_result_required(&cell)?.r#type,
-                self.cell_result_required(source)?.r#type,
-            ) else {
+                .ok_or_else(|| format!("recovery is missing promised property {name}"))?;
+            let (target, actual) = (
+                self.cell_result_required(&cell)?,
+                self.cell_result_required(source)?,
+            );
+            let (StaticType::Metric(target), StaticType::Metric(actual)) =
+                (target.r#type, actual.r#type)
+            else {
+                // A failed column definition reports its own cause.
+                for value in [target.value, actual.value] {
+                    if let Value::Error(cause) = value {
+                        return Err(cause.into());
+                    }
+                }
                 return Err("binding columns must be metrics".into());
             };
-            if !actual.result.subtype(&target.result)? {
+            // A dangling stored key of a promised exact composition breaks
+            // the trusted contract (reverse-sources.md «Ключ, образ и
+            // показ»): the lookup's null does not widen the property type.
+            let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+            if !trusted_subtype(&actual.result, &target.result, &null, 0)? {
+                let subject = recovery
+                    .fields
+                    .iter()
+                    .find(|field| field.field == name)
+                    .map_or(name.clone(), |field| field.subject.clone());
                 return Err(format!(
-                    "decoder metric {name} has incompatible type or nullable result"
+                    "{subject}: восстановленное значение имеет тип {}, а свойство — {}",
+                    actual.result.presentation()?,
+                    target.result.presentation()?
                 )
                 .into());
             }

@@ -372,6 +372,49 @@ pub struct SchemaTable {
     schema: String,
     #[serde(flatten)]
     content: SchemaContent,
+    /// The row key of the table (semantics §5.4): the inference rule and the
+    /// key columns, e.g. a union key `(IS_BOT, ID)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    row_key: Option<SchemaRowKey>,
+    /// The number of records of a catalog (`tq.catalog`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rows: Option<usize>,
+    /// Columns marked `tq.unused`: never read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unused: Vec<String>,
+    /// Recoveries that select this table, with the explanation of every
+    /// promised property (semantics §5.4.1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recoveries: Vec<SchemaRecovery>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct SchemaRowKey {
+    rule: String,
+    columns: Vec<String>,
+    premises: Vec<String>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct SchemaRecovery {
+    target: String,
+    identity: String,
+    /// Selected source names mapped to their tables or catalogs.
+    sources: BTreeMap<String, String>,
+    fields: Vec<SchemaDerivation>,
+}
+
+/// How one promised property is recovered: the rule, the columns, the row
+/// key of the read and the premises.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct SchemaDerivation {
+    field: String,
+    rule: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    columns: Vec<String>,
+    row_key: Vec<String>,
+    premises: Vec<String>,
 }
 
 /// A readable table lists its fields; a table whose binding or contract is
@@ -413,17 +456,40 @@ struct SchemaField {
 pub(crate) fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreError> {
     use crate::storage::bindings::{BindingKind, Contract};
     let mut tables = Vec::new();
-    let mut evaluator = crate::module_graph::cell_evaluator()?;
-    for (_, binding, cause) in store.bindings_with_causes(BindingKind::Table)? {
+    let mut table_keys = Vec::new();
+    let mut bindings = store.bindings_with_causes(BindingKind::Table)?;
+    bindings.extend(store.bindings_with_causes(BindingKind::Catalog)?);
+    for (key, binding, cause) in bindings {
         let Contract::Representation(rep) = binding.contract else {
             continue;
         };
-        let Some((database, table)) = rep.storage.table() else {
-            continue;
+        // A catalog is named by its publication; its rows are in the model.
+        let (database, table, rows) = match &rep.storage {
+            crate::storage::bindings::Storage::Table {
+                database, table, ..
+            } => (database.clone(), table.clone(), None),
+            crate::storage::bindings::Storage::Finite { rows } => {
+                ("catalog".to_owned(), rep.name.clone(), Some(rows.len()))
+            }
         };
         let read = match cause {
             Some(cause) => Err(cause),
-            None => schema_fields(store, &mut evaluator, &rep),
+            None => schema_fields(store, &rep),
+        };
+        let row_key = match &read {
+            Ok(_) => match store.row_key(&key)? {
+                Some(row_key) => Some(SchemaRowKey {
+                    rule: row_key.rule.name().into(),
+                    columns: row_key.parts.into_iter().map(|part| part.column).collect(),
+                    premises: row_key
+                        .premises
+                        .iter()
+                        .map(|premise| store.premise_text(premise))
+                        .collect::<Result<_, CoreError>>()?,
+                }),
+                None => None,
+            },
+            Err(_) => None,
         };
         let content = match read {
             Ok((name, fields)) => SchemaContent::Fields { name, fields },
@@ -432,21 +498,149 @@ pub(crate) fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreErro
                 skipped: error.to_string(),
             },
         };
+        table_keys.push(key);
         tables.push(SchemaTable {
-            table: table.into(),
-            schema: database.into(),
+            table,
+            schema: database,
+            rows,
             content,
+            row_key,
+            unused: rep.unused.clone(),
+            recoveries: vec![],
         });
     }
+    schema_recoveries(store, &table_keys, &mut tables)?;
     tables.sort_by(|a, b| {
         (&a.table, &a.schema, a.content.name()).cmp(&(&b.table, &b.schema, b.content.name()))
     });
     Ok(tables)
 }
 
+fn schema_recoveries(
+    store: &Store,
+    table_keys: &[String],
+    tables: &mut [SchemaTable],
+) -> Result<(), CoreError> {
+    use crate::storage::bindings::{BindingKind, Contract};
+    let label = |key: &str| -> Result<String, CoreError> {
+        Ok(
+            match store.physical_binding(key)?.map(|binding| binding.contract) {
+                Some(Contract::Representation(source)) => match source.storage.table() {
+                    Some((database, table)) => format!("{database}.{table}"),
+                    None => source.name,
+                },
+                _ => key.into(),
+            },
+        )
+    };
+    for (_, binding) in store.published_bindings(BindingKind::Recovery)? {
+        let Contract::Recovery(recovery) = binding.contract else {
+            continue;
+        };
+        let target = match store
+            .cell_result_required(&recovery.target.cell(store)?)?
+            .r#type
+        {
+            crate::semantic_plan::values::StaticType::Set(dtype) => dtype.presentation()?,
+            _ => continue,
+        };
+        let mut sources = BTreeMap::new();
+        for (name, key) in &recovery.sources {
+            sources.insert(name.clone(), label(key)?);
+        }
+        let mut fields = Vec::new();
+        for field in &recovery.fields {
+            let row_key = match field
+                .source
+                .as_ref()
+                .and_then(|source| recovery.sources.get(source))
+            {
+                Some(key) => match store.row_key(key) {
+                    Ok(Some(row_key)) if row_key.parts.is_empty() => {
+                        vec![row_key.rule.name().into()]
+                    }
+                    Ok(Some(row_key)) => {
+                        row_key.parts.into_iter().map(|part| part.column).collect()
+                    }
+                    _ => vec![],
+                },
+                None => vec![],
+            };
+            fields.push(SchemaDerivation {
+                field: field.field.clone(),
+                rule: field.rule.clone(),
+                source: field.source.clone(),
+                columns: field.columns.clone(),
+                row_key,
+                premises: field.premises.clone(),
+            });
+        }
+        for key in recovery
+            .sources
+            .values()
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            if let Some(index) = table_keys.iter().position(|table| table == key) {
+                tables[index].recoveries.push(SchemaRecovery {
+                    target: target.clone(),
+                    identity: if recovery.is_fact_value() {
+                        format!(
+                            "({})",
+                            recovery
+                                .fact_value
+                                .iter()
+                                .map(|projection| projection.field.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    } else {
+                        recovery.identity.clone()
+                    },
+                    sources: sources.clone(),
+                    fields: fields
+                        .iter()
+                        .map(|field| SchemaDerivation {
+                            field: field.field.clone(),
+                            rule: field.rule.clone(),
+                            source: field.source.clone(),
+                            columns: field.columns.clone(),
+                            row_key: field.row_key.clone(),
+                            premises: field.premises.clone(),
+                        })
+                        .collect(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The documentation of the declared property a column reads directly.
+fn direct_doc(store: &Store, cell: &crate::storage::CellId) -> Result<Option<String>, CoreError> {
+    use crate::storage::cell_operation::Operation;
+    let mut fetch = |id: &crate::storage::CellId| {
+        Ok((
+            store.cell_formula(id)?.ok_or("missing column formula")?,
+            store.cell_result_required(id)?,
+        ))
+    };
+    let crate::recoverability::Term::Leaf(leaf) = crate::recoverability::term(cell, &mut fetch)?
+    else {
+        return Ok(None);
+    };
+    let Some(Operation::SourceField { key, .. }) =
+        store.cell_formula(&leaf)?.map(|formula| formula.operation)
+    else {
+        return Ok(None);
+    };
+    let name = crate::storage::CellNameKey::metric(key.namespace.as_str(), key.name, key.domain);
+    Ok(store
+        .cell_get_name(&name)?
+        .and_then(|binding| binding.metadata.doc().map(str::to_owned)))
+}
+
 fn schema_fields(
     store: &Store,
-    evaluator: &mut crate::semantic_plan::evaluation::Evaluator,
     rep: &crate::storage::bindings::Representation,
 ) -> Result<(String, Vec<SchemaField>), CoreError> {
     use crate::{
@@ -463,31 +657,8 @@ fn schema_fields(
     else {
         return Err("physical representation has no dimension type".into());
     };
-    let selection = rep.selection.cell(store)?;
-    let formula = store
-        .cell_formula(&selection)?
-        .ok_or("missing physical selection")?;
-    let decision = evaluator.select_decision(
-        &formula,
-        |key| store.cell_selector_bindings(key),
-        |id| {
-            let formula = store
-                .cell_formula(id)?
-                .ok_or("missing physical selection input")?;
-            Ok((formula, store.cell_result_required(id)?))
-        },
-    )?;
-    let metrics = columns(store, &selection)?;
-    if metrics.len() != decision.names.len() {
-        return Err("physical selection is missing column bindings".into());
-    }
     let mut fields = Vec::new();
-    for ((name, cell), (key, selected)) in metrics.into_iter().zip(decision.names) {
-        let binding = store
-            .cell_get_name(&key)?
-            .into_iter()
-            .find(|binding| binding.cell == cell && selected == cell)
-            .ok_or("missing selected physical column")?;
+    for (name, cell) in columns(store, &rep.selection.cell(store)?)? {
         let result = store.cell_result_required(&cell)?;
         let (OwnedValue::Metric(plan), StaticType::Metric(dtype)) = (result.value, result.r#type)
         else {
@@ -495,14 +666,14 @@ fn schema_fields(
         };
         let data_type = crate::semantics::scalar(&dtype.result, &null, false)?.dtype;
         fields.push(SchemaField {
-            column: name.to_uppercase(),
+            column: name.clone(),
             name,
             kind: dtype.result.storage_kind()?.as_str().into(),
             r#type: type_presentation::owned(&data_type, &[])?.name.clone(),
             returns: type_presentation::owned(&dtype.result, &[])?.name.clone(),
             nullable: plan.properties.nullable,
             unique: plan.unique,
-            doc: binding.metadata.doc().map(str::to_owned),
+            doc: direct_doc(store, &cell)?,
         });
     }
     Ok((type_presentation::owned(&domain, &[])?.name.clone(), fields))

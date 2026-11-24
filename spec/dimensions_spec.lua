@@ -11,7 +11,7 @@ describe('Dimension and independent metric core', function()
     local Deal=ns.Deal:with_namespace(ns)
     Deal:declare('id',tq.Number,{inverse=true})
     Deal:declare('amount',tq.Number)
-    require('spec.saved_support').bind(Deal,{'id','amount'},'named_subsets',{{id=1,amount=5},{id=2,amount=15}})
+    require('spec.saved_support').bind(ns.Deal,Deal,{'id','amount'},'named_subsets',{{id=1,amount=5},{id=2,amount=15}})
     ns.Cheap=Deal:filter(Deal.amount:lt(10))
     ns.Expensive=Deal:filter(Deal.amount:gte(10))
     ns.Selected=tq.one_of{ns.Cheap,ns.Expensive}
@@ -74,25 +74,21 @@ describe('Dimension and independent metric core', function()
     assert.raises_exact('no metric amount', function() return Item.amount end)
   end)
 
-  it('uses an explicit decoder for a stored normalization',function()
+  it('uses an explicit inverse for a stored normalization',function()
     local ns=tq.file_namespace('normalized_user')
     ns.User=tq.dimension()
     local User=ns.User:with_namespace(ns)
     User:declare('id',tq.Number,{inverse=true})
     User:declare('email',tq.String)
-    local storage=tq.file_namespace('user_columns')
-    local stored=User:with_namespace(storage)
-    stored.user_id=User.id
-    stored.normalized=User.email:lower()
-    local source=stored:materialized_as{database='fixture',table='normalized_users'}
-    assert.raises_exact('from requires an explicit builder function',function() User:from(source) end)
-    User:from(source,function(read)
-      local raw=read:with_namespace(source.columns)
-      local out=read:with_namespace(tq.file_namespace('decoded_normalization'))
-      out.id=raw.user_id
-      out.email=raw.normalized
-      return out
-    end,{identity='id'})
+    -- Without the inverse the rebuild reports
+    -- "User.email: колонка NORMALIZED хранит lower(email); у lower нет обратной,
+    -- задайте :with_inverse"; recovery diagnostics are not raised in Lua.
+    local tables=tq.file_namespace('normalized_tables')
+    local stored=ns.User:materialized_as{database='fixture',table='normalized_users'}
+    stored.USER_ID=User.id
+    stored.NORMALIZED=User.email:lower():with_inverse(function(v) return v end)
+    tables.STORED=stored
+    User:from{tables.STORED}
   end)
 
   it('recovers a nullable reference through a separately declared inverse key',function()
@@ -104,15 +100,8 @@ describe('Dimension and independent metric core', function()
     User:declare('email',tq.String,{inverse=true})
     Deal:declare('deal_id',tq.Number,{inverse=true})
     Deal:declare('buyer_email',tq.String|nil)
-    require('spec.saved_support').bind(User,{'id','email'},'users_by_email')
-    local source=Deal:materialized_as{database='fixture',table='deals_by_email'}
-    Deal:from(source,function(read)
-      local raw=read:with_namespace(source.columns)
-      local out=read:with_namespace(tq.file_namespace('decoded_deal_email'))
-      out.deal_id=raw.deal_id
-      out.buyer_email=raw.buyer_email
-      return out
-    end,{identity='deal_id'})
+    require('spec.saved_support').bind(ns.User,User,{'id','email'},'users_by_email')
+    require('spec.saved_support').bind(ns.Deal,Deal,{'deal_id','buyer_email'},'deals_by_email')
     local buyer=User.email:inverse(Deal.buyer_email)
     local ns_out=tq.file_namespace('buyer_email_output')
     local out=Deal:with_namespace(ns_out)
