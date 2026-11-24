@@ -3,7 +3,8 @@ use crate::{
     storage::{
         cell_operation::{self, Operation},
         CellFormula, CellId, CellName, DeclarationLocation, DiagnosticSite, ImportLocation,
-        NameKind, NameMetadata, NameOwner, NameProvenance, Publication, PublicationDoc, RelatedLocation,
+        NameKind, NameMetadata, NameOwner, NameProvenance, Publication, PublicationDoc,
+        RelatedLocation,
     },
     CoreError,
 };
@@ -33,7 +34,10 @@ enum AddressValue {
         key: crate::storage::CellNameKey,
     },
     Namespace(String),
-    FieldDestination { namespace: String, fields: String },
+    FieldDestination {
+        namespace: String,
+        fields: String,
+    },
     Physical(String),
 }
 impl AddressValue {
@@ -45,8 +49,8 @@ impl AddressValue {
     }
 }
 mod cell_build;
-mod dimensions;
 mod declaration_syntax;
+mod dimensions;
 mod executor;
 mod fields;
 mod project;

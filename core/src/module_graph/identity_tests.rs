@@ -52,10 +52,7 @@ pub(super) fn proven_fixture(mut value: Value) -> Value {
             }
             Value::Object(values) => {
                 for (name, value) in values {
-                    if matches!(
-                        name.as_str(),
-                        "input" | "parent" | "dimension" | "returns"
-                    ) {
+                    if matches!(name.as_str(), "input" | "parent" | "dimension" | "returns") {
                         if let Some(key) = value.as_str().and_then(|key| keys.get(key)) {
                             *value = key.clone();
                             continue;

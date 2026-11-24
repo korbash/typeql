@@ -148,6 +148,10 @@ pub struct Relation {
     /// A newly declared dimension has its own fact identity, even when its
     /// fields are projected from another dimension. Views leave this unset.
     pub(crate) fact_domain: Option<FactDomain>,
+    /// A terminal read whose declared unique non-null column identifies its
+    /// rows. Keyless reads number rows over all represented columns.
+    #[serde(default)]
+    pub(crate) read_key: Option<String>,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

@@ -88,9 +88,7 @@ fn field(
                 source: source_plan,
                 expression: expression,
 
-                properties: Properties {
-                    nullable: optional,
-                },
+                properties: Properties { nullable: optional },
                 unique: identity,
             }),
             StaticType::Metric(MetricType {
@@ -580,9 +578,7 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     let result = evaluate(&mut e, &sum, &cells);
     let group = insert(&mut cells, sum, result);
     let declaration = CellFormula {
-        operation: crate::storage::cell_operation::Operation::Formula {
-            unique: false,
-        },
+        operation: crate::storage::cell_operation::Operation::Formula { unique: false },
         inputs: vec![
             CellInput::Cell(users.clone()),
             CellInput::Cell(group.clone()),
@@ -640,9 +636,7 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     };
     let filtered = insert(&mut cells, f, result);
     let declaration = CellFormula {
-        operation: crate::storage::cell_operation::Operation::Formula {
-            unique: false,
-        },
+        operation: crate::storage::cell_operation::Operation::Formula { unique: false },
         inputs: vec![CellInput::Cell(users), CellInput::Cell(filtered)],
     };
     let result = evaluate(&mut e, &declaration, &cells);

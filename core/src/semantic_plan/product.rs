@@ -49,10 +49,7 @@ pub(crate) fn project(
     Ok((expression, dtype))
 }
 
-pub(crate) fn apply(
-    names: Option<&[String]>,
-    values: Vec<Operand>,
-) -> Result<BinaryValue> {
+pub(crate) fn apply(names: Option<&[String]>, values: Vec<Operand>) -> Result<BinaryValue> {
     if values.len() < 2 {
         return Err("tq.tuple expects at least two values".into());
     }

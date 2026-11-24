@@ -32,10 +32,7 @@ impl NameMetadata {
     ) -> Self {
         Self::new(
             NameOwner::from_module(owner),
-            NameProvenance::Fixture(FixtureName {
-                definition,
-                doc,
-            }),
+            NameProvenance::Fixture(FixtureName { definition, doc }),
         )
     }
 }

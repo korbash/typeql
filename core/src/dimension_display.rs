@@ -239,7 +239,9 @@ pub(crate) fn project(
         });
     }
     if columns.is_empty() {
-        let domain = store.cell_dimension_domain(cell)?.ok_or("missing display domain")?;
+        let domain = store
+            .cell_dimension_domain(cell)?
+            .ok_or("missing display domain")?;
         if (domain.is_image() && !dtype.has_product_type())
             || store.cell_display_value(&domain)?.is_some()
             || store.cell_display_value_for_type(dtype)?.is_some()

@@ -5068,3 +5068,45 @@ SQL-фикстура constants показывает компоненты кор�
   `Hidden` через выполненный `include` с `prefix`/`suffix` прежний. Добавлена
   точная проверка обеих ошибок (`include option hide/rename …` на строке 3 и
   `tq.use option only: no metric p_Word_s in namespace all` на строке 4).
+
+## Тяжёлый SQL Snowflake (2026-11-24): фикстура трёх источников и замеры
+
+- Новая модель `spec/sql_models/three_sources.lua` и группа `three_sources` в
+  `spec/sql_suite.lua`: три сырых источника (два с `{inverse=true}` ключом, один
+  без ключа), `one_of` + `all:case`, `from(..., {identity='id'})`, фильтр по дате.
+  Строки ожидания вычислены вручную. Повтор строки в бесключевом источнике в
+  фикстуру не входит: без явной группировки копий он нарушает объявленный
+  inverse `Purchase.id` (доверенное ограничение); повторы покрывает
+  `reverse_sources` с явной группировкой копий.
+- `check_shape` (`app/examples/support/sql.rs`) получил `max_bytes`, точные
+  `metrics` (bytes, max_line, fact_joins, semi_joins, variant_joins, windows,
+  unions, union_alls) и точные `counts` по фрагментам; каждая проверка формы
+  печатает строку `sql-metrics`. Формы `three_sources` фиксируют точные числа.
+- Запросам `reverse_sources*` (events, count) добавлена пустая форма `shape={}`
+  только ради печати метрик; ожидаемые строки прежние.
+- Смена SQL без смены строк: ключевое чтение строит идентичность строки из
+  объявленного ключа без окна; чтение без запрошенной идентичности не тянет все
+  колонки; непересекающиеся по тегам ветви `one_of` с одной строкой на факт
+  соединяются `UNION ALL` без окна конфликта; `x:is(ветвь)` на факте такого
+  объединения проверяет тег ключа вместо `IN (SELECT …)`. Существующие фрагменты
+  `decoded_union` (в т.ч. `TO_VARIANT(... ) AS "__typeql_fact_identity"`) не
+  изменились.
+- `spec/compile_sql_fixtures.lua` `manager_case`: точный текст SQL обновлён.
+  Идентичность строки чтения там не запрашивается, поэтому CTE чтения больше не
+  содержит все колонки и окно `ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(…))`;
+  каждый потребитель читает только свои колонки. Ожидаемые строки прежние.
+- `declarations_api::h_repeated_reads_of_one_handle_share_one_execution_local_row_identity`
+  и `persistent_model::set_union_fact_identity_survives_saved_plan_and_result_restarts`:
+  повторные чтения `a`/`b` теперь берутся из бесключевого источника `raw_items`
+  и объединяются через `one_of` с ключевым источником `items`, поэтому
+  идентичность строки чтения действительно нужна. Проверка «ровно одно
+  `ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(`» сохраняет смысл: два чтения
+  одного дескриптора делят одну нумерованную идентичность. Ожидаемые строки
+  расширены строкой ключевого источника; повторных строк нет.
+- `declarations_api::h_author_scope_fixes_physical_names_and_exact_only_survives_new_properties`:
+  вид показывает `id` и `quantity`, чтобы проверка физического имени `RAW_ID`
+  оставалась содержательной (неиспользуемые колонки больше не читаются).
+- `target_acceptance::c6_physical_binding_changes_sql_but_creates_no_logical_cells`:
+  вход показывает `id` и `name`; переименование физической колонки `id`
+  меняет SQL (`ACCOUNT_ID` вместо `USER_ID`), проверки отсутствия новых
+  логических ячеек прежние.

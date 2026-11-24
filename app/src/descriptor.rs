@@ -1,12 +1,35 @@
 //! Pure descriptor contract shared by the native runtime and WASM editor adapter.
+/// Snowflake execution limits accepted in the project's `typeql.json` `execution` section.
+pub const EXECUTION_FIELDS: [&str; 5] = [
+    "statement_timeout_seconds",
+    "wait_timeout_seconds",
+    "request_timeout_seconds",
+    "attempts",
+    "max_rows",
+];
 pub fn parse(source: &str) -> Result<serde_json::Value, String> {
     let value: serde_json::Value = serde_json::from_str(source).map_err(|e| e.to_string())?;
     let object = value.as_object().ok_or("descriptor must be an object")?;
     for (key, value) in object {
-        if !matches!(key.as_str(), "project" | "library" | "entrypoint" | "sdk") {
+        if !matches!(
+            key.as_str(),
+            "project" | "library" | "entrypoint" | "sdk" | "execution"
+        ) {
             return Err(format!("unknown descriptor field: {key}"));
         }
-        if key == "sdk" {
+        if key == "execution" {
+            let execution = value
+                .as_object()
+                .ok_or("descriptor execution must be an object")?;
+            for (field, value) in execution {
+                if !EXECUTION_FIELDS.contains(&field.as_str()) {
+                    return Err(format!("unknown execution field: {field}"));
+                }
+                if !value.is_i64() && !value.is_u64() {
+                    return Err(format!("execution {field} must be an integer"));
+                }
+            }
+        } else if key == "sdk" {
             let sdk = value
                 .as_object()
                 .ok_or("descriptor sdk must be an object")?;
@@ -83,6 +106,35 @@ mod tests {
         assert_eq!(library(None, true, Some("env"), Some("installed")), ".");
         assert_eq!(library(None, false, Some("env"), Some("installed")), "env");
         assert_eq!(library(None, false, None, Some("installed")), "installed");
+    }
+    #[test]
+    fn execution_section_accepts_only_known_integer_limits() {
+        assert!(parse(
+            r#"{"execution":{"statement_timeout_seconds":120,"wait_timeout_seconds":180,"request_timeout_seconds":10,"attempts":3,"max_rows":2000}}"#
+        )
+        .is_ok());
+        // Ranges are checked with the value's source when the limits are resolved.
+        assert!(parse(r#"{"execution":{"attempts":-1}}"#).is_ok());
+        for (source, error) in [
+            (
+                r#"{"execution":{"retries":3}}"#,
+                "unknown execution field: retries",
+            ),
+            (
+                r#"{"execution":{"max_rows":"2000"}}"#,
+                "execution max_rows must be an integer",
+            ),
+            (
+                r#"{"execution":{"wait_timeout_seconds":1.5}}"#,
+                "execution wait_timeout_seconds must be an integer",
+            ),
+            (
+                r#"{"execution":[120]}"#,
+                "descriptor execution must be an object",
+            ),
+        ] {
+            assert_eq!(parse(source).unwrap_err(), error, "{source}");
+        }
     }
     #[test]
     fn dependency_requires_an_exact_complete_declaration() {

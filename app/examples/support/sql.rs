@@ -234,7 +234,11 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
     }
     let text = |i: usize| {
         a[i].as_str()
-            .or_else(|| a[i]["__snowflake_scalar"].as_str().and_then(|_| a[i]["text"].as_str()))
+            .or_else(|| {
+                a[i]["__snowflake_scalar"]
+                    .as_str()
+                    .and_then(|_| a[i]["text"].as_str())
+            })
             .ok_or_else(|| format!("{name}: expected string"))
     };
     let date = |i: usize| parse(text(i)?);
@@ -254,14 +258,22 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             Json::Number(_) => "INTEGER",
             Json::String(_) => "VARCHAR",
             Json::Array(_) => "ARRAY",
-            Json::Object(value) => value.get("__snowflake_scalar").and_then(Json::as_str).unwrap_or("OBJECT"),
+            Json::Object(value) => value
+                .get("__snowflake_scalar")
+                .and_then(Json::as_str)
+                .unwrap_or("OBJECT"),
             Json::Null => "NULL",
         }),
         "SPLIT_PART" => {
             let index = a[2].as_u64().ok_or("SPLIT_PART expects a positive index")?;
-            json!(text(0)?.split(text(1)?).nth(index.saturating_sub(1) as usize).unwrap_or(""))
+            json!(text(0)?
+                .split(text(1)?)
+                .nth(index.saturating_sub(1) as usize)
+                .unwrap_or(""))
         }
-        "REPEAT" => json!(text(0)?.repeat(a[1].as_i64().ok_or("REPEAT expects a count")?.max(0) as usize)),
+        "REPEAT" => {
+            json!(text(0)?.repeat(a[1].as_i64().ok_or("REPEAT expects a count")?.max(0) as usize))
+        }
         "TO_JSON" => Json::String(a[0].to_string()),
         "PARSE_JSON" => serde_json::from_str(text(0)?).map_err(|e| e.to_string())?,
         "FLOOR" => json!(a[0].as_f64().ok_or("FLOOR value")?.floor()),
@@ -306,11 +318,16 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
                     "YYYY-MM-DD\"T\"HH24:MI:SS.FF9TZH:TZM" => {
                         json!(date(0)?.to_rfc3339_opts(SecondsFormat::Nanos, false))
                     }
-                    "TME" => json!(format!("{:E}", a[0].as_f64().ok_or("TME expects a number")?)),
+                    "TME" => json!(format!(
+                        "{:E}",
+                        a[0].as_f64().ok_or("TME expects a number")?
+                    )),
                     f => return Err(format!("unsupported format {f}")),
                 }
             } else {
-                json!(text(0).map(str::to_owned).unwrap_or_else(|_| a[0].to_string()))
+                json!(text(0)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|_| a[0].to_string()))
             }
         }
         "CONVERT_TIMEZONE" => {
@@ -470,9 +487,76 @@ fn bag(rows: &[Json], dates: bool) -> BTreeMap<String, usize> {
     }
     result
 }
+/// Size and join profile of generated SQL. VARIANT joins are equality joins
+/// and `IN` semi-joins on array-valued fact or read-row identities.
+pub fn sql_metrics(sql: &str) -> BTreeMap<&'static str, usize> {
+    let joins = sql
+        .lines()
+        .filter(|line| line.trim_start().starts_with("LEFT JOIN"))
+        .filter(|line| {
+            line.split_once(" ON ").is_some_and(|(_, on)| {
+                on.contains("\"__typeql_fact_identity\"")
+                    || on.contains("\"__typeql_read_identity\"")
+            })
+        })
+        .count();
+    let semi = sql.matches("IN (SELECT \"__value\" FROM").count();
+    BTreeMap::from([
+        ("bytes", sql.len()),
+        ("max_line", sql.lines().map(str::len).max().unwrap_or(0)),
+        ("fact_joins", joins),
+        ("semi_joins", semi),
+        ("variant_joins", joins + semi),
+        ("windows", sql.matches(" OVER (").count()),
+        (
+            "unions",
+            sql.lines().filter(|line| line.trim() == "UNION").count(),
+        ),
+        (
+            "union_alls",
+            sql.lines()
+                .filter(|line| line.trim() == "UNION ALL")
+                .count(),
+        ),
+    ])
+}
 fn check_shape(query: &Json, sql: &str) {
     let name = &query["name"];
     let shape = &query["shape"];
+    let metrics = sql_metrics(sql);
+    println!(
+        "sql-metrics {} {}",
+        name.as_str().unwrap_or_default(),
+        metrics
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    if let Some(limit) = shape["max_bytes"].as_u64() {
+        assert!(
+            sql.len() as u64 <= limit,
+            "{name}: SQL has {} bytes, limit {limit}\n{sql}",
+            sql.len()
+        );
+    }
+    for (metric, expected) in shape["metrics"].as_object().into_iter().flatten() {
+        let actual = metrics
+            .get(metric.as_str())
+            .unwrap_or_else(|| panic!("{name}: unknown SQL metric {metric}"));
+        assert_eq!(
+            Some(*actual as u64),
+            expected.as_u64(),
+            "{name}: SQL metric {metric}\n{sql}"
+        );
+    }
+    for (fragment, expected) in shape["counts"].as_object().into_iter().flatten() {
+        assert_eq!(
+            Some(sql.matches(fragment.as_str()).count() as u64),
+            expected.as_u64(),
+            "{name}: occurrences of {fragment:?}\n{sql}"
+        );
+    }
     for property in ["contains", "excludes"] {
         for fragment in shape[property].as_array().into_iter().flatten() {
             let fragment = fragment.as_str().expect("SQL fragment must be text");
@@ -693,6 +777,40 @@ mod tests {
             "sql":"SELECT :factor * 2, :enabled, :text, :at, 2 IN (SELECT CAST(value AS DOUBLE) FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:ids)))), 2 IN (SELECT VALUE FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:none))))",
             "expected":[[6,false,"O'Reilly","2026-03-04T12:00:00Z",true,false]]}]});
         assert_eq!(check(&group, false), 1);
+    }
+
+    #[test]
+    fn sql_metrics_profile_variant_joins_windows_and_unions() {
+        let sql = "WITH \"a\" AS (SELECT 1 AS \"x\", COUNT(*) OVER (PARTITION BY 1) AS \"c\"\nUNION\nSELECT 2, 1\nUNION ALL\nSELECT 3, 1)\nSELECT \"q\".\"x\"\nFROM \"a\" AS \"q\"\nLEFT JOIN \"a\" AS \"j\" ON \"q\".\"__typeql_fact_identity\" = \"j\".\"__typeql_fact_identity\"\nLEFT JOIN \"a\" AS \"k\" ON \"q\".\"x\" = \"k\".\"x\"\nWHERE \"q\".\"x\" IN (SELECT \"__value\" FROM \"a\")";
+        let metrics = sql_metrics(sql);
+        let expected = BTreeMap::from([
+            ("bytes", sql.len()),
+            ("max_line", 83),
+            ("fact_joins", 1),
+            ("semi_joins", 1),
+            ("variant_joins", 2),
+            ("windows", 1),
+            ("unions", 1),
+            ("union_alls", 1),
+        ]);
+        assert_eq!(metrics, expected);
+        let query = json!({"name":"q","shape":{"max_bytes":sql.len(),"metrics":{"variant_joins":2},"counts":{"UNION":2}}});
+        check_shape(&query, sql);
+    }
+
+    #[test]
+    #[should_panic(expected = "SQL metric windows")]
+    fn sql_metrics_mismatch_fails() {
+        check_shape(
+            &json!({"name":"q","shape":{"metrics":{"windows":0}}}),
+            "SELECT ROW_NUMBER() OVER (ORDER BY 1)",
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "limit 3")]
+    fn sql_size_limit_fails() {
+        check_shape(&json!({"name":"q","shape":{"max_bytes":3}}), "SELECT 1");
     }
 
     #[test]

@@ -6,7 +6,8 @@ use cell_operation::{Argument, Datum, Method};
 
 impl Graph {
     pub(in crate::module_graph) fn call(&mut self, syntax: CallConstruction) -> Result<()> {
-        let outcome = self.syntax_cell(syntax.callee.clone())
+        let outcome = self
+            .syntax_cell(syntax.callee.clone())
             .and_then(|receiver| self.call_recipe(&syntax, receiver))
             .and_then(|recipe| self.complete_expression(&syntax.site, "", recipe));
         match outcome {
@@ -131,7 +132,9 @@ impl Graph {
             LuaArgument::Compound(CompoundArgument::Table { entries }) => {
                 let entries = entries
                     .iter()
-                    .map(|(key, value)| Ok((key.clone(), self.argument_recipe(value, inputs, singleton)?)))
+                    .map(|(key, value)| {
+                        Ok((key.clone(), self.argument_recipe(value, inputs, singleton)?))
+                    })
                     .collect::<Result<BTreeMap<_, _>>>()?;
                 Argument::Table(entries)
             }

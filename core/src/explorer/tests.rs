@@ -102,9 +102,7 @@ impl Saved {
                     meta: Default::default(),
                     kind: ExpressionKind::Literal { value: 1.into() },
                 })),
-                properties: crate::metric_properties::Properties {
-                    nullable: false,
-                },
+                properties: crate::metric_properties::Properties { nullable: false },
                 unique: false,
             }),
             StaticType::Metric(MetricType {

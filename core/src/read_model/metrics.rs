@@ -459,11 +459,18 @@ impl Reader<'_> {
                     .transpose()?;
                 return self.chain(candidate.cell.clone(), members, qualification.as_deref());
             }
-            Reference::LocalDimension { constructor_line, before_line } => {
-                let cell = self.store.cell_local_dimension(self.path, *constructor_line, *before_line)?
-                    .ok_or_else(|| CoreError::UnavailableReference(
-                        "no unique saved local dimension at the declaration".into(),
-                    ))?;
+            Reference::LocalDimension {
+                constructor_line,
+                before_line,
+            } => {
+                let cell = self
+                    .store
+                    .cell_local_dimension(self.path, *constructor_line, *before_line)?
+                    .ok_or_else(|| {
+                        CoreError::UnavailableReference(
+                            "no unique saved local dimension at the declaration".into(),
+                        )
+                    })?;
                 return Ok((cell, None));
             }
             Reference::Qualified { receiver, .. } => return self.reference(receiver, depth),
@@ -675,9 +682,7 @@ mod tests {
                                 domain: domain_type.clone(),
                             },
                             expression,
-                            properties: crate::metric_properties::Properties {
-                                nullable: false,
-                            },
+                            properties: crate::metric_properties::Properties { nullable: false },
                             unique: false,
                         }),
                         StaticType::Metric(MetricType {

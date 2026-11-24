@@ -178,7 +178,10 @@ impl Source {
     pub(super) fn observed_key(&self) -> Option<(&Self, &Expr)> {
         match self {
             Self::Image { input, key }
-            | Self::Group { input, group_key: Some(key) } => Some((input, key)),
+            | Self::Group {
+                input,
+                group_key: Some(key),
+            } => Some((input, key)),
             _ => None,
         }
     }
@@ -402,9 +405,7 @@ mod tests {
             shape: crate::model::MetricShape::Scalar,
             source,
             expression,
-            properties: Properties {
-                nullable: false,
-            },
+            properties: Properties { nullable: false },
             unique: false,
         })
     }

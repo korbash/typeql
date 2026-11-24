@@ -264,15 +264,25 @@ fn set_union_fact_identity_survives_saved_plan_and_result_restarts() {
     let model = fixture.0.join("lua/demo/model.lua");
     let source = fs::read_to_string(&model)
         .unwrap()
-        .replace("Item:from(source,function(read)", "Item:from({a=source,b=source},function(reads)\n  local read=tq.one_of{reads.a,reads.b}")
-        .replace("local raw=read:with_namespace", "local raw=reads.a:with_namespace");
+        .replace(
+            "Item:from(source,function(read)",
+            "ns.Raw=tq.dimension()\nlocal Raw=ns.Raw:with_namespace(ns)\nRaw:declare('raw_id',tq.Number);Raw:declare('raw_field',tq.String)\nlocal raw_source=Raw:materialized_as{database='main',table='raw_items'}\nItem:from({a=raw_source,b=raw_source,c=source},function(reads)\n  local read=tq.one_of{reads.a,reads.b,reads.c}\n  local keyed=reads.c:with_namespace(source.columns)",
+        )
+        .replace("local raw=read:with_namespace(source.columns)", "local raw=reads.a:with_namespace(raw_source.columns)")
+        .replace(
+            "out.id=raw.id;out.field=raw.field",
+            "out.id=read:case{{read:is(reads.a),raw.raw_id},{read:is(reads.c),keyed.id}}\n  out.field=read:case{{read:is(reads.a),raw.raw_field},{read:is(reads.c),keyed.field}}",
+        );
     fs::write(&model, source).unwrap();
     let first = fixture.run(&["sql"]).stdout;
     let sql = String::from_utf8_lossy(&first);
     assert!(
-        sql.contains("\"main\".\"items\"") && sql.contains("\"field\""),
+        sql.contains("\"main\".\"items\"")
+            && sql.contains("\"main\".\"raw_items\"")
+            && sql.contains("\"field\""),
         "{sql}"
     );
+    // Both reads of the keyless handle share one numbered row identity.
     assert_eq!(
         sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(")
             .count(),

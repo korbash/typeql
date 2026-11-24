@@ -71,7 +71,10 @@ impl Domain {
     fn declaration_cell(formula: &CellFormula) -> Option<CellId> {
         match (&formula.operation, formula.inputs.first()) {
             (
-                Operation::Formula { .. } | Operation::DisplayFormula | Operation::LiftLiteral | Operation::SourceField { .. },
+                Operation::Formula { .. }
+                | Operation::DisplayFormula
+                | Operation::LiftLiteral
+                | Operation::SourceField { .. },
                 Some(CellInput::Cell(input)),
             ) => Some(*input),
             _ => None,
@@ -223,8 +226,14 @@ pub(super) fn source_covers(
             b.subtype(a)
         }
         (
-            Source::Filter { input: a, predicate: ap },
-            Source::Filter { input: b, predicate: bp },
+            Source::Filter {
+                input: a,
+                predicate: ap,
+            },
+            Source::Filter {
+                input: b,
+                predicate: bp,
+            },
         ) if crate::storage::canonical_key(ap)? == crate::storage::canonical_key(bp)? => {
             source_covers(a, b, upper)
         }
@@ -384,7 +393,11 @@ pub(super) fn is_group_key(
     while let Source::Filter { input, .. } = source {
         source = input;
     }
-    let Source::Group { group_key: Some(dimension), .. } = source else {
+    let Source::Group {
+        group_key: Some(dimension),
+        ..
+    } = source
+    else {
         return Ok(false);
     };
     let mut keys = PopulationKeys {

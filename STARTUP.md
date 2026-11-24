@@ -68,3 +68,6 @@ Zed сам запускает `bin/typeql --stdio`.
 ```
 
 В выводе `project` должен указывать на твой проект, а `sdk` — на TypeQL.
+Раздел `execution` показывает лимиты выполнения Snowflake и источник каждого
+значения. Их можно задать в разделе `execution` файла `typeql.json` или
+переменными `SNOWFLAKE_*` в `.env.local` (см. README, «Snowflake execution limits»).

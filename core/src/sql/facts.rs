@@ -737,6 +737,110 @@ impl Compiler {
         Ok(sql)
     }
 
+    /// Literal tags that start every fact key of a population, when they are
+    /// known statically. A population with its own fact domain is keyed by
+    /// `ARRAY_CONSTRUCT(tag, identity)` in `compile_facts`.
+    fn fact_tags(&mut self, plan: Id) -> Result<Option<BTreeSet<String>>> {
+        let relation = self.plan(plan)?;
+        if let Some(domain) = relation.fact_domain {
+            return Ok(Some(BTreeSet::from([self.fact_domain_label(domain)?])));
+        }
+        match relation.plan {
+            Plan::Project { input, .. } => self.fact_tags(input),
+            Plan::Union { branches } => {
+                let mut tags = BTreeSet::new();
+                for branch in branches {
+                    let Some(branch) = self.fact_tags(branch)? else {
+                        return Ok(None);
+                    };
+                    tags.extend(branch);
+                }
+                Ok(Some(tags))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Whether the fact rows of a population hold each fact at most once.
+    /// A terminal read has one distinct row identity per row; a projection
+    /// filters without multiplying rows.
+    fn unique_facts(&mut self, plan: Id) -> Result<bool> {
+        let relation = self.plan(plan)?;
+        Ok(match (&relation.fact_domain, relation.plan) {
+            (Some(FactDomain::PhysicalRead(_)), Plan::Table { .. } | Plan::Values { .. }) => {
+                relation.identity.as_deref() == Some(crate::model::READ_IDENTITY)
+            }
+            (None, Plan::Project { input, .. }) => self.unique_facts(input)?,
+            (None, Plan::Union { branches }) => self.disjoint_union(&branches)?,
+            _ => false,
+        })
+    }
+
+    /// Branches whose facts are unique and carry pairwise disjoint tags.
+    fn disjoint_union(&mut self, branches: &[Id]) -> Result<bool> {
+        let mut seen = BTreeSet::new();
+        for branch in branches {
+            if !self.unique_facts(*branch)? {
+                return Ok(false);
+            }
+            let Some(tags) = self.fact_tags(*branch)? else {
+                return Ok(false);
+            };
+            for tag in tags {
+                if !seen.insert(tag) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// `x:is(P)` where `x` is a fact of a disjoint union and `P` is exactly
+    /// the population of one of its branches: membership is decided by the
+    /// literal tag of the fact key, without rescanning the branch.
+    pub(super) fn branch_membership(
+        &mut self,
+        value: Id,
+        candidate: Id,
+        source: &Source,
+    ) -> Result<Option<BTreeSet<String>>> {
+        let ExpressionKind::Field { plan: union, name } = self.expr(value)?.kind else {
+            return Ok(None);
+        };
+        let ExpressionKind::Field {
+            plan: population,
+            name: candidate,
+        } = self.expr(candidate)?.kind
+        else {
+            return Ok(None);
+        };
+        let Plan::Union { branches } = self.plan(union)?.plan else {
+            return Ok(None);
+        };
+        // Only a whole population or one filter over it, exactly as a union
+        // branch projects its component.
+        let filter = match source {
+            Source::Plan { id } if *id == population => None,
+            Source::Filter {
+                input,
+                dimension_filter,
+                ..
+            } if **input == Source::relation(population) => Some(*dimension_filter),
+            _ => return Ok(None),
+        };
+        if name != FACT || candidate != FACT || !self.disjoint_union(&branches)? {
+            return Ok(None);
+        }
+        for branch in branches {
+            if let Plan::Project { input, conditions } = self.plan(branch)?.plan {
+                if input == population && conditions == filter.into_iter().collect::<Vec<_>>() {
+                    return self.fact_tags(branch);
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn compile_fact_union(
         &mut self,
         plan: Id,
@@ -776,10 +880,26 @@ impl Compiler {
                 quote(&alias)
             ));
         }
+        let alias = self.alias(plan, "u");
+        // Branches with pairwise different literal key tags cannot share a
+        // fact, and each one yields one row per fact: deduplication and the
+        // conflict check below are no-ops, and a plain concatenation is equal.
+        if self.disjoint_union(inputs)? {
+            let union = branches.join("\nUNION ALL\n");
+            return Ok(if keep_fact {
+                union
+            } else {
+                format!(
+                    "SELECT\n  {}\nFROM {} AS {}",
+                    Self::fact_columns(selected, &alias, false).join(",\n  "),
+                    self.cte(&union, None),
+                    quote(&alias)
+                )
+            });
+        }
         // DISTINCT includes the invisible identity, so equal displayed values
         // belonging to different facts remain separate. It is independent of
         // the consumer's choice of columns, including a zero-column count.
-        let alias = self.alias(plan, "u");
         let union = if branches.len() == 1 {
             format!(
                 "SELECT DISTINCT\n  {}\nFROM {} AS {}",

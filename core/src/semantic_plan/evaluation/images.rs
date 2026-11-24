@@ -74,9 +74,7 @@ impl Evaluator {
                 shape: crate::model::MetricShape::Scalar,
                 source: Source::Input(domain.clone()),
                 expression,
-                properties: crate::metric_properties::Properties {
-                    nullable,
-                },
+                properties: crate::metric_properties::Properties { nullable },
                 unique: path.is_empty(),
             }),
             StaticType::Metric(MetricType {

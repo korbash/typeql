@@ -1,5 +1,6 @@
 import {captureAccess} from './access';
 import { Injectable } from '@angular/core';
+import type {ApiSession} from '../../shared/wire.generated';
 export type {Parameter, Preview, Database, Column, Result} from '../../shared/wire.generated';
 @Injectable({ providedIn: 'root' })
 export class Api {
@@ -15,7 +16,7 @@ export class Api {
     return data;
   }
   async session() {
-    const session = await this.request<{ token: string; defaultDatabaseId: string | null }>('/session');
+    const session = await this.request<ApiSession>('/session');
     this.token = session.token;
     return session;
   }

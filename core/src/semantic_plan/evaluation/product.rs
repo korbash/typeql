@@ -34,9 +34,7 @@ impl Evaluator {
             (Value::Set { .. }, StaticType::Set(dtype)) => (
                 dtype.clone(),
                 dtype.clone(),
-                crate::metric_properties::Properties {
-                    nullable: false,
-                },
+                crate::metric_properties::Properties { nullable: false },
             ),
             _ => return Err("projection requires a product dimension or metric value".into()),
         };

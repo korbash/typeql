@@ -226,6 +226,48 @@ it does not bypass consistency between `typeql.json` and `typeql.lock`. Declare
 an `sdk` field retain support for their existing manually maintained pins.
 Keep model credentials in consumer `.env.local`, never in the SDK or its package.
 
+### Snowflake execution limits
+
+The optional `execution` section of the project's `typeql.json` sets the limits of
+Snowflake statements run by Explorer. All values are integers; the defaults are
+published in `sdk.json` under `configuration.execution`:
+
+```json
+{
+  "entrypoint": "acme.model",
+  "execution": {
+    "statement_timeout_seconds": 120,
+    "wait_timeout_seconds": 180,
+    "request_timeout_seconds": 10,
+    "attempts": 3,
+    "max_rows": 2000
+  }
+}
+```
+
+| Key | Environment variable | Meaning | Range |
+|---|---|---|---|
+| `statement_timeout_seconds` | `SNOWFLAKE_STATEMENT_TIMEOUT_SECONDS` | Snowflake cancels the statement after this time (SQL API `timeout`) | 1–604800 |
+| `wait_timeout_seconds` | `SNOWFLAKE_WAIT_TIMEOUT_SECONDS` | Explorer stops waiting, cancels the statement and reports `wait_timeout_seconds` | at least statement + request + 5 |
+| `request_timeout_seconds` | `SNOWFLAKE_REQUEST_TIMEOUT_SECONDS` | Limit of one HTTP request to Snowflake | 1–3600 |
+| `attempts` | `SNOWFLAKE_ATTEMPTS` | HTTP attempts including the first, for network failures and HTTP 429/5xx | 1–10 |
+| `max_rows` | `SNOWFLAKE_MAX_ROWS` | Largest row limit of one result; the default request limit is min(500, max_rows) | 1–100000 |
+
+Precedence, lowest first: default, `typeql.json`, `web/.env`, `web/.env.local`,
+`.env`, `.env.local`, process environment; the last source that sets a variable
+wins, and an empty value leaves the limit to `typeql.json` or the default. Only the
+resolved project's `typeql.json` may declare `execution`: it is rejected in
+`typeql.local.json` and in a descriptor that redirects with `project`. An invalid
+or inconsistent value is a configuration error naming the key and its source.
+`typeql doctor` prints every effective value with its source under `execution`,
+or the error under `execution.error` with exit status 1. A running Explorer is
+stale after a limit changes; stop it with `typeql owner stop`.
+
+Snowflake's HTTP 408 and failure code 000630 are final: the statement was
+cancelled by its statement limit, or by a smaller warehouse or session limit,
+and is not retried. Every execution error after Snowflake accepted the statement
+names its `query_id`. The CLI compiles SQL but does not execute it.
+
 ## Commands
 
 ```sh

@@ -188,7 +188,11 @@ fn inverse_recovery_excludes_candidate_whose_own_lookup_lacks_a_provider() {
              local out=read:filter(unrelated.email:inverse(raw.email):is(nil)):with_namespace(decoded)",
         );
     let together = model(ENTRY, RECOVERY, &invalid);
-    let invalid_first = model("require('demo.r3'); require('demo.c'); return require('demo.a')", RECOVERY, &invalid);
+    let invalid_first = model(
+        "require('demo.r3'); require('demo.c'); return require('demo.a')",
+        RECOVERY,
+        &invalid,
+    );
     for model in [together, invalid_first] {
         let report = model.rebuild();
         assert_eq!(errors(&report), [MISSING], "{}", report["errors"]);
@@ -203,10 +207,20 @@ fn unchanged_reexecution_keeps_selected_recovery_dependencies() {
     let initial = model.rebuild();
     assert_eq!(errors(&initial), Vec::<&str>::new());
     let original = query(&model);
-    let reexecuted = model.save("demo/a.lua", &LOOKUP.replace("return order:", "local unrelated_lua_value = 17; return order:"));
+    let reexecuted = model.save(
+        "demo/a.lua",
+        &LOOKUP.replace(
+            "return order:",
+            "local unrelated_lua_value = 17; return order:",
+        ),
+    );
     assert_eq!(errors(&reexecuted), Vec::<&str>::new());
     assert_eq!(reexecuted["attempt"]["modules_executed"], 1);
-    assert_eq!(reexecuted["attempt"]["new_cells"], 0, "{}", reexecuted["attempt"]);
+    assert_eq!(
+        reexecuted["attempt"]["new_cells"], 0,
+        "{}",
+        reexecuted["attempt"]
+    );
     assert_eq!(query(&model), original);
 }
 
@@ -233,7 +247,8 @@ return {
 }
 "#;
     let provider = |role: &str, dimension: &str| {
-        format!(r#"
+        format!(
+            r#"
 local tq=require('typeql')
 local tables=require('demo.storage')
 local schema=tq.namespace('mutual')
@@ -244,7 +259,8 @@ schema.{dimension}:with_namespace(schema:only{{'id'}}):from(tables,function(read
   return out
 end,{{identity='id'}})
 return true
-"#)
+"#
+        )
     };
     let firm = provider("firm", "Firm");
     let a_provider = provider("a", "A");
@@ -308,7 +324,6 @@ return true
         report["errors"]
     );
     assert!(report["names"].as_array().unwrap().iter().any(|row| {
-        row[0]["value"]["kind"] == "binding"
-            && row[2]["metadata"]["declared_by"] == "demo.b_uses_a"
+        row[0]["value"]["kind"] == "binding" && row[2]["metadata"]["declared_by"] == "demo.b_uses_a"
     }));
 }

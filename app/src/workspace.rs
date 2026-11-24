@@ -15,6 +15,7 @@ struct Descriptor {
     library: Option<PathBuf>,
     entrypoint: Option<String>,
     sdk: Option<serde_json::Value>,
+    execution: Option<serde_json::Value>,
 }
 #[derive(Clone, Debug)]
 pub struct Workspace {
@@ -60,10 +61,18 @@ impl Workspace {
                     "Declare the SDK dependency in typeql.json, not typeql.local.json".into(),
                 );
             }
+            if local.execution.is_some() {
+                return Err(
+                    "Declare execution in the project's typeql.json, not typeql.local.json".into(),
+                );
+            }
             config.project = local.project.or(config.project);
             config.library = local.library.or(config.library);
             config.entrypoint = local.entrypoint.or(config.entrypoint);
             if let Some(project) = config.project {
+                if config.execution.is_some() {
+                    return Err("execution must be declared in the resolved project's typeql.json, not in a redirect".into());
+                }
                 root = absolute(&root, &project);
                 continue;
             }
@@ -101,6 +110,10 @@ impl Workspace {
             });
         }
         Err("typeql.json project redirects form a cycle".into())
+    }
+    /// The `execution` section of the resolved project's `typeql.json`.
+    pub fn execution(&self) -> Result<Option<serde_json::Value>, String> {
+        Ok(descriptor(&self.root.join("typeql.json"))?.execution)
     }
     pub fn discover() -> Result<Self, String> {
         if let Some(root) = std::env::var_os("TYPEQL_ROOT") {

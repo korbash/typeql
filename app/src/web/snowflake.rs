@@ -1,4 +1,7 @@
-use super::{auth::Auth, query::bind_parameters, settings::SnowflakeConfig, ApiError, ApiResult};
+use super::{
+    auth::Auth, execution::ExecutionLimits, query::bind_parameters, settings::SnowflakeConfig,
+    ApiError, ApiResult,
+};
 use serde_json::{json, Value};
 use std::{
     future::Future,
@@ -33,35 +36,53 @@ struct Options {
     request_timeout: Duration,
     query_timeout: Duration,
     poll: Duration,
+    statement_timeout_seconds: u64,
+    wait_timeout_seconds: u64,
+    max_rows: usize,
 }
-impl Default for Options {
-    fn default() -> Self {
+impl Options {
+    fn new(limits: &ExecutionLimits) -> Self {
         Self {
-            attempts: 3,
+            attempts: limits.attempts(),
             delay: Duration::from_millis(500),
-            request_timeout: Duration::from_secs(10),
-            query_timeout: Duration::from_secs(180),
+            request_timeout: limits.request_timeout(),
+            query_timeout: limits.wait_timeout(),
             poll: Duration::from_millis(500),
+            statement_timeout_seconds: limits.statement_timeout_seconds.value,
+            wait_timeout_seconds: limits.wait_timeout_seconds.value,
+            max_rows: limits.max_rows(),
         }
     }
 }
+/// Prefix of our own wait deadline; Snowflake's statement timeout is reported separately.
+const WAIT_EXPIRED: &str = "Истекло время ожидания Snowflake";
 struct Operation {
     cancel: CancellationToken,
     deadline: Instant,
+    wait_seconds: u64,
 }
 impl Operation {
+    fn expired(&self) -> ApiError {
+        ApiError::new(
+            504,
+            format!(
+                "{WAIT_EXPIRED}: превышен лимит ожидания {} с (wait_timeout_seconds)",
+                self.wait_seconds
+            ),
+        )
+    }
     fn check(&self) -> ApiResult<()> {
         if self.cancel.is_cancelled() {
             Err(ApiError::new(499, "Запрос отменён"))
         } else if Instant::now() >= self.deadline {
-            Err(ApiError::new(504, "Истекло время ожидания Snowflake"))
+            Err(self.expired())
         } else {
             Ok(())
         }
     }
     async fn wait<T>(&self, future: impl Future<Output = T>) -> ApiResult<T> {
         self.check()?;
-        tokio::select! {biased;_ = self.cancel.cancelled()=>Err(ApiError::new(499,"Запрос отменён")),_ = tokio::time::sleep_until(self.deadline.into())=>Err(ApiError::new(504,"Истекло время ожидания Snowflake")),result=future=>Ok(result)}
+        tokio::select! {biased;_ = self.cancel.cancelled()=>Err(ApiError::new(499,"Запрос отменён")),_ = tokio::time::sleep_until(self.deadline.into())=>Err(self.expired()),result=future=>Ok(result)}
     }
     async fn pause(&self, duration: Duration) -> ApiResult<()> {
         self.wait(tokio::time::sleep(duration)).await
@@ -72,6 +93,20 @@ fn statement_path(handle: Option<&str>) -> ApiResult<String> {
         .filter(|h| super::matches(r"(?i)^[a-f0-9-]{36}$", h))
         .ok_or_else(|| ApiError::new(502, "Snowflake вернул некорректный идентификатор запроса"))?;
     Ok(format!("/api/v2/statements/{handle}"))
+}
+/// The limit Snowflake names in a 000630 message, e.g. "timeout of 60 second(s)".
+fn reported_timeout(message: &str) -> Option<u64> {
+    let rest = message.split_once("timeout of ")?.1;
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    rest[digits..]
+        .starts_with(" second")
+        .then(|| rest[..digits].parse().ok())
+        .flatten()
+}
+fn query_id(handle: &Option<String>) -> Option<&str> {
+    handle
+        .as_deref()
+        .filter(|h| super::matches(r"(?i)^[a-f0-9-]{36}$", h))
 }
 fn retry_after(value: Option<&str>) -> Duration {
     let Some(value) = value else {
@@ -158,7 +193,7 @@ fn append_rows(rows: &mut Vec<Value>, data: &Value, columns: usize, bound: usize
     Ok(())
 }
 impl Snowflake {
-    pub fn new(config: SnowflakeConfig) -> ApiResult<Arc<Self>> {
+    pub fn new(config: SnowflakeConfig, limits: &ExecutionLimits) -> ApiResult<Arc<Self>> {
         let origin = format!("https://{}.snowflakecomputing.com", config.account);
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -169,7 +204,7 @@ impl Snowflake {
             config,
             origin,
             client,
-            options: Options::default(),
+            options: Options::new(limits),
         }))
     }
     async fn request(
@@ -209,7 +244,9 @@ impl Snowflake {
                         )
                     })?;
                     let status = response.status().as_u16();
-                    if [408, 429, 500, 502, 503, 504].contains(&status) {
+                    // 408 is Snowflake's final QueryStatus for a cancelled statement, not a
+                    // transport failure: retrying the same requestId returns it again.
+                    if [429, 500, 502, 503, 504].contains(&status) {
                         return Err((
                             true,
                             format!("HTTP {status}"),
@@ -221,7 +258,7 @@ impl Snowflake {
                             ),
                         ));
                     }
-                    if !(200..300).contains(&status) && status != 400 && status != 422 {
+                    if !(200..300).contains(&status) && ![400, 408, 422].contains(&status) {
                         return Ok((status, Value::Null));
                     }
                     let data = response
@@ -236,17 +273,16 @@ impl Snowflake {
                     if status == 401 || status == 403 {
                         return Err(ApiError::new(403,format!("Snowflake вернул HTTP {status}. Проверьте ключ, пользователя и роль.")));
                     }
-                    if status == 400 || status == 422 {
-                        return Err(ApiError::new(
-                            422,
-                            data["message"]
-                                .as_str()
-                                .unwrap_or("Snowflake отклонил SQL")
+                    if [400, 408, 422].contains(&status) {
+                        let mut data = data;
+                        if let Some(message) = data["message"].as_str() {
+                            data["message"] = json!(message
                                 .replace(&token, "[redacted]")
                                 .chars()
                                 .take(2000)
-                                .collect::<String>(),
-                        ));
+                                .collect::<String>());
+                        }
+                        return Ok((status, data));
                     }
                     if !(200..300).contains(&status) {
                         return Err(ApiError::new(
@@ -292,11 +328,49 @@ impl Snowflake {
             let operation = Operation {
                 cancel: CancellationToken::new(),
                 deadline: Instant::now() + Duration::from_secs(5),
+                wait_seconds: 5,
             };
             let _ = self
                 .request(&format!("{path}/cancel"), Some(json!({})), &operation, 1)
                 .await;
         }
+    }
+    /// Snowflake's final failure answers (QueryStatus 408, QueryFailureStatus 400/422).
+    fn answer(
+        &self,
+        response: (u16, Value),
+        handle: &mut Option<String>,
+    ) -> ApiResult<(u16, Value)> {
+        if let Some(statement) = response.1["statementHandle"].as_str() {
+            *handle = Some(statement.to_owned());
+        }
+        let (status, data) = response;
+        if ![400, 408, 422].contains(&status) {
+            return Ok((status, data));
+        }
+        let query_id = query_id(handle);
+        if status == 408 || data["code"] == "000630" {
+            let configured = self.options.statement_timeout_seconds;
+            let message = match data["message"].as_str().and_then(reported_timeout) {
+                Some(fired) if fired != configured => format!("Snowflake отменил запрос: превышен лимит выполнения {fired} с, заданный в Snowflake (склад или сессия); statement_timeout_seconds = {configured}"),
+                _ => format!("Snowflake отменил запрос: превышен лимит выполнения {configured} с (statement_timeout_seconds)"),
+            };
+            return Err(ApiError::new(
+                504,
+                match query_id {
+                    Some(id) => format!("{message}, query_id {id}"),
+                    None => message,
+                },
+            ));
+        }
+        let message = data["message"].as_str().unwrap_or("Snowflake отклонил SQL");
+        Err(ApiError::new(
+            422,
+            match query_id {
+                Some(id) => format!("{message} (query_id {id})"),
+                None => message.to_owned(),
+            },
+        ))
     }
     async fn query(
         &self,
@@ -312,8 +386,11 @@ impl Snowflake {
         if database.is_empty() || database != self.config.database {
             return Err(ApiError::new(400, "Выберите настроенную Snowflake-базу"));
         }
-        if !(1..=2000).contains(&limit) {
-            return Err(ApiError::new(400, "Лимит должен быть от 1 до 2000 строк"));
+        if !(1..=self.options.max_rows).contains(&limit) {
+            return Err(ApiError::new(
+                400,
+                format!("Лимит должен быть от 1 до {} строк", self.options.max_rows),
+            ));
         }
         if preview["dialect"] != "snowflake"
             || !super::query::select(preview["sql"].as_str().unwrap_or(""))
@@ -329,6 +406,7 @@ impl Snowflake {
         let operation = Operation {
             cancel,
             deadline: Instant::now() + self.options.query_timeout,
+            wait_seconds: self.options.wait_timeout_seconds,
         };
         let started = Instant::now();
         let mut handle = None;
@@ -337,7 +415,7 @@ impl Snowflake {
             let mut body = json!({
                 "statement": query,
                 "bindings": bound.bindings,
-                "timeout": 120,
+                "timeout": self.options.statement_timeout_seconds,
                 "database": database,
                 "parameters": {
                     "multi_statement_count": "1",
@@ -358,12 +436,19 @@ impl Snowflake {
                 if !value.is_empty() { body[key] = json!(value); }
             }
             let path = format!("/api/v2/statements?async=true&requestId={}", uuid::Uuid::new_v4());
-            let mut response = self.request(&path, Some(body), &operation, self.options.attempts).await?;
-            handle = response.1["statementHandle"].as_str().map(str::to_owned);
+            let response = self.request(&path, Some(body), &operation, self.options.attempts).await?;
+            // A failure answer is final: the statement is not running and needs no /cancel.
+            let answer = |response, handle: &mut Option<String>, finished: &mut bool| {
+                let result = self.answer(response, handle);
+                *finished |= result.is_err();
+                result
+            };
+            let mut response = answer(response, &mut handle, &mut finished)?;
             while response.0 == 202 {
                 let path = statement_path(handle.as_deref())?;
                 operation.pause(self.options.poll).await?;
-                response = self.request(&path, None, &operation, self.options.attempts).await?;
+                let next = self.request(&path, None, &operation, self.options.attempts).await?;
+                response = answer(next, &mut handle, &mut finished)?;
             }
             finished = true;
             let metadata = response.1["resultSetMetaData"].clone();
@@ -375,7 +460,8 @@ impl Snowflake {
             // Large cells may cause the initial response to omit partition zero.
             if response.1["code"] == "391908" {
                 let path = format!("{}?partition=0", statement_path(handle.as_deref())?);
-                response = self.request(&path, None, &operation, self.options.attempts).await?;
+                let next = self.request(&path, None, &operation, self.options.attempts).await?;
+                response = answer(next, &mut handle, &mut finished)?;
             }
             append_rows(&mut rows, &response.1, columns.len(), limit + 1)?;
             let partitions = metadata["partitionInfo"].as_array().map_or(1, Vec::len);
@@ -383,6 +469,7 @@ impl Snowflake {
                 if rows.len() >= count.min(limit + 1) { break; }
                 let path = format!("{}?partition={partition}", statement_path(handle.as_deref())?);
                 let next = self.request(&path, None, &operation, self.options.attempts).await?;
+                let next = answer(next, &mut handle, &mut finished)?;
                 append_rows(&mut rows, &next.1, columns.len(), limit + 1)?;
             }
             operation.check()?;
@@ -402,11 +489,22 @@ impl Snowflake {
             }))
         }.await;
         if !finished {
-            if let Some(handle) = handle {
-                self.cancel(&handle).await;
+            if let Some(handle) = &handle {
+                self.cancel(handle).await;
             }
         }
-        result
+        // Every execution error after Snowflake accepted the statement names its query.
+        result.map_err(|error| match query_id(&handle) {
+            Some(id) if error.status != 499 && !error.message.contains("query_id") => {
+                let message = if error.message.starts_with(WAIT_EXPIRED) {
+                    format!("{}, query_id {id}", error.message)
+                } else {
+                    format!("{} (query_id {id})", error.message)
+                };
+                ApiError::new(error.status, message)
+            }
+            _ => error,
+        })
     }
 }
 impl QueryBackend for Snowflake {
@@ -520,6 +618,10 @@ mod tests {
             }
         }
         fn backend(&self) -> Snowflake {
+            self.backend_with(&ExecutionLimits::default())
+        }
+        /// Limits as resolved from settings; only retry backoff and polling are shortened.
+        fn backend_with(&self, limits: &ExecutionLimits) -> Snowflake {
             let key =
                 openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
             let config = SnowflakeConfig {
@@ -537,7 +639,7 @@ mod tests {
                 options: Options {
                     delay: Duration::ZERO,
                     poll: Duration::from_millis(1),
-                    ..Default::default()
+                    ..Options::new(limits)
                 },
             }
         }
@@ -668,6 +770,225 @@ mod tests {
         }
         assert_eq!(retry_after(Some("2")), Duration::from_secs(2));
         assert_eq!(retry_after(Some("garbage")), Duration::ZERO);
+    }
+    const CANCELED_120: &str =
+        "Statement reached its statement or warehouse timeout of 120 second(s) and was canceled.";
+    async fn failure(
+        respond: impl Fn(usize, Call) -> (u16, Value, Duration) + Send + Sync + 'static,
+    ) -> (ApiError, Vec<Call>) {
+        let mock = Mock::new(respond).await;
+        let error = mock
+            .backend()
+            .query(
+                "DB".into(),
+                preview(),
+                json!({"amount":1}),
+                10,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        let calls = mock.calls.lock().unwrap().clone();
+        (error, calls)
+    }
+    #[tokio::test]
+    async fn timeout_408_is_final_on_poll_and_on_submit() {
+        let (error, calls) = failure(|index, _| match index {
+            0 => (202, json!({"statementHandle":HANDLE}), Duration::ZERO),
+            _ => (
+                408,
+                json!({"code":"000630","message":CANCELED_120,"statementHandle":HANDLE}),
+                Duration::ZERO,
+            ),
+        })
+        .await;
+        assert_eq!(error.status, 504);
+        assert_eq!(
+            error.message,
+            format!("Snowflake отменил запрос: превышен лимит выполнения 120 с (statement_timeout_seconds), query_id {HANDLE}")
+        );
+        assert_eq!(calls.len(), 2, "408 is not retried and not cancelled");
+        assert!(calls.iter().all(|call| !call.path.ends_with("/cancel")));
+        assert_eq!(calls[1].path, format!("/api/v2/statements/{HANDLE}"));
+        let (error, calls) = failure(|_, _| {
+            (
+                408,
+                json!({"code":"000630","message":CANCELED_120,"statementHandle":HANDLE}),
+                Duration::ZERO,
+            )
+        })
+        .await;
+        assert_eq!(error.status, 504);
+        assert_eq!(
+            error.message,
+            format!("Snowflake отменил запрос: превышен лимит выполнения 120 с (statement_timeout_seconds), query_id {HANDLE}")
+        );
+        assert_eq!(calls.len(), 1);
+        assert!(!calls[0].path.contains("retry=true"));
+    }
+    #[tokio::test]
+    async fn failure_000630_on_poll_is_a_statement_timeout_and_other_failures_name_the_query() {
+        let (error, calls) = failure(|index, _| match index {
+            0 => (202, json!({"statementHandle":HANDLE}), Duration::ZERO),
+            _ => (
+                422,
+                json!({"code":"000630","message":CANCELED_120,"statementHandle":HANDLE}),
+                Duration::ZERO,
+            ),
+        })
+        .await;
+        assert_eq!(error.status, 504);
+        assert_eq!(
+            error.message,
+            format!("Snowflake отменил запрос: превышен лимит выполнения 120 с (statement_timeout_seconds), query_id {HANDLE}")
+        );
+        assert_eq!(calls.len(), 2);
+        let (error, calls) = failure(|index, _| match index {
+            0 => (202, json!({"statementHandle":HANDLE}), Duration::ZERO),
+            _ => (
+                422,
+                json!({"code":"002003","message":"Object 'T' does not exist.","statementHandle":HANDLE}),
+                Duration::ZERO,
+            ),
+        })
+        .await;
+        assert_eq!(error.status, 422);
+        assert_eq!(
+            error.message,
+            format!("Object 'T' does not exist. (query_id {HANDLE})")
+        );
+        assert_eq!(calls.len(), 2);
+    }
+    #[tokio::test]
+    async fn warehouse_limit_names_snowflake_setting_and_configured_statement_limit() {
+        let (error, calls) = failure(|index, _| match index {
+            0 => (202, json!({"statementHandle":HANDLE}), Duration::ZERO),
+            _ => (
+                422,
+                json!({"code":"000630","message":"Statement reached its statement or warehouse timeout of 60 second(s) and was canceled.","statementHandle":HANDLE}),
+                Duration::ZERO,
+            ),
+        })
+        .await;
+        assert_eq!(error.status, 504);
+        assert_eq!(
+            error.message,
+            format!("Snowflake отменил запрос: превышен лимит выполнения 60 с, заданный в Snowflake (склад или сессия); statement_timeout_seconds = 120, query_id {HANDLE}")
+        );
+        assert_eq!(calls.len(), 2);
+    }
+    fn limits(values: &[(&str, &str)]) -> ExecutionLimits {
+        let environment = values
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), ((*v).to_owned(), "environment")))
+            .collect();
+        ExecutionLimits::resolve(None, &environment).unwrap()
+    }
+    #[tokio::test]
+    async fn statement_wait_and_request_limits_come_from_settings() {
+        let limits = limits(&[
+            ("SNOWFLAKE_STATEMENT_TIMEOUT_SECONDS", "1"),
+            ("SNOWFLAKE_REQUEST_TIMEOUT_SECONDS", "1"),
+            ("SNOWFLAKE_WAIT_TIMEOUT_SECONDS", "7"),
+            ("SNOWFLAKE_ATTEMPTS", "2"),
+            ("SNOWFLAKE_MAX_ROWS", "10"),
+        ]);
+        // Our own wait deadline fires while Snowflake still reports a running statement.
+        let mock = Mock::new(|index, call| {
+            if index == 0 {
+                (202, json!({"statementHandle":HANDLE}), Duration::ZERO)
+            } else if call.path.ends_with("/cancel") {
+                (200, json!({}), Duration::ZERO)
+            } else {
+                (202, json!({"statementHandle":HANDLE}), Duration::ZERO)
+            }
+        })
+        .await;
+        let mut backend = mock.backend_with(&limits);
+        backend.options.poll = Duration::from_millis(100);
+        let error = backend
+            .query(
+                "DB".into(),
+                preview(),
+                json!({"amount":1}),
+                10,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.status, 504);
+        assert_eq!(
+            error.message,
+            format!("Истекло время ожидания Snowflake: превышен лимит ожидания 7 с (wait_timeout_seconds), query_id {HANDLE}")
+        );
+        {
+            let calls = mock.calls.lock().unwrap();
+            assert_eq!(calls[0].body["timeout"], 1);
+            assert!(calls
+                .last()
+                .unwrap()
+                .path
+                .ends_with(&format!("{HANDLE}/cancel")));
+        }
+        let error = backend
+            .query(
+                "DB".into(),
+                preview(),
+                json!({"amount":1}),
+                11,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.status, error.message.as_str()),
+            (400, "Лимит должен быть от 1 до 10 строк")
+        );
+        // A request slower than request_timeout_seconds is retried attempts times.
+        let mock = Mock::new(|_, _| {
+            (
+                202,
+                json!({"statementHandle":HANDLE}),
+                Duration::from_millis(1500),
+            )
+        })
+        .await;
+        let error = mock
+            .backend_with(&limits)
+            .query(
+                "DB".into(),
+                preview(),
+                json!({"amount":1}),
+                10,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.status, error.message.as_str()),
+            (
+                502,
+                "Snowflake не ответил после 2 попыток (timeout). Попробуйте выполнить запрос ещё раз."
+            )
+        );
+        assert_eq!(mock.calls.lock().unwrap().len(), 2);
+    }
+    #[tokio::test]
+    async fn retry_exhaustion_after_submission_names_the_query() {
+        let (error, calls) = failure(|index, _| match index {
+            0 => (202, json!({"statementHandle":HANDLE}), Duration::ZERO),
+            _ => (503, json!({}), Duration::ZERO),
+        })
+        .await;
+        assert_eq!(
+            (error.status, error.message),
+            (
+                502,
+                format!("Snowflake не ответил после 3 попыток (HTTP 503). Попробуйте выполнить запрос ещё раз. (query_id {HANDLE})")
+            )
+        );
+        // Transport failures do not prove the statement stopped: it is cancelled.
+        assert!(calls.last().unwrap().path.ends_with("/cancel"));
     }
     #[tokio::test]
     async fn incomplete_and_invalid_rows_are_rejected() {

@@ -127,12 +127,7 @@ fn public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells(
         let sql = crate::sql::compile_graph(graph).unwrap().sql;
         assert!(sql.contains("22"), "{sql}");
     }
-    let named = product(
-        &mut e,
-        &mut cells,
-        &[a, b],
-        Some(&["buyer", "seller"]),
-    );
+    let named = product(&mut e, &mut cells, &[a, b], Some(&["buyer", "seller"]));
     let (first, buyer) = projection(&mut e, &mut cells, &named, "buyer");
     let (second, seller) = projection(&mut e, &mut cells, &named, "seller");
     assert_eq!(buyer.type_hash, seller.type_hash);

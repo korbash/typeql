@@ -10,6 +10,7 @@ require('nominal_identity')
 require('decoded_union')
 require('normalization')
 require('finite_actors')
+require('three_sources')
 
 for _, mode in ipairs {'plain', 'filtered', 'archive'} do
   local namespace = 'sql.reverse_' .. mode

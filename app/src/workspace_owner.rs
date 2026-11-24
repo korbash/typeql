@@ -193,6 +193,11 @@ impl Client {
                         "SNOWFLAKE_ROLE",
                         "SNOWFLAKE_PRIVATE_KEY",
                         "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE",
+                        "SNOWFLAKE_STATEMENT_TIMEOUT_SECONDS",
+                        "SNOWFLAKE_WAIT_TIMEOUT_SECONDS",
+                        "SNOWFLAKE_REQUEST_TIMEOUT_SECONDS",
+                        "SNOWFLAKE_ATTEMPTS",
+                        "SNOWFLAKE_MAX_ROWS",
                     ] {
                         if let Some(value) = std::env::var_os(name) {
                             command.env(name, value);

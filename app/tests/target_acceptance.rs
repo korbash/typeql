@@ -947,7 +947,7 @@ fn c6_physical_binding_changes_sql_but_creates_no_logical_cells() {
     let storage = |column: &str| {
         format!("local tq=require('typeql');local User=require('people');local core=tq.namespace('core');local user=User:with_namespace(core);local view=tq.file_namespace('stored');local out=User:with_namespace(view);out.{column}=user.id;out.name=user.name;local source=out:materialized_as{{database='main',table='users'}};local decoded=tq.file_namespace('decoded');User:with_namespace(core):from(source,function(read) local raw=read:with_namespace(source.columns);local out=read:with_namespace(decoded);out.id=raw.{column};out.name=raw.name;return out end,{{identity='id'}});return true")
     };
-    let entry="local tq=require('typeql');local User=require('people');require('storage');return User:with_namespace(tq.namespace('core'):only{'name'})";
+    let entry="local tq=require('typeql');local User=require('people');require('storage');return User:with_namespace(tq.namespace('core'):only{'id','name'})";
     let mut lsp = project(
         "main",
         &[
@@ -984,8 +984,10 @@ fn c6_physical_binding_changes_sql_but_creates_no_logical_cells() {
     // Typed implementation columns may change; no logical declaration changes.
     // The direct canonical-row unit also asserts exactly zero cell creations.
     assert_eq!(logical(&lsp.report()), cells);
+    // The displayed id reads the renamed physical column.
     assert_ne!(before.stdout, after.stdout);
     assert!(String::from_utf8_lossy(&after.stdout).contains("ACCOUNT_ID"));
+    assert!(!String::from_utf8_lossy(&after.stdout).contains("USER_ID"));
 }
 
 // D.7 is active on target declarations in declarations_api::d7_*; bulk examples are 4.4.

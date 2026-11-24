@@ -124,8 +124,8 @@ impl Evaluator {
         let mut domains = Vec::new();
         for cell in cells {
             let (formula, value) = fetch(cell)?;
-            let domain = Domain::metric(&formula, &value, fetch)?
-                .ok_or_else(|| match value.value {
+            let domain =
+                Domain::metric(&formula, &value, fetch)?.ok_or_else(|| match value.value {
                     Value::Error(cause) => cause,
                     _ => incompatible("compatibility is not proved"),
                 })?;

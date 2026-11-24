@@ -2862,11 +2862,15 @@
               "type": "null"
             }
           ]
+        },
+        "maxRows": {
+          "type": "number"
         }
       },
       "required": [
         "token",
-        "defaultDatabaseId"
+        "defaultDatabaseId",
+        "maxRows"
       ],
       "additionalProperties": true
     },

@@ -49,7 +49,8 @@ impl Service {
                 let listener =
                     listener.ok_or_else(|| ApiError::new(500, "No free Explorer port"))?;
                 let port = listener.local_addr().map_err(ApiError::internal)?.port();
-                let backend: Arc<dyn QueryBackend> = Snowflake::new(settings.snowflake.clone())?;
+                let backend: Arc<dyn QueryBackend> =
+                    Snowflake::new(settings.snowflake.clone(), &settings.execution)?;
                 Ok::<_, ApiError>((listener, backend, port))
             })
             .map_err(|e| e.message)?;

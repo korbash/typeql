@@ -162,7 +162,10 @@ fn scalar_display_text(value: &str, kinds: &[StorageKind]) -> Result<String> {
         (StorageKind::Time, "TIME"),
     ] {
         if kinds.contains(&kind) {
-            sql.push_str(&format!(" WHEN '{sql_type}' THEN {}", display_text(value, kind)?));
+            sql.push_str(&format!(
+                " WHEN '{sql_type}' THEN {}",
+                display_text(value, kind)?
+            ));
         }
     }
     // A Day can be represented physically as a timestamp. The possible
@@ -301,6 +304,7 @@ impl Compiler {
                     schema: vec![],
                     identity: None,
                     fact_domain: None,
+                    read_key: None,
                 },
             );
             id
@@ -523,9 +527,11 @@ impl Compiler {
                             KEY => FACT.into(),
                             FACT => {
                                 let population = self.plan(plan)?;
-                                if matches!(&population.plan, Plan::Cross { .. } | Plan::Union { .. })
-                                    || matches!(&population.plan, Plan::Image { .. })
-                                        && self.fact_key(id)?.is_some()
+                                if matches!(
+                                    &population.plan,
+                                    Plan::Cross { .. } | Plan::Union { .. }
+                                ) || matches!(&population.plan, Plan::Image { .. })
+                                    && self.fact_key(id)?.is_some()
                                 {
                                     names.insert(FACT.into());
                                 }
@@ -534,10 +540,12 @@ impl Compiler {
                                     .ok_or("logical fact has no bound identity")?
                             }
                             _ => {
-                                if let Some(key) = self.plans.get(&plan).and_then(|plan| plan.schema.iter()
-                                    .find(|c| c.name == name)
-                                    .and_then(|column| column.fact_key_column.clone()))
-                                {
+                                if let Some(key) = self.plans.get(&plan).and_then(|plan| {
+                                    plan.schema
+                                        .iter()
+                                        .find(|c| c.name == name)
+                                        .and_then(|column| column.fact_key_column.clone())
+                                }) {
                                     names.insert(key);
                                 }
                                 name
@@ -718,7 +726,9 @@ impl Compiler {
                 kind: ExpressionKind::Coalesce { arguments, .. },
                 ..
             } => {
-                let values = self.render_list(arguments.clone(), r)?.into_iter()
+                let values = self
+                    .render_list(arguments.clone(), r)?
+                    .into_iter()
                     .map(|value| variant_carrier(meta.value_kind, value))
                     .collect::<Vec<_>>();
                 format!("COALESCE({})", values.join(", "))
@@ -739,7 +749,10 @@ impl Compiler {
                         variant_carrier(meta.value_kind, self.render(b.then_value, r)?)
                     ));
                 }
-                parts.push(format!("ELSE {}", variant_carrier(meta.value_kind, self.render(*default, r)?)));
+                parts.push(format!(
+                    "ELSE {}",
+                    variant_carrier(meta.value_kind, self.render(*default, r)?)
+                ));
                 parts.push("END".into());
                 parts.join(" ")
             }
@@ -759,7 +772,9 @@ impl Compiler {
                 if ids.len() == 1
                     && matches!(self.expr(ids[0])?.kind, ExpressionKind::Parameter { .. })
                 {
-                    let kind = meta.value_kind.ok_or("set parameter has no SQL value kind")?;
+                    let kind = meta
+                        .value_kind
+                        .ok_or("set parameter has no SQL value kind")?;
                     let target = if kind == StorageKind::Number {
                         "DOUBLE"
                     } else {
@@ -781,7 +796,19 @@ impl Compiler {
                 ..
             } => {
                 let source = candidate_source.as_ref();
+                let tags = self.branch_membership(*value, *candidate, source)?;
                 let (value, candidate) = self.membership_keys(*value, *candidate)?;
+                if let Some(tags) = tags {
+                    let tags = tags
+                        .into_iter()
+                        .map(|tag| literal(&tag.into()))
+                        .collect::<Result<Vec<_>>>()?;
+                    return Ok(format!(
+                        "(CAST(GET({}, 0) AS VARCHAR) IN ({}))",
+                        self.render(value, r)?,
+                        tags.join(", ")
+                    ));
+                }
                 let entries = vec![Entry {
                     name: "__value".into(),
                     expression: candidate,
@@ -1347,13 +1374,23 @@ impl Compiler {
             }
         }
         let p = self.plan(id)?;
-        // A terminal read needs every represented column to distinguish rows.
-        let required = if matches!(p.plan, Plan::Table { .. } | Plan::Values { .. })
-            && p.identity.as_deref() == Some(crate::model::READ_IDENTITY)
-        {
-            None
-        } else {
-            required
+        // A keyless table read numbers identical rows over every represented
+        // column, so its identity needs all of them. A keyed read identifies
+        // rows by its declared key, and a read without a requested identity
+        // keeps duplicate rows as ordinary rows of the CTE.
+        let read = p.identity.as_deref() == Some(crate::model::READ_IDENTITY);
+        let required = match &p.plan {
+            Plan::Values { .. } if read => None,
+            Plan::Table { .. }
+                if read
+                    && p.read_key.is_none()
+                    && required
+                        .as_ref()
+                        .is_some_and(|r| r.contains(crate::model::READ_IDENTITY)) =>
+            {
+                None
+            }
+            _ => required,
         };
         let selected: Vec<_> = p
             .schema
@@ -1483,14 +1520,39 @@ impl Compiler {
                     // Retain duplicate physical observations. Occurrence numbers assign
                     // each identical row a distinct key. Within that partition the rows
                     // are interchangeable, so re-evaluation produces the same key set.
-                    let row = selected.iter()
+                    let row = selected
+                        .iter()
                         .filter_map(|c| c.physical.as_ref())
                         .map(|name| format!("{}.{}", quote(&alias), quote(name)))
                         .collect::<Vec<_>>()
                         .join(", ");
                     let row = format!("ARRAY_CONSTRUCT({row})");
+                    let key = p
+                        .read_key
+                        .as_ref()
+                        .map(|key| {
+                            p.schema
+                                .iter()
+                                .find(|c| c.name == *key)
+                                .and_then(|c| c.physical.as_ref())
+                                .map(|physical| format!("{}.{}", quote(&alias), quote(physical)))
+                                .ok_or("read key has no physical column")
+                        })
+                        .transpose()?;
                     let mut columns = Vec::new();
                     for c in &selected {
+                        if let (true, Some(key)) = (
+                            c.name == crate::model::READ_IDENTITY && c.physical.is_none(),
+                            &key,
+                        ) {
+                            // The declared key is unique and non-null: no copies to number.
+                            columns.push(format!(
+                                "ARRAY_CONSTRUCT({}, {key}) AS {}",
+                                physical_read_label(&p)?,
+                                quote(&c.name)
+                            ));
+                            continue;
+                        }
                         if c.name == crate::model::READ_IDENTITY && c.physical.is_none() {
                             columns.push(format!(
                                 "ARRAY_CONSTRUCT({}, {row}, ROW_NUMBER() OVER (PARTITION BY {row} ORDER BY NULL)) AS {}",
@@ -1520,7 +1582,7 @@ impl Compiler {
                         quote(&alias)
                     )
                 }
-                             Plan::Project {
+                Plan::Project {
                     input,
                     conditions: predicates,
                 } => {
@@ -2137,9 +2199,7 @@ impl Compiler {
                     dimension_filter: source.dimension_filter(),
                     ..Default::default()
                 },
-                kind: ExpressionKind::Group {
-                    group_key,
-                },
+                kind: ExpressionKind::Group { group_key },
             })?;
             outer.push(id);
         }

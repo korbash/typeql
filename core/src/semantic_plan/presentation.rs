@@ -929,6 +929,7 @@ impl View<'_> {
                 fact_key_column: None,
             }],
             fact_domain: None,
+            read_key: None,
         });
         id
     }

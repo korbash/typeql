@@ -72,7 +72,9 @@ impl Graph {
                 parent_location.into_iter().map(Into::into).collect(),
             ),
             (1, None) => {
-                return Err("dimension parent must be a built-in or declared base dimension".into());
+                return Err(
+                    "dimension parent must be a built-in or declared base dimension".into(),
+                );
             }
             _ => return Err("tq.dimension expects zero arguments or one base dimension".into()),
         };
@@ -105,7 +107,9 @@ impl Graph {
                             exported_at: None,
                             publication: Publication {
                                 definition: location.clone(),
-                                doc: PublicationDoc::source(c.store.source_documentation(location)?),
+                                doc: PublicationDoc::source(
+                                    c.store.source_documentation(location)?,
+                                ),
                             },
                         },
                     ),

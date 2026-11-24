@@ -144,6 +144,17 @@ impl View<'_> {
                 self.physical_column(name.clone(), cell, None, physical)
             })
             .collect::<Result<Vec<_>>>()?;
+        // A declared invertible column (unique, never null) is a trusted data
+        // constraint: rows with equal keys cannot exist, so the key identifies
+        // the read row without numbering copies over every column.
+        let read_key = table
+            .as_ref()
+            .and_then(|_| {
+                schema
+                    .iter()
+                    .find(|c| c.unique && !c.nullable && c.physical.is_some())
+            })
+            .map(|c| c.name.clone());
         let identity = Some(crate::model::READ_IDENTITY.into());
         schema.push(model::Column {
             name: crate::model::READ_IDENTITY.into(),
@@ -170,6 +181,7 @@ impl View<'_> {
             schema,
             identity,
             fact_domain: Some(model::FactDomain::PhysicalRead(key.into())),
+            read_key,
         });
         self.nominal_plans.insert(cache, id);
         Ok(model::Source::relation(id))
@@ -264,6 +276,7 @@ impl View<'_> {
                 schema,
                 identity: Some(IDENTITY.into()),
                 fact_domain: Some(fact_domain),
+                read_key: None,
             });
             self.active_bindings.remove(&cache);
             self.nominal_plans.insert(cache, id);
@@ -374,6 +387,7 @@ impl View<'_> {
             schema,
             identity,
             fact_domain: Some(fact_domain),
+            read_key: None,
         });
         for (cell, column) in projections {
             self.physical_columns

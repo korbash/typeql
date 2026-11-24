@@ -101,9 +101,7 @@ impl Evaluator {
                 source,
 
                 expression,
-                properties: crate::metric_properties::Properties {
-                    nullable,
-                },
+                properties: crate::metric_properties::Properties { nullable },
                 unique: false,
             }),
             StaticType::Metric(MetricType {

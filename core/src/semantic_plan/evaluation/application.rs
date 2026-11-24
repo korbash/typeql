@@ -64,8 +64,12 @@ impl Evaluator {
                     options.validate_option_names(&["fallback"], "asof")?;
                     match options.option("fallback").filter(|value| !value.is_null()) {
                         None => false,
-                        Some(value) if value.value().and_then(Datum::as_str) == Some("next") => true,
-                        Some(value) if value.value().and_then(Datum::as_str) == Some("none") => false,
+                        Some(value) if value.value().and_then(Datum::as_str) == Some("next") => {
+                            true
+                        }
+                        Some(value) if value.value().and_then(Datum::as_str) == Some("none") => {
+                            false
+                        }
                         _ => return Err("asof fallback must be 'next' or 'none'".into()),
                     }
                 }
@@ -180,7 +184,15 @@ impl Evaluator {
         selected: &Completed,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
-        self.application_narrowed(receiver_id, receiver, selected_id, selected, None, false, fetch)
+        self.application_narrowed(
+            receiver_id,
+            receiver,
+            selected_id,
+            selected,
+            None,
+            false,
+            fetch,
+        )
     }
     /// Case narrows only its branch's receiver analysis. The immutable receiver
     /// and its logical source remain direct inputs of the surrounding operation.

@@ -84,7 +84,9 @@ impl Graph {
                     )
                 },
                 |formula| {
-                    if let Operation::ImplementationRecovery { binding, recovery } = &formula.operation {
+                    if let Operation::ImplementationRecovery { binding, recovery } =
+                        &formula.operation
+                    {
                         self.affected_recoveries.insert(recovery.name(binding));
                     }
                     let value = evaluator.borrow_mut().evaluate(formula, |id| {

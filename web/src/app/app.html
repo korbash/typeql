@@ -83,7 +83,7 @@
           <div class="view-tabs" role="group" aria-label="Вид результата"><button [class.selected]="view() === 'table'" (click)="view.set('table')">▦ Таблица</button><button [class.selected]="view() === 'chart'" [disabled]="!measures().length" (click)="view.set('chart')">▥ График</button></div>
           <div class="row-selection" role="group" aria-label="Показывать строки" title="Первые или последние строки загруженного результата">
             <select aria-label="Какие строки показывать" [ngModel]="rowEnd()" (ngModelChange)="rowEnd.set($event)"><option value="first">Первые</option><option value="last">Последние</option></select>
-            <input type="number" aria-label="Количество строк" min="1" max="2000" step="1" [ngModel]="rowCount()" (ngModelChange)="setRowCount($event)"><span>строк</span>
+            <input type="number" aria-label="Количество строк" min="1" [attr.max]="maxRows()" step="1" [ngModel]="rowCount()" (ngModelChange)="setRowCount($event)"><span>строк</span>
           </div>
           <input class="result-search" aria-label="Поиск в результате" placeholder="Поиск в результате…" title="Поиск в загруженных строках" [ngModel]="quickFilter()" (ngModelChange)="quickFilter.set($event)">
         </div>

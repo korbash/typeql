@@ -179,7 +179,10 @@ return key:image{'key'}
         changed_source.replace("'account',tq.Number,{inverse=true}", "'account',tq.Number");
     let report = model.save("demo/model.lua", &broken);
     assert!(
-        has_error(&report, "identity must explicitly select a declared invertible nonnull metric"),
+        has_error(
+            &report,
+            "identity must explicitly select a declared invertible nonnull metric"
+        ),
         "{report}"
     );
     let restored = model.save("demo/model.lua", &changed_source);
@@ -206,7 +209,10 @@ return Row
     let invalid = model.rebuild();
     let errors = invalid["errors"].as_array().unwrap();
     for (needle, line) in [
-        ("invertible metric cannot return null on its domain", "Row:declare('broken'"),
+        (
+            "invertible metric cannot return null on its domain",
+            "Row:declare('broken'",
+        ),
         ("parameter name must be a SQL identifier", "Row.bad_name="),
         (
             "parameter expects a name and description",

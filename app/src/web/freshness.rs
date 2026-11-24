@@ -53,7 +53,8 @@ pub fn service_revision(settings: &Settings) -> Result<String, String> {
             settings.snowflake.warehouse,
             settings.snowflake.role,
             settings.snowflake.private_key,
-            settings.snowflake.passphrase
+            settings.snowflake.passphrase,
+            settings.execution.values()
         ])
         .to_string(),
     );

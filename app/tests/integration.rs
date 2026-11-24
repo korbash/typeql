@@ -6,6 +6,7 @@ mod dev_cargo_environment;
 mod diagnostic_retention;
 mod embedded_lua;
 mod engine_host_lsp;
+mod execution_doctor;
 mod file_visibility;
 mod lsp_cancellation;
 mod lsp_inputs;
@@ -24,4 +25,3 @@ mod diagnostic_messages;
 mod lsp_binary;
 #[path = "support/saved_lsp.rs"]
 mod saved_lsp;
-

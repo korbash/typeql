@@ -21,7 +21,10 @@ impl Graph {
             let formula = crate::context::with(|c| c.store.cell_formula(&cell))?
                 .ok_or("missing dimension formula")?;
             match formula.operation {
-                Operation::NamedValue { key: crate::storage::CellNameKey::Object { .. }, .. } => return Ok(false),
+                Operation::NamedValue {
+                    key: crate::storage::CellNameKey::Object { .. },
+                    ..
+                } => return Ok(false),
                 Operation::NamedValue { .. } => {
                     let Some(CellInput::Cell(selected)) = formula.inputs.first() else {
                         return Ok(false);
@@ -30,8 +33,13 @@ impl Graph {
                 }
                 Operation::Dimension { declaration } => {
                     return crate::context::with(|c| {
-                        let key = crate::storage::CellNameKey::object(declaration.namespace, declaration.name);
-                        Ok(c.store.cell_get_name(&key)?.is_some_and(|binding| !binding.metadata.is_exported()))
+                        let key = crate::storage::CellNameKey::object(
+                            declaration.namespace,
+                            declaration.name,
+                        );
+                        Ok(c.store
+                            .cell_get_name(&key)?
+                            .is_some_and(|binding| !binding.metadata.is_exported()))
                     });
                 }
                 Operation::Set(_) => return Ok(false),
@@ -40,16 +48,24 @@ impl Graph {
                     use crate::semantic_plan::values::{resolve_source, StaticType, Value};
                     return crate::context::with(|c| {
                         let result = c.store.cell_result_required(&cell)?;
-                        let StaticType::Set(_) = result.r#type else { return Ok(false) };
+                        let StaticType::Set(_) = result.r#type else {
+                            return Ok(false);
+                        };
                         if !qualified_write {
                             return Ok(true);
                         }
-                        let Value::Set { source: Some(source), .. } = result.value else {
+                        let Value::Set {
+                            source: Some(source),
+                            ..
+                        } = result.value
+                        else {
                             return Ok(true);
                         };
                         let source = resolve_source(&source, &formula, |input| {
                             Ok((
-                                c.store.cell_formula(input)?.ok_or("missing receiver source formula")?,
+                                c.store
+                                    .cell_formula(input)?
+                                    .ok_or("missing receiver source formula")?,
                                 c.store.cell_result_required(input)?,
                             ))
                         })?;

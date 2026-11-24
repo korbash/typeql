@@ -1,6 +1,7 @@
 mod address;
 mod auth;
 mod code;
+pub mod execution;
 mod freshness;
 pub use freshness::frontend_is_current;
 mod in_flight;
@@ -306,7 +307,7 @@ async fn route(
     };
     let result = match (get, post, path) {
         (true, _, "/api/session") => {
-            json!({"token":app.token,"defaultDatabaseId":if app.settings.snowflake.database.is_empty(){Value::Null}else{json!(app.settings.snowflake.database)}})
+            json!({"token":app.token,"defaultDatabaseId":if app.settings.snowflake.database.is_empty(){Value::Null}else{json!(app.settings.snowflake.database)},"maxRows":app.settings.execution.max_rows()})
         }
         (true, _, "/api/code/files") => code::list(&app.settings)?,
         (true, _, "/api/code/file") => {
@@ -441,13 +442,18 @@ async fn route(
                     .filter(|id| available.iter().any(|d| d["id"] == *id))
                     .ok_or_else(|| ApiError::new(400, "Выберите доступную Snowflake-базу"))?
                     .to_owned();
+                let max_rows = app.settings.execution.max_rows();
                 let limit = if input["limit"].is_null() {
-                    500
+                    max_rows.min(500)
                 } else {
                     integer(&input["limit"])
-                        .filter(|n| (1..=2000).contains(n))
-                        .ok_or_else(|| ApiError::new(400, "Лимит должен быть от 1 до 2000 строк"))?
-                        as usize
+                        .filter(|n| (1..=max_rows as u64).contains(n))
+                        .ok_or_else(|| {
+                            ApiError::new(
+                                400,
+                                format!("Лимит должен быть от 1 до {max_rows} строк"),
+                            )
+                        })? as usize
                 };
                 if !input["parameters"].is_object() {
                     return Err(ApiError::new(400, "Ожидаются значения параметров"));

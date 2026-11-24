@@ -44,5 +44,5 @@ export type Column = { "name": string; "displayName": string; "type": string };
 export type Result = { "columns": Array<Column>; "rows": Array<Array<unknown>>; "rowIdentities"?: Array<string>; "rowCount": number; "truncated": (false | true); "elapsedMs": (null | number); "database": string; "executedSql": string };
 export type Catalog = Array<CatalogItem>;
 export type Databases = Array<Database>;
-export type ApiSession = { "token": string; "defaultDatabaseId": (string | null) };
+export type ApiSession = { "token": string; "defaultDatabaseId": (string | null); "maxRows": number };
 export type SavedAddress = { "cell": string; "namespace": string; "name": string; "domain"?: string };

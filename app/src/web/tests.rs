@@ -199,8 +199,11 @@ return Item
     .unwrap();
     model.register_owner();
     let selector = json!({"path":"model.lua"});
-    let settings =
-        Settings::with_environment(&directory.0, std::collections::HashMap::new()).unwrap();
+    let settings = Settings::with_environment(
+        &directory.0,
+        std::collections::HashMap::from([("SNOWFLAKE_MAX_ROWS".into(), "10".into())]),
+    )
+    .unwrap();
     let (began, mut started) = tokio::sync::mpsc::channel(3);
     let (cancelled, mut cancelled_rx) = tokio::sync::mpsc::channel(3);
     let backend = Arc::new(PendingBackend { began, cancelled });
@@ -211,10 +214,9 @@ return Item
     let server =
         tokio::spawn(async move { serve(listener, settings, backend, stop, ACCESS.into()).await });
     let client = client_builder().build().unwrap();
-    let token = get(&client, &base, "/api/session").await["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let session = get(&client, &base, "/api/session").await;
+    assert_eq!(session["maxRows"], 10);
+    let token = session["token"].as_str().unwrap().to_owned();
     let compiled: Value = post(
         &client,
         &base,
@@ -257,6 +259,14 @@ return Item
             .await
             .status(),
         409,
+    );
+    let mut excessive = payload.clone();
+    excessive["limit"] = json!(11);
+    let response = post(&client, &base, &token, "/api/execute", excessive).await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"error": "Лимит должен быть от 1 до 10 строк"})
     );
     let path = "/api/execute".to_owned();
     let mut requests = Vec::new();

@@ -177,7 +177,9 @@ fn specs(w: &Workspace, args: &[String]) -> Result<Value> {
         let mut b = Bridge::new(w)?;
         let names = b.request(json!({"op":"spec_load","module":module}))?;
         for (i, name) in names.as_array().ok_or("test list")?.iter().enumerate() {
-            let name = name.as_str().ok_or("Expected a Lua test name to be a string")?;
+            let name = name
+                .as_str()
+                .ok_or("Expected a Lua test name to be a string")?;
             if std::env::var("SPEC_FILTER").is_ok_and(|f| !name.contains(&f)) {
                 continue;
             }
@@ -295,11 +297,25 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         };
+        // Only the workspace and environment are loaded, so an unrelated invalid
+        // setting such as PORT does not hide the execution limits.
+        let execution = w
+            .execution()
+            .map_err(|error| crate::web::ApiError::new(500, error))
+            .and_then(|project| {
+                let environment =
+                    crate::web::settings::environment(&w.root, std::env::vars().collect())?;
+                crate::web::execution::ExecutionLimits::resolve(project.as_ref(), &environment)
+            });
+        let (execution, code) = match execution {
+            Ok(limits) => (limits.doctor(), 0),
+            Err(error) => (json!({"error": error.message}), 1),
+        };
         println!(
             "{}",
-            json!({"project":w.root,"sdk":w.library,"entrypoint":w.entrypoint,"version":env!("CARGO_PKG_VERSION"),"manifest":read_json(w.library.join("sdk.json")),"pin":read_json(w.root.join("typeql.lock")),"local_override":read_json(w.root.join("typeql.local.json"))})
+            json!({"project":w.root,"sdk":w.library,"entrypoint":w.entrypoint,"version":env!("CARGO_PKG_VERSION"),"manifest":read_json(w.library.join("sdk.json")),"pin":read_json(w.root.join("typeql.lock")),"local_override":read_json(w.root.join("typeql.local.json")),"execution":execution})
         );
-        return Ok(0);
+        return Ok(code);
     }
     let result = if command == "inspect" {
         inspect(w, args)?

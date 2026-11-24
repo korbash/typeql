@@ -125,6 +125,8 @@ export class AppComponent implements OnDestroy {
   quickFilter = signal('');
   rowEnd = signal<'first' | 'last'>('first');
   rowCount = signal(50);
+  // Server execution limit (execution.max_rows); results never hold more rows.
+  maxRows = signal<number | null>(null);
   chartX = 0;
   chartY = 1;
   chartType: 'bar' | 'line' = 'bar';
@@ -149,7 +151,7 @@ export class AppComponent implements OnDestroy {
     return { ...result, rows, rowCount: rows.length };
   });
   setRowCount(value: number | null) {
-    this.rowCount.set(typeof value === 'number' && Number.isFinite(value) ? Math.max(1, Math.min(2000, Math.floor(value))) : 50);
+    this.rowCount.set(typeof value === 'number' && Number.isFinite(value) ? Math.max(1, Math.min(this.maxRows() ?? Infinity, Math.floor(value))) : 50);
   }
   readonly columns = computed<ColDef[]>(() => (this.result()?.columns || []).map<ColDef>((column, index) => ({
     field: 'c' + index, headerName: column.displayName, headerTooltip: column.type,
@@ -202,7 +204,7 @@ export class AppComponent implements OnDestroy {
   ngOnDestroy() { window.removeEventListener('popstate', this.popstate); this.controller?.abort(); clearTimeout(this.copyTimer); }
   async initialize() {
     try {
-      await this.api.session();
+      this.maxRows.set((await this.api.session()).maxRows);
       await this.openLocation();
     } catch (error) { this.error.set(this.message(error)); this.loading.set(false); }
   }

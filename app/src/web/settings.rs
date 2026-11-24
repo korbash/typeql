@@ -1,4 +1,4 @@
-use super::{ApiError, ApiResult};
+use super::{execution::ExecutionLimits, ApiError, ApiResult};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -25,6 +25,34 @@ pub struct Settings {
     pub preview_dir: PathBuf,
     pub static_dir: PathBuf,
     pub snowflake: SnowflakeConfig,
+    pub execution: ExecutionLimits,
+}
+/// Files read after the project's typeql.json, lowest precedence first; the process
+/// environment (source `environment`) overrides all of them.
+pub const ENVIRONMENT_FILES: [&str; 4] = ["web/.env", "web/.env.local", ".env", ".env.local"];
+/// Effective variables with the source that supplied each value.
+pub fn environment(
+    root: &Path,
+    process: HashMap<String, String>,
+) -> ApiResult<HashMap<String, (String, &'static str)>> {
+    let mut env = HashMap::new();
+    for name in ENVIRONMENT_FILES {
+        match fs::read_to_string(root.join(name)) {
+            Ok(source) => env.extend(
+                parse_env(&source)
+                    .into_iter()
+                    .map(|(key, value)| (key, (value, name))),
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(ApiError::internal(e)),
+        }
+    }
+    env.extend(
+        process
+            .into_iter()
+            .map(|(key, value)| (key, (value, "environment"))),
+    );
+    Ok(env)
 }
 pub fn resolve(root: &Path, path: impl AsRef<Path>) -> PathBuf {
     let mut result = PathBuf::new();
@@ -48,18 +76,13 @@ impl Settings {
     }
     pub fn with_environment(root: &Path, environment: HashMap<String, String>) -> ApiResult<Self> {
         let workspace = crate::workspace::Workspace::load(root).map_err(ApiError::internal)?;
+        let project = workspace
+            .execution()
+            .map_err(|error| ApiError::new(500, error))?;
         let root = workspace.root;
         let library = workspace.library;
-        let mut env = HashMap::new();
-        for name in ["web/.env", "web/.env.local", ".env", ".env.local"] {
-            match fs::read_to_string(root.join(name)) {
-                Ok(source) => env.extend(parse_env(&source)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(ApiError::internal(e)),
-            }
-        }
-        env.extend(environment);
-        let get = |name: &str| env.get(name).cloned().unwrap_or_default();
+        let env = self::environment(&root, environment)?;
+        let get = |name: &str| env.get(name).map(|v| v.0.clone()).unwrap_or_default();
         let port = get("PORT");
         let port = if port.is_empty() {
             4310
@@ -85,6 +108,7 @@ impl Settings {
                 "Некорректный SNOWFLAKE_ACCOUNT: ожидается идентификатор аккаунта без URL",
             ));
         }
+        let execution = ExecutionLimits::resolve(project.as_ref(), &env)?;
         let previews = get("TYPEQL_PREVIEW_DIR");
         Ok(Self {
             preview_dir: resolve(
@@ -109,6 +133,7 @@ impl Settings {
                 private_key: get("SNOWFLAKE_PRIVATE_KEY"),
                 passphrase: get("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"),
             },
+            execution,
         })
     }
     pub fn identity(&self) -> String {

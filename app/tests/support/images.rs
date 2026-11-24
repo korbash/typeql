@@ -420,9 +420,13 @@ return shop.Customers
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
 
-    let request = |method, token, inside| image_editor_request(&model, file, &source, method, token, inside);
+    let request =
+        |method, token, inside| image_editor_request(&model, file, &source, method, token, inside);
     assert_eq!(request("textDocument/hover", "Rows = key", 1), Value::Null);
-    assert_eq!(request("textDocument/definition", "Rows.value", 7), Value::Null);
+    assert_eq!(
+        request("textDocument/definition", "Rows.value", 7),
+        Value::Null
+    );
     assert_eq!(
         request("textDocument/completion", "Rows.value", "Rows.".len()),
         json!({"isIncomplete":false,"items":[]})
@@ -448,15 +452,29 @@ return shop.Days
     let receiver = image_editor_request(&model, file, &source, "textDocument/hover", export, 2);
     assert_eq!(receiver["contents"]["value"], "**namespace:** `shop`");
     let target_offset = export.len() - 2;
-    let target = image_editor_request(&model, file, &source, "textDocument/hover", export, target_offset);
+    let target = image_editor_request(
+        &model,
+        file,
+        &source,
+        "textDocument/hover",
+        export,
+        target_offset,
+    );
     assert!(
         target["contents"]["value"]
             .as_str()
-            .is_some_and(|value| value.starts_with("**dimension:**") && value.contains("Declared at")),
+            .is_some_and(
+                |value| value.starts_with("**dimension:**") && value.contains("Declared at")
+            ),
         "{target}"
     );
     let definition = image_editor_request(
-        &model, file, &source, "textDocument/definition", export, target_offset,
+        &model,
+        file,
+        &source,
+        "textDocument/definition",
+        export,
+        target_offset,
     );
     let declaration_line = source[..source.find(export).unwrap()].matches('\n').count();
     assert_eq!(definition["range"]["start"]["line"], declaration_line);
@@ -659,9 +677,11 @@ return shop.Buyers:with_namespace(tq.namespace('without_fields'))
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     assert_eq!(column_names(&display(&model, "demo/model.lua")), ["_value"]);
-    assert!(!report["names"].as_array().unwrap().iter().any(|row| {
-        row[1].as_str().and_then(|key| key.split('\0').next()) == Some("_value")
-    }));
+    assert!(!report["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| { row[1].as_str().and_then(|key| key.split('\0').next()) == Some("_value") }));
     let query = aggregate_sql(&model, "demo/model.lua");
     let fixture = json!({
         "tables":[deal_table(json!([{"id":1,"buyer":"A"},{"id":2,"buyer":"A"},
@@ -723,7 +743,10 @@ return out
         "return out",
         "BuyerCountry._value = BuyerCountry.buyer .. ':' .. BuyerCountry.country\nreturn out",
     );
-    assert_eq!(model.save("demo/model.lua", &configured)["errors"], json!([]));
+    assert_eq!(
+        model.save("demo/model.lua", &configured)["errors"],
+        json!([])
+    );
     let query = aggregate_sql(&model, "demo/model.lua");
     let fixture = json!({
         "tables":[deal_table(json!([{"id":1,"buyer":"A","country":"FR"},{"id":2,"buyer":"B"}]))],

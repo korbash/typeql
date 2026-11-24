@@ -1632,9 +1632,14 @@ return Item"#;
 fn h_repeated_reads_of_one_handle_share_one_execution_local_row_identity() {
     let source = format!(
         r#"{BINDING_SCHEMA}
-Item:with_namespace(ns):from({{a=source,b=source}},function(reads)
- local all=tq.one_of{{reads.a,reads.b}};local out=all:with_namespace(decoded)
- local raw=reads.a:with_namespace(source.columns);out.id=raw.id;out.amount=raw.amount
+ns.Raw=tq.dimension();local raw_view=ns.Raw:with_namespace(ns)
+raw_view:declare('raw_id',tq.Number);raw_view:declare('raw_amount',tq.Number)
+local raw_source=raw_view:materialized_as{{database='main',table='raw_items'}}
+Item:with_namespace(ns):from({{a=raw_source,b=raw_source,c=source}},function(reads)
+ local all=tq.one_of{{reads.a,reads.b,reads.c}};local out=all:with_namespace(decoded)
+ local raw=reads.a:with_namespace(raw_source.columns);local keyed=reads.c:with_namespace(source.columns)
+ out.id=all:case{{{{all:is(reads.a),raw.raw_id}},{{all:is(reads.c),keyed.id}}}}
+ out.amount=all:case{{{{all:is(reads.a),raw.raw_amount}},{{all:is(reads.c),keyed.amount}}}}
  return out
 end,{{identity='id'}})
 return Item"#
@@ -1650,7 +1655,9 @@ return Item"#
         1,
         "{sql}"
     );
-    let fixture = json!({"tables":[{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"}],"rows":[{"id":1,"amount":0},{"id":2,"amount":0}]}],"queries":[{"name":"repeated source","sql":sql,"parameters":[],"expected":[{"id":1,"amount":0},{"id":2,"amount":0}]}]});
+    // Reads a and b of the keyless handle are one population with one
+    // numbered row identity; the keyed source needs no numbering.
+    let fixture = json!({"tables":[{"database":"main","name":"raw_items","fields":[{"name":"raw_id","kind":"number"},{"name":"raw_amount","kind":"number"}],"rows":[{"raw_id":1,"raw_amount":0},{"raw_id":2,"raw_amount":0}]},{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"}],"rows":[{"id":3,"amount":5}]}],"queries":[{"name":"repeated source","sql":sql,"parameters":[],"expected":[{"id":1,"amount":0},{"id":2,"amount":0},{"id":3,"amount":5}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
@@ -1740,7 +1747,7 @@ fn reverse_sources_rows(copies: bool) {
 fn h_author_scope_fixes_physical_names_and_exact_only_survives_new_properties() {
     let schema="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('id',tq.Number,{inverse=true});ns.Item:with_namespace(ns):declare('amount',tq.Number);return ns.Item";
     let storage="local tq=require('typeql');local Item=require('demo.schema');tq.use('core',{only={'id','amount'},prefix='raw_'});return Item:materialized_as{database='storage',table='items'}";
-    let view="local tq=require('typeql');local Item=require('demo.schema');local source=require('demo.storage');local ns=tq.namespace('core');local decoded=tq.file_namespace('decoded');Item:with_namespace(ns:only{'id','amount'}):from(source,function(read) local raw=read:with_namespace(source.columns);local out=read:with_namespace(decoded);out.id=raw.raw_id;out.amount=raw.raw_amount;return out end,{identity='id'});tq.use(ns,{only={'amount'},rename={amount='quantity'}});return Item";
+    let view="local tq=require('typeql');local Item=require('demo.schema');local source=require('demo.storage');local ns=tq.namespace('core');local decoded=tq.file_namespace('decoded');Item:with_namespace(ns:only{'id','amount'}):from(source,function(read) local raw=read:with_namespace(source.columns);local out=read:with_namespace(decoded);out.id=raw.raw_id;out.amount=raw.raw_amount;return out end,{identity='id'});tq.use(ns,{only={'id','amount'},rename={amount='quantity'}});return Item";
     let model = Model::new(&[
         ("demo/model.lua", view),
         ("demo/schema.lua", schema),
@@ -1753,7 +1760,10 @@ fn h_author_scope_fixes_physical_names_and_exact_only_survives_new_properties() 
     let before = compile();
     let sql = before["sql"].as_str().unwrap();
     assert!(
-        sql.contains("RAW_ID") && sql.contains("RAW_AMOUNT") && sql.contains("\"quantity\""),
+        sql.contains("RAW_ID")
+            && sql.contains("RAW_AMOUNT")
+            && sql.contains("AS \"id\"")
+            && sql.contains("\"quantity\""),
         "{sql}"
     );
     let changed = model.save(

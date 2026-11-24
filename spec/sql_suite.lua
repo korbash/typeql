@@ -49,8 +49,8 @@ local function reverse(mode, expected)
       table_seed('CurrentEvents', {'event_uuid','created_at','units','note','enabled'}, current),
     },
     queries={
-      {selector=namespace .. '.queries.events', view=namespace .. '.output', expected=expected},
-      {selector=namespace .. '.queries.count', view=namespace .. '.count', expected={{value=#expected}}},
+      {selector=namespace .. '.queries.events', view=namespace .. '.output', expected=expected, shape={}},
+      {selector=namespace .. '.queries.count', view=namespace .. '.count', expected={{value=#expected}}, shape={}},
     },
   }
 end
@@ -78,6 +78,78 @@ local function actor_cube_row(buyer, seller, level, total)
     buyer_kind=buyer == bot_key and 'interactive' or null,
     seller_kind=seller == bot_key and 'interactive' or null,
     level=level,total=total,
+  }
+end
+
+-- Three raw sources (two keyed, one keyless) in one decoded one_of with a date
+-- filter. Shapes bound SQL size and VARIANT joins of this query shape.
+local function three_sources()
+  local function seed(name, columns, rows)
+    local fields = {}
+    for _, field in ipairs(columns) do fields[#fields + 1] = {name=field, kind='any'} end
+    return {database='fixture', name=name, fields=fields, rows=rows}
+  end
+  local function gift(id, user, robux, price, code, status, created)
+    return {gift_id=id, gift_user=user, robux=robux, gift_price=price, code=code,
+      gift_status=status, gift_created=created, gift_updated=created}
+  end
+  local function pass(id, user, months, price, status, created, renewed)
+    return {pass_id=id, pass_user=user, months=months, pass_price=price,
+      pass_status=status, pass_created=created, renewed=renewed}
+  end
+  local function withdrawal(reference, user, amount, currency, status, at)
+    return {reference=reference, wallet_user=user, withdrawn=amount, currency=currency,
+      withdrawal_status=status, withdrawn_at=at}
+  end
+  local function row(source, id, user, time, amount, status)
+    return {identity_source=source, identity_id=id, source=source, native_id=id,
+      user=user, time=time, amount=amount, status=status}
+  end
+  local recent = {
+    row('gift', 'g2', null, '2026-01-03T08:00:00Z', 10, null),
+    row('gift', 'g3', 'u2', '2026-01-02T00:00:00Z', 20, 'done'),
+    row('pass', 'p1', 'u1', '2026-01-04T00:00:00Z', 4.99, 'active'),
+    row('withdrawal', 'w1', 'u2', '2026-01-05T00:00:00Z', 50, 'paid'),
+    row('withdrawal', 'g2', 'u4', '2026-01-06T00:00:00Z', 7, null),
+  }
+  -- Keyed reads use their declared key (no row window); only the keyless read
+  -- numbers copies. Branches carry distinct tags: UNION ALL without a conflict
+  -- window, and `all:is(branch)` tests the tag instead of a semi-join.
+  local function shape(max_bytes)
+    return {
+      max_bytes=max_bytes,
+      metrics={variant_joins=3, fact_joins=3, semi_joins=0, windows=1, unions=0, union_alls=2},
+      counts={
+        ["ARRAY_CONSTRUCT('read:"]=5,
+        ['ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(']=1,
+        ['COUNT(*) OVER']=0,
+        ['_candidates"']=0,
+        ['TypeQL one_of: conflicting']=0,
+      },
+    }
+  end
+  return {
+    normalize_dates=false,
+    tables={
+      seed('gift_cards', {'gift_id','gift_user','robux','gift_price','code','gift_status','gift_created','gift_updated'}, {
+        gift('g1', 'u1', 400, 5, 'A', 'done', '2026-01-01T10:00:00Z'),
+        gift('g2', null, 800, 10, 'B', null, '2026-01-03T08:00:00Z'),
+        gift('g3', 'u2', 1700, 20, 'C', 'done', '2026-01-02T00:00:00Z'),
+      }),
+      seed('superpasses', {'pass_id','pass_user','months','pass_price','pass_status','pass_created','renewed','pass_note'}, {
+        pass('p1', 'u1', 1, 4.99, 'active', '2026-01-04T00:00:00Z', true),
+        pass('p2', 'u3', 3, 12.5, null, '2026-01-01T23:59:59Z', false),
+      }),
+      seed('withdrawals', {'reference','wallet_user','withdrawn','currency','withdrawal_status','withdrawn_at','wallet','withdrawal_note'}, {
+        withdrawal('w1', 'u2', 50, 'USD', 'paid', '2026-01-05T00:00:00Z'),
+        withdrawal('w2', null, 0, 'USD', '', '2026-01-01T00:00:00Z'),
+        withdrawal('g2', 'u4', 7, 'EUR', null, '2026-01-06T00:00:00Z'),
+      }),
+    },
+    queries={
+      {selector='sql.three_sources.queries.recent', view='sql.three_sources.output', expected=recent, shape=shape(11500)},
+      {selector='sql.three_sources.queries.count', view='sql.three_sources.count', expected={{value=#recent}}, shape=shape(6500)},
+    },
   }
 end
 
@@ -193,5 +265,6 @@ return {
     reverse_sources=reverse('plain', {a,b,d,c,n,e}),
     reverse_sources_filtered=reverse('filtered', {a,d,c,e}),
     reverse_sources_archive=reverse('archive', {b,d,c,n,e}),
+    three_sources=three_sources(),
   },
 }

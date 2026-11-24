@@ -92,10 +92,17 @@ fn completion_separates_dot_metrics_from_colon_methods() {
         "commonFunctions":[{"name":"defined","kind":"function","capability":"typeql.metric","capabilities":[]}]
     })).unwrap();
     let labels = |method_access| {
-        let presentation = EditorPresentation::Completion { prefix: String::new(), method_access };
+        let presentation = EditorPresentation::Completion {
+            prefix: String::new(),
+            method_access,
+        };
         let completion = render(&presentation, &doc, None).unwrap();
-        completion["items"].as_array().unwrap().iter()
-            .map(|item| item["label"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        completion["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
     };
     assert_eq!(labels(false), ["alias"]);
     assert_eq!(labels(true), ["lower", "defined"]);
@@ -213,10 +220,9 @@ pub(crate) fn render(
                     }
                 } else {
                     for (entries, _, title, sort) in method_groups(view) {
-                        for entry in entries
-                            .iter()
-                            .filter(|entry| entry.kind == MethodKind::Function && entry.name.starts_with(prefix))
-                        {
+                        for entry in entries.iter().filter(|entry| {
+                            entry.kind == MethodKind::Function && entry.name.starts_with(prefix)
+                        }) {
                             let capability = entry
                                 .capability
                                 .trim_start_matches("typeql.")
@@ -225,7 +231,9 @@ pub(crate) fn render(
                                     let mut chars = s.chars();
                                     chars
                                         .next()
-                                        .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+                                        .map(|c| {
+                                            c.to_uppercase().collect::<String>() + chars.as_str()
+                                        })
                                         .unwrap_or_default()
                                 })
                                 .collect::<Vec<_>>()

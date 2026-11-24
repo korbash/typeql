@@ -185,11 +185,22 @@ impl Methods<'_> {
     fn common(&self) -> impl Iterator<Item = Method> + '_ {
         use Method::*;
         let methods: &[Method] = if self.dimension {
-            &[WithNamespace, From, MaterializedAs, Defined, Is, IsNot, Case]
+            &[
+                WithNamespace,
+                From,
+                MaterializedAs,
+                Defined,
+                Is,
+                IsNot,
+                Case,
+            ]
         } else {
             &[WithNamespace, Defined, Image, At, Asof, Is, IsNot]
         };
-        methods.iter().copied().chain(self.declare.then_some(Declare))
+        methods
+            .iter()
+            .copied()
+            .chain(self.declare.then_some(Declare))
     }
 
     fn temporal(&self) -> &'static [&'static str] {
