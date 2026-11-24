@@ -78,7 +78,10 @@ impl Graph {
             NameFact::Namespace(declaration) => self.namespace(declaration),
             NameFact::Field(field) => self.publish_field(field),
             NameFact::Formula(formula) => self.publish_formula(formula),
-            NameFact::FileScope { path, scope } => self.file_scope(path, scope),
+            NameFact::FileScope { path, scope } => {
+                crate::context::with(|c| c.store.check_executing_file(&path))?;
+                self.file_scope(path, scope)
+            }
             NameFact::DefaultNamespace {
                 reference,
                 path,
@@ -86,6 +89,7 @@ impl Graph {
                 namespace,
                 location,
             } => {
+                crate::context::with(|c| c.store.check_executing_file(&path))?;
                 if !top_level {
                     return self.constructor_error(
                         &crate::lua_boundary::ExpressionSite { reference, location: Some(location) },

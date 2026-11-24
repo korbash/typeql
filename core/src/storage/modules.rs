@@ -992,6 +992,30 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn module_executing(&self, module: &str, path: &str) {
+        self.module_files
+            .borrow_mut()
+            .insert(module.into(), self.canonical_file_path(path));
+    }
+
+    /// A file-scope fact recorded while the builder executes a module names that
+    /// module's file. Scripts have no executed module file.
+    pub(crate) fn check_executing_file(&self, path: &str) -> Result<()> {
+        let Some((module, false)) = self.saved_name_context() else {
+            return Ok(());
+        };
+        let files = self.module_files.borrow();
+        let Some(file) = files.get(&module) else {
+            return Ok(());
+        };
+        if *file == self.canonical_file_path(path) {
+            return Ok(());
+        }
+        Err(CoreError::Invalid(format!(
+            "file fact for {path} does not belong to the executing module {module}"
+        )))
+    }
+
     pub(super) fn module_definition(&self, name: &str) -> Result<Option<ModuleRecord>> {
         read!(self, tx, {
             tx.open_table(MODULES)

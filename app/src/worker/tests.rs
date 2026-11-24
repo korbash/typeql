@@ -657,8 +657,9 @@ fn live_lua_worker_rebuilds_after_a_transient_cli_command() {
     let project = fixture.root.join("lua/sample/project.lua");
     let cli = fixture.root.join("lua/sample/transient.lua");
     let observe = "local f=assert(io.open('generations','a')); f:write(require('typeql.native').reference_generation(),'\\n'); f:close()\n";
+    // Model code cannot reach the SDK host; the trusted spec command observes it.
     fs::write(&cli, format!("{observe} return true")).unwrap();
-    fs::write(&project, format!("{observe} return true")).unwrap();
+    fs::write(&project, "return true").unwrap();
     let host = Host::start_owned(workspace.clone()).unwrap();
     let files = host.saved_files().unwrap();
     let mut worker = Worker::builder(host.clone());
@@ -673,29 +674,32 @@ fn live_lua_worker_rebuilds_after_a_transient_cli_command() {
                 .committed
         );
     };
+    let observe_generation = |worker: &mut Worker, client: &str| {
+        worker
+            .run_cli(
+                &workspace,
+                &host,
+                CliRequest::Request {
+                    client: client.into(),
+                    request: json!({"op":"spec_load","module":"sample.transient"}),
+                },
+            )
+            .unwrap();
+    };
     rebuild(&mut worker);
     let executor = worker.process.as_ref().unwrap().session;
-    worker
-        .run_cli(
-            &workspace,
-            &host,
-            CliRequest::Request {
-                client: "transient-between-rebuilds".into(),
-                request: json!({"op":"spec_load","module":"sample.transient"}),
-            },
-        )
-        .unwrap();
-    fs::write(&project, format!("{observe} return false")).unwrap();
+    observe_generation(&mut worker, "transient-between-rebuilds");
+    fs::write(&project, "return false").unwrap();
     rebuild(&mut worker);
     assert_eq!(worker.process.as_ref().unwrap().session, executor);
+    observe_generation(&mut worker, "transient-after-rebuild");
     let generations = fs::read_to_string(fixture.root.join("generations")).unwrap();
     let generations = generations
         .lines()
         .map(|line| line.parse::<u64>().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(generations.len(), 3, "{generations:?}");
-    assert_eq!(generations[0], generations[1]);
-    assert_eq!(generations[2], generations[1] + 1);
+    assert_eq!(generations.len(), 2, "{generations:?}");
+    assert_eq!(generations[1], generations[0] + 1);
 }
 
 #[test]

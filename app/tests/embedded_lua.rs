@@ -463,3 +463,56 @@ end)
         assert_eq!(run_spec(&mut third, 1)["ok"], true);
     }
 }
+
+#[test]
+fn sdk_file_facts_require_the_executing_frame_and_loaders_reject_bytecode() {
+    let fixture = Fixture::new();
+    let output = fixture.run(
+        r#"
+local tq=require('typeql')
+local N=require('typeql.native')
+local declarations=require('typeql.runtime.declarations')
+local root=os.getenv('TYPEQL_ROOT')
+local function relative(text)
+  local first,last=text:find(root,1,true)
+  if first then return text:sub(1,first-1)..'<root>'..text:sub(last+1) end
+  return text
+end
+local ns=tq.namespace('forged')
+ns.Row=tq.dimension()
+declarations.flush()
+local other=root..'/other.lua'
+for _,record in ipairs{
+  function() declarations.default_namespace(other,true,ns) end,
+  function() declarations.file_scope(other,require('typeql.json').array()) end,
+  function() declarations.publish_metric(ns.Row,'x',1,nil,other,false) end,
+} do
+  local ok,err=pcall(function() record();declarations.flush() end)
+  io.write(tostring(ok),' ',ok and '' or N.error_cause(err),'\n')
+end
+local file=assert(io.open(root..'/lua/third_party/compiled.lua','wb'))
+file:write(string.dump(function() return 1 end));file:close()
+local ok,err=pcall(require,'third_party.compiled')
+io.write(tostring(ok),' ',relative(tostring(err)),'\n')
+local _,loadfile_error=loadfile(root..'/lua/third_party/compiled.lua','b')
+io.write(tostring(loadfile_error),'\n')
+local _,load_error=load(string.dump(function() end),'dump','b')
+io.write(tostring(load_error),'\n')
+"#,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "false Lua file fact is not attested by the executing frame: default_namespace\n\
+false Lua file fact is not attested by the executing frame: file_scope\n\
+false Lua file fact is not attested by the executing frame: formula\n\
+false error loading module 'third_party.compiled' from file '<root>/lua/third_party/compiled.lua':\n\
+\tattempt to load a binary chunk (mode is 't')\n\
+attempt to load a binary chunk (mode is 't')\n\
+attempt to load a binary chunk (mode is 't')\n"
+    );
+}

@@ -8,6 +8,18 @@ pub(super) struct Sources {
     files: RefCell<HashSet<String>>,
     roots: Table,
     executing: RefCell<Option<String>>,
+    // Call sites of active coroutine resumes. A coroutine stack ends at its
+    // body, so diagnostics fall back to the frame that resumed it.
+    resumers: RefCell<Vec<Option<FileFrame>>>,
+    // File facts computed by the native wrappers in the current command. Each
+    // emitted record that names a file must consume a matching attestation.
+    attested: RefCell<Vec<Attestation>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Attestation {
+    Default { path: String, top_level: bool },
+    Access { path: String },
 }
 
 pub(super) struct ActiveFile<'a> {
@@ -21,6 +33,7 @@ impl Drop for ActiveFile<'_> {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct FileFrame {
     pub path: String,
     pub line: usize,
@@ -44,7 +57,50 @@ impl Sources {
             files: RefCell::new(HashSet::new()),
             roots,
             executing: RefCell::default(),
+            resumers: RefCell::default(),
+            attested: RefCell::default(),
         })
+    }
+
+    pub fn attest(&self, attestation: Attestation) {
+        self.attested.borrow_mut().push(attestation);
+    }
+
+    pub fn clear_attestations(&self) {
+        self.attested.borrow_mut().clear();
+    }
+
+    /// Consume the fact a native wrapper computed for this record.
+    pub fn consume(&self, attestation: &Attestation) -> bool {
+        let mut attested = self.attested.borrow_mut();
+        let Some(index) = attested.iter().position(|item| item == attestation) else {
+            return false;
+        };
+        attested.remove(index);
+        true
+    }
+
+    /// A project file chunk loaded by a file loader, never an SDK source.
+    pub fn is_project_file(&self, path: &str) -> bool {
+        absolute(path).is_ok_and(|path| {
+            self.files.borrow().contains(&path) && !Path::new(&path).starts_with(&self.sdk_root)
+        })
+    }
+
+    pub fn resume(&self, lua: &Lua) {
+        let site = self.stack_site(lua, None, false);
+        let frame = site.access.or(site.diagnostic);
+        self.resumers.borrow_mut().push(frame);
+    }
+
+    pub fn resumed(&self) {
+        self.resumers.borrow_mut().pop();
+    }
+
+    /// The frame reported for a diagnostic at this site.
+    pub fn diagnostic_location(site: &StackSite) -> Option<(String, usize)> {
+        let frame = site.access.as_ref().or(site.diagnostic.as_ref())?;
+        Some((frame.path.clone(), frame.line))
     }
 
     pub fn register(&self, path: &str, chunk: &Function) -> mlua::Result<()> {
@@ -145,7 +201,13 @@ impl Sources {
                 })
             });
             match frame {
-                None | Some(Frame::Stop) => break,
+                None => {
+                    return StackSite {
+                        access: None,
+                        diagnostic: self.resumers.borrow().last().cloned().flatten(),
+                    }
+                }
+                Some(Frame::Stop) => break,
                 Some(Frame::Skip) => (),
                 Some(Frame::Dynamic) => dynamic = true,
                 Some(Frame::File(frame)) => {
@@ -175,6 +237,68 @@ fn absolute(path: &str) -> mlua::Result<String> {
 
 fn source_path(source: &str) -> Option<String> {
     absolute(source.strip_prefix('@')?).ok()
+}
+
+// Lua bytecode can carry any source label, so every user-reachable loader
+// accepts text only. The mode argument is replaced, never trusted.
+pub(super) fn text_only_loaders(lua: &Lua) -> mlua::Result<()> {
+    let globals = lua.globals();
+    for (name, mode) in [("load", 2), ("loadfile", 1)] {
+        let loader: Function = globals.get(name)?;
+        globals.set(
+            name,
+            lua.create_function(move |lua, args: MultiValue| {
+                let mut args = args.into_vec();
+                if args.len() <= mode {
+                    args.resize(mode + 1, LuaValue::Nil);
+                }
+                args[mode] = LuaValue::String(lua.create_string("t")?);
+                loader.call::<MultiValue>(MultiValue::from_vec(args))
+            })?,
+        )?;
+    }
+    // Errors raised by a Rust callback carry its traceback, so dofile raises
+    // the loader's message from Lua, like the standard dofile.
+    let dofile: Function = lua
+        .load(
+            "local loadfile=...; return function(path) \
+             local chunk,message=loadfile(path); \
+             if not chunk then error(message,0) end; return chunk() end",
+        )
+        .set_name("=dofile")
+        .call(globals.get::<Function>("loadfile")?)?;
+    globals.set("dofile", dofile)
+}
+
+/// Load a module file found by the Lua searcher as text. A load failure
+/// becomes a loader that raises the standard message when require calls it.
+pub(super) fn text_module(
+    lua: &Lua,
+    name: &str,
+    path: &mlua::String,
+) -> mlua::Result<(Function, mlua::String)> {
+    let file = path.to_str()?.to_string();
+    let source = std::fs::read(&file).map_err(external)?;
+    let chunk = lua
+        .load(&source)
+        .set_name(format!("@{file}"))
+        .set_mode(ChunkMode::Text)
+        .into_function();
+    match chunk {
+        Ok(chunk) => Ok((chunk, path.clone())),
+        Err(error) => {
+            let message = match &error {
+                mlua::Error::SyntaxError { message, .. } => message.clone(),
+                error => error.to_string(),
+            };
+            let failure = lua
+                .load("error(select(2,...),0)")
+                .set_name("=require")
+                .into_function()?;
+            let message = format!("error loading module '{name}' from file '{file}':\n\t{message}");
+            Ok((failure, lua.create_string(message)?))
+        }
+    }
 }
 
 // A caller can choose a display label for a dynamic chunk. It never confers a

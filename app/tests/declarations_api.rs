@@ -3765,6 +3765,7 @@ return true"#
         let report = model.rebuild();
         let errors = report["errors"].as_array().unwrap();
         if !messages(&report["errors"]).eq([expected])
+            || errors[0]["line"] != 5
             || !errors[0]["path"]
                 .as_str()
                 .unwrap()
@@ -3821,4 +3822,172 @@ return out"#;
         "file-named:[\"file:demo/lua/typeql/consumer\",\"derived\"]",
         "total",
     );
+}
+
+/// Runs one statement at line 3 after `SETUP` and an `amount` declaration and
+/// returns the report. Line 4 publishes `after` to show whether the module continued.
+fn statement_report(statement: &str) -> Value {
+    let source = format!(
+        "{SETUP}\nItem:declare('amount', tq.Number)\n{statement}\nItem.after = 7\nreturn true"
+    );
+    Model::new(&[("demo/model.lua", &source)]).rebuild()
+}
+
+/// Each case expects exactly one diagnostic in demo/model.lua at the given line.
+fn assert_statement_errors(cases: &[(&str, &str, u64, bool)]) {
+    let mut failures = Vec::new();
+    for (statement, expected, line, continues) in cases {
+        let report = statement_report(statement);
+        let errors = report["errors"].as_array().unwrap();
+        let located = errors.len() == 1
+            && errors[0]["message"] == *expected
+            && errors[0]["line"] == *line
+            && errors[0]["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("/demo/model.lua"));
+        let published = report["names"].as_array().unwrap().iter().any(|row| {
+            row[0] == "core"
+                && row[1]
+                    .as_str()
+                    .is_some_and(|key| key.split('\0').next() == Some("after"))
+        });
+        if !located || published != *continues {
+            failures.push(format!(
+                "{statement}: published after={published}, errors={errors:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn model_code_cannot_reach_sdk_internals_or_load_binary_chunks() {
+    let binary = "local path = os.getenv('TYPEQL_ROOT') .. '/demo/compiled.luac'; local file = assert(io.open(path, 'wb')); file:write(string.dump(function() end)); file:close();";
+    let loadfile = format!("{binary} assert(loadfile(path, 'b'))");
+    let dofile = format!("{binary} dofile(path)");
+    assert_statement_errors(&[
+        ("local d = package.loaded['typeql.runtime.declarations']", "undeclared global package", 3, false),
+        ("local g = debug.getupvalue", "undeclared global debug", 3, false),
+        ("local n = require('typeql.native')", "module is unavailable to model code: typeql.native", 3, false),
+        ("local h = require('typeql._host')", "module is unavailable to model code: typeql._host", 3, false),
+        ("local r = require('typeql.runtime.declarations')", "module is unavailable to model code: typeql.runtime.declarations", 3, false),
+        ("local g = require('debug')", "module is unavailable to model code: debug", 3, false),
+        ("local p = require('package')", "module is unavailable to model code: package", 3, false),
+        ("local f = assert(load('return package'))()", "[string \"return package\"]:1: undeclared global package", 1, false),
+        ("local f = assert(load(string.dump(function() end), 'dump', 'b'))", "attempt to load a binary chunk (mode is 't')", 3, false),
+        (&loadfile, "attempt to load a binary chunk (mode is 't')", 3, false),
+        (&dofile, "attempt to load a binary chunk (mode is 't')", 3, false),
+    ]);
+}
+
+#[test]
+fn dynamic_chunks_report_file_api_diagnostics_at_the_calling_line() {
+    assert_statement_errors(&[
+        (
+            "load(\"local tq = require('typeql'); return tq.catalog{database = 'x'}\")()",
+            "tq.catalog requires a project file; dynamic Lua chunks have no file scope",
+            3,
+            true,
+        ),
+        (
+            "load('return function(I) I.z = 1 end')()(Item)",
+            "publishing a metric requires a project file; dynamic Lua chunks have no file scope",
+            3,
+            true,
+        ),
+        (
+            "load('return function(I) return I + 5 end')()(Item)",
+            "binary operation requires a metric",
+            3,
+            true,
+        ),
+        (
+            "coroutine.wrap(tq.use)('core')",
+            "tq.use must be called at file top level",
+            3,
+            true,
+        ),
+    ]);
+}
+
+#[test]
+fn symbolic_lua_comparisons_calls_and_complement_report_and_continue() {
+    assert_statement_errors(&[
+        (
+            "local c = Item.amount < 1",
+            "Lua comparison < or > is not supported for symbolic values; use x:lt(y) or x:gt(y)",
+            3,
+            true,
+        ),
+        (
+            "local c = 1 > Item.amount",
+            "Lua comparison < or > is not supported for symbolic values; use x:lt(y) or x:gt(y)",
+            3,
+            true,
+        ),
+        (
+            "local c = Item.amount <= Item.amount",
+            "Lua comparison <= or >= is not supported for symbolic values; use x:lte(y) or x:gte(y)",
+            3,
+            true,
+        ),
+        (
+            "local c = Item.amount == Item.amount + 1",
+            "Lua comparison == or ~= is not supported for symbolic values; use x:eq(y), x:ne(y) or x:is(D)",
+            3,
+            true,
+        ),
+        (
+            "local c = ns()",
+            "a namespace is not callable; read its objects as ns.Name",
+            3,
+            true,
+        ),
+        (
+            "local c = ns:only{'amount'}()",
+            "a namespace is not callable; read its objects as ns.Name",
+            3,
+            true,
+        ),
+        (
+            "local c = ~Item",
+            "Lua operator ~ is not supported for symbolic values",
+            3,
+            true,
+        ),
+    ]);
+}
+
+#[test]
+fn non_ascii_syntax_errors_take_the_lua_syntax_path() {
+    let mut reports = Vec::new();
+    for statement in [
+        "Item:declare('amount', tq.Number, {invers\u{0435} = true})",
+        "local caf\u{00e9} = 1",
+        "local x = )",
+    ] {
+        let source = format!("{SETUP}\n{statement}\nreturn true");
+        let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
+        let errors = report["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|error| {
+                json!({
+                    "message": error["message"],
+                    "line": error["line"],
+                    "code": error["code"],
+                })
+            })
+            .collect::<Vec<_>>();
+        reports.push((statement, errors));
+    }
+    let expected = vec![json!({
+        "message": "Invalid Lua syntax in module demo.model",
+        "line": 2,
+        "code": "lua_syntax",
+    })];
+    for (statement, errors) in reports {
+        assert_eq!(errors, expected, "{statement}");
+    }
 }

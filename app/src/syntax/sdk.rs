@@ -347,7 +347,8 @@ fn resolve(
                 .contains(&wrapper.as_str())
         {
             let args = value.child_by_field_name("arguments")?;
-            if args.named_child_count() == 1 {
+            // The second argument names the API in native diagnostics.
+            if args.named_child_count() == 2 && args.named_child(1)?.kind() == "string" {
                 let mut descriptor = callable(source, args.named_child(0)?, path, name)?;
                 // Native file access wrappers inject the path; it is not a
                 // public argument and does not require inspecting a closure.

@@ -28,8 +28,7 @@ pub(super) enum TransportRequest {
     },
     ModuleExecuting {
         name: String,
-        #[serde(rename = "path")]
-        _path: Option<String>,
+        path: Option<String>,
     },
     ModuleFinished {
         name: String,

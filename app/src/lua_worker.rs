@@ -15,7 +15,7 @@ pub const ABI: u64 = 17;
 type Channel = Rc<RefCell<Transport>>;
 mod sdk_syntax;
 mod source_files;
-use source_files::Sources;
+use source_files::{Attestation, Sources};
 
 // A C boundary retains a tail-calling Lua frame while reading its source.
 // No source positions, block identity or local values enter this fact.
@@ -31,18 +31,15 @@ fn file_fact(
     lua: &Lua,
     callback: Function,
     fact: FileFact,
+    subject: String,
     sources: Rc<Sources>,
 ) -> mlua::Result<Function> {
     lua.create_function(move |lua, mut arguments: MultiValue| {
         let site = sources.stack_site(lua, None, false);
         let invalid = |message: &str| {
-            let location = site.access.as_ref().or(site.diagnostic.as_ref());
-            let fallback = sources.diagnostic_file();
-            let path = location
-                .map(|frame| frame.path.as_str())
-                .or(fallback.as_deref())
-                .unwrap_or("<runtime>");
-            let line = location.map_or(1, |frame| frame.line);
+            let (path, line) = Sources::diagnostic_location(&site)
+                .or_else(|| sources.diagnostic_file().map(|path| (path, 1)))
+                .unwrap_or_else(|| ("<runtime>".into(), 1));
             let site = lua.create_table()?;
             site.set("path", path)?;
             site.set("line", line)?;
@@ -57,11 +54,21 @@ fn file_fact(
             return invalid("tq.use must be called at file top level");
         }
         let Some(frame) = &site.access else {
-            return invalid("missing access file");
+            return invalid(&format!(
+                "{subject} requires a project file; dynamic Lua chunks have no file scope"
+            ));
         };
         let path = &frame.path;
-        if matches!(fact, FileFact::Default) {
-            arguments.push_front(LuaValue::Boolean(frame.top_level));
+        match fact {
+            FileFact::Default => {
+                arguments.push_front(LuaValue::Boolean(frame.top_level));
+                sources.attest(Attestation::Default {
+                    path: path.clone(),
+                    top_level: frame.top_level,
+                });
+            }
+            FileFact::Access => sources.attest(Attestation::Access { path: path.clone() }),
+            FileFact::Use | FileFact::Address => (),
         }
         let address = if matches!(fact, FileFact::Address) {
             let suffix = match arguments.pop_front() {
@@ -88,6 +95,47 @@ fn file_fact(
         arguments.push_front(LuaValue::String(lua.create_string(address)?));
         callback.call::<MultiValue>(arguments)
     })
+}
+
+// Records naming a file carry a path computed by a native wrapper for the
+// executing frame. Lua cannot supply another file's path or top-level flag.
+fn attested_records(sources: &Sources, request: &Value) -> Result<(), CoreError> {
+    if request["operation"] != "module_graph" {
+        return Ok(());
+    }
+    let records = request["records"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for record in records {
+        let kind = record["kind"].as_str().unwrap_or_default();
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let attested = match kind {
+            "default_namespace" => sources.consume(&Attestation::Default {
+                path: text(&record["path"]),
+                top_level: record["top_level"] == true,
+            }),
+            "formula" => sources.consume(&Attestation::Access {
+                path: text(&record["access_path"]),
+            }),
+            "sdk" if record["name"] == "binding_catalog" => sources.consume(&Attestation::Access {
+                path: text(&record["scope"]["path"]),
+            }),
+            "file_scope" => sources.is_project_file(&text(&record["path"])),
+            _ => true,
+        };
+        if !attested {
+            let kind = if kind == "sdk" {
+                "binding_catalog"
+            } else {
+                kind
+            };
+            return Err(CoreError::Invalid(format!(
+                "Lua file fact is not attested by the executing frame: {kind}"
+            )));
+        }
+    }
+    Ok(())
 }
 struct CommandGuard(Rc<Cell<bool>>);
 impl Drop for CommandGuard {
@@ -408,8 +456,9 @@ impl Vm {
                 Ok(typeql_core::builtin_method_construction(&name, dimension))
             })?,
         )?;
-        observe_code_inputs(&lua, &module, &transport, sources.clone())?;
         source_files::detach_dynamic_load(&lua)?;
+        source_files::text_only_loaders(&lua)?;
+        observe_code_inputs(&lua, &module, &transport, sources.clone())?;
         let files = sources.clone();
         module.set(
             "project_chunk",
@@ -426,8 +475,8 @@ impl Vm {
             let files = sources.clone();
             module.set(
                 name,
-                lua.create_function(move |lua, callback: Function| {
-                    file_fact(lua, callback, fact, files.clone())
+                lua.create_function(move |lua, (callback, subject): (Function, String)| {
+                    file_fact(lua, callback, fact, subject, files.clone())
                 })?,
             )?;
         }
@@ -435,16 +484,38 @@ impl Vm {
         module.set(
             "file_location",
             lua.create_function(
-                move |lua, (stop, sdk_caller): (Option<Function>, Option<bool>)| {
-                    let frame = files
-                        .stack_site(lua, stop.as_ref(), sdk_caller.unwrap_or(false))
-                        .access;
-                    Ok(match frame {
-                        Some(frame) => (Some(frame.path), Some(frame.line)),
-                        None => (None, None),
-                    })
+                move |lua,
+                      (stop, sdk_caller, diagnostic): (
+                    Option<Function>,
+                    Option<bool>,
+                    Option<bool>,
+                )| {
+                    let site = files.stack_site(lua, stop.as_ref(), sdk_caller.unwrap_or(false));
+                    // Diagnostics use the same frame as native file facts.
+                    let location = if diagnostic == Some(true) {
+                        Sources::diagnostic_location(&site)
+                    } else {
+                        site.access.map(|frame| (frame.path, frame.line))
+                    };
+                    Ok(location.unzip())
                 },
             )?,
+        )?;
+        let files = sources.clone();
+        module.set(
+            "resume_site",
+            lua.create_function(move |lua, ()| {
+                files.resume(lua);
+                Ok(())
+            })?,
+        )?;
+        let files = sources.clone();
+        module.set(
+            "resume_done",
+            lua.create_function(move |_, ()| {
+                files.resumed();
+                Ok(())
+            })?,
         )?;
         sdk_syntax::install(&lua, &module, sources.clone())?;
         let construction = Rc::new(Cell::new(false));
@@ -476,10 +547,14 @@ impl Vm {
             lua.create_function(move |_, ()| Ok(channel.borrow_mut().node_reference()))?,
         )?;
         let channel = transport.clone();
+        let files = sources.clone();
         module.set(
             "emit",
             lua.create_function(move |lua, input: LuaValue| {
                 let request = from_lua(lua, input)?;
+                if let Err(error) = attested_records(&files, &request) {
+                    return failure(lua, error);
+                }
                 if !(request["operation"] == "transport"
                     && matches!(
                         request["method"].as_str(),
@@ -507,6 +582,7 @@ impl Vm {
         let channel = transport.clone();
         let heap = exhausted.clone();
         let building = construction;
+        let files = sources.clone();
         module.set(
             "request",
             lua.create_function(move |lua, input: LuaValue| {
@@ -514,6 +590,9 @@ impl Vm {
                     Ok(value) => value,
                     Err(error) => return failure(lua, CoreError::Invalid(error.to_string())),
                 };
+                if let Err(error) = attested_records(&files, &request) {
+                    return failure(lua, error);
+                }
                 if heap.get()
                     && !(request["operation"] == "storage" && request["method"] == "abort")
                 {
@@ -533,6 +612,7 @@ impl Vm {
         let active = Rc::new(Cell::new(false));
         // Keep the protected call even if a project replaces the global pcall.
         let command_pcall: Function = lua.globals().get("pcall")?;
+        let files = sources.clone();
         module.set(
             "command",
             lua.create_function(move |lua, function: Function| {
@@ -544,6 +624,7 @@ impl Vm {
                     return Ok(values);
                 }
                 let _guard = CommandGuard(active.clone());
+                files.clear_attestations();
                 let started = channel.borrow_mut().begin_command();
                 let exports = match started {
                     Ok(value) => to_lua(lua, &value)?,
@@ -649,18 +730,15 @@ impl Vm {
             lua.create_function(move |lua, name: mlua::String| {
                 let path: mlua::String = package.get("path")?;
                 let file: Option<mlua::String> = searchpath.call((name.clone(), path))?;
-                if let Some(file) = file {
-                    if let Some(chunk) = compiled.raw_get::<Option<Function>>(file.clone())? {
-                        return lua.pack_multi((chunk, file));
-                    }
+                let Some(file) = file else {
+                    return searcher.call::<MultiValue>(name);
+                };
+                if let Some(chunk) = compiled.raw_get::<Option<Function>>(file.clone())? {
+                    return lua.pack_multi((chunk, file));
                 }
-                let values = searcher.call::<MultiValue>(name)?;
-                if let (Some(LuaValue::Function(chunk)), Some(LuaValue::String(path))) =
-                    (values.front(), values.get(1))
-                {
-                    files.register(path.to_str()?.as_ref(), chunk)?;
-                }
-                Ok(values)
+                let (chunk, value) = source_files::text_module(lua, &name.to_str()?, &file)?;
+                files.register(file.to_str()?.as_ref(), &chunk)?;
+                lua.pack_multi((chunk, value))
             })?,
         )?;
         Ok(Self {

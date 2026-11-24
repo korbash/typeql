@@ -178,6 +178,8 @@ pub(crate) struct Store {
     // Transaction-local candidates, never an additional persisted reverse index.
     cell_garbage: RefCell<BTreeSet<CellId>>,
     saved_name_owner: RefCell<Option<(String, bool)>>,
+    // Files of the modules the builder executes in this wave, by module name.
+    module_files: RefCell<std::collections::BTreeMap<String, String>>,
     call_frames: RefCell<Vec<calls::Frame>>,
     pub(crate) explicit_inputs: RefCell<Option<crate::EngineInputs>>,
     database: RefCell<Option<std::sync::Arc<Database>>>,
@@ -328,6 +330,7 @@ impl Store {
             name_draft: Default::default(),
             cell_garbage: Default::default(),
             saved_name_owner: Default::default(),
+            module_files: Default::default(),
             call_frames: Default::default(),
             explicit_inputs: RefCell::new(None),
             database: RefCell::new(Some(database)),

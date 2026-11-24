@@ -85,11 +85,11 @@ function M.namespace(name) return namespace(name,false) end
 M.file_namespace=native.file_context(function(path)
   if type(path)=='table' then return declarations.invalid(path.message,path.site) end
   return M.namespace(path)
-end)
+end,'tq.file_namespace')
 M.set_default_namespace=native.file_default(function(path,top_level,ns)
   if type(path)=='table' then return declarations.invalid(path.message,path.site) end
   declarations.default_namespace(path,top_level,ns)
-end)
+end,'tq.set_default_namespace')
 local function as_view(value)
   local ns=spaces[value]
   if ns then return {namespace=ns.name,views=J.array()} end
@@ -156,7 +156,7 @@ M.use=native.file_use(function(path,value,options)
   imports[#imports+1]=fact
   declarations.file_scope(path,imports)
   return M.namespace(fact.namespace)
-end)
+end,'tq.use')
 function methods:include(value)
   if not spaces[self] then return declarations.invalid('include requires a namespace') end
   local fact,err=normalize(value)

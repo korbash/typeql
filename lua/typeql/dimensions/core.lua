@@ -74,7 +74,7 @@ local publish=require('typeql.native').file_access(function(path,receiver,name,v
   if type(path)=='table' then return require('typeql.runtime.declarations').invalid(path.message,path.site) end
   local q=qualified[receiver];local domain=q and q.receiver or receiver
   return require('typeql.runtime.declarations').publish_metric(domain,name,value,q and q.namespace,path,q~=nil)
-end)
+end,'publishing a metric')
 function methods.declare(receiver,site,_,name,dtype,options)
   local q=qualified[receiver];local domain=q and q.receiver or receiver
   return require('typeql.runtime.declarations').declare(domain,name,dtype,options,q and q.namespace,site,q~=nil)

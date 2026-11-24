@@ -5007,3 +5007,21 @@ SQL-фикстура constants показывает компоненты кор�
   `{"schema","table","skipped":<причина>}` рядом с читаемыми таблицами.
   Ожидания дополнены этой записью; проверки читаемых таблиц и диагностик не
   менялись.
+
+### Ревью стопки: граница Lua и подлинность файла
+
+- `spec/packaging_spec.lua`: проверка `type(debug.getupvalue)` и
+  `require('typeql.native').request` описывала доверенный процесс, а не код
+  модели. Спецификации SDK остаются доверенными (белый ящик), поэтому эта
+  проверка заменена отдельным случаем: окружение модели не видит `debug` и
+  `package`, `require` отказывает для `typeql.native`, `typeql._host`,
+  `typeql.runtime.*`, `debug`, `package` и `_G`, `load` не принимает байткод.
+  Проверки ABI и пустого `package.cpath` сохранены.
+- `worker::tests::live_lua_worker_rebuilds_after_a_transient_cli_command`:
+  модуль модели больше не может читать `typeql.native.reference_generation`.
+  Поколение читает только доверенная CLI-команда: после первой пересборки и
+  после второй. Проверяется тот же исполнитель и рост поколения ровно на
+  единицу; сравнение поколения пересборки с поколением CLI-команды удалено.
+- `declarations_api::only_project_loaders_grant_file_context_to_lua_chunks`:
+  дополнительно проверяется строка вызова (5) для всех случаев, включая
+  `coroutine.wrap(tq.use)('core')`.

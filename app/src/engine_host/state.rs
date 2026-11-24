@@ -1223,7 +1223,10 @@ impl State {
             return Err("declaration execution outside saved rebuild".into());
         }
         match request {
-            TransportRequest::ModuleExecuting { name, .. } => {
+            TransportRequest::ModuleExecuting { name, path } => {
+                if let Some(path) = &path {
+                    self.engines[&1].engine.module_executing(&name, path);
+                }
                 self.enter_declaration_scope(name, false)?
             }
             TransportRequest::ModuleFinished {

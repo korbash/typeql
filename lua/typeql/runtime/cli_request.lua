@@ -7,7 +7,8 @@ local suite
 local session
 local function command_session()
  if not session then
-  session=require('typeql.lsp.session').new(true)
+  -- SDK specifications are white-box tests of the runtime itself.
+  session=require('typeql.lsp.session').new(true,true)
   local environment=session.environment
   session.environment=function(values)
    values=values or {}

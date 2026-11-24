@@ -3,9 +3,10 @@
 local M = {}
 local paths = require('typeql.paths')
 local sandbox = require('typeql.lsp.sandbox')
-function M.new(read_only)
+function M.new(read_only,trusted)
   local self = { modules = {}, module_events={}, loading = {}, dependencies = {} }
   self.read_only=read_only==true
+  self.trusted=trusted==true
   local entrypoint=os.getenv("TYPEQL_PROJECT_MODULE") or "project"
   local function load_module(name,reload)
     local native=require('typeql.native')
@@ -18,6 +19,7 @@ function M.new(read_only)
     local path=package.searchpath(name,package.path)
     if path then path=paths.absolute(path) end
     sandbox.allow_module(name,path)
+    if not self.trusted then sandbox.model_module(name) end
     local standard=sandbox.standard_module(name);if standard then return standard end
     if name=='typeql' or name:match('^typeql%.') then if path then self.dependencies[path]=true end;return require(name) end
     -- Resolution is an observed input too: creating an earlier candidate must
@@ -100,7 +102,7 @@ function M.new(read_only)
   function self.require(name)
     return load_module(name)
   end
-  function self.environment(values) return sandbox.environment(function(name) return self.require(name) end,values) end
+  function self.environment(values) return sandbox.environment(function(name) return self.require(name) end,values,self.trusted) end
   function self.activate()
       require('typeql.runtime.definitions').set_module_loader(load_module)
   end

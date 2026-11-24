@@ -197,6 +197,7 @@ impl Store {
             ..Default::default()
         });
         *self.saved_name_owner.borrow_mut() = Some((module.into(), true));
+        self.module_files.borrow_mut().clear();
         Ok(())
     }
 

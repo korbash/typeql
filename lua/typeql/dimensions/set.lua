@@ -51,6 +51,11 @@ function M.name(value)
 end
 -- Metamethods report the syntax; Rust checks the operands and forms the result.
 local function declarations() return require('typeql.runtime.declarations') end
+local comparisons={
+  __lt='Lua comparison < or > is not supported for symbolic values; use x:lt(y) or x:gt(y)',
+  __le='Lua comparison <= or >= is not supported for symbolic values; use x:lte(y) or x:gte(y)',
+  __eq='Lua comparison == or ~= is not supported for symbolic values; use x:eq(y), x:ne(y) or x:is(D)',
+}
 function M.install_operators(mt,kind)
   for symbol,name in pairs{['+']='__add',['-']='__sub',['/']='__div',['..']='__concat'} do
     mt[name]=function(a,b) return declarations().binary(a,b,symbol) end
@@ -58,6 +63,8 @@ function M.install_operators(mt,kind)
   for symbol,name in pairs{['^']='__pow',['%']='__mod',['//']='__idiv',['<<']='__shl',['>>']='__shr',['~']='__bxor'} do
     mt[name]=function() return declarations().unsupported_operator(symbol) end
   end
+  -- The complement is internal (semantics §4.2-4.3), so unary ~ is unsupported too.
+  mt.__bnot=function() return declarations().unsupported_operator('~') end
   mt.__mul=function(a,b)
     if M.is(a) or M.is(b) then return declarations().set_operation('product',a,b) end
     return declarations().binary(a,b,'*')
@@ -66,7 +73,15 @@ function M.install_operators(mt,kind)
   mt.__unm=function(value) return declarations().unary(value,'-') end
   mt.__bor=function(a,b) return declarations().set_operation('public_union',a,b) end
   mt.__band=function(a,b) return declarations().set_operation('intersection',a,b) end
-  mt.__bnot=function(value) return declarations().set_operation('negate',value) end
+  if kind=='namespace' then
+    mt.__call=function() return declarations().invalid('a namespace is not callable; read its objects as ns.Name') end
+  else
+    -- Lua converts a comparison result to a boolean: record the diagnostic and
+    -- let the module continue with false.
+    for name,message in pairs(comparisons) do
+      mt[name]=function() declarations().invalid(message);return false end
+    end
+  end
   return mt
 end
 

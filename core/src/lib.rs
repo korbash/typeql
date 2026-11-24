@@ -318,6 +318,10 @@ impl Engine {
     pub fn saved_names_begin(&self, module: &str) -> Result<(), CoreError> {
         self.0.store.saved_names_begin(module)
     }
+    /// Record the file of a module the builder starts executing.
+    pub fn module_executing(&self, module: &str, path: &str) {
+        self.0.store.module_executing(module, path)
+    }
     pub fn saved_name_scope(
         &self,
         module: &str,

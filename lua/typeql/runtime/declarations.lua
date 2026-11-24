@@ -245,7 +245,7 @@ local function argument(value,active,depth)
     scalar.dtype=not state.unit and M.reference(state.type,'type') or nil
     return scalar
   end
-  if value==nil or value==J.null then return {value=J.null} end
+  if value==nil or rawequal(value,J.null) then return {value=J.null} end
   local kind=type(value)
   if M.text(value) or kind=='number' or kind=='boolean' then
     return {value=N.scalar(value)}
@@ -310,7 +310,7 @@ function M.value(dtype,value)
   if D.sets.is(dtype) and scalar.value~=nil then
     local previous=D.fact_state(value)
     if previous and not previous.unit then value=previous.value end
-    if value==J.null then value=nil end
+    if rawequal(value,J.null) then value=nil end
     return D.typed_fact(dtype,value,expression)
   end
   return expression

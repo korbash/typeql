@@ -803,3 +803,31 @@ fn published_alias_of_defined_dimension_preserves_exact_member_type() -> Result<
         })
     })
 }
+
+#[test]
+fn file_scope_facts_belong_to_the_executing_module() {
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command(crate::Transaction::Begin).unwrap();
+    engine.saved_names_begin("demo.model").unwrap();
+    engine.module_executing("demo.model", "demo/model.lua");
+    engine.saved_name_scope("demo.model", false, true).unwrap();
+    let location = json!({"path":"demo/model.lua","line":1});
+    let mut outcomes = Vec::new();
+    for path in ["demo/model.lua", "demo/other.lua"] {
+        for record in [
+            json!({"kind":"file_scope","path":path,"scope":{"imports":[]}}),
+            json!({"kind":"default_namespace","ref":format!("@typeql:default:{path}"),"path":path,
+                "top_level":true,"namespace":null,"location":location}),
+        ] {
+            outcomes.push(
+                append_fixture(&engine, json!({ "records": [record] }))
+                    .map_err(|error| error.to_string()),
+            );
+        }
+    }
+    let foreign = "file fact for demo/other.lua does not belong to the executing module demo.model";
+    assert_eq!(
+        outcomes,
+        vec![Ok(()), Ok(()), Err(foreign.into()), Err(foreign.into())]
+    );
+}

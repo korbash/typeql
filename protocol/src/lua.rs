@@ -12,6 +12,17 @@ pub fn parse_work() -> u64 {
 mod recovery;
 pub use recovery::{syntax_errors, SyntaxError, SyntaxPosition, SyntaxRange};
 
+fn has_invalid_identifier(source: &str, node: Node<'_>) -> bool {
+    if recovery::invalid_identifier(source, node) {
+        return true;
+    }
+    let mut cursor = node.walk();
+    let found = node
+        .children(&mut cursor)
+        .any(|child| has_invalid_identifier(source, child));
+    found
+}
+
 #[derive(Clone, Debug)]
 pub struct Tokens {
     pub hash: String,
@@ -33,7 +44,9 @@ impl Tokens {
             .set_language(&tree_sitter_lua::LANGUAGE.into())
             .ok()?;
         let tree = parser.parse(source, None)?;
-        if !tolerant && tree.root_node().has_error() {
+        if !tolerant
+            && (tree.root_node().has_error() || has_invalid_identifier(source, tree.root_node()))
+        {
             return None;
         }
         fn visit(

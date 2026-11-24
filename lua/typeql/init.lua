@@ -24,8 +24,9 @@ function M.dimension(...)
   return require('typeql.runtime.declarations').virtual_dimension(...)
 end
 M.catalog = require('typeql.native').file_access(function(path,options)
+  if type(path)=='table' then return require('typeql.runtime.declarations').invalid(path.message,path.site) end
   return require('typeql.runtime.declarations').catalog(options,path)
-end)
+end,'tq.catalog')
 
 return require('typeql.util').freeze(M,'TypeQL API',true,function(key)
   return require('typeql.runtime.declarations').unknown_api(key)

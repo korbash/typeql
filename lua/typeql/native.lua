@@ -5,6 +5,27 @@ local paths = require('typeql.paths')
 local native=require('typeql._host')
 assert(native.abi==17, 'incompatible TypeQL SDK ABI; rebuild the SDK')
 local M={library=paths.normalize(assert(package.searchpath('typeql.native',package.path)))}
+-- A coroutine stack ends at its body. Rust records the resuming call site so a
+-- diagnostic raised inside the coroutine reports the line that resumed it.
+local resume,create,status,close,protected=coroutine.resume,coroutine.create,coroutine.status,coroutine.close,pcall
+local function resumed(co,...)
+  native.resume_site()
+  local values=table.pack(protected(resume,co,...))
+  native.resume_done()
+  if not values[1] then error(values[2],0) end
+  return table.unpack(values,2,values.n)
+end
+coroutine.resume=resumed
+function coroutine.wrap(body)
+  local co=create(body)
+  return function(...)
+    local values=table.pack(resumed(co,...))
+    if values[1] then return table.unpack(values,2,values.n) end
+    if status(co)=='dead' then close(co) end
+    if type(values[2])=='string' then error(values[2],2) end
+    error(values[2],0)
+  end
+end
 local error_mt={__tostring=function(self) return tostring(self.message) end}
 local function failure(message,code)
   if not code then return message end

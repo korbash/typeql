@@ -8,7 +8,7 @@ function M.end_request() call_origin=nil end
 function M.location(mode)
   -- Access facts always report the executing source, even with a diagnostic origin.
   local origin=mode~='access' and call_origin
-  local path,line=file_location(origin and M.with_origin or nil)
+  local path,line=file_location(origin and M.with_origin or nil,false,mode~='access')
   if path then return {path=path,line=line} end
   return origin or {path='<runtime>',line=1}
 end

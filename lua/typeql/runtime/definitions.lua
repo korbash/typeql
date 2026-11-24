@@ -55,7 +55,7 @@ function M.execute_module(chunk,name,path,source,on_error)
   return table.unpack(values,3,values.n)
 end
 local function clean(value)
-  if value~=J.null then return value end
+  if not rawequal(value,J.null) then return value end
 end
 local function sorted(values)
   local keys={};for key in pairs(values) do keys[#keys+1]=key end
@@ -174,7 +174,7 @@ local function encoder(mode,context)
   local function encode(input,path)
     local kind=type(input)
     if kind=='boolean' or kind=='number' or kind=='string' or
-        not module and (input==nil or input==J.null) then
+        not module and (input==nil or rawequal(input,J.null)) then
       if module and kind=='number' and (input~=input or math.abs(input)==math.huge) then
         unsupported('uncacheable Lua number')
       end
