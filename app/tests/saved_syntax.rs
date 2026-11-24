@@ -177,7 +177,7 @@ fn saved_syntax_reaches_graph_users_and_editor_queries_with_the_current_span() {
     crate::diagnostic_messages::assert_cli_model_error(
         lsp.cli("check"),
         lsp.cli("sql"),
-        &[cause.as_str().unwrap(); 8],
+        &[cause.as_str().unwrap(); 5],
     );
 
     let workspace = typeql_lsp::workspace::Workspace::load(&lsp.root).unwrap();

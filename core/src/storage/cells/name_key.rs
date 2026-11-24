@@ -295,14 +295,42 @@ impl std::fmt::Display for NameNamespace {
 }
 
 impl std::fmt::Display for NameKey {
+    // Messages name keys in TypeQL terms, never in Rust Debug form.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.member() {
-            Some((namespace, name)) => write!(f, "{namespace}.{name}"),
-            None => match self {
-                Self::Project(
-                    ProjectName::Binding(name) | ProjectName::Recovery { binding: name, .. },
-                ) => write!(f, "binding {name}"),
-                _ => write!(f, "{self:?}"),
+        match self {
+            Self::Object { namespace, name }
+            | Self::Metric {
+                namespace, name, ..
+            }
+            | Self::MetricFamily { namespace, name } => write!(f, "{namespace}.{name}"),
+            Self::Include { namespace, .. } => write!(f, "include into namespace {namespace}"),
+            Self::NamespaceMembers { namespace } => write!(f, "namespace {namespace}"),
+            Self::FileScope(path) => write!(f, "tq.use scope of {path}"),
+            Self::QualifiedScope => write!(f, "qualified namespace view"),
+            Self::Diagnostic { module, .. } => write!(f, "diagnostic of module {module}"),
+            Self::MetricValidation {
+                namespace, name, ..
+            } => match name {
+                Some(name) => write!(f, "validation of {namespace}.{name}"),
+                None => write!(f, "validation of namespace {namespace}"),
+            },
+            Self::Project(name) => match name {
+                ProjectName::Binding(binding) | ProjectName::Recovery { binding, .. } => {
+                    write!(f, "binding {binding}")
+                }
+                ProjectName::Namespace(namespace) => write!(f, "namespace {namespace}"),
+                ProjectName::DefaultNamespace(path) => write!(f, "default namespace of {path}"),
+                ProjectName::BindingInput { binding, slot } => {
+                    write!(f, "input {slot} of binding {binding}")
+                }
+                ProjectName::RecoverySource(source) => {
+                    write!(f, "recoveries over binding {source}")
+                }
+                ProjectName::ModuleReturn(module) => write!(f, "return value of module {module}"),
+                ProjectName::CallOutput { call, name } => write!(f, "output {name} of call {call}"),
+                ProjectName::LocalDimension { path, .. } => write!(f, "local dimension in {path}"),
+                ProjectName::Composition(cell) => write!(f, "composition {cell}"),
+                ProjectName::DisplayValue(_) => write!(f, "_value display setting"),
             },
         }
     }

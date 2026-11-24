@@ -104,20 +104,32 @@ impl Graph {
                 };
                 let path = crate::context::with(|c| c.store.canonical_file_path(&path));
                 crate::context::with(|c| {
-                    let key = Key::Project(ProjectName::DefaultNamespace(path));
+                    let key = Key::Project(ProjectName::DefaultNamespace(path.clone()));
                     let cell = match c.store.cell_check_export(&key, None) {
                         Ok(_) => complete(CellFormula {
                             operation: Operation::Namespace(namespace.clone()),
                             inputs: vec![],
                         })?,
                         Err(error) if !error.invalidates_command() => {
+                            // §7.2: the default namespace of a file is set once.
+                            let first = c.store.cell_get_name(&key)?;
+                            let message = match first.as_ref().and_then(|first| first.metadata.definition()) {
+                                Some(first) => format!(
+                                    "the default namespace of {path} is already set at line {}; tq.set_default_namespace is called once per file",
+                                    first.line
+                                ),
+                                None => error.to_string(),
+                            };
                             complete_at(
                                 CellFormula {
-                                    operation: Operation::Error(error.to_string()),
+                                    operation: Operation::Error(message),
                                     inputs: vec![],
                                 },
                                 &location,
-                                Vec::new(),
+                                first
+                                    .into_iter()
+                                    .flat_map(|first| first.metadata.related(None))
+                                    .collect(),
                                 "",
                             )?;
                             return Ok(());
@@ -170,6 +182,16 @@ impl Graph {
         }
     }
     fn file_scope(&self, path: String, scope: crate::lua_boundary::ExecutedScope) -> Result<()> {
+        for (index, import) in scope.imports.iter().enumerate() {
+            let location = import
+                .definition
+                .clone()
+                .unwrap_or_else(|| DeclarationLocation {
+                    path: path.clone(),
+                    line: 1,
+                });
+            self.validate_import_options(index, &import.view, &location)?;
+        }
         let import_locations = scope
             .imports
             .iter()
@@ -552,5 +574,65 @@ impl Graph {
             self.validate_family_at(location, &key.namespace, Some(&key.name))?;
         }
         Ok(())
+    }
+}
+
+impl Graph {
+    /// Metric names listed by `tq.use` options must exist in the namespace.
+    /// The check subscribes to the namespace, so a later declaration repairs it.
+    fn validate_import_options(
+        &self,
+        index: usize,
+        import: &crate::scope::Import,
+        location: &DeclarationLocation,
+    ) -> Result<()> {
+        if import.views.iter().all(|view| {
+            view.only.as_ref().is_none_or(|only| only.is_empty())
+                && view.hide.is_empty()
+                && view.rename.is_empty()
+        }) {
+            return Ok(());
+        }
+        let formula = cell_evaluator()?.select(
+            &CellFormula {
+                operation: Operation::ImportOptions {
+                    import: import.clone(),
+                    unknown: Vec::new(),
+                },
+                inputs: vec![],
+            },
+            |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
+            |id| {
+                crate::context::with(|c| {
+                    Ok((
+                        c.store.cell_formula(id)?.ok_or("missing tq.use input")?,
+                        c.store.cell_result_required(id)?,
+                    ))
+                })
+            },
+        )?;
+        let cell = complete_at(formula, location, Vec::new(), "tq.use")?;
+        crate::context::with(|c| {
+            let module = c
+                .store
+                .saved_name_context()
+                .map(|(module, _)| module)
+                .unwrap_or_else(|| c.store.module_namespace(&location.path));
+            c.store.cell_put_name(
+                &Key::MetricValidation {
+                    module,
+                    namespace: import.namespace.clone(),
+                    name: Some(format!("tq.use#{index}")),
+                },
+                &CellName {
+                    source: None,
+                    cell,
+                    metadata: NameMetadata::new(
+                        c.store.name_owner(Some(location))?,
+                        NameProvenance::MetricValidation(location.clone()),
+                    ),
+                },
+            )
+        })
     }
 }

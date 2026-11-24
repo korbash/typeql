@@ -54,6 +54,12 @@ impl Graph {
         }
         let names = names.as_ref().map(image_names).transpose()?;
         let key = self.syntax_cell(value)?;
+        if self.error_message(&key)?.is_some() {
+            // The key reports its own cause; the image carries it unchanged.
+            self.values
+                .insert(site.reference.clone(), AddressValue::Cell(key));
+            return Ok(());
+        }
         let image = complete(CellFormula {
             operation: Operation::Image,
             inputs: vec![CellInput::Cell(key.clone())],

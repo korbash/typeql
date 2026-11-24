@@ -50,3 +50,74 @@ impl Evaluator {
         Ok(Selection::empty(result))
     }
 }
+
+impl Evaluator {
+    /// Subscribe one `tq.use` view to its namespace and record the names its
+    /// options list that the namespace does not provide.
+    pub(super) fn select_import_options(
+        formula: &CellFormula,
+        import: &crate::scope::Import,
+        mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
+        mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Selection> {
+        let scope = crate::scope::FileScope {
+            imports: vec![crate::scope::Import {
+                namespace: import.namespace.clone(),
+                views: vec![],
+            }],
+        };
+        let (visible, checked) = Self::visible_metrics(&scope, None, &mut name, &mut fetch)?;
+        // Views also select type aliases, so object names are listed names too.
+        let mut available = visible
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut unknown = Vec::new();
+        for view in &import.views {
+            let listed = [
+                ("only", view.only.iter().flatten().collect::<Vec<_>>()),
+                ("hide", view.hide.iter().collect()),
+                ("rename", view.rename.keys().collect()),
+            ];
+            for (option, names) in listed {
+                for name in names.into_iter().filter(|name| !available.contains(*name)) {
+                    unknown.push((option.to_owned(), name.clone()));
+                }
+            }
+            available = available
+                .iter()
+                .filter_map(|name| view.name(name))
+                .collect();
+        }
+        let mut result = formula.clone();
+        result.operation = Operation::ImportOptions {
+            import: import.clone(),
+            unknown,
+        };
+        result.inputs = checked.into_iter().map(CellInput::Name).collect();
+        Ok(Selection::empty(result))
+    }
+
+    pub(super) fn import_options(
+        import: &crate::scope::Import,
+        unknown: &[(String, String)],
+    ) -> Result<Completed> {
+        if unknown.is_empty() {
+            return Completed::new(
+                Value::Scope(crate::scope::FileScope::default()),
+                StaticType::Scope,
+            );
+        }
+        Err(unknown
+            .iter()
+            .map(|(option, name)| {
+                format!(
+                    "tq.use option {option}: no metric or object {name} in namespace {}",
+                    import.namespace
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+            .into())
+    }
+}

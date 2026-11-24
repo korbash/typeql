@@ -335,7 +335,13 @@ impl Graph {
             }
         }
         if failed_source {
-            return Ok(());
+            let Some(AddressValue::Cell(failure)) = self.values.get(&site.reference).cloned()
+            else {
+                return Err(CoreError::Internal(
+                    "failed from source was not forwarded".into(),
+                ));
+            };
+            return self.declare_failed_recovery(site, target, failure);
         }
         if bindings.is_empty() {
             return Err("from requires at least one explicitly selected source".into());
@@ -434,6 +440,49 @@ impl Graph {
         }
         self.affected_recoveries.insert(name);
         Ok(())
+    }
+
+    /// A recovery over a failed source is still declared for its target. Its
+    /// value is the source's Error, so readers of the target get that cause
+    /// instead of a missing implementation. The source reports the cause.
+    fn declare_failed_recovery(
+        &mut self,
+        site: &ExpressionSite,
+        target: CellId,
+        failure: CellId,
+    ) -> Result<()> {
+        let cause = self
+            .error_message(&failure)?
+            .ok_or("failed from source has no error")?;
+        let origin = crate::context::with(|c| c.store.name_owner(site.location.as_ref()))?;
+        let key = binding_key(&(
+            "failed_recovery",
+            &origin.declared_by,
+            &target,
+            &site.reference,
+        ))?;
+        let cell = complete(CellFormula {
+            operation: Operation::Error(cause),
+            inputs: vec![CellInput::Cell(target), CellInput::Cell(failure)],
+        })?;
+        crate::context::with(|c| {
+            let name = CellNameKey::Project(ProjectName::Binding(key));
+            c.store.cell_check_export(&name, None)?;
+            c.store.cell_put_name(
+                &name,
+                &CellName {
+                    source: None,
+                    cell,
+                    metadata: NameMetadata::new(
+                        origin,
+                        NameProvenance::PhysicalBinding {
+                            kind: crate::storage::bindings::BindingKind::Recovery,
+                            definition: site.location.clone(),
+                        },
+                    ),
+                },
+            )
+        })
     }
 
     fn require_binding_dimension(&self, cell: &CellId, message: &str) -> Result<()> {

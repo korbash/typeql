@@ -307,6 +307,16 @@ impl View<'_> {
             }
         }
         if candidates.is_empty() {
+            // A recovery over a failed source is the target's implementation;
+            // readers get the source's cause.
+            for (target, cause) in store.failed_recoveries()? {
+                let (target_formula, target) = self.load(&target)?;
+                if let Some(source) = set_source(target.value) {
+                    if self.source_key(&source, &target_formula)? == cache {
+                        return Err(cause.into());
+                    }
+                }
+            }
             return Ok(None);
         }
         if candidates.len() != 1 {

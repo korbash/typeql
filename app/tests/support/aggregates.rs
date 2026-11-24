@@ -131,7 +131,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     // The aggregates introduce no declarations for group keys.
     // Pair is explicitly exported, so its name participates in domain rekeying.
     // The cold build loads one fewer SDK module after removing dimensions/schema.
-    counters(&first, 3, 91, 649, 0);
+    counters(&first, 3, 93, 655, 0);
     counters(&changed, 1, 30, 381, 29);
     counters(&changed_key, 1, 40, 514, 36);
     counters(&failed, 1, 30, 416, 30);
@@ -139,8 +139,8 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     assert_eq!(
         first["attempt"]["write_tables"],
         json!({
-            "cells.formulas":90,"cells.refcount":90,"cells.results":90,"cells.users":178,
-            "files":34,"meta":2,"modules":3,"names":71,"names.users":52,
+            "cells.formulas":91,"cells.refcount":91,"cells.results":91,"cells.users":179,
+            "files":34,"meta":2,"modules":3,"names":72,"names.users":53,
             "regions":18,"regions.by_file":18,"scopes":3
         })
     );

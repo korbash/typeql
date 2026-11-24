@@ -161,6 +161,9 @@ impl Evaluator {
         if let Operation::Scope(scope) = &formula.operation {
             return self.select_scope(formula, scope, name, fetch);
         }
+        if let Operation::ImportOptions { import, .. } = &formula.operation {
+            return Self::select_import_options(formula, import, name, fetch);
+        }
         let mut base = formula.clone();
         if let Operation::SourceField { key, .. } = &mut base.operation {
             if let Some(CellInput::Cell(domain)) = base.inputs.first() {

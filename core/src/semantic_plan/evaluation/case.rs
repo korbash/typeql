@@ -173,8 +173,9 @@ fn covers_any(domains: &[Source], source: &Source) -> Result<bool> {
 
 /// Whether an operation reads this input on the same fact as its own value.
 /// Only such inputs inherit a branch's narrowing. Windows, aggregates, images,
-/// top, lookups, filters and every operation not listed here read other facts
-/// or change the source, so their inputs keep their unnarrowed types.
+/// top, lookup tables, filters and every operation not listed here read other
+/// facts or change the source, so their inputs keep their unnarrowed types.
+/// Only the argument of `inverse` is read on the current fact.
 fn current_fact_input(formula: &CellFormula, input: &CellId) -> bool {
     let first = matches!(formula.inputs.first(), Some(CellInput::Cell(cell)) if cell == input);
     let receiver = application_inputs(formula).is_some_and(|(receiver, _)| receiver == input);
@@ -190,6 +191,12 @@ fn current_fact_input(formula: &CellFormula, input: &CellId) -> bool {
         | Operation::Case => true,
         Operation::Call { method, .. } => match method {
             Method::At => receiver,
+            // The lookup argument is evaluated on the current fact; the
+            // inverted metric and its domain range over other facts.
+            Method::Inverse => {
+                !first
+                    && matches!(formula.inputs.get(1), Some(CellInput::Cell(cell)) if cell == input)
+            }
             // Membership targets are populations, not values on the fact.
             Method::Is | Method::IsNot => first,
             Method::Literal

@@ -530,4 +530,111 @@ mod tests {
         });
         fork.command(crate::Transaction::Commit).unwrap();
     }
+
+    fn failed_cell(db: &Store, value: i64, inputs: Vec<CellId>) -> CellId {
+        let cell = db
+            .cell_put(&Formula {
+                operation: crate::storage::cell_operation::Operation::Literal(
+                    crate::storage::cell_operation::Datum::Integer(value),
+                ),
+                inputs: inputs.into_iter().map(Input::Cell).collect(),
+            })
+            .unwrap();
+        db.cell_complete(&cell, &test_result(json!({"error":"failure"})))
+            .unwrap();
+        cell
+    }
+
+    fn report(
+        db: &Store,
+        module: &str,
+        key: &str,
+        cell: CellId,
+        line: u64,
+        subject: DiagnosticSubject,
+    ) {
+        db.cell_bind_error(
+            key,
+            cell,
+            NameMetadata::diagnostic_name(
+                NameOwner::from_module(module),
+                DeclarationLocation {
+                    path: format!("{module}.lua"),
+                    line,
+                }
+                .into(),
+                subject,
+            ),
+        )
+        .unwrap();
+    }
+
+    fn reported(db: &Store) -> Vec<(String, u64)> {
+        db.cell_errors(None)
+            .unwrap()
+            .into_iter()
+            .map(|diagnostic| {
+                assert_eq!(diagnostic.message, "failure");
+                (diagnostic.site.location.path, diagnostic.site.location.line)
+            })
+            .collect()
+    }
+
+    fn site(name: &str) -> DiagnosticSubject {
+        DiagnosticSubject::Site {
+            scope: String::new(),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn an_inherited_site_error_folds_into_its_diagnosed_origin_in_the_module() {
+        let db = Store::memory().unwrap();
+        db.cell_names_begin();
+        let origin = failed_cell(&db, 1, vec![]);
+        let dependent = failed_cell(&db, 2, vec![origin]);
+        report(&db, "model", "origin", origin, 1, site("tuple"));
+        report(&db, "model", "image", dependent, 2, site("image"));
+        let metric = crate::storage::CellNameKey::metric("shop", "score", origin);
+        report(
+            &db,
+            "model",
+            "score",
+            dependent,
+            3,
+            DiagnosticSubject::Name(metric),
+        );
+        report(&db, "reader", "reader", dependent, 1, site("filter"));
+        assert_eq!(
+            reported(&db),
+            [
+                ("model.lua".to_owned(), 1),
+                ("model.lua".to_owned(), 3),
+                ("reader.lua".to_owned(), 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_error_report_skips_inputs_without_a_formula() {
+        let db = Store::memory().unwrap();
+        db.cell_names_begin();
+        let source = failed_cell(&db, 1, vec![]);
+        report(&db, "model", "source", source, 1, site("binding_catalog"));
+        let collected = failed_cell(&db, 2, vec![]);
+        let dependent = failed_cell(&db, 3, vec![collected]);
+        report(&db, "model", "value", dependent, 2, site("value"));
+        db.write(|tx| {
+            tx.open_table(CELLS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .remove(&collected.0)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            reported(&db),
+            [("model.lua".to_owned(), 1), ("model.lua".to_owned(), 2)]
+        );
+    }
 }

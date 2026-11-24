@@ -325,3 +325,36 @@ fn diagnostics_name_the_types_involved() {
         cases.map(|(body, expected)| (body, vec![expected.to_owned()]))
     );
 }
+
+#[test]
+fn case_branch_narrows_only_the_inverse_argument() {
+    // `key` is Integer | Null. A branch narrows the lookup argument on the
+    // current fact; the inverted identity keeps its own domain.
+    let model = rows(
+        r#"
+ns.Row._value = Row.id
+local key = Row:case{{Row.flag, Row.amount}}
+local v = Row:with_namespace(out)
+v.id = Row.id
+v.missing = Row:case{{key:is(nil), Row.id:inverse(key)}}
+v.found = Row:case{{key:is(tq.Integer), Row.id:inverse(key)}}
+v.plain = Row.id:inverse(key)
+return v
+"#,
+    );
+    assert_errors(&model.rebuild(), &[]);
+    let columns = types(&model);
+    assert_eq!(
+        [&columns["missing"], &columns["found"], &columns["plain"]],
+        ["Null", "Null | Row", "Null | Row"]
+    );
+    // On the facts of each branch population the case reads what the lookup
+    // without case reads; outside it the case is null.
+    execute(
+        &model,
+        json!([
+            {"id":1,"missing":null,"found":1,"plain":1},
+            {"id":2,"missing":null,"found":null,"plain":null}
+        ]),
+    );
+}

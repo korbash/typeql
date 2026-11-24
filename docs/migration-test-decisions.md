@@ -4956,3 +4956,45 @@ SQL-фикстура constants показывает компоненты кор�
 - Тексты диагностик с пустыми именами типов (`literal type  is incompatible
   with expected `, `... metric type any|string|atom`) заменены именами типов
   TypeQL в существующих тестах.
+
+### Ревью стопки: граф модуля и диагностики
+
+- `d2_file_namespaces_defaults_and_definition_file`: повторный
+  `tq.set_default_namespace` теперь сообщает пользовательский текст с местом
+  первого вызова (§7.2) вместо Debug-формы ключа проекта.
+- `d3_use_options_only_transform_metrics_and_include_is_explicit`: поставщик
+  объявляет метрику `unused`, потому что `hide={'unused'}` для отсутствующей
+  метрики теперь ошибка с именем метрики и namespace. Проверки видимых имён не
+  менялись; ошибки опций проверяет
+  `module_diagnostics::use_options_name_only_existing_metrics`.
+- Свёртка каскадов в `cell_errors` больше не опирается на имена сайтов
+  `binding_catalog`/`binding_source`: выражение, чья ошибка унаследована через
+  входы от другой диагностированной ячейки того же файла, не даёт второй
+  диагностики. Метрика с ошибкой собственной формулы сохраняет свою
+  диагностику (правило литерала Time); метрика на ошибочном домене и проверка
+  её семейства сворачиваются так же, как выражения. Проверяют `storage::cells::tests::an_inherited_site_error_folds_into_its_diagnosed_origin_in_the_module`,
+  `storage::cells::tests::the_error_report_skips_inputs_without_a_formula` и
+  `module_diagnostics::one_cause_is_reported_once_at_its_origin`.
+- Метрика на домене с ошибкой публикуется с ошибочным значением (имя,
+  переход, проверка дубликатов, исходная причина у читателей), но в файле
+  домена отдельной диагностики не даёт: причина остаётся одной диагностикой
+  у домена.
+- `aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execution`:
+  `tq.use('out',{only={'total'}})` получает ячейку проверки имён опций, поэтому
+  первая сборка создаёт 93 ячейки вместо 91 (655 записей вместо 649, 72 имени
+  и 53 пользователя имён вместо 71 и 52). Остальные счётчики не менялись.
+- `saved_type_aliases_format_exact_nullable_and_shortest_union_covers`: после
+  удаления объекта `Good` из namespace он удаляется и из `only`; иначе
+  `tq.use` сообщает об отсутствующем имени. Проверки типов не менялись.
+- `h_two_named_catalogs_with_one_schema_keep_distinct_stable_physical_keys`:
+  `from` над отклонённым каталогом объявляет восстановление с ошибкой
+  источника, поэтому при подсчёте ключей каталогов пропускается привязка
+  этого `from` (строка 6). Проверка единственного ключа и текста дубликата
+  сохранена.
+- `saved_syntax_reaches_graph_users_and_editor_queries_with_the_current_span`:
+  итоговая проверка ожидает пять копий причины вместо восьми. Каждый файл
+  сообщает причину один раз: `bad.lua`, `dynamic.lua`, `forward.lua`,
+  `model.lua` и метрика `mirror` в `reader.lua`. Метрика `following` (читает
+  `mirror` на том же ошибочном домене) и проверки семейств обеих метрик
+  больше не повторяют ту же причину в `reader.lua`. Проверки исходной
+  диагностики, читателей по модулям и восстановления не менялись.

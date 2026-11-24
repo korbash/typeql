@@ -9,6 +9,8 @@ mod saved_lua_contracts;
 mod saved_types;
 #[path = "support/types_sql.rs"]
 mod types_sql;
+#[path = "support/module_diagnostics.rs"]
+mod module_diagnostics;
 #[path = "../examples/support/sql.rs"]
 mod sql_execution;
 use crate::diagnostic_messages::{assert_errors, has_error, messages};
@@ -60,6 +62,12 @@ impl Model {
         serde_json::from_slice(&output.stdout).unwrap()
     }
     fn rpc(&self, method: &str, params: Value) -> Value {
+        let reply = self.rpc_reply(method, params);
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
+    }
+    /// The whole JSON-RPC reply, including an error.
+    fn rpc_reply(&self, method: &str, params: Value) -> Value {
         use std::io::BufReader;
         use std::process::Stdio;
         use typeql_lsp::protocol::{read_message, write_message};
@@ -104,8 +112,7 @@ impl Model {
         };
         let _ = child.kill();
         let _ = child.wait();
-        assert!(reply.get("error").is_none(), "{reply}");
-        reply["result"].clone()
+        reply
     }
     fn save(&self, path: &str, source: &str) -> Value {
         fs::write(self.0.join(path), source).unwrap();
@@ -181,14 +188,14 @@ fn d2_file_namespaces_defaults_and_definition_file() {
     assert!(
         has_error(
             &report,
-            "duplicate export Project(DefaultNamespace(\"demo/model.lua\"))"
+            "the default namespace of demo/model.lua is already set at line 1; tq.set_default_namespace is called once per file"
         ),
         "{report}"
     );
 }
 #[test]
 fn d3_use_options_only_transform_metrics_and_include_is_explicit() {
-    let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.user=tq.dimension();ns.purchase=tq.dimension();ns.purchase:with_namespace(ns):declare('user',ns.user);return true";
+    let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.user=tq.dimension();ns.purchase=tq.dimension();ns.purchase:with_namespace(ns):declare('user',ns.user);ns.purchase:with_namespace(ns):declare('unused',tq.Number);return true";
     for (options, visible) in [
         ("only={'user'}", "user"),
         ("hide={'unused'}", "user"),
@@ -2560,6 +2567,8 @@ end,{identity='id'});return item"#;
         .unwrap()
         .iter()
         .filter(|row| row[0]["value"]["kind"] == "binding")
+        // The from over the rejected catalog declares a failed recovery.
+        .filter(|row| row[2]["metadata"]["definition"]["line"] != 6)
         .map(|row| row[0]["value"]["value"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(keys.len(), 1, "{failed}");

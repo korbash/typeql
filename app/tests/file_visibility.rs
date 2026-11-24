@@ -1042,16 +1042,20 @@ fn saved_type_aliases_format_exact_nullable_and_shortest_union_covers() {
         hover_type(&model, "demo/model.lua", source, "item.narrow").0,
         "A | B"
     );
-    let expanded = source.replace("ns.Good=tq.String|tq.Number|tq.Time", "");
+    let expanded = source
+        .replace("ns.Good=tq.String|tq.Number|tq.Time", "")
+        .replace("'N','Good'", "'N'");
     assert_eq!(model.save("demo/model.lua", &expanded)["errors"], json!([]));
     assert_eq!(
         hover_type(&model, "demo/model.lua", &expanded, "item.nullable").0,
         "A | B | C | N"
     );
-    let covered = source.replace(
-        "ns.Good=tq.String|tq.Number|tq.Time",
-        "ns.AB=tq.String|tq.Number;ns.BC=tq.Number|tq.Time;ns.CD=tq.Time|tq.Duration",
-    );
+    let covered = source
+        .replace(
+            "ns.Good=tq.String|tq.Number|tq.Time",
+            "ns.AB=tq.String|tq.Number;ns.BC=tq.Number|tq.Time;ns.CD=tq.Time|tq.Duration",
+        )
+        .replace("'N','Good'", "'N'");
     assert_eq!(model.save("demo/model.lua", &covered)["errors"], json!([]));
     assert_eq!(
         hover_type(&model, "demo/model.lua", &covered, "item.all").0,

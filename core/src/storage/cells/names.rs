@@ -583,6 +583,39 @@ impl Store {
             }).collect()
     }
 
+    /// Recoveries declared over a failed source: their target and the
+    /// source's cause. They carry no physical contract.
+    pub(crate) fn failed_recoveries(&self) -> Result<Vec<(CellId, String)>> {
+        let mut failed = Vec::new();
+        for (address, name) in self.cell_name_prefix(NameKey::BINDING_PREFIX)? {
+            if !matches!(
+                name.metadata.provenance,
+                NameProvenance::PhysicalBinding {
+                    kind: super::super::bindings::BindingKind::Recovery,
+                    ..
+                }
+            ) || self.cell_declaration_retiring(name.metadata.owner(), &address)
+            {
+                continue;
+            }
+            let crate::semantic_plan::values::Value::Error(cause) =
+                self.cell_result_required(&name.cell)?.value
+            else {
+                continue;
+            };
+            if let Some(Formula {
+                operation: operation::Operation::Error(_),
+                inputs,
+            }) = self.cell_formula(&name.cell)?
+            {
+                if let Some(Input::Cell(target)) = inputs.first() {
+                    failed.push((*target, cause.into_message()));
+                }
+            }
+        }
+        Ok(failed)
+    }
+
     pub(crate) fn cell_put_name(&self, key: &NameKey, value: &Name) -> Result<()> {
         if !(key.builtin() && matches!(value.metadata.provenance, NameProvenance::Builtin { .. })) {
             if let Some(namespace) = key.publication_namespace() {
@@ -1158,20 +1191,16 @@ impl Store {
     }
 
     pub(crate) fn cell_errors(&self, path: Option<&str>) -> Result<Vec<CellDiagnostic>> {
-        fn physical_origin(binding: &Name) -> bool {
-            matches!(
-                binding.metadata.diagnostic_subject(),
-                Some(DiagnosticSubject::Site { name, .. })
-                    if matches!(name.as_str(), "binding_catalog" | "binding_source")
-            )
-        }
-
         let names = self.cell_diagnostic_names(None)?;
-        let mut physical_errors = BTreeMap::<_, BTreeSet<_>>::new();
+        // A file reports one cause once, at the diagnosed operation where it
+        // originates. Dependent expression sites carry the same Error value.
+        // A published name keeps its own diagnostic for an error of its own
+        // formula; a name on a domain failed in the same file does not.
+        let mut reported = BTreeMap::<_, BTreeSet<_>>::new();
         for (_, binding) in &names {
-            if physical_origin(binding) {
-                physical_errors
-                    .entry(binding.metadata.owner())
+            if let Some(site) = binding.metadata.diagnostic() {
+                reported
+                    .entry(site.location.path.clone())
                     .or_default()
                     .insert(binding.cell);
             }
@@ -1184,17 +1213,15 @@ impl Store {
             if path.is_some_and(|path| site.location.path != path) {
                 continue;
             }
-            if !physical_origin(binding)
-                && !matches!(
-                    binding.metadata.diagnostic_subject(),
-                    Some(DiagnosticSubject::Name(_))
-                )
+            let named = matches!(
+                binding.metadata.diagnostic_subject(),
+                Some(DiagnosticSubject::Name(_))
+            );
+            if (!named || self.cell_domain_failed(&binding.cell)?)
+                && self
+                    .cell_inherits_reported_error(&binding.cell, &reported[&site.location.path])?
             {
-                if let Some(origins) = physical_errors.get(binding.metadata.owner()) {
-                    if self.cell_inherits_physical_error(&binding.cell, origins)? {
-                        continue;
-                    }
-                }
+                continue;
             }
             diagnostics.insert(CellDiagnostic {
                 site,
@@ -1216,10 +1243,49 @@ impl Store {
         Ok(diagnostics.into_iter().collect())
     }
 
-    fn cell_inherits_physical_error(
+    /// Whether a declaration's Error is the Error of its declaration domain,
+    /// directly or through the family validation of such a declaration.
+    fn cell_domain_failed(&self, cell: &CellId) -> Result<bool> {
+        use crate::semantic_plan::values::Value;
+        let Value::Error(cause) = self.cell_result_required(cell)?.value else {
+            return Ok(false);
+        };
+        let Some(formula) = self.cell_formula(cell)? else {
+            return Ok(false);
+        };
+        let failed = |input: &CellId| -> Result<bool> {
+            Ok(self.cell_result(input)?.is_some_and(
+                |result| matches!(result.value, Value::Error(ref input) if input == &cause),
+            ))
+        };
+        match formula.operation {
+            operation::Operation::Formula { .. }
+            | operation::Operation::SourceField { .. }
+            | operation::Operation::DisplayFormula => match formula.inputs.first() {
+                Some(Input::Cell(domain)) => failed(domain),
+                _ => Ok(false),
+            },
+            operation::Operation::MetricFamily { .. } => {
+                for input in &formula.inputs {
+                    if let Input::Cell(candidate) = input {
+                        if failed(candidate)? && self.cell_domain_failed(candidate)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Whether the Error of `cell` reaches another reported cell through
+    /// inputs with the same cause. A collected input without a formula ends
+    /// that path; it cannot fail the whole report.
+    fn cell_inherits_reported_error(
         &self,
         cell: &CellId,
-        origins: &BTreeSet<CellId>,
+        reported: &BTreeSet<CellId>,
     ) -> Result<bool> {
         use crate::semantic_plan::values::Value;
         let Value::Error(cause) = self.cell_result_required(cell)?.value else {
@@ -1231,13 +1297,17 @@ impl Store {
             if !seen.insert(input) {
                 continue;
             }
-            if input != *cell && origins.contains(&input) {
+            if input != *cell && reported.contains(&input) {
                 return Ok(true);
             }
-            let formula = self.cell_formula(&input)?.ok_or("diagnostic without an original formula")?;
+            let Some(formula) = self.cell_formula(&input)? else {
+                continue;
+            };
             for dependency in formula.inputs {
                 if let Input::Cell(id) = dependency {
-                    if matches!(self.cell_result_required(&id)?.value, Value::Error(ref prev) if prev == &cause) {
+                    if self.cell_result(&id)?.is_some_and(
+                        |result| matches!(result.value, Value::Error(ref prev) if prev == &cause),
+                    ) {
                         pending.push(id);
                     }
                 }

@@ -71,7 +71,13 @@ impl Graph {
             CellInput::Name(key) => AddressValue::Published { key, cell: domain },
             CellInput::Cell(cell) => AddressValue::Cell(cell),
         };
-        if self.error_message(&domain)?.is_some() {
+        // A publication with an explicit namespace keeps its name and
+        // diagnostic; its value carries the original cause of the domain.
+        // Without one, an invalid receiver cannot tell a local field from a
+        // publication, and the domain already reports the cause.
+        if self.error_message(&domain)?.is_some()
+            && (declaration.name == "_value" || declaration.namespace.is_none())
+        {
             self.values.insert(reference, preserve.clone());
             self.values.insert(next, preserve);
             return Ok(());
@@ -190,9 +196,12 @@ impl Graph {
                 return Err("cannot publish through a namespace view".into());
             }
             let domain = self.syntax_cell(domain)?;
+            let failed_domain = self.error_message(&domain)?.is_some();
             let domain_key = match crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
             {
                 Some(owner) => owner.key()?,
+                // The failed domain cell is the exact key of this declaration.
+                None if failed_domain => domain,
                 None if field => return Err("metric domain must be a dimension".into()),
                 None => return Err("metric receiver must be a dimension".into()),
             };
