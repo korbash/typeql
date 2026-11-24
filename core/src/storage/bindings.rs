@@ -358,6 +358,32 @@ pub(crate) struct InverseField {
     pub decoded: CellId,
 }
 
+/// A lookup a decoder needs from another implementation.
+enum DecoderLookup {
+    /// `Metric:inverse(key)`: the implementation that decodes the key.
+    Inverse(CellId),
+    /// A declared property of a fact found by `inverse`.
+    Property(CellId),
+}
+
+fn ambiguous_implementations(
+    binding: &str,
+    selected: Vec<InverseBinding>,
+    message: String,
+) -> crate::CoreError {
+    crate::error::SemanticError::new(
+        crate::error::SemanticErrorKind::AmbiguousPhysicalImplementation {
+            binding: binding.into(),
+            candidates: selected
+                .into_iter()
+                .map(|implementation| implementation.binding)
+                .collect(),
+        },
+        message,
+    )
+    .into()
+}
+
 pub(crate) fn inverse_ambiguity(error: &crate::CoreError) -> Option<(&str, &BTreeSet<String>)> {
     use crate::error::SemanticErrorKind::AmbiguousPhysicalImplementation;
     match error {
@@ -541,6 +567,23 @@ impl Store {
             .collect()
     }
 
+    /// Every current binding of one kind, including those whose root failed,
+    /// with that cause.
+    pub(crate) fn bindings_with_causes(
+        &self,
+        kind: BindingKind,
+    ) -> Result<Vec<(String, PhysicalBinding, Option<crate::CoreError>)>> {
+        self.binding_keys_with_causes(kind)?
+            .into_iter()
+            .map(|(key, cause)| {
+                let binding = self
+                    .physical_binding(&key)?
+                    .ok_or("published binding has no physical contract")?;
+                Ok((key, binding, cause))
+            })
+            .collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn physical_bindings(&self) -> Result<Vec<(String, PhysicalBinding)>> {
         read!(self, tx, {
@@ -614,8 +657,32 @@ impl Store {
         function: &CellId,
     ) -> Result<InverseBinding> {
         self.physical_inverse_among(binding, scope, function, |key| {
-            self.physical_is_published(key)
+            self.physical_is_declared(key)
         })
+    }
+
+    /// A current binding, valid or not. An invalid implementation remains a
+    /// candidate and reports its own cause when it is selected.
+    pub(crate) fn physical_is_declared(&self, binding: &str) -> Result<bool> {
+        let key = CellNameKey::Project(ProjectName::Binding(binding.into()));
+        Ok(self.cell_get_name(&key)?.is_some_and(|candidate| {
+            !self.cell_declaration_retiring(candidate.metadata.owner(), &key)
+        }))
+    }
+
+    /// A selected source must still be declared; an invalid one reports its cause.
+    fn physical_require_source(&self, binding: &str) -> Result<()> {
+        let key = CellNameKey::Project(ProjectName::Binding(binding.into()));
+        let Some(candidate) = self
+            .cell_get_name(&key)?
+            .filter(|candidate| !self.cell_declaration_retiring(candidate.metadata.owner(), &key))
+        else {
+            return Err("selected physical source no longer exists".into());
+        };
+        if let Value::Error(cause) = self.cell_result_required(&candidate.cell)?.value {
+            return Err(cause.into());
+        }
+        Ok(())
     }
 
     fn physical_inverse_among(
@@ -625,6 +692,75 @@ impl Store {
         function: &CellId,
         available: impl Fn(&str) -> Result<bool>,
     ) -> Result<InverseBinding> {
+        let mut selected =
+            self.physical_implementations(binding, scope, function, true, available)?;
+        match selected.len() {
+            0 => Err("inverse lookup needs an explicitly selected physical implementation".into()),
+            1 => self.physical_valid_implementation(selected.pop().expect("one implementation")),
+            _ => Err(ambiguous_implementations(
+                binding,
+                selected,
+                "ambiguous physical implementations for inverse lookup".into(),
+            )),
+        }
+    }
+
+    /// The implementation of a declared property read on a fact found by
+    /// `inverse` in a decoder: exactly one decoder among the selected sources.
+    fn physical_property_among(
+        &self,
+        binding: &str,
+        scope: &Recovery,
+        function: &CellId,
+        available: impl Fn(&str) -> Result<bool>,
+    ) -> Result<InverseBinding> {
+        let name = match self
+            .cell_formula(function)?
+            .map(|formula| formula.operation)
+        {
+            Some(Operation::SourceField { key, .. }) => key.name,
+            _ => {
+                return Err(crate::CoreError::Internal(
+                    "property read is not a declared property".into(),
+                ))
+            }
+        };
+        let mut selected =
+            self.physical_implementations(binding, scope, function, false, available)?;
+        match selected.len() {
+            0 => Err(format!(
+                "property {name} of an inverse fact needs an explicitly selected physical implementation"
+            )
+            .into()),
+            1 => self.physical_valid_implementation(selected.pop().expect("one implementation")),
+            _ => Err(ambiguous_implementations(
+                binding,
+                selected,
+                format!("ambiguous physical implementations for property {name} of an inverse fact"),
+            )),
+        }
+    }
+
+    fn physical_valid_implementation(&self, selected: InverseBinding) -> Result<InverseBinding> {
+        let key = CellNameKey::Project(ProjectName::Binding(selected.binding.clone()));
+        if let Some(candidate) = self.cell_get_name(&key)? {
+            if let Value::Error(cause) = self.cell_result_required(&candidate.cell)?.value {
+                return Err(cause.into());
+            }
+        }
+        Ok(selected)
+    }
+
+    /// Recoveries that decode `function` for its exact domain from sources
+    /// selected by `scope`.
+    fn physical_implementations(
+        &self,
+        binding: &str,
+        scope: &Recovery,
+        function: &CellId,
+        invertible: bool,
+        available: impl Fn(&str) -> Result<bool>,
+    ) -> Result<Vec<InverseBinding>> {
         let mut fetch = |id: &CellId| {
             Ok((
                 self.cell_formula(id)?
@@ -643,7 +779,7 @@ impl Store {
             let Value::Metric(plan) = value.value else {
                 return Err("inverse lookup requires a metric".into());
             };
-            if !plan.unique || plan.properties.nullable {
+            if invertible && (!plan.unique || plan.properties.nullable) {
                 return Err("inverse lookup requires a nonnull invertible key".into());
             }
             match (formula.operation, plan.expression) {
@@ -719,28 +855,14 @@ impl Store {
                 });
             }
         }
-        match selected.len() {
-            0 => Err("inverse lookup needs an explicitly selected physical implementation".into()),
-            1 => Ok(selected.pop().expect("one selected implementation")),
-            _ => Err(crate::error::SemanticError::new(
-                crate::error::SemanticErrorKind::AmbiguousPhysicalImplementation {
-                    binding: binding.into(),
-                    candidates: selected
-                        .into_iter()
-                        .map(|implementation| implementation.binding)
-                        .collect(),
-                },
-                "ambiguous physical implementations for inverse lookup".into(),
-            )
-            .into()),
-        }
+        Ok(selected)
     }
 
     fn physical_decoder_lookups(
         &self,
         scope: &Recovery,
         mut pending: Vec<CellId>,
-    ) -> Result<Vec<CellId>> {
+    ) -> Result<Vec<DecoderLookup>> {
         let mut seen = BTreeSet::new();
         let mut lookups = Vec::new();
         while let Some(cell) = pending.pop() {
@@ -777,7 +899,16 @@ impl Store {
                     else {
                         continue;
                     };
-                    lookups.push(function);
+                    lookups.push(DecoderLookup::Inverse(function));
+                    pending.push(receiver);
+                }
+                Operation::Member(_) if self.inverse_fact_property(&formula)?.is_some() => {
+                    let (receiver, function) = self
+                        .inverse_fact_property(&formula)?
+                        .expect("checked property read");
+                    // The property comes from its own implementation; the
+                    // inverse that found the fact is validated as usual.
+                    lookups.push(DecoderLookup::Property(function));
                     pending.push(receiver);
                 }
                 Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_) => {}
@@ -790,18 +921,58 @@ impl Store {
         Ok(lookups)
     }
 
+    /// `fact.property` where the fact is the result of `inverse` and the
+    /// selected metric is a declared property: (receiver, property).
+    fn inverse_fact_property(&self, formula: &CellFormula) -> Result<Option<(CellId, CellId)>> {
+        let (Some(CellInput::Cell(receiver)), Some(CellInput::Cell(function))) =
+            (formula.inputs.first(), formula.inputs.get(1))
+        else {
+            return Ok(None);
+        };
+        let is = |cell: &CellId, test: fn(&Operation) -> bool| -> Result<bool> {
+            Ok(self
+                .cell_formula(cell)?
+                .is_some_and(|formula| test(&formula.operation)))
+        };
+        Ok((is(function, |operation| {
+            matches!(operation, Operation::SourceField { .. })
+        })? && is(receiver, |operation| {
+            matches!(
+                operation,
+                Operation::Call {
+                    method: Method::Inverse,
+                    ..
+                }
+            )
+        })?)
+        .then_some((*receiver, *function)))
+    }
+
     fn physical_validate_lookups(
         &self,
         binding: &str,
         scope: &Recovery,
-        functions: Vec<CellId>,
+        lookups: Vec<DecoderLookup>,
         available: &impl Fn(&str) -> Result<bool>,
         active: &mut BTreeSet<(String, CellId)>,
         validated: &mut BTreeSet<(String, CellId)>,
     ) -> Result<RecoveryCheck> {
         let mut check = RecoveryCheck::default();
-        for function in functions {
-            let selected = match self.physical_inverse_among(binding, scope, &function, available) {
+        // A property read needs the fact first: report a missing or invalid
+        // inverse before the property read on its result.
+        let (inverses, properties): (Vec<_>, Vec<_>) = lookups
+            .into_iter()
+            .partition(|lookup| matches!(lookup, DecoderLookup::Inverse(_)));
+        for lookup in inverses.into_iter().chain(properties) {
+            let selected = match lookup {
+                DecoderLookup::Inverse(function) => {
+                    self.physical_inverse_among(binding, scope, &function, available)
+                }
+                DecoderLookup::Property(function) => {
+                    self.physical_property_among(binding, scope, &function, available)
+                }
+            };
+            let selected = match selected {
                 Err(error) if inverse_ambiguity(&error).is_some() => {
                     check.ambiguities.push(error);
                     continue;
@@ -818,7 +989,7 @@ impl Store {
             if !active.insert(request.clone()) {
                 return Err("cycle in physical implementation without a terminal read".into());
             }
-            let functions = self.physical_decoder_lookups(
+            let lookups = self.physical_decoder_lookups(
                 &selected.recovery,
                 vec![
                     selected.recovery.decoded.cell(self)?,
@@ -829,7 +1000,7 @@ impl Store {
             let result = self.physical_validate_lookups(
                 &selected.binding,
                 &selected.recovery,
-                functions,
+                lookups,
                 available,
                 active,
                 validated,
@@ -853,9 +1024,7 @@ impl Store {
 
     pub(crate) fn physical_validate_decoder_inputs(&self, recovery: &Recovery) -> Result<()> {
         for source in recovery.sources.values() {
-            if !self.physical_is_published(source)? {
-                return Err("selected physical source no longer exists".into());
-            }
+            self.physical_require_source(source)?;
         }
         self.physical_decoder_lookups(recovery, self.recovery_decoder_cells(recovery)?)?;
         Ok(())

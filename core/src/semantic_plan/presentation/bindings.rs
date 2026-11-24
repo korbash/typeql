@@ -306,6 +306,16 @@ impl View<'_> {
                 }
             }
         }
+        // A decoder reads a property only through an implementation over its
+        // own selected sources; validation proved exactly one of them.
+        if let (true, Some((_, scope))) = (candidates.len() > 1, &self.decoder_scope) {
+            candidates.retain(|(_, recovery): &(String, Recovery)| {
+                recovery
+                    .sources
+                    .values()
+                    .all(|read| scope.sources.values().any(|selected| selected == read))
+            });
+        }
         if candidates.is_empty() {
             // A recovery over a failed source is the target's implementation;
             // readers get the source's cause.

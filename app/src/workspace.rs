@@ -132,8 +132,20 @@ impl Workspace {
                 "SDK executable, Lua and native resources must come from the same version".into(),
             );
         }
-        if metadata["development"] == false {
+        let development = metadata["development"].as_bool().ok_or_else(|| {
+            format!(
+                "SDK manifest {} has no development flag; reinstall the complete package",
+                path.display()
+            )
+        })?;
+        if !development {
             use sha2::{Digest, Sha256};
+            if !metadata["revision"].is_string() {
+                return Err(format!(
+                    "SDK manifest {} has no revision; reinstall the complete package",
+                    path.display()
+                ));
+            }
             let sums: std::collections::BTreeMap<String, String> = serde_json::from_slice(
                 &fs::read(self.library.join("checksums.json"))
                     .map_err(|e| format!("SDK checksums: {e}"))?,
@@ -163,6 +175,9 @@ impl Workspace {
             let pinned: serde_json::Value =
                 serde_json::from_slice(&fs::read(lock).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
+            if !pinned["revision"].is_string() {
+                return Err("typeql.lock has no SDK revision; run typeql lock".into());
+            }
             if pinned["version"] != metadata["version"]
                 || pinned["revision"] != metadata["revision"]
             {
@@ -417,6 +432,60 @@ mod tests {
             "Installed SDK does not match typeql.lock; install its pinned revision or select a development checkout in typeql.local.json"
         );
         fs::write(root.join("typeql.local.json"), r#"{"library":"."}"#).unwrap();
+        workspace.verify().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn manifest_and_lock_without_their_keys_are_rejected() {
+        use serde_json::json;
+        let root = std::env::temp_dir().join(format!("typeql-keys-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("typeql.json"), r#"{"library":"."}"#).unwrap();
+        fs::write(root.join("checksums.json"), "{}").unwrap();
+        let workspace = Workspace::load(&root).unwrap();
+        let manifest = workspace.library.join("sdk.json");
+        let base = json!({"version":env!("CARGO_PKG_VERSION"),"abi":crate::lua_worker::ABI});
+        let write_manifest = |fields: serde_json::Value| {
+            let mut value = base.clone();
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            fs::write(&manifest, value.to_string()).unwrap();
+        };
+        // Without the flag, checksum verification must not be skipped.
+        write_manifest(json!({"revision":"abc"}));
+        assert_eq!(
+            workspace.verify().unwrap_err(),
+            format!(
+                "SDK manifest {} has no development flag; reinstall the complete package",
+                manifest.display()
+            )
+        );
+        write_manifest(json!({"development":false}));
+        assert_eq!(
+            workspace.verify().unwrap_err(),
+            format!(
+                "SDK manifest {} has no revision; reinstall the complete package",
+                manifest.display()
+            )
+        );
+        // An installed package and a lock without revisions must not match.
+        write_manifest(json!({"development":false,"revision":"abc"}));
+        fs::write(
+            root.join("typeql.lock"),
+            json!({"version":env!("CARGO_PKG_VERSION")}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            workspace.verify().unwrap_err(),
+            "typeql.lock has no SDK revision; run typeql lock"
+        );
+        fs::write(
+            root.join("typeql.lock"),
+            json!({"version":env!("CARGO_PKG_VERSION"),"revision":"abc"}).to_string(),
+        )
+        .unwrap();
         workspace.verify().unwrap();
         fs::remove_dir_all(root).unwrap();
     }

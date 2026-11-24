@@ -4998,3 +4998,12 @@ SQL-фикстура constants показывает компоненты кор�
   `mirror` на том же ошибочном домене) и проверки семейств обеих метрик
   больше не повторяют ту же причину в `reader.lua`. Проверки исходной
   диагностики, читателей по модулям и восстановления не менялись.
+
+### Ревью стопки: хост, привязки, установка
+
+- `module_graph::tests::invalid_materialized_columns_leave_the_saved_schema_readable`
+  и `declarations_api::invalid_physical_column_is_diagnosed_reactively_without_hiding_other_tables`:
+  `schema` больше не опускает таблицу с ошибкой, а перечисляет её как
+  `{"schema","table","skipped":<причина>}` рядом с читаемыми таблицами.
+  Ожидания дополнены этой записью; проверки читаемых таблиц и диагностик не
+  менялись.

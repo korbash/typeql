@@ -370,8 +370,31 @@ fn inspect_model(
 pub struct SchemaTable {
     table: String,
     schema: String,
-    name: String,
-    fields: Vec<SchemaField>,
+    #[serde(flatten)]
+    content: SchemaContent,
+}
+
+/// A readable table lists its fields; a table whose binding or contract is
+/// invalid is reported with its cause instead of failing the whole schema.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+enum SchemaContent {
+    Fields {
+        name: String,
+        fields: Vec<SchemaField>,
+    },
+    Skipped {
+        skipped: String,
+    },
+}
+
+impl SchemaContent {
+    fn name(&self) -> &str {
+        match self {
+            Self::Fields { name, .. } => name,
+            Self::Skipped { .. } => "",
+        }
+    }
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -388,82 +411,101 @@ struct SchemaField {
 }
 
 pub(crate) fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreError> {
-    use crate::{
-        semantic_plan::{
-            identity::BuiltinKind,
-            values::{StaticType, Value as OwnedValue},
-            Type,
-        },
-        storage::bindings::{columns, BindingKind, Contract},
-        type_presentation,
-    };
-    let null = Type::builtin(BuiltinKind::Null);
+    use crate::storage::bindings::{BindingKind, Contract};
     let mut tables = Vec::new();
     let mut evaluator = crate::module_graph::cell_evaluator()?;
-    for (_, binding) in store.published_bindings(BindingKind::Table)? {
+    for (_, binding, cause) in store.bindings_with_causes(BindingKind::Table)? {
         let Contract::Representation(rep) = binding.contract else {
             continue;
         };
         let Some((database, table)) = rep.storage.table() else {
             continue;
         };
-        let StaticType::Set(domain) = store.cell_result_required(&rep.domain.cell(store)?)?.r#type
-        else {
-            return Err("physical representation has no dimension type".into());
+        let read = match cause {
+            Some(cause) => Err(cause),
+            None => schema_fields(store, &mut evaluator, &rep),
         };
-        let selection = rep.selection.cell(store)?;
-        let formula = store
-            .cell_formula(&selection)?
-            .ok_or("missing physical selection")?;
-        let decision = evaluator.select_decision(
-            &formula,
-            |key| store.cell_selector_bindings(key),
-            |id| {
-                let formula = store
-                    .cell_formula(id)?
-                    .ok_or("missing physical selection input")?;
-                Ok((formula, store.cell_result_required(id)?))
+        let content = match read {
+            Ok((name, fields)) => SchemaContent::Fields { name, fields },
+            Err(error) if error.invalidates_command() => return Err(error),
+            Err(error) => SchemaContent::Skipped {
+                skipped: error.to_string(),
             },
-        )?;
-        let metrics = columns(store, &selection)?;
-        if metrics.len() != decision.names.len() {
-            return Err("physical selection is missing column bindings".into());
-        }
-        let mut fields = Vec::new();
-        for ((name, cell), (key, selected)) in metrics.into_iter().zip(decision.names) {
-            let binding = store
-                .cell_get_name(&key)?
-                .into_iter()
-                .find(|binding| binding.cell == cell && selected == cell)
-                .ok_or("missing selected physical column")?;
-            let result = store.cell_result_required(&cell)?;
-            let (OwnedValue::Metric(plan), StaticType::Metric(dtype)) =
-                (result.value, result.r#type)
-            else {
-                return Err("physical column must be a metric".into());
-            };
-            let data_type = crate::semantics::scalar(&dtype.result, &null, false)?.dtype;
-            fields.push(SchemaField {
-                column: name.to_uppercase(),
-                name,
-                kind: dtype.result.storage_kind()?.as_str().into(),
-                r#type: type_presentation::owned(&data_type, &[])?.name.clone(),
-                returns: type_presentation::owned(&dtype.result, &[])?.name.clone(),
-                nullable: plan.properties.nullable,
-                unique: plan.unique,
-                doc: binding.metadata.doc().map(str::to_owned),
-            });
-        }
-        let name = type_presentation::owned(&domain, &[])?.name.clone();
+        };
         tables.push(SchemaTable {
             table: table.into(),
             schema: database.into(),
-            name,
-            fields,
+            content,
         });
     }
-    tables.sort_by(|a, b| (&a.table, &a.schema, &a.name).cmp(&(&b.table, &b.schema, &b.name)));
+    tables.sort_by(|a, b| {
+        (&a.table, &a.schema, a.content.name()).cmp(&(&b.table, &b.schema, b.content.name()))
+    });
     Ok(tables)
+}
+
+fn schema_fields(
+    store: &Store,
+    evaluator: &mut crate::semantic_plan::evaluation::Evaluator,
+    rep: &crate::storage::bindings::Representation,
+) -> Result<(String, Vec<SchemaField>), CoreError> {
+    use crate::{
+        semantic_plan::{
+            identity::BuiltinKind,
+            values::{StaticType, Value as OwnedValue},
+            Type,
+        },
+        storage::bindings::columns,
+        type_presentation,
+    };
+    let null = Type::builtin(BuiltinKind::Null);
+    let StaticType::Set(domain) = store.cell_result_required(&rep.domain.cell(store)?)?.r#type
+    else {
+        return Err("physical representation has no dimension type".into());
+    };
+    let selection = rep.selection.cell(store)?;
+    let formula = store
+        .cell_formula(&selection)?
+        .ok_or("missing physical selection")?;
+    let decision = evaluator.select_decision(
+        &formula,
+        |key| store.cell_selector_bindings(key),
+        |id| {
+            let formula = store
+                .cell_formula(id)?
+                .ok_or("missing physical selection input")?;
+            Ok((formula, store.cell_result_required(id)?))
+        },
+    )?;
+    let metrics = columns(store, &selection)?;
+    if metrics.len() != decision.names.len() {
+        return Err("physical selection is missing column bindings".into());
+    }
+    let mut fields = Vec::new();
+    for ((name, cell), (key, selected)) in metrics.into_iter().zip(decision.names) {
+        let binding = store
+            .cell_get_name(&key)?
+            .into_iter()
+            .find(|binding| binding.cell == cell && selected == cell)
+            .ok_or("missing selected physical column")?;
+        let result = store.cell_result_required(&cell)?;
+        let (OwnedValue::Metric(plan), StaticType::Metric(dtype)) = (result.value, result.r#type)
+        else {
+            return Err("physical column must be a metric".into());
+        };
+        let data_type = crate::semantics::scalar(&dtype.result, &null, false)?.dtype;
+        fields.push(SchemaField {
+            column: name.to_uppercase(),
+            name,
+            kind: dtype.result.storage_kind()?.as_str().into(),
+            r#type: type_presentation::owned(&data_type, &[])?.name.clone(),
+            returns: type_presentation::owned(&dtype.result, &[])?.name.clone(),
+            nullable: plan.properties.nullable,
+            unique: plan.unique,
+            doc: binding.metadata.doc().map(str::to_owned),
+        });
+    }
+    Ok((type_presentation::owned(&domain, &[])?.name.clone(), fields))
 }
 
 /// A projection of the current saved Name/Cell. No SDK object restoration,

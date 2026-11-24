@@ -185,6 +185,43 @@ fn repeated_binding_preserves_references_but_executor_rebind_resets_them() {
     drop(host);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn begin_rejects_a_preserved_binding_after_another_session_used_the_context() {
+    let (root, host) = fixture();
+    let mut first = Client::new(&host);
+    // The second binding keeps the Lua references of the first one.
+    assert!(
+        !host
+            .bind(first.session, true)
+            .recv()
+            .unwrap()
+            .unwrap()
+            .reset
+    );
+    // Before the first session begins, another session replaces the context.
+    let mut second = Client::new(&host);
+    second.command("begin");
+    second.command("commit");
+    let begin = first.call(json!({"operation":"storage","method":"begin"}));
+    assert!(!begin.ok);
+    assert_eq!(
+        begin.error.unwrap().message,
+        "engine context changed after binding; bind the engine again"
+    );
+    // A fresh binding discards the stale references and can begin.
+    assert!(
+        host.bind(first.session, true)
+            .recv()
+            .unwrap()
+            .unwrap()
+            .reset
+    );
+    first.command("begin");
+    first.command("abort");
+    drop((first, second, host));
+    std::fs::remove_dir_all(root).unwrap();
+}
 #[test]
 fn disconnected_writer_aborts_and_unblocks_another_session() {
     let (root, host) = fixture();

@@ -249,7 +249,9 @@ Name. Use a returned filtered dimension to inspect a subset. The legacy
 directory; model modules and runtime data still use the resolved project root.
 
 The schema commands consume explicit declarations/catalogs. They do not connect
-to a database to generate models. Test modules register `describe`/`it` callbacks;
+to a database to generate models. `typeql schema` lists each saved table with its
+fields; a table whose binding is invalid is listed with `skipped` and its cause.
+Test modules register `describe`/`it` callbacks;
 Rust owns execution/reporting and isolates each module in a fresh Lua process.
 SQL fixtures return named groups `{project,tables,queries,rows,expected,bindings}`; Rust
 exports metadata/SQL and checks seeded results. Optional `bindings` maps SQL

@@ -144,6 +144,9 @@ struct OwnedEngine {
     owner: Option<u64>,
     retired: bool,
     executor_session: Option<u64>,
+    /// Changes whenever Lua references into the context become invalid: the
+    /// context is replaced or another executor uses it.
+    context_generation: u64,
     script_previous_inputs: Option<Option<EngineInputs>>,
 }
 
@@ -159,8 +162,16 @@ impl OwnedEngine {
         let (result, preserved) = self.engine.track_context(run);
         if !preserved {
             self.executor_session = None;
+            self.context_generation += 1;
         }
         result
+    }
+
+    fn set_executor(&mut self, session: Option<u64>) {
+        if self.executor_session != session {
+            self.executor_session = session;
+            self.context_generation += 1;
+        }
     }
 
     fn restore_script_inputs(&mut self) {
@@ -170,8 +181,16 @@ impl OwnedEngine {
     }
 }
 
+/// The context generation a bound executor was told about and whether that
+/// binding told it to discard its references.
+struct Binding {
+    generation: u64,
+    reset: bool,
+}
+
 struct Session {
     engine: Option<u64>,
+    binding: Option<Binding>,
     builder: bool,
     script: Option<ScriptEnvironment>,
     handshake: bool,
@@ -266,6 +285,7 @@ impl State {
             let engine = self.engines.get_mut(&1).unwrap();
             Self::start_saved_script(engine, session, inputs, self.snapshot.clone())?;
             let entry = self.sessions.get_mut(&session).unwrap();
+            entry.binding = None;
             entry.engine = Some(1);
             entry.script = Some(environment);
             return Ok(1);
@@ -282,6 +302,7 @@ impl State {
                 owner: None,
                 retired: true,
                 executor_session: None,
+                context_generation: 0,
                 script_previous_inputs: None,
             },
         );
@@ -297,7 +318,7 @@ impl State {
         snapshot: crate::inputs::Snapshot,
     ) -> Result<(), CoreError> {
         engine.owner = Some(session);
-        engine.executor_session = Some(session);
+        engine.set_executor(Some(session));
         engine.command(Transaction::Begin)?;
         engine.script_previous_inputs = Some(engine.engine.replace_explicit_inputs(None));
         engine.engine.configure_command(inputs, snapshot)
@@ -457,6 +478,7 @@ impl State {
                 owner: None,
                 retired: false,
                 executor_session: None,
+                context_generation: 0,
                 script_previous_inputs: None,
             },
         );
@@ -497,6 +519,7 @@ impl State {
             session,
             Session {
                 engine: None,
+                binding: None,
                 builder: false,
                 script: None,
                 handshake: false,
@@ -558,7 +581,8 @@ impl State {
     fn recover_engine(engine: &mut OwnedEngine) {
         engine.restore_script_inputs();
         engine.owner = None;
-        engine.executor_session = None;
+        engine.set_executor(None);
+        engine.context_generation += 1;
         if let Err(error) = guard(|| engine.with_engine(Engine::recover_command)) {
             eprintln!("typeql: cannot recover interrupted engine command: {error}");
         }
@@ -578,11 +602,24 @@ impl State {
             .ok_or("engine session disconnected")?;
         let saved = self.engines.get_mut(&1).unwrap();
         let reset = saved.executor_session != Some(session);
-        saved.executor_session = Some(session);
+        saved.set_executor(Some(session));
+        entry.binding = Some(Binding {
+            generation: saved.context_generation,
+            reset,
+        });
         entry.engine = Some(1);
         entry.builder = builder;
         entry.script = None;
         Ok(EngineBinding { engine: 1, reset })
+    }
+
+    /// A begun command makes its session the executor whose references the
+    /// context now carries.
+    fn claim_context(engine: &mut OwnedEngine, entry: &mut Session, session: u64) {
+        engine.set_executor(Some(session));
+        if let Some(binding) = &mut entry.binding {
+            binding.generation = engine.context_generation;
+        }
     }
 
     fn start_rebuild(&mut self) -> Result<(), String> {
@@ -1047,6 +1084,16 @@ impl State {
             if script.is_some() && entry.script.is_none() {
                 return Err("script execution context requires a script session".into());
             }
+            // A binding that kept its references is valid only for the context
+            // it was bound to; another session or a refresh may have replaced it.
+            let bound = engine_id == 1 && command == Transaction::Begin && entry.script.is_none();
+            if bound
+                && entry.binding.as_ref().is_some_and(|binding| {
+                    !binding.reset && binding.generation != engine.context_generation
+                })
+            {
+                return Err("engine context changed after binding; bind the engine again".into());
+            }
             if engine_id == 1 && self.rebuilding {
                 if command != Transaction::Begin && engine.owner != Some(session) {
                     return Err("command belongs to another session".into());
@@ -1055,7 +1102,10 @@ impl State {
                     return Err("saved rebuild requires the builder session".into());
                 }
                 match command {
-                    Transaction::Begin => engine.owner = Some(session),
+                    Transaction::Begin => {
+                        engine.owner = Some(session);
+                        Self::claim_context(engine, entry, session);
+                    }
                     Transaction::Commit => {
                         engine.owner = None;
                     }
@@ -1111,8 +1161,10 @@ impl State {
                     let _ = engine.command(Transaction::Abort);
                     engine.restore_script_inputs();
                     engine.owner = None;
-                    engine.executor_session = None;
+                    engine.set_executor(None);
                     entry.aborted = true;
+                } else if bound && result.is_ok() {
+                    Self::claim_context(engine, entry, session);
                 }
             } else {
                 if result.is_err() && !finish_transient_command {

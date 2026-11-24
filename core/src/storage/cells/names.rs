@@ -559,10 +559,11 @@ impl Store {
         }
     }
 
-    pub(in crate::storage) fn published_binding_keys(
+    /// Current binding keys of one kind with the cause of each failed root.
+    pub(in crate::storage) fn binding_keys_with_causes(
         &self,
         kind: BindingKind,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<(String, Option<crate::CoreError>)>> {
         self.cell_name_prefix(NameKey::BINDING_PREFIX)?
             .into_iter()
             .filter_map(|(address, name)| {
@@ -576,11 +577,22 @@ impl Store {
                     _ => None,
                 }
             })
-            .filter_map(|(key, cell)| match self.cell_result_required(&cell) {
-                Ok(result) if matches!(result.value, crate::semantic_plan::values::Value::Error(_)) => None,
-                Ok(_) => Some(Ok(key)),
-                Err(error) => Some(Err(error)),
-            }).collect()
+            .map(|(key, cell)| match self.cell_result_required(&cell)?.value {
+                crate::semantic_plan::values::Value::Error(cause) => Ok((key, Some(cause.into()))),
+                _ => Ok((key, None)),
+            })
+            .collect()
+    }
+
+    pub(in crate::storage) fn published_binding_keys(
+        &self,
+        kind: BindingKind,
+    ) -> Result<Vec<String>> {
+        Ok(self
+            .binding_keys_with_causes(kind)?
+            .into_iter()
+            .filter_map(|(key, cause)| cause.is_none().then_some(key))
+            .collect())
     }
 
     /// Recoveries declared over a failed source: their target and the

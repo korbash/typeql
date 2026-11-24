@@ -11,6 +11,8 @@ mod saved_types;
 mod types_sql;
 #[path = "support/module_diagnostics.rs"]
 mod module_diagnostics;
+#[path = "support/physical_bindings.rs"]
+mod physical_bindings;
 #[path = "../examples/support/sql.rs"]
 mod sql_execution;
 use crate::diagnostic_messages::{assert_errors, has_error, messages};
@@ -875,7 +877,14 @@ return schema.Row:with_namespace(schema):materialized_as{database='main',table='
     };
     let changed = read_schema(&model);
     assert_eq!(changed, read_schema(&cold));
-    assert_eq!(changed, json!([baseline[1].clone()]));
+    assert_eq!(
+        changed,
+        json!([
+            {"schema":"main","table":"source",
+             "skipped":"physical column actor needs a discriminator for facts from multiple nominal bases"},
+            baseline[1].clone()
+        ])
+    );
     let repaired = model.save("demo/schema.lua", schema);
     assert_eq!(repaired["attempt"]["modules"], json!(["demo.schema"]));
     assert_eq!(repaired["errors"], json!([]));

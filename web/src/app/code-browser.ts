@@ -1,6 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { Api } from './api';
-import type * as Monaco from 'monaco-editor';
+import { monacoLoader } from './monaco-loader';
 
 export interface SourceFile { path: string; source: string }
 export interface CodeLocation { path: string; line: number; focusLine: number; code: string }
@@ -36,28 +36,9 @@ export class CodeBrowser {
   }
 }
 
-let loaded:Promise<typeof Monaco>|undefined;
-export function loadMonaco():Promise<typeof Monaco> {
-  if(loaded) return loaded;
-  const script=document.createElement('script');script.src='/monaco/vs/loader.js';
-  loaded=new Promise<typeof Monaco>((resolve,reject)=>{
-    script.onload=()=>{
-      try {
-        const amd=(window as any).require;
-        amd.config({paths:{vs:'/monaco/vs'}});
-        amd(['vs/editor/editor.main'],()=>resolve((window as any).monaco),reject);
-      } catch (error) {
-        reject(error);
-      }
-    };
-    script.onerror=()=>reject(new Error('Не удалось загрузить редактор'));
-    document.head.appendChild(script);
-  }).catch(error=>{
-    loaded=undefined;
-    script.remove();
-    // The AMD loader also remembers failed modules until its registry is reset.
-    (window as any).require?.reset?.();
-    throw error;
-  });
-  return loaded;
-}
+export const loadMonaco=monacoLoader({
+  createScript:()=>document.createElement('script'),
+  append:script=>document.head.appendChild(script as HTMLScriptElement),
+  amd:()=>(window as any).require,
+  monaco:()=>(window as any).monaco,
+});

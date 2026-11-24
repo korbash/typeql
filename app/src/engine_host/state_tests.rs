@@ -74,6 +74,7 @@ fn private_engine_commit_keeps_the_saved_publication() {
             owner: None,
             retired: true,
             executor_session: None,
+            context_generation: 0,
             script_previous_inputs: None,
         },
     );
@@ -81,6 +82,7 @@ fn private_engine_commit_keeps_the_saved_publication() {
         session,
         Session {
             engine: Some(id),
+            binding: None,
             builder: false,
             script: Some(ScriptEnvironment::Inherited),
             handshake: true,
@@ -129,6 +131,7 @@ fn another_session_cannot_finish_the_rebuild_unit() {
             session,
             Session {
                 engine: Some(1),
+                binding: None,
                 builder: true,
                 script: None,
                 handshake: true,

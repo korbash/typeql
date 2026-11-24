@@ -554,7 +554,7 @@ impl Graph {
                 if declarations.contains_key(key) {
                     Ok(candidates.contains(key))
                 } else {
-                    store.physical_is_published(key)
+                    store.physical_is_declared(key)
                 }
             };
             let mut failures = BTreeMap::new();
@@ -625,7 +625,7 @@ impl Graph {
                 if declarations.contains_key(key) {
                     Ok(candidates.contains(key))
                 } else {
-                    store.physical_is_published(key)
+                    store.physical_is_declared(key)
                 }
             };
             let error =
