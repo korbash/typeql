@@ -83,9 +83,11 @@ return Deal:with_namespace(tq.file_namespace("deal_columns")):materialized_as {
 -- storage/daily.lua: одна строка на (day, country), без искусственного ID.
 local key = tq.tuple { day = Deal.created_at:to_day(), country = Deal.country }
 local Days = key:image()
-local out = Days:with_namespace(tq.file_namespace("daily_columns"))
-out.revenue = Deal.amount:sum { by = key }
-return Days:with_namespace(tq.file_namespace("daily_columns")):materialized_as {
+Days.revenue = Deal.amount:sum { by = key }      -- подготовленное поле образа
+local reports = tq.namespace("reports")
+local columns = tq.file_namespace("daily_columns")
+reports:with_fields_in(columns).DailyRevenue = Days
+return reports.DailyRevenue:with_namespace(columns):materialized_as {
     database = "dwh", table = "DAILY_REVENUE",
 }
 -- Ключ: (day, country) — сохранённые проекции ключа группировки.
@@ -120,6 +122,13 @@ Deal; сохранить Deal.id или указать key». Имя `id` и с�
 
 Строка, в которой весь скалярный ключ равен `null`, факта не даёт. Если в данных
 два ряда с одним ключом, контракт нарушен, и результат не определён.
+
+Ключ строки различает строки, а не факты. Если таблица намеренно хранит
+несколько копий одного факта (архивные выгрузки, повторные загрузки), ключ факта
+не является ключом строки: нужна колонка, уникальная для строки (номер загрузки,
+технический ID), выведенная или указанная в `key`. Копии затем сводятся
+к одному факту в декодере по его идентичности, как в разделе о нескольких
+источниках.
 
 SQL идентифицирует строку только колонками ключа: служебный `ROW_NUMBER()` и
 массив всех колонок для этого не генерируются, читаются только колонки ключа
@@ -180,12 +189,15 @@ Target:with_namespace(target_view):from(source, builder, options)   -- builder �
 «Ключ строки» достаточно
 
 ```lua
-Deal:with_namespace(deals:only { "id", "amount", "buyer" }):from(DealsTable)
+Deal:with_namespace(deals:only { "id", "amount", "buyer" })
+    :from({ deals = DealsTable, users = UsersTable })
 ```
 
 `id` читается из `DEAL_ID`, `amount` — из `AMOUNT`, а `buyer` восстанавливается
 как `User.id⁻¹(BUYER_ID)` через однозначную реализацию `User.id` среди выбранных
-источников. Builder и `inverse = true` на производных метриках не нужны.
+источников: поэтому таблица пользователей тоже выбрана. С одним `DealsTable`
+вывод `buyer` даёт ошибку «нет физической реализации User.id среди выбранных
+источников». Builder и `inverse = true` на производных метриках не нужны.
 
 Ручной builder возвращает только те поля, которые нельзя вывести; остальные
 поля по-прежнему выводятся. Поле из builder заменяет вывод этого поля целиком.
@@ -365,8 +377,11 @@ Rust строит вывод от запрошенного поля к коло�
 **Приёмка.**
 
 - `DEALS` из раздела «Ключ строки» получает ключ `DEAL_ID` и декодируется
-  `from(DealsTable)` без builder, включая `buyer` через `User.id⁻¹`.
+  `from({ deals = DealsTable, users = UsersTable })` без builder, включая `buyer`
+  через `User.id⁻¹`.
 - `DAILY_REVENUE` получает составной ключ `(day, country)` без искусственного ID.
+  Он же восстанавливается `from` без builder и без `identity`: идентичность факта
+  образа — кортеж его проекций.
 - В SQL обоих случаев нет служебного `ROW_NUMBER()` и массива всех колонок.
 - Таблица без выводимого ключа требует `key`; ошибка называет недостающее сведение.
 - Ссылка на `User | Bot` с пересекающимися ID требует ровно различителя ветви
