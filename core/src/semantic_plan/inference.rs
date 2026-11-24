@@ -32,7 +32,7 @@ impl Analysis<'_> {
         t.without_null(self.null)
     }
     fn union(&mut self, a: &Type, b: &Type) -> Result<Type> {
-        a.union(b)
+        a.join(b)
     }
     // A nominal as_type changes a value's meaning while preserving its
     // formula and nullability. Source alternatives narrow its presence, not

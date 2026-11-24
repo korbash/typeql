@@ -282,10 +282,17 @@ impl View<'_> {
             self.pullbacks.pop();
             label?
         };
-        let kinds = dtype
-            .display_scalar_kinds(self.day.as_ref())?
-            .ok_or(DISPLAY_TYPE_ERROR)?;
+        let unit = Type::builtin(BuiltinKind::Unit);
+        let kinds = if dtype.disjoint(&unit)? {
+            dtype
+                .display_scalar_kinds(self.day.as_ref())?
+                .ok_or(DISPLAY_TYPE_ERROR)?
+        } else {
+            BTreeSet::new()
+        };
         let (label, kind) = match kinds.iter().copied().next() {
+            // Unit labels read "all"; with other alternatives the label is text.
+            _ if kinds.is_empty() => (self.display_type(label, &dtype)?, StorageKind::String),
             _ if kinds.len() > 1 => (self.display_mixed_text(label, &kinds)?, StorageKind::String),
             Some(StorageKind::Date) => (self.display_call("display_date", label)?, StorageKind::Date),
             Some(kind) => (label, kind),

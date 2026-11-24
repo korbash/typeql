@@ -985,7 +985,7 @@ fn c6_physical_binding_changes_sql_but_creates_no_logical_cells() {
 
 #[test]
 fn c4_saved_unary_type_error_keeps_its_cause_and_repairs_without_consumer_lua() {
-    assert_saved_scalar_type_error("-i.a", "unary - is not available for metric type string");
+    assert_saved_scalar_type_error("-i.a", "unary - is not available for metric type String");
 }
 
 fn assert_saved_scalar_type_error(expression: &str, expected_cause: &str) {
@@ -1237,7 +1237,7 @@ fn c4_saved_products_preserve_original_errors_and_repair_independently_without_l
         json!({"cell":module_cell(&report,"demo.consumer","total")}),
     );
     let cause = total["result"]["value"]["Error"]["message"].clone();
-    assert_eq!(cause, "literal type  is incompatible with expected ", "{total}");
+    assert_eq!(cause, "literal type Number is incompatible with expected String", "{total}");
     let body = lsp.inspect(281, json!({"cell":total["formula"]["inputs"][1]["Cell"]}));
     assert_eq!(body["formula"]["operation"], "product");
     assert_eq!(body["result"]["value"]["Error"]["message"], cause);
@@ -1253,7 +1253,7 @@ fn c4_saved_products_preserve_original_errors_and_repair_independently_without_l
     );
     assert_eq!(uses["result"]["value"]["Error"]["message"], cause);
     let expected = cause.as_str().unwrap();
-    assert_cli_model_error(&lsp, &[expected, "unary - is not available for metric type string", expected]);
+    assert_cli_model_error(&lsp, &[expected, "unary - is not available for metric type String", expected]);
     let independent = lsp.inspect(
         283,
         json!({"cell":module_cell(&report,"demo.consumer","independent")}),

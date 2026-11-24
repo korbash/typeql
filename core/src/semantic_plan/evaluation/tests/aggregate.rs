@@ -230,7 +230,6 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
         (&integer, "max", "Integer"),
         (&integer, "count", "Integer"),
         (&integer, "uniq", "Integer"),
-        (&boolean, "sum", "Number"),
         (&string, "min", "String"),
         (&domain, "count", "Integer"),
     ] {
@@ -285,6 +284,16 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
                 );
             }
         }
+    }
+    for method in ["sum", "avg"] {
+        let error = evaluate(&mut evaluator, &call(&boolean, method, vec![]), &cells);
+        let Value::Error(cause) = &error.value else {
+            panic!("{method} over Bool: {error:?}")
+        };
+        assert_eq!(
+            cause.as_str(),
+            format!("{method} requires a numeric metric; to count true values use count over a filter: D:filter(predicate):count()")
+        );
     }
     let wrong = call(&string, "sum", vec![]);
     let error = evaluate(&mut evaluator, &wrong, &cells);
@@ -371,7 +380,7 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
         },
     };
     assert!(
-        matches!(evaluate(&mut evaluator,&mismatch,&cells).value,Value::Error(cause) if cause.as_str()=="aggregation key must be derived from the metric source")
+        matches!(evaluate(&mut evaluator,&mismatch,&cells).value,Value::Error(cause) if cause.as_str()=="aggregation key must be derived from the metric source; derive the key from the aggregated dimension")
     );
 }
 

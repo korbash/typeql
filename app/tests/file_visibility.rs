@@ -1624,7 +1624,7 @@ return true
         &provider.replace("'raw_amount',tq.Number", "'raw_amount',tq.String"),
     );
     assert!(
-        has_error(&changed, "literal type  is incompatible with expected "),
+        has_error(&changed, "literal type Number is incompatible with expected String"),
         "{}",
         changed["errors"]
     );

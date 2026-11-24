@@ -14,10 +14,11 @@ describe('Built-in dimensions and temporal precision',function()
     Other:declare('id',tq.Integer)
     local native=require('typeql.native')
     native.construction_scope(function()
-      return Event.maybe:row_number{order_by={first=Event.at,second=Event.id}},
+      return Event.maybe:row_number{order_by={Event.at,Event.id}},
              Event.at:lag{order_by=Event.id,partition_by={Event.at},offset=2}
     end)
     expect.raises('requires order_by',function() return Event.id:row_number{} end)
+    expect.raises("order_by expects a metric or a list of metrics, not named keys",function() return Event.id:row_number{order_by={first=Event.at}} end)
     expect.raises('does not accept offset',function() return Event.id:row_number{order_by=Event.id,offset=2} end)
     expect.raises('must have the metric source',function() return Event.id:row_number{order_by=Other.id} end)
     expect.raises('must have the metric source',function() return Event.id:lag{order_by=Event.id,partition_by=Other.id} end)

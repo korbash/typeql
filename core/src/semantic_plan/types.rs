@@ -264,6 +264,15 @@ impl Type {
         day: Option<&Self>,
     ) -> Result<Option<crate::model::StorageKind>> {
         use crate::model::StorageKind;
+        // Unit is shown as the text "all", so a formula with a Unit
+        // alternative is a text column (§7.8).
+        let unit = Self::builtin(BuiltinKind::Unit);
+        let rest = self.without_null(&unit)?;
+        if &rest != self {
+            let rest = rest.without_null(&Self::builtin(BuiltinKind::Null))?;
+            return Ok((rest.is_empty()? || rest.display_scalar(day)?.is_some())
+                .then_some(StorageKind::String));
+        }
         Ok(self.display_scalar(day)?.map(|scalar| match scalar {
             DisplayScalar::Uniform(kind) => kind,
             DisplayScalar::Mixed(_) => StorageKind::String,
@@ -513,6 +522,64 @@ impl Type {
 
     pub(crate) fn intersection(&self, other: &Self) -> Result<Self> {
         self.combine(other, false)
+    }
+
+    /// Union in normal form: an alternative included in another alternative
+    /// is absorbed, so `Day | Time` is `Time` (§4.3).
+    pub(crate) fn join(&self, other: &Self) -> Result<Self> {
+        if other.subtype(self)? {
+            return Ok(self.clone());
+        }
+        if self.subtype(other)? {
+            return Ok(other.clone());
+        }
+        let mut parts = Vec::new();
+        for value in [self, other] {
+            match value.set_node() {
+                Some(Node::Union { parts: children }) => parts.extend(children.iter().cloned()),
+                _ => parts.push(value.clone()),
+            }
+        }
+        let mut kept: Vec<Self> = Vec::new();
+        for (index, part) in parts.iter().enumerate() {
+            let mut absorbed = false;
+            for (other_index, other) in parts.iter().enumerate() {
+                // Of two equal alternatives the first one stays.
+                if index != other_index
+                    && part.subtype(other)?
+                    && (other_index < index || !other.subtype(part)?)
+                {
+                    absorbed = true;
+                    break;
+                }
+            }
+            if !absorbed {
+                kept.push(part.clone());
+            }
+        }
+        kept.iter()
+            .try_fold(Self::empty(), |acc, part| acc.union(part))
+    }
+
+    /// Intersection in normal form: disjoint operands give `Empty` and an
+    /// included operand is the result (§4.2, §4.3).
+    pub(crate) fn meet(&self, other: &Self) -> Result<Self> {
+        if self.subtype(other)? {
+            return Ok(self.clone());
+        }
+        if other.subtype(self)? {
+            return Ok(other.clone());
+        }
+        let intersection = self.intersection(other)?;
+        if intersection.is_empty()? {
+            return Ok(Self::empty());
+        }
+        Ok(intersection)
+    }
+
+    /// The user-facing name of this type, as inspection prints it.
+    pub(crate) fn presentation(&self) -> Result<String> {
+        Ok(crate::type_presentation::owned(self, &[])?.name.clone())
     }
 
     fn combine(&self, other: &Self, union: bool) -> Result<Self> {

@@ -4930,3 +4930,29 @@ SQL-фикстура constants показывает компоненты кор�
 - Генератор эталонов записывает в каталог `TYPEQL_EDITOR_SNAPSHOT` файлы
   `<model>.json` в том же формате, который читает строгое сравнение.
   На `58e0e3ad` проверка формы обнаружила внешнюю обёртку `project`.
+
+### Ревью стопки: типы, агрегаты и SQL
+
+- `aggregate_rows`: колонка `flags = Observation.flag:sum(key)` удалена из
+  проверки групповых агрегатов. `sum` и `avg` по Bool теперь ошибка с
+  подсказкой `count` по `filter`; точный текст проверяет
+  `types_sql::diagnostics_name_the_types_involved`. Проверки `flag_min` и
+  `flag_max` (false как значение) сохранены.
+- `aggregates`: публикация `flags = Deal.flag:sum{by=Deal.key}` заменена на
+  `Deal.flag:max{by=Deal.key}` (та же форма графа и счётчики).
+- `cubes::nested_cube_counts_seller_groups_at_the_selected_subtotal`: число
+  повторных групп считается `count` по `filter(readings:gte(2))`; группа без
+  повторов теперь даёт `null` вместо `0` (агрегат без наблюдений, §6).
+- `set_operators_use_metric_populations_and_typed_singletons`: тип
+  `tq.Integer & tq.value(tq.Integer,1)` нормализуется до `1`.
+- `top`: диагностика `top by` называет тип `String` вместо тега `atom`.
+- Именованные ключи окон (`order_by={first=..., second=...}`,
+  `order_by={group_hour=hour}`) в `builtin_dimensions_spec` и `saved_types`
+  заменены списками в том же порядке. Таблица с именами теперь точная ошибка,
+  её проверяют `types_sql::window_keys_reject_named_tables` и новая проверка
+  в `builtin_dimensions_spec`.
+- Позиционные опции `to_date`/`to_datetime`/`to_time` удалены: в ядровом тесте
+  ошибочная единица `week` передаётся таблицей `{unit='week'}`.
+- Тексты диагностик с пустыми именами типов (`literal type  is incompatible
+  with expected `, `... metric type any|string|atom`) заменены именами типов
+  TypeQL в существующих тестах.

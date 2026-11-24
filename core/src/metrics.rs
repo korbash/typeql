@@ -14,13 +14,17 @@ pub(crate) fn require_scalar(
 pub(crate) fn require_kind(
     kind: Kind,
     accepted: &[Kind],
-    dtype: &str,
+    dtype: &crate::semantic_plan::Type,
     name: &str,
 ) -> Result<(), crate::CoreError> {
     if accepted.contains(&kind) {
         Ok(())
     } else {
-        Err(format!("{name} is not available for metric type {dtype}").into())
+        Err(format!(
+            "{name} is not available for metric type {}",
+            dtype.presentation()?
+        )
+        .into())
     }
 }
 pub(crate) fn require_compatible(
@@ -40,23 +44,14 @@ pub(crate) fn require_compatible(
 
 pub(crate) fn require_literal(
     is_null: bool,
-    actual_kind: Kind,
-    expected_kind: Kind,
-    display_names: bool,
+    (actual_kind, actual): (Kind, &crate::semantic_plan::Type),
+    (expected_kind, expected): (Kind, &crate::semantic_plan::Type),
 ) -> Result<(), crate::CoreError> {
     if !is_null && expected_kind != Kind::Any && expected_kind != actual_kind {
-        let actual_name = if display_names {
-            actual_kind.as_str()
-        } else {
-            ""
-        };
-        let expected_name = if display_names {
-            expected_kind.as_str()
-        } else {
-            ""
-        };
         return Err(format!(
-            "literal type {actual_name} is incompatible with expected {expected_name}"
+            "literal type {} is incompatible with expected {}",
+            actual.presentation()?,
+            expected.presentation()?
         )
         .into());
     }

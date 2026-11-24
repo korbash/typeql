@@ -250,6 +250,25 @@ impl View<'_> {
         Ok(result)
     }
 
+    /// An unkeyed aggregate predicate filtering the Unit receiver itself.
+    fn unkeyed_on_unit(&mut self, receiver: &CellId, predicate: &CellId) -> Result<bool> {
+        let (_, receiver) = self.load(receiver)?;
+        let StaticType::Set(domain) = receiver.r#type else {
+            return Ok(false);
+        };
+        if !domain.subtype(&Type::builtin(super::identity::BuiltinKind::Unit))? {
+            return Ok(false);
+        }
+        let (recipe, value) = self.load(predicate)?;
+        Ok(matches!(
+            value.value,
+            Value::Metric(plan) if matches!(
+                self.resolve_source(&plan.source, &recipe)?,
+                Source::Group { group_key: None, .. }
+            )
+        ))
+    }
+
     fn typed_carrier(&mut self, value: usize, dtype: &Type) -> Result<usize> {
         // A CASE/COALESCE of different scalar carriers needs VARIANT arms
         // before SQL decides their common type and coerces a value.
@@ -1098,26 +1117,17 @@ impl View<'_> {
                 let key = self.source_key(source, formula)?;
                 let input = self.source(owner, formula, filter_input)?;
                 let predicate = match (filter_input.as_ref(), predicate) {
+                    // An unkeyed aggregate is a metric on Unit. On the Unit
+                    // receiver it is read from its aggregation stage; any
+                    // other receiver is rejected when the filter is typed.
                     (Source::Input(receiver), Expr::Input(predicate))
-                        if input.plan().is_none() && input.grouping().is_none() =>
+                        if input.plan().is_none()
+                            && input.grouping().is_none()
+                            && self.unkeyed_on_unit(receiver, predicate)? =>
                     {
-                        let (recipe, value) = self.load(predicate)?;
-                        if matches!(
-                            value.value,
-                            Value::Metric(plan) if matches!(
-                                self.resolve_source(&plan.source, &recipe)?,
-                                Source::Group { group_key: None, .. }
-                            )
-                        ) {
-                            // An unkeyed aggregate is a metric on Unit. Read
-                            // it from its aggregation stage before filtering
-                            // the Unit population.
-                            Expr::Apply {
-                                function: *predicate,
-                                receiver: *receiver,
-                            }
-                        } else {
-                            Expr::Input(*predicate)
+                        Expr::Apply {
+                            function: *predicate,
+                            receiver: *receiver,
                         }
                     }
                     _ => predicate.clone(),

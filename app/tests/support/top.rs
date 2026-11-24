@@ -220,7 +220,7 @@ fn saved_top_requires_a_compatible_fallback_and_positive_limit() {
             "limit=1.5",
             "top limit must be a positive integer",
         ),
-        ("by=Reading.value", "by='bad'", "top by is not available for metric type atom"),
+        ("by=Reading.value", "by='bad'", "top by is not available for metric type String"),
     ] {
         let report = model.save(
             "demo/model.lua",

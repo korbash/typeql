@@ -201,6 +201,17 @@ impl Argument {
         self.scalar()
     }
 
+    /// A scalar literal; diagnostics name what was given instead.
+    pub(crate) fn literal(&self) -> Result<&Datum, crate::CoreError> {
+        let given = match self {
+            Self::Scalar(value) => return Ok(value),
+            Self::Input(_) => "metric",
+            Self::Dimension(_) => "dimension",
+            Self::Table(_) => "table",
+        };
+        Err(format!("unsupported TypeQL literal type {given}").into())
+    }
+
     pub(crate) fn table(&self) -> Option<&BTreeMap<TableKey, Self>> {
         match self {
             Self::Table(entries) => Some(entries),

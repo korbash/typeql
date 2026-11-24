@@ -41,6 +41,19 @@ impl Evaluator {
         domain: &Type,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Type> {
+        // x ∉ A ⇒ p(x) = null, and a filter keeps only true facts (§2). A
+        // predicate on a disjoint domain is not applicable to the receiver;
+        // a partial one keeps facts inside its domain only.
+        let applies = &metric(predicate)?.1.domain;
+        if applies.disjoint(domain)? {
+            return Err(format!(
+                "filter predicate on {} is not applicable to receiver domain {}",
+                applies.presentation()?,
+                domain.presentation()?
+            )
+            .into());
+        }
+        let domain = &domain.meet(applies)?;
         let Operation::Call {
             method: Method::Is,
             arguments,
@@ -69,7 +82,7 @@ impl Evaluator {
         } else if domain.subtype(&target)? {
             Ok(domain.clone())
         } else {
-            domain.intersection(&target)
+            domain.meet(&target)
         }
     }
 

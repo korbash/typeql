@@ -165,7 +165,7 @@ impl Evaluator {
                         } else {
                             None
                         };
-                        (dtype(0)?.intersection(&dtype(1)?)?, source)
+                        (dtype(0)?.meet(&dtype(1)?)?, source)
                     }
                     SetOperator::Product => {
                         let right = dtype(1)?;
@@ -222,7 +222,7 @@ impl Evaluator {
                             }
                             Node::Intersection { parts } => parts
                                 .iter()
-                                .try_fold(Type::any(), |a, b| a.intersection(b))?,
+                                .try_fold(Type::any(), |a, b| a.meet(b))?,
                             node => Type::from(node),
                         }
                     }
@@ -465,6 +465,13 @@ impl Evaluator {
                 let unique = matches!(formula.operation, Formula { unique: true });
                 let (domain_id, domain_input) = input(0)?;
                 let domain = set_type(domain_input)?;
+                // No receiver can apply a metric on a provably empty domain
+                // (§7.5), so the declaration would silently vanish.
+                if matches!(formula.operation, Formula { .. }) && domain.is_empty()? {
+                    return Err(
+                        "metric domain is provably empty; no fact can read this metric".into(),
+                    );
+                }
                 let (body_id, body) = input(1)?;
                 self.require_public_fact(body_id, body, fetch)?;
                 // A body on its own Group/Filter is evaluated at the declared

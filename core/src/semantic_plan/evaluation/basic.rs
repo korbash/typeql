@@ -77,8 +77,8 @@ impl Evaluator {
         literal: &Syntax,
         expected: Option<&Type>,
     ) -> Result<kernel::Input> {
-        let value = literal.scalar().ok_or("unsupported TypeQL literal type ")?;
-        let plan = super::super::literal(value, expected, &self.builtins, false)?;
+        let value = literal.literal()?;
+        let plan = super::super::literal(value, expected, &self.builtins)?;
         let carrier = self.builtins.require(value.scalar_builtin()?)?;
         let value_type = if value.is_null() {
             carrier.clone()

@@ -263,7 +263,8 @@ local groups=Rows:with_namespace(ns)
 local selected=Rows:filter(groups.level:eq('seller')):with_namespace(ns)
 local out=tq.Unit:with_namespace(tq.file_namespace('output'))
 out.sellers=selected:count()
-out.repeats=selected.readings:gte(2):sum()
+local repeated=selected:filter(selected.readings:gte(2))
+out.repeats=repeated:count()
 return out
 "#
     );
@@ -274,7 +275,8 @@ local buyer=selected.buyer
 local out=schema.User:with_namespace(tq.file_namespace('output'))
 out.id=schema.User:with_namespace(schema).id
 out.sellers=selected:count{{by=buyer}}
-out.repeats=selected.readings:gte(2):sum{{by=buyer}}
+local repeated=selected:filter(selected.readings:gte(2)):with_namespace(ns)
+out.repeats=repeated:count{{by=repeated.buyer}}
 return out
 "#
     );
@@ -297,7 +299,7 @@ return out
     let sql = aggregate_sql(&model, "demo/model.lua");
     let fixture = json!({"tables":cube_tables(),"queries":[{"name":"seller groups at detail",
         "sql":sql["sql"],"parameters":sql["parameters"],
-        "expected":[{"id":1,"sellers":2,"repeats":1},{"id":2,"sellers":1,"repeats":0}]
+        "expected":[{"id":1,"sellers":2,"repeats":1},{"id":2,"sellers":1,"repeats":null}]
     }]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }

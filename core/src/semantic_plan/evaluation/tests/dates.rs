@@ -253,8 +253,12 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
         (
             "Number",
             "to_datetime",
-            vec![cell_operation::Argument::Scalar(
-                cell_operation::Datum::String("second".into()),
+            vec![cell_operation::Argument::Table(
+                [(
+                    cell_operation::TableKey::Name("unit".into()),
+                    cell_operation::Argument::Scalar(cell_operation::Datum::String("second".into())),
+                )]
+                .into(),
             )],
             "Time",
         ),
@@ -422,8 +426,12 @@ fn saved_temporal_errors_retain_causes_and_repair_and_equal_types_keep_distinct_
         (
             "Number",
             "to_datetime",
-            vec![cell_operation::Argument::Scalar(
-                cell_operation::Datum::String("week".into()),
+            vec![cell_operation::Argument::Table(
+                [(
+                    cell_operation::TableKey::Name("unit".into()),
+                    cell_operation::Argument::Scalar(cell_operation::Datum::String("week".into())),
+                )]
+                .into(),
             )],
             "unit must be",
         ),

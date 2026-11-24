@@ -52,7 +52,7 @@ impl Evaluator {
         require_kind(
             by.dtype.storage_kind()?,
             &[crate::storage_kind::StorageKind::Number],
-            by.dtype.tag(),
+            &by.dtype,
             "top by",
         )?;
         let other_syntax = options.option("other").unwrap_or(&Syntax::NULL);

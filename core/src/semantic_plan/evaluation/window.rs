@@ -23,8 +23,8 @@ impl Evaluator {
             _ => return Err(format!("{name} expects an options table").into()),
         };
         options.validate_option_names(&["partition_by", "order_by", "offset"], name)?;
-        let partition = window_keys(options.option("partition_by"))?;
-        let ordering = window_keys(options.option("order_by"))?;
+        let partition = window_keys(options, "partition_by")?;
+        let ordering = window_keys(options, "order_by")?;
         if ordering.is_empty() {
             return Err(format!("{name} requires order_by").into());
         }
@@ -126,8 +126,8 @@ fn window_source(
     super::super::values::resolve_source(&plan.source, &input.formula, &mut *fetch)
 }
 
-fn window_keys(syntax: Option<&Syntax>) -> Result<Vec<usize>> {
-    let Some(syntax) = syntax.filter(|value| !value.is_null()) else {
+fn window_keys(options: &Syntax, option: &str) -> Result<Vec<usize>> {
+    let Some(syntax) = options.option(option).filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };
     let index = |value: &Syntax| {
@@ -136,18 +136,12 @@ fn window_keys(syntax: Option<&Syntax>) -> Result<Vec<usize>> {
             .ok_or_else(|| "ordering requires a metric".into())
     };
     if let Some(entries) = syntax.table() {
-        let mut ordered = entries.iter().collect::<Vec<_>>();
-        if ordered
-            .iter()
-            .any(|(key, _)| !matches!(key, TableKey::Index(_)))
-        {
-            ordered.sort_by_cached_key(|(key, _)| match key {
-                TableKey::Index(index) => format!("n:{index}"),
-                TableKey::Name(name) => format!("s:{name}"),
-                TableKey::Other(key) => key.clone(),
-            });
+        if entries.keys().any(|key| !matches!(key, TableKey::Index(_))) {
+            return Err(
+                format!("{option} expects a metric or a list of metrics, not named keys").into(),
+            );
         }
-        return ordered.into_iter().map(|(_, value)| index(value)).collect();
+        return entries.values().map(index).collect();
     }
     Ok(vec![index(syntax)?])
 }

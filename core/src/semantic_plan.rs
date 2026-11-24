@@ -133,7 +133,7 @@ pub(crate) fn binary(
         for operand in [&left, &right] {
             crate::metrics::require_scalar(operand.shape, name)?;
             let kind = operand.dtype.storage_kind()?;
-            crate::metrics::require_kind(kind, &[accepted], "", name)?;
+            crate::metrics::require_kind(kind, &[accepted], &operand.dtype, name)?;
         }
     }
     let nullable = left.nullable || right.nullable;
@@ -289,20 +289,19 @@ pub(crate) fn binary_literal(
     } else {
         Some(expected)
     };
-    literal(value, expected, types, false)
+    literal(value, expected, types)
 }
 pub(crate) fn literal(
     value: &crate::datum::Datum,
     expected: Option<&Type>,
     types: &crate::temporal::Types,
-    display_names: bool,
 ) -> Result<LiteralValue, crate::CoreError> {
     let carrier = types.require(value.scalar_builtin()?)?;
     let dtype = expected.unwrap_or(carrier);
     let is_null = value.is_null();
     let actual_kind = carrier.storage_kind()?;
     let expected_kind = dtype.storage_kind()?;
-    crate::metrics::require_literal(is_null, actual_kind, expected_kind, display_names)?;
+    crate::metrics::require_literal(is_null, (actual_kind, carrier), (expected_kind, dtype))?;
     let plan = if is_null {
         Expr::Node(Box::new(Expression {
             meta: Metadata::default(),

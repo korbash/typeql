@@ -1501,7 +1501,7 @@ fn saved_basic_operations_share_types_plans_and_primary_errors_with_local_inputs
     for (formula, expected, tag, nullable) in [
         (
             formula(Operation::Unary(Operator::Subtract)),
-            "Number",
+            "Integer",
             "unary",
             false,
         ),

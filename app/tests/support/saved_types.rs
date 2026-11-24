@@ -160,7 +160,7 @@ out.clock_hour=Event.clock:to_hour()
 out.year_number=Event.year:to_number()
 out.clock=Event.at:to_time()
 out.date=Event.date_text:to_date{format='YYYY-MM-DD'}
-out.position=Event.maybe:row_number{order_by={first=Event.at,second=Event.id}}
+out.position=Event.maybe:row_number{order_by={Event.at,Event.id}}
 out.previous=Event.at:lag{order_by=Event.id,partition_by={Event.at},offset=2}
 out.maybe_previous=Event.maybe:lag{order_by=Event.id}
 out.cast=hour:as_type(tq.Time)
@@ -197,9 +197,9 @@ local key=hour:image{'group_hour'}
 local grouped=obs.Rows:with_namespace(obs)
 grouped.group_hour=key.group_hour
 grouped.group_count=count
-grouped.group_previous=grouped.group_count:lag{order_by={group_hour=hour}}
+grouped.group_previous=grouped.group_count:lag{order_by={hour}}
 grouped.group_delta=grouped.group_count-grouped.group_previous
-grouped.group_position=count:row_number{order_by={group_hour=hour}}
+grouped.group_position=count:row_number{order_by={hour}}
 Event:declare('category',tq.String|nil)
 Event:declare('score',tq.Number|nil)
 out.category=Event.category:top{by=Event.score,other='Other'}

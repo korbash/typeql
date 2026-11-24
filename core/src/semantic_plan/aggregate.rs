@@ -14,6 +14,8 @@ pub(crate) struct Key {
     pub shape: crate::model::MetricShape,
     pub nullable: bool,
     pub source_key: super::values::ResolvedSourceKey,
+    /// The metric name of a key read as `x.name`, for diagnostics.
+    pub name: Option<String>,
 }
 pub(crate) struct Group {
     pub input: Source,
@@ -41,9 +43,13 @@ pub(crate) fn apply(
     let kind = receiver.dtype.storage_kind()?;
     if matches!(method, Method::Sum | Method::Avg)
         && kind != crate::storage_kind::StorageKind::Number
-        && !(method == Method::Sum && kind == crate::storage_kind::StorageKind::Boolean)
     {
-        return Err(format!("{name} requires a numeric metric").into());
+        let hint = if kind == crate::storage_kind::StorageKind::Boolean {
+            "; to count true values use count over a filter: D:filter(predicate):count()"
+        } else {
+            ""
+        };
+        return Err(format!("{name} requires a numeric metric{hint}").into());
     }
     // A non-nullable metric says nothing about the number of source facts.
     // An ungrouped, unfiltered Unit source is known to contain its one fact.
@@ -112,7 +118,11 @@ fn group(
     };
     crate::metrics::require_scalar(key.shape, "aggregation by")?;
     if key.source_key != *source_key {
-        return Err("aggregation key must be derived from the metric source".into());
+        let hint = match &key.name {
+            Some(name) => format!("; for an aggregate over F use F.{name}"),
+            None => "; derive the key from the aggregated dimension".into(),
+        };
+        return Err(format!("aggregation key must be derived from the metric source{hint}").into());
     }
     let domain = key.dtype.without_null(types.require("Null")?)?;
     let filter = key.nullable.then(|| {

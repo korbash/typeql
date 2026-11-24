@@ -28,13 +28,7 @@ fn value_type(value: &Completed) -> Result<&Type> {
 }
 
 fn either(left: &Type, right: &Type) -> Result<Type> {
-    if left.subtype(right)? {
-        return Ok(right.clone());
-    }
-    if right.subtype(left)? {
-        return Ok(left.clone());
-    }
-    left.union(right)
+    left.join(right)
 }
 
 fn restrict(dtype: &Type, bound: &Type) -> Result<Type> {

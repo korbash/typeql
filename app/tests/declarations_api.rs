@@ -7,6 +7,8 @@ mod recovery_rebuild;
 mod saved_lua_contracts;
 #[path = "support/saved_types.rs"]
 mod saved_types;
+#[path = "support/types_sql.rs"]
+mod types_sql;
 #[path = "../examples/support/sql.rs"]
 mod sql_execution;
 use crate::diagnostic_messages::{assert_errors, has_error, messages};
@@ -3484,7 +3486,7 @@ fn lua_shape_errors_stay_at_the_declaration_and_leave_other_records_intact() {
         (
             "local x = -tq.unit",
             3,
-            "unary - is not available for metric type any",
+            "unary - is not available for metric type Unit",
         ),
         ("local x = ns + 1", 3, "binary operation requires a metric"),
         (
@@ -3691,7 +3693,7 @@ return tq.Unit"#;
         String::from_utf8_lossy(&inspection.stderr)
     );
     let inspection: Value = serde_json::from_slice(&inspection.stdout).unwrap();
-    assert_eq!(inspection["dimension"]["type"]["name"], "1 & Integer");
+    assert_eq!(inspection["dimension"]["type"]["name"], "1");
 }
 
 #[test]

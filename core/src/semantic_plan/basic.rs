@@ -77,7 +77,7 @@ pub(crate) struct Public {
 fn kind(m: &Input, accepted: Kind, name: &str) -> Result<()> {
     crate::metrics::require_scalar(m.value.shape, name)?;
     let actual = m.value.dtype.storage_kind()?;
-    crate::metrics::require_kind(actual, &[accepted], actual.as_str(), name)
+    crate::metrics::require_kind(actual, &[accepted], &m.value.dtype, name)
 }
 pub(crate) fn apply(
     operation: &Operation,
@@ -131,7 +131,7 @@ pub(crate) fn apply(
             crate::metrics::require_kind(
                 condition_kind,
                 &[Kind::Boolean, Kind::Null],
-                condition_kind.as_str(),
+                &condition.value.dtype,
                 name,
             )?;
             for branch in [yes, no] {
@@ -186,7 +186,15 @@ pub(crate) fn apply(
                 returns = if crate::temporal::is_temporal(&receiver.value.value_type, types)? {
                     receiver.value.value_type.clone()
                 } else {
-                    types.require("Number")?.clone()
+                    // Negation keeps integers integral; a finite literal set
+                    // is not closed under negation, so it widens to Integer.
+                    let integer = types.require("Integer")?;
+                    let value = receiver.value.dtype.without_null(types.require("Null")?)?;
+                    if value.subtype(integer)? {
+                        integer.clone()
+                    } else {
+                        types.require("Number")?.clone()
+                    }
                 };
             }
             Operator::Not => {

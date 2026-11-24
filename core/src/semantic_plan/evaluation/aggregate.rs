@@ -73,6 +73,11 @@ impl Evaluator {
             shape: key.shape,
             nullable: key.nullable,
             source_key: key.source_key,
+            name: match &input.formula.operation {
+                Operation::Member(member) => member.name.clone(),
+                Operation::Interface(interface) => interface.name.clone(),
+                _ => None,
+            },
         }))
     }
     pub(super) fn aggregate_input(

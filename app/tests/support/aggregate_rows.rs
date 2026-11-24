@@ -47,7 +47,6 @@ out.earliest=Observation.day:min(key)
 out.latest=Observation.day:max(key)
 out.month=out.earliest:to_month()
 out.latest_day=out.latest:to_day()
-out.flags=Observation.flag:sum(key)
 out.flag_min=Observation.flag:min(key)
 out.flag_max=Observation.flag:max(key)
 out.notes=Observation.note:count(key)
@@ -270,7 +269,6 @@ fn e1_e3_aggregate_observations_keep_zero_null_temporal_types_and_unit() {
         "latest",
         "month",
         "latest_day",
-        "flags",
         "flag_min",
         "flag_max",
         "notes",
@@ -296,13 +294,13 @@ fn e1_e3_aggregate_observations_keep_zero_null_temporal_types_and_unit() {
     let grouped = json!([
         {"id":1,"total":0,"amounts":2,"distinct_amounts":1,"mean":0,"low":0,"high":0,"facts":2,
          "earliest":"2026-02-03","latest":"2026-02-03","month":"2026-02-01","latest_day":"2026-02-03",
-         "flags":0,"flag_min":false,"flag_max":false,"notes":1,"note_min":""},
+         "flag_min":false,"flag_max":false,"notes":1,"note_min":""},
         {"id":2,"total":null,"amounts":null,"distinct_amounts":null,"mean":null,"low":null,"high":null,
          "facts":1,"earliest":null,"latest":null,"month":null,"latest_day":null,
-         "flags":null,"flag_min":null,"flag_max":null,"notes":null,"note_min":null},
+         "flag_min":null,"flag_max":null,"notes":null,"note_min":null},
         {"id":3,"total":null,"amounts":null,"distinct_amounts":null,"mean":null,"low":null,"high":null,
          "facts":null,"earliest":null,"latest":null,"month":null,"latest_day":null,
-         "flags":null,"flag_min":null,"flag_max":null,"notes":null,"note_min":null}
+         "flag_min":null,"flag_max":null,"notes":null,"note_min":null}
     ]);
     let mut queries = Vec::new();
     for (file, expected) in [

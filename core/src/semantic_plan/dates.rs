@@ -120,6 +120,20 @@ pub(crate) fn decode(
                 } else {
                     &["format"]
                 };
+                // One spelling: options are always named in a table.
+                if options.table().is_none() && !options.is_null() {
+                    let shown = match options.scalar() {
+                        Some(Datum::String(text)) => format!("'{text}'"),
+                        Some(value) => value.to_string(),
+                        None => "...".into(),
+                    };
+                    let name = method.name();
+                    return Err(format!(
+                        "{name} options must be a table; use {name}{{{} = {shown}}}",
+                        accepted[0]
+                    )
+                    .into());
+                }
                 options.validate_option_names(accepted, method.name())?;
             }
             if kind == Kind::Null {
@@ -143,11 +157,7 @@ pub(crate) fn decode(
                 let option = args
                     .first()
                     .ok_or("to_datetime requires unit = 'second' or 'millisecond'")?;
-                let unit = if option.table().is_some() {
-                    option.option("unit").and_then(Argument::value)
-                } else {
-                    option.value()
-                };
+                let unit = option.option("unit").and_then(Argument::value);
                 let milliseconds = match unit.and_then(Datum::as_str) {
                     Some("second") => false,
                     Some("millisecond") => true,

@@ -130,7 +130,8 @@ impl Datum {
             Self::Boolean(_) => "Bool",
             Self::Integer(_) | Self::Unsigned(_) | Self::Number(_) => "Number",
             Self::String(_) => "String",
-            _ => return Err("unsupported TypeQL literal type".into()),
+            Self::List(_) => return Err("unsupported TypeQL literal type list".into()),
+            Self::Record(_) => return Err("unsupported TypeQL literal type record".into()),
         })
     }
 
