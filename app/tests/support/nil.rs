@@ -31,10 +31,7 @@ fn nil_export_replacement_reopen_and_comparison_error_repair_rebuild_saved_users
     let original = named(&first, "nil_provider", "value");
     let result = inspect(&model, &first, "nil_provider", "value");
     assert_eq!(result["formula"]["operation"], "formula");
-    assert_eq!(
-        result["formula"]["literals"],
-        json!({"unique":false})
-    );
+    assert_eq!(result["formula"]["literals"], json!({"unique":false}));
     let body = model.rpc(
         "typeql/inspect",
         json!({"cell":result["formula"]["inputs"][1]["Cell"]}),
@@ -66,10 +63,16 @@ fn nil_export_replacement_reopen_and_comparison_error_repair_rebuild_saved_users
     );
     let broken = model.save("demo/provider.lua", &provider("ns.Row.seed:eq(nil)"));
     unchanged_consumer(&model, &broken);
-    crate::diagnostic_messages::assert_errors(&broken, &["comparison with literal nil is unsupported; use x:is()"; 2]);
+    crate::diagnostic_messages::assert_errors(
+        &broken,
+        &["comparison with literal nil is unsupported; use x:is()"; 2],
+    );
     let cause =
         inspect(&model, &broken, "nil_out", "value")["result"]["value"]["Error"]["message"].clone();
-    assert_eq!(cause, "comparison with literal nil is unsupported; use x:is()");
+    assert_eq!(
+        cause,
+        "comparison with literal nil is unsupported; use x:is()"
+    );
     let repaired = model.save("demo/provider.lua", &initial);
     assert_eq!(repaired["errors"], json!([]), "{repaired}");
     unchanged_consumer(&model, &repaired);

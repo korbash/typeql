@@ -582,6 +582,13 @@ impl Type {
         Ok(crate::type_presentation::owned(self, &[])?.name.clone())
     }
 
+    /// The name of this type as the subject of a diagnostic: its presentation
+    /// (`Day`, `Code`, `Unit`), or the carrier's name instead of an opaque
+    /// type id.
+    pub(crate) fn subject_name(&self) -> Result<String> {
+        crate::type_presentation::subject_name(self)
+    }
+
     fn combine(&self, other: &Self, union: bool) -> Result<Self> {
         let top = |dtype: &Self| match dtype.set_node() {
             Some(Node::Any) => union,

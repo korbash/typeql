@@ -982,7 +982,7 @@ fn unit_literal_rejects_the_string_unit() {
     assert_eq!(items.len(), 1, "{errors}");
     assert_eq!(
         items[0]["message"],
-        "literal does not belong to the declared dimension: invalid literal for Unit: \"unit\""
+        "literal does not belong to the declared dimension: invalid literal for Unit: 'unit'"
     );
 }
 

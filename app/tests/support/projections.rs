@@ -92,7 +92,10 @@ fn public_projection_value_type_name_rebinding_errors_and_repair_use_saved_paren
     let foreign = model.save("demo/provider.lua", &foreign);
     saved(&model, &foreign);
     let cause = inspect(&model, &foreign, "buyer")["result"]["value"]["Error"]["message"].clone();
-    assert_eq!(cause, "metric payload is not applicable to receiver domain", "{foreign}");
+    assert_eq!(
+        cause, "metric payload is not applicable to receiver domain",
+        "{foreign}"
+    );
     assert_eq!(
         inspect(&model, &foreign, "dependent")["result"]["value"]["Error"]["message"],
         cause

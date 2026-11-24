@@ -254,6 +254,16 @@ fn default_name(dtype: &Type) -> Result<String, crate::CoreError> {
     })
 }
 
+/// The name of a type as the subject of a diagnostic: its presentation (`Day`,
+/// `Code`, `Unit`), or the carrier's name instead of an opaque type id.
+pub(crate) fn subject_name(dtype: &Type) -> Result<String, crate::CoreError> {
+    let name = owned(dtype, &[])?.name.clone();
+    if name != crate::explorer::type_ids::encode(dtype)? {
+        return Ok(name);
+    }
+    Ok(dtype.carrier().base_name().unwrap_or("type").into())
+}
+
 pub(crate) fn owned(dtype: &Type, aliases: &[Alias]) -> Result<Rc<Form>, crate::CoreError> {
     render(
         dtype,

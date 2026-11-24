@@ -44,6 +44,8 @@ struct Shared {
     pending: Mutex<Arc<BTreeMap<String, Option<String>>>>,
     wake: Condvar,
     stop: Arc<AtomicBool>,
+    /// Parses this model caused, on whichever thread performed its operation.
+    parse_work: typeql_protocol::lua::ParseWork,
     #[cfg(test)]
     panic_in_module: Arc<AtomicBool>,
     #[cfg(test)]
@@ -58,6 +60,7 @@ impl Shared {
         files: &typeql_core::SavedFiles,
         paths: &[PathBuf],
     ) -> Result<(), RequestFailure> {
+        let _parse_work = self.parse_work.enter();
         {
             let mut status = self.status.lock().unwrap();
             status.generation += 1;
@@ -147,14 +150,14 @@ impl ModelBuilder {
         }
         workspace.verify()?;
         let remote = crate::workspace_owner::Client::connect(&workspace)?;
+        let host = Host::remote(remote.clone());
         let model = Arc::new(Self {
-            host: Host::remote(remote.clone()),
-            workspace,
             shared: Arc::new(Shared {
                 status: Default::default(),
                 pending: Default::default(),
                 wake: Condvar::new(),
                 stop: Arc::new(AtomicBool::new(false)),
+                parse_work: host.parse_work().clone(),
                 #[cfg(test)]
                 panic_in_module: Default::default(),
                 #[cfg(test)]
@@ -162,6 +165,8 @@ impl ModelBuilder {
                 #[cfg(test)]
                 recording: Default::default(),
             }),
+            host,
+            workspace,
             thread: Mutex::new(None),
             watcher: Mutex::new(None),
             remote: Some(remote),
@@ -198,6 +203,7 @@ impl ModelBuilder {
             pending: Default::default(),
             wake: Condvar::new(),
             stop: Arc::new(AtomicBool::new(false)),
+            parse_work: host.parse_work().clone(),
             #[cfg(test)]
             panic_in_module: Default::default(),
             #[cfg(test)]
@@ -205,6 +211,7 @@ impl ModelBuilder {
             #[cfg(test)]
             recording: Default::default(),
         });
+        let _parse_work = shared.parse_work.enter();
         // Startup only compares saved bytes. The semantic scanner runs at a request barrier.
         let files = host.saved_files().ok_or("Missing saved file controller")?;
         let mut paths = files.paths().map_err(|e| e.to_string())?;
@@ -349,6 +356,7 @@ impl ModelBuilder {
             return remote.call_until("rebuild", Value::Null, cancel);
         }
         self.wait(cancel)?;
+        let _parse_work = self.shared.parse_work.enter();
         let mut report = self.report()?;
         report["errors"] = saved::wire(
             self.host
@@ -362,6 +370,7 @@ impl ModelBuilder {
         if let Some(remote) = &self.remote {
             return remote.call("report", Value::Null);
         }
+        let _parse_work = self.shared.parse_work.enter();
         let (building, builds, attempt) = {
             let status = self.shared.status.lock().unwrap();
             (
@@ -378,7 +387,7 @@ impl ModelBuilder {
             .map(|(namespace, name, binding)| (namespace, name, binding.report()))
             .collect::<Vec<_>>();
         Ok(
-            json!({"revision":published.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":building,"builds":builds,"attempt":attempt,"parse_work":typeql_protocol::lua::parse_work(),"cells":published.cells().map_err(|error|error.to_string())?,"names":names}),
+            json!({"revision":published.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":building,"builds":builds,"attempt":attempt,"parse_work":self.shared.parse_work.count(),"cells":published.cells().map_err(|error|error.to_string())?,"names":names}),
         )
     }
     pub fn did_save(&self, path: &Path) -> Result<(), RequestFailure> {
@@ -391,6 +400,7 @@ impl ModelBuilder {
             remote.call_until("saved", json!({"paths":paths,"discover":true}), || false)?;
             return Ok(());
         }
+        let _parse_work = self.shared.parse_work.enter();
         let mut paths: BTreeSet<_> = paths.into_iter().collect();
         let files = self
             .host
@@ -440,6 +450,7 @@ impl ModelBuilder {
                 .map(str::to_owned)
                 .ok_or("Invalid saved inputs".into());
         }
+        let _parse_work = self.shared.parse_work.enter();
         let files = self.host.saved_files().unwrap();
         Ok(json!([
             files.revision().map_err(|e| e.to_string())?,
@@ -490,6 +501,7 @@ fn discover(root: &Path, directory: &Path, out: &mut BTreeSet<PathBuf>) {
     }
 }
 fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<Value>) {
+    let _parse_work = shared.parse_work.enter();
     let builder = || {
         let mut worker = Worker::builder(host.clone());
         #[cfg(test)]
@@ -542,7 +554,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
             status.running = Some((attempt, generation));
             attempt
         };
-        let parsed = typeql_protocol::lua::parse_work();
+        let parsed = shared.parse_work.count();
         let mut revision = 0;
         let mut did_build = false;
         let mut attempted_storage = crate::engine_host::RebuildOutcome::default();
@@ -593,7 +605,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                     ));
                 }
                 Ok(
-                    json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"parsed":typeql_protocol::lua::parse_work()-parsed,"factory_calls":response.factory_calls,"constructor_calls":response.constructor_calls}),
+                    json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"parsed":shared.parse_work.count()-parsed,"factory_calls":response.factory_calls,"constructor_calls":response.constructor_calls}),
                 )
             })?
         }).and_then(|result| result);
@@ -609,7 +621,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
             Ok(report) => report,
             Err(error) => {
                 worker = builder();
-                json!({"status":"failed","error":error.message,"reason":error.reason,"revision":revision,"modules":attempted_storage.modules,"modules_executed":attempted_storage.modules.len(),"new_cells":attempted_storage.storage.cells_created,"writes":attempted_storage.storage.writes,"write_tables":attempted_storage.storage.write_tables,"deleted_cells":attempted_storage.storage.cells_deleted,"memo_hits":attempted_storage.memo_hits,"parsed":typeql_protocol::lua::parse_work()-parsed})
+                json!({"status":"failed","error":error.message,"reason":error.reason,"revision":revision,"modules":attempted_storage.modules,"modules_executed":attempted_storage.modules.len(),"new_cells":attempted_storage.storage.cells_created,"writes":attempted_storage.storage.writes,"write_tables":attempted_storage.storage.write_tables,"deleted_cells":attempted_storage.storage.cells_deleted,"memo_hits":attempted_storage.memo_hits,"parsed":shared.parse_work.count()-parsed})
             }
         };
         let mut status = shared.status.lock().unwrap();

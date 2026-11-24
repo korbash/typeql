@@ -52,8 +52,9 @@ impl Evaluator {
 }
 
 impl Evaluator {
-    /// Subscribe one `tq.use` view to its namespace and record the names its
-    /// options list that the namespace does not provide.
+    /// Subscribe one view to its namespace and record the names its options
+    /// list that name no metric there. §7.3: options act only on metrics, so
+    /// an object-only name is unknown too.
     pub(super) fn select_import_options(
         formula: &CellFormula,
         import: &crate::scope::Import,
@@ -67,9 +68,14 @@ impl Evaluator {
             }],
         };
         let (visible, checked) = Self::visible_metrics(&scope, None, &mut name, &mut fetch)?;
-        // Views also select type aliases, so object names are listed names too.
         let mut available = visible
             .into_iter()
+            .filter(|(key, _)| {
+                matches!(
+                    key,
+                    CellNameKey::Metric { .. } | CellNameKey::MetricFamily { .. }
+                )
+            })
             .map(|(_, name)| name)
             .collect::<std::collections::BTreeSet<_>>();
         let mut unknown = Vec::new();
@@ -90,15 +96,15 @@ impl Evaluator {
                 .collect();
         }
         let mut result = formula.clone();
-        result.operation = Operation::ImportOptions {
-            import: import.clone(),
-            unknown,
-        };
+        if let Operation::ImportOptions { unknown: slot, .. } = &mut result.operation {
+            *slot = unknown;
+        }
         result.inputs = checked.into_iter().map(CellInput::Name).collect();
         Ok(Selection::empty(result))
     }
 
     pub(super) fn import_options(
+        consumer: &str,
         import: &crate::scope::Import,
         unknown: &[(String, String)],
     ) -> Result<Completed> {
@@ -112,7 +118,7 @@ impl Evaluator {
             .iter()
             .map(|(option, name)| {
                 format!(
-                    "tq.use option {option}: no metric or object {name} in namespace {}",
+                    "{consumer} option {option}: no metric {name} in namespace {}",
                     import.namespace
                 )
             })

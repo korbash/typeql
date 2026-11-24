@@ -117,7 +117,10 @@ fn public_dimension_product_sources_and_projections_rebind_without_consumer_lua(
     );
     assert_ne!(before["result"]["type_hash"], after["result"]["type_hash"]);
     let cause = inspect(&model, &reversed, "score")["result"]["value"]["Error"]["message"].clone();
-    assert_eq!(cause, "metric score is not applicable to receiver domain", "{reversed}");
+    assert_eq!(
+        cause, "metric score is not applicable to receiver domain",
+        "{reversed}"
+    );
     let missing = model.save("demo/provider.lua", &provider(false, "renamed"));
     let cause = inspect(&model, &missing, "buyer")["result"]["value"]["Error"]["message"].clone();
     assert_eq!(cause, "no metric buyer", "{missing}");

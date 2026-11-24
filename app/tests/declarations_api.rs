@@ -494,7 +494,7 @@ return out
         ("named", 10),
         ("classification", 11),
     ];
-    let cause = "invalid literal for Time: \"2026-02-30\"";
+    let cause = "invalid literal for Time: '2026-02-30'";
     assert_errors(&invalid, &vec![cause; affected.len() + 1]);
     assert_eq!(
         invalid["errors"]

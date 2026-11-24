@@ -89,7 +89,10 @@ fn membership_provider_value_target_and_error_repair_recompute_without_consumer_
         &provider(2, "core.Input.base:eq(nil)", "tq.Time|nil"),
     );
     saved(&model, &failed);
-    crate::diagnostic_messages::assert_errors(&failed, &["comparison with literal nil is unsupported; use x:is()"; 3]);
+    crate::diagnostic_messages::assert_errors(
+        &failed,
+        &["comparison with literal nil is unsupported; use x:is()"; 3],
+    );
     assert_eq!(
         inspect(&model, &failed, "member")["result"]["value"]["Error"]["message"],
         "comparison with literal nil is unsupported; use x:is()"

@@ -314,6 +314,15 @@ fn diagnostics_name_the_types_involved() {
             "local F = Deal:filter(Deal.flag)\nv.a = F:count{by = Deal.buyer}",
             "aggregation key must be derived from the metric source; for an aggregate over F use F.buyer",
         ),
+        // A published aggregated domain is named by its object name.
+        (
+            "ns.Gift = tq.dimension()\nns.Gift:with_namespace(ns):declare('buyer', ns.Row)\nv.a = Deal.amount:sum{by = ns.Gift:with_namespace(ns).buyer}",
+            "aggregation key must be derived from the metric source; for an aggregate over Deal use Deal.buyer",
+        ),
+        (
+            "ns.Paid = Deal:filter(Deal.flag)\nv.a = ns.Paid:count{by = Deal.buyer}",
+            "aggregation key must be derived from the metric source; for an aggregate over Paid use Paid.buyer",
+        ),
     ];
     let mut actual = Vec::new();
     for (body, _) in cases {

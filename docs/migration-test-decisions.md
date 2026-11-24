@@ -5030,3 +5030,41 @@ SQL-фикстура constants показывает компоненты кор�
 - `declarations_api::only_project_loaders_grant_file_context_to_lua_chunks`:
   дополнительно проверяется строка вызова (5) для всех случаев, включая
   `coroutine.wrap(tq.use)('core')`.
+
+### Ревью стопки: опции `tq.use` называют только метрики
+
+Причина для всех записей: semantics §7.3 — `only`, `hide`, `rename`, `prefix`,
+`suffix` действуют только на метрики; имя неметрического объекта в опции
+`tq.use` или view — ошибка регистрации. Выбор псевдонима типа через опции
+был старым поведением.
+
+- `file_visibility::saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_context`:
+  `tq.use('demo',{hide={'LongName'}})` заменён на `tq.use('demo')`. Показ `AA`
+  (самое короткое, затем лексически первое имя), провенанс, completion и
+  отсутствие пересчёта при наведении не изменились. Добавлена точная проверка
+  отказа `tq.use option hide: no metric LongName in namespace demo`.
+- `file_visibility::saved_type_alias_views_and_provider_edits_read_current_names_without_lua_on_requests`:
+  `tq.use('types',{only={'Alias'},rename={Alias='Visible'}})` заменён на
+  `tq.use('types')`; шаг «переименование `Alias='V'` не меняет показ» заменён
+  точной проверкой отказа (`only` и `rename`: no metric Alias in namespace
+  types) и последующим корректным сохранением потребителя. Показ `Alias`, затем
+  `LongName` после правки поставщика без Lua сохранены; счётчик запусков
+  потребителя теперь `xxx` (начальная загрузка, отклонённое и исправленное
+  сохранение).
+- `file_visibility::saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports`:
+  `only={'X','Narrow'}` заменён на метрическую опцию `only={'value'}`,
+  `only={'Boolean'}` — на `only={'flag'}`; ожидания `Narrow`, домен `X` и
+  `Boolean` прежние. Шаг `hide={'Boolean'}` (скрытый экспорт) и прежний
+  `only={'X','Narrow'}` заменены точными проверками отказа.
+- `file_visibility::saved_type_aliases_format_exact_nullable_and_shortest_union_covers`:
+  список объектов `only={'A','B','C','D','N','Good'}` заменён на `tq.use('demo')`,
+  «полный» вариант оставляет только метрики `nullable`, `narrow`, `all`.
+  Ожидания форматирования (`Good | N`, `A | B`, `A | B | C | N`, `AB | CD`, `AB`,
+  completion) прежние. Добавлена точная проверка отказа для объектных имён
+  `A`, `B`, `C`, `D`, `Good`, `Input`, `N`.
+- `file_visibility::saved_type_aliases_use_executed_include_and_metric_views`:
+  `include` больше не применяет `hide{'Hidden'}`/`rename{Text='Word'}` к
+  псевдонимам типов, `tq.use('all')` без `only={'p_Word_s'}`; показ `Text` и
+  `Hidden` через выполненный `include` с `prefix`/`suffix` прежний. Добавлена
+  точная проверка обеих ошибок (`include option hide/rename …` на строке 3 и
+  `tq.use option only: no metric p_Word_s in namespace all` на строке 4).

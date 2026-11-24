@@ -102,7 +102,11 @@ impl Evaluator {
             MetricFamily { key, groups } => {
                 self.metric_family(formula, key, groups.as_ref(), &mut fetch)
             }
-            ImportOptions { import, unknown } => Self::import_options(import, unknown),
+            ImportOptions {
+                consumer,
+                import,
+                unknown,
+            } => Self::import_options(consumer, import, unknown),
             Scope(_)
             | Member(_)
             | Interface(_)

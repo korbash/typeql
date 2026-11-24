@@ -321,7 +321,7 @@ impl Evaluator {
                 super::super::domains::Domain::dimension(&input.formula, &input.value, fetch)?
                     .ok_or("as_type expects a dimension")?;
             if !target_domain.covers(&super::super::domains::Domain::typed(source.clone()))? {
-                let name = target.base_name().unwrap_or("type");
+                let name = target.subject_name()?;
                 return Err(format!(
                     "as_type cannot prove {name}; use a conversion or rounding operation"
                 )

@@ -166,7 +166,7 @@ impl Graph {
                 location,
             } => {
                 let scope = crate::scope::FileScope {
-                    imports: vec![view],
+                    imports: vec![view.clone()],
                 };
                 let cell = complete(CellFormula {
                     operation: Operation::Scope(scope),
@@ -188,6 +188,12 @@ impl Graph {
                         },
                     )
                 })?;
+                self.validate_import_options(
+                    "include",
+                    format!("include {namespace}#{cell}"),
+                    &view,
+                    &location,
+                )?;
                 self.validate_family_at(&location, &namespace, None)
             }
         }
@@ -201,7 +207,12 @@ impl Graph {
                     path: path.clone(),
                     line: 1,
                 });
-            self.validate_import_options(index, &import.view, &location)?;
+            self.validate_import_options(
+                "tq.use",
+                format!("tq.use#{index}"),
+                &import.view,
+                &location,
+            )?;
         }
         let import_locations = scope
             .imports
@@ -610,11 +621,13 @@ impl Graph {
 }
 
 impl Graph {
-    /// Metric names listed by `tq.use` options must exist in the namespace.
-    /// The check subscribes to the namespace, so a later declaration repairs it.
+    /// Metric names listed by the options of a view that `tq.use` or
+    /// `include` reads must name metrics of the namespace (§7.3). The check
+    /// subscribes to the namespace, so a later declaration repairs it.
     fn validate_import_options(
         &self,
-        index: usize,
+        consumer: &str,
+        validation: String,
         import: &crate::scope::Import,
         location: &DeclarationLocation,
     ) -> Result<()> {
@@ -628,6 +641,7 @@ impl Graph {
         let formula = cell_evaluator()?.select(
             &CellFormula {
                 operation: Operation::ImportOptions {
+                    consumer: consumer.into(),
                     import: import.clone(),
                     unknown: Vec::new(),
                 },
@@ -643,7 +657,7 @@ impl Graph {
                 })
             },
         )?;
-        let cell = complete_at(formula, location, Vec::new(), "tq.use")?;
+        let cell = complete_at(formula, location, Vec::new(), consumer)?;
         crate::context::with(|c| {
             let module = c
                 .store
@@ -654,7 +668,7 @@ impl Graph {
                 &Key::MetricValidation {
                     module,
                     namespace: import.namespace.clone(),
-                    name: Some(format!("tq.use#{index}")),
+                    name: Some(validation),
                 },
                 &CellName {
                     source: None,

@@ -39,7 +39,7 @@ describe('Built-in dimensions and temporal precision',function()
     end)
   end)
   it('validates calendar literal boundaries',function()
-    expect.raises_exact('invalid literal for Time: "2026-02-30"',function() return tq.value(tq.Day,'2026-02-30') end)
+    expect.raises_exact("invalid literal for Day: '2026-02-30'",function() return tq.value(tq.Day,'2026-02-30') end)
   end)
 
   it('uses typed temporal literals in symbolic comparisons',function()
@@ -79,8 +79,8 @@ describe('Built-in dimensions and temporal precision',function()
     Event:declare('at',tq.Time)
     local event_time=Event.at
     expect.raises_exact('duration count must be a finite integer',function() return tq.months(0.5) end)
-    expect.raises_exact('as_type cannot prove type; use a conversion or rounding operation',function() return event_time:as_type(tq.Hour) end)
-    expect.raises_exact('literal does not belong to the declared dimension: invalid literal for Time: "2026-01-01T01:01:00Z"',function() return event_time:literal('2026-01-01T01:01:00Z',tq.Hour) end)
+    expect.raises_exact('as_type cannot prove Hour; use a conversion or rounding operation',function() return event_time:as_type(tq.Hour) end)
+    expect.raises_exact("literal does not belong to the declared dimension: invalid literal for Hour: '2026-01-01T01:01:00Z'",function() return event_time:literal('2026-01-01T01:01:00Z',tq.Hour) end)
   end)
 
 

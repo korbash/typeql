@@ -103,7 +103,10 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     assert_ne!(old_epoch["result"]["value"], unit_epoch["result"]["value"]);
     let failed = model.save("demo/provider.lua", &provider(2, "fortnight", "tq.Time"));
     provider_only(&model, &failed);
-    crate::diagnostic_messages::assert_errors(&failed, &["to_datetime unit must be 'second' or 'millisecond'"; 2]);
+    crate::diagnostic_messages::assert_errors(
+        &failed,
+        &["to_datetime unit must be 'second' or 'millisecond'"; 2],
+    );
     eprintln!("date invalid unit {}", failed["attempt"]);
     let error = inspect(&model, &failed, "epoch_day");
     assert_eq!(

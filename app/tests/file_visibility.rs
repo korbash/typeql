@@ -885,9 +885,20 @@ fn hover_type(model: &Model, path: &str, source: &str, needle: &str) -> (String,
         .unwrap_or_else(|| panic!("missing hover: {reply}"));
     (text.split('`').nth(1).unwrap().to_owned(), text.to_owned())
 }
+// `tq.use` and view options name metrics only (semantics §7.3); an option
+// naming only an object is a registration error.
+fn option_errors(model: &Model, path: &str, errors: &[(u64, &str)]) -> Value {
+    let path = model.0.join(path).to_string_lossy().into_owned();
+    Value::Array(
+        errors
+            .iter()
+            .map(|(line, message)| json!({"line":line,"message":message,"path":path}))
+            .collect(),
+    )
+}
 #[test]
 fn saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_context() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.LongName=tq.dimension()\nns.ZZ=ns.LongName;ns.AA=ns.LongName;ns.Longer=ns.LongName\nns.LongName:with_namespace(ns):declare('AA',tq.Number)\nns.LongName:with_namespace(ns):declare('value',ns.LongName)\ntq.use('demo',{hide={'LongName'}})\nlocal item=ns.LongName\nlocal projected=ns.LongName:with_namespace(ns)\nlocal probe=projected\nlocal read=item.value\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.LongName=tq.dimension()\nns.ZZ=ns.LongName;ns.AA=ns.LongName;ns.Longer=ns.LongName\nns.LongName:with_namespace(ns):declare('AA',tq.Number)\nns.LongName:with_namespace(ns):declare('value',ns.LongName)\ntq.use('demo')\nlocal item=ns.LongName\nlocal projected=ns.LongName:with_namespace(ns)\nlocal probe=projected\nlocal read=item.value\nreturn true\n";
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]));
@@ -969,11 +980,23 @@ fn saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_
     let unchanged = model.rebuild();
     assert_eq!(unchanged["attempt"]["modules_executed"], 0);
     assert_eq!(unchanged["attempt"]["new_cells"], 0);
+    let hidden = source.replace("tq.use('demo')", "tq.use('demo',{hide={'LongName'}})");
+    assert_eq!(
+        model.save("demo/model.lua", &hidden)["errors"],
+        option_errors(
+            &model,
+            "demo/model.lua",
+            &[(
+                7,
+                "tq.use option hide: no metric LongName in namespace demo"
+            )]
+        )
+    );
 }
 #[test]
 fn saved_type_alias_views_and_provider_edits_read_current_names_without_lua_on_requests() {
     let provider="local tq=require('typeql');local ns=tq.namespace('types');ns.LongName=tq.dimension();ns.Alias=ns.LongName;return true";
-    let source="local tq=require('typeql')\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\ntq.use('types',{only={'Alias'},rename={Alias='Visible'}})\nlocal ns=tq.namespace('demo')\nlocal item=tq.namespace('types').LongName:with_namespace(ns);item:declare('field',tq.namespace('types').LongName);local value=item.field\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\ntq.use('types')\nlocal ns=tq.namespace('demo')\nlocal item=tq.namespace('types').LongName:with_namespace(ns);item:declare('field',tq.namespace('types').LongName);local value=item.field\nreturn true\n";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -987,7 +1010,19 @@ fn saved_type_alias_views_and_provider_edits_read_current_names_without_lua_on_r
         hover_type(&model, "demo/consumer.lua", source, "item.field").0,
         "Alias"
     );
-    let renamed = source.replace("Alias='Visible'", "Alias='V'");
+    let renamed = source.replace(
+        "tq.use('types')",
+        "tq.use('types',{only={'Alias'},rename={Alias='Visible'}})",
+    );
+    assert_eq!(
+        model.save("demo/consumer.lua", &renamed)["errors"],
+        option_errors(
+            &model,
+            "demo/consumer.lua",
+            &[(3, "tq.use option only: no metric Alias in namespace types; tq.use option rename: no metric Alias in namespace types")]
+        )
+    );
+    let renamed = source.replace("tq.use('types')", "tq.use('types') ");
     assert_eq!(
         model.save("demo/consumer.lua", &renamed)["errors"],
         json!([])
@@ -1005,14 +1040,14 @@ fn saved_type_alias_views_and_provider_edits_read_current_names_without_lua_on_r
         hover_type(&model, "demo/consumer.lua", &renamed, "item.field").0,
         "LongName"
     );
-    assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xx","initial load and saved consumer rename; provider alias edits and reader requests do not replay consumer Lua");
+    assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xxx","initial load, rejected consumer options and saved consumer edit; provider alias edits and reader requests do not replay consumer Lua");
     let unchanged = model.rebuild();
     assert_eq!(unchanged["attempt"]["modules_executed"], 0);
     assert_eq!(unchanged["attempt"]["new_cells"], 0);
 }
 #[test]
 fn saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Wide=tq.dimension()\nns.Narrow=tq.dimension(ns.Wide)\nns.X=ns.Wide\nlocal item=ns.Wide:with_namespace(ns);item:declare('value',ns.Narrow);local value=item.value\ntq.use('demo',{only={'X','Narrow'}})\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Wide=tq.dimension()\nns.Narrow=tq.dimension(ns.Wide)\nns.X=ns.Wide\nlocal item=ns.Wide:with_namespace(ns);item:declare('value',ns.Narrow);local value=item.value\ntq.use('demo',{only={'value'}})\nreturn true\n";
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let (label, text) = hover_type(&model, "demo/model.lua", source, "item.value");
@@ -1025,25 +1060,31 @@ fn saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports() {
         hover_type(&model, "demo/model.lua", plain, "item.flag").0,
         "false | true"
     );
-    let visible = plain.replace(
-        "return true",
-        "tq.use('demo',{only={'Boolean'}});return true",
-    );
+    let visible = plain.replace("return true", "tq.use('demo',{only={'flag'}});return true");
     assert_eq!(model.save("demo/model.lua", &visible)["errors"], json!([]));
     assert_eq!(
         hover_type(&model, "demo/model.lua", &visible, "item.flag").0,
         "Boolean"
     );
-    let hidden = visible.replace("only={'Boolean'}", "hide={'Boolean'}");
-    assert_eq!(model.save("demo/model.lua", &hidden)["errors"], json!([]));
-    assert_eq!(
-        hover_type(&model, "demo/model.lua", &hidden, "item.flag").0,
-        "Boolean"
-    );
+    for (option, name) in [
+        ("only={'X','Narrow'}", "only"),
+        ("hide={'Boolean'}", "hide"),
+    ] {
+        let rejected = visible.replace("only={'flag'}", option);
+        let message = if name == "only" {
+            "tq.use option only: no metric Narrow in namespace demo; tq.use option only: no metric X in namespace demo"
+        } else {
+            "tq.use option hide: no metric Boolean in namespace demo"
+        };
+        assert_eq!(
+            model.save("demo/model.lua", &rejected)["errors"],
+            option_errors(&model, "demo/model.lua", &[(5, message)])
+        );
+    }
 }
 #[test]
 fn saved_type_aliases_format_exact_nullable_and_shortest_union_covers() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension();ns.A=tq.String;ns.B=tq.Number;ns.C=tq.Time;ns.D=tq.Duration;ns.N=(tq.Empty|nil)\nns.Good=tq.String|tq.Number|tq.Time\nlocal item=ns.Input:with_namespace(ns);item:declare('nullable',tq.String|tq.Number|tq.Time|nil)\nns.Input:with_namespace(ns):declare('narrow',tq.String|tq.Number)\nns.Input:with_namespace(ns):declare('all',tq.String|tq.Number|tq.Time|tq.Duration)\ntq.use('demo',{only={'A','B','C','D','N','Good'}})\nlocal nullable=item.nullable;local narrow=item.narrow;local all=item.all\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension();ns.A=tq.String;ns.B=tq.Number;ns.C=tq.Time;ns.D=tq.Duration;ns.N=(tq.Empty|nil)\nns.Good=tq.String|tq.Number|tq.Time\nlocal item=ns.Input:with_namespace(ns);item:declare('nullable',tq.String|tq.Number|tq.Time|nil)\nns.Input:with_namespace(ns):declare('narrow',tq.String|tq.Number)\nns.Input:with_namespace(ns):declare('all',tq.String|tq.Number|tq.Time|tq.Duration)\ntq.use('demo')\nlocal nullable=item.nullable;local narrow=item.narrow;local all=item.all\nreturn true\n";
     let model = Model::new(&[("demo/model.lua", source)]);
     let first = model.rebuild();
     assert_eq!(first["errors"], json!([]));
@@ -1055,20 +1096,16 @@ fn saved_type_aliases_format_exact_nullable_and_shortest_union_covers() {
         hover_type(&model, "demo/model.lua", source, "item.narrow").0,
         "A | B"
     );
-    let expanded = source
-        .replace("ns.Good=tq.String|tq.Number|tq.Time", "")
-        .replace("'N','Good'", "'N'");
+    let expanded = source.replace("ns.Good=tq.String|tq.Number|tq.Time", "");
     assert_eq!(model.save("demo/model.lua", &expanded)["errors"], json!([]));
     assert_eq!(
         hover_type(&model, "demo/model.lua", &expanded, "item.nullable").0,
         "A | B | C | N"
     );
-    let covered = source
-        .replace(
-            "ns.Good=tq.String|tq.Number|tq.Time",
-            "ns.AB=tq.String|tq.Number;ns.BC=tq.Number|tq.Time;ns.CD=tq.Time|tq.Duration",
-        )
-        .replace("'N','Good'", "'N'");
+    let covered = source.replace(
+        "ns.Good=tq.String|tq.Number|tq.Time",
+        "ns.AB=tq.String|tq.Number;ns.BC=tq.Number|tq.Time;ns.CD=tq.Time|tq.Duration",
+    );
     assert_eq!(model.save("demo/model.lua", &covered)["errors"], json!([]));
     assert_eq!(
         hover_type(&model, "demo/model.lua", &covered, "item.all").0,
@@ -1084,8 +1121,8 @@ fn saved_type_aliases_format_exact_nullable_and_shortest_union_covers() {
     );
     let complete = source
         .replace(
-            "'A','B','C','D','N','Good'",
-            "'Input','A','B','C','D','N','Good','nullable','narrow','all'",
+            "tq.use('demo')",
+            "tq.use('demo',{only={'nullable','narrow','all'}})",
         )
         .replace(
             "return true",
@@ -1110,10 +1147,22 @@ fn saved_type_aliases_format_exact_nullable_and_shortest_union_covers() {
             .unwrap()["detail"],
         "Good | N · full · demo.nullable"
     );
+    let objects = complete.replace(
+        "only={'nullable','narrow','all'}",
+        "only={'Input','A','B','C','D','N','Good','nullable','narrow','all'}",
+    );
+    assert_eq!(
+        model.save("demo/model.lua", &objects)["errors"],
+        option_errors(
+            &model,
+            "demo/model.lua",
+            &[(8, "tq.use option only: no metric A in namespace demo; tq.use option only: no metric B in namespace demo; tq.use option only: no metric C in namespace demo; tq.use option only: no metric D in namespace demo; tq.use option only: no metric Good in namespace demo; tq.use option only: no metric Input in namespace demo; tq.use option only: no metric N in namespace demo")]
+        )
+    );
 }
 #[test]
 fn saved_type_aliases_use_executed_include_and_metric_views() {
-    let source="local tq=require('typeql')\nlocal base=tq.namespace('base');base.Text=tq.String;base.Hidden=tq.Number\nlocal all=tq.namespace('all');all:include(tq.namespace('base'):hide{'Hidden'}:rename{Text='Word'}:prefix('p_'):suffix('_s'))\ntq.use('all',{only={'p_Word_s'}})\nlocal ns=tq.namespace('demo');ns.Input=tq.dimension();local item=ns.Input:with_namespace(ns);item:declare('field',tq.String);item:declare('hidden',tq.Number)\nlocal value=item.field;local number=item.hidden\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal base=tq.namespace('base');base.Text=tq.String;base.Hidden=tq.Number\nlocal all=tq.namespace('all');all:include(tq.namespace('base'):prefix('p_'):suffix('_s'))\ntq.use('all')\nlocal ns=tq.namespace('demo');ns.Input=tq.dimension();local item=ns.Input:with_namespace(ns);item:declare('field',tq.String);item:declare('hidden',tq.Number)\nlocal value=item.field;local number=item.hidden\nreturn true\n";
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     for _ in 0..3 {
@@ -1129,6 +1178,23 @@ fn saved_type_aliases_use_executed_include_and_metric_views() {
     let unchanged = model.rebuild();
     assert_eq!(unchanged["attempt"]["modules_executed"], 0);
     assert_eq!(unchanged["attempt"]["new_cells"], 0);
+    let objects = source
+        .replace(
+            "tq.namespace('base'):prefix",
+            "tq.namespace('base'):hide{'Hidden'}:rename{Text='Word'}:prefix",
+        )
+        .replace("tq.use('all')", "tq.use('all',{only={'p_Word_s'}})");
+    assert_eq!(
+        model.save("demo/model.lua", &objects)["errors"],
+        option_errors(
+            &model,
+            "demo/model.lua",
+            &[
+                (3, "include option hide: no metric Hidden in namespace base; include option rename: no metric Text in namespace base"),
+                (4, "tq.use option only: no metric p_Word_s in namespace all"),
+            ]
+        )
+    );
 }
 
 fn editor_at(model: &Model, method: &str, path: &str, source: &str, needle: &str) -> Value {

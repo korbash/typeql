@@ -58,9 +58,11 @@ pub(crate) enum Operation {
     CodeExport(CallableKey),
     Composition(Vec<String>),
     Scope(FileScope),
-    /// Metric names listed by one `tq.use` view: `unknown` holds (option,
-    /// name) pairs absent from the namespace at selection.
+    /// Metric names listed by one view that `consumer` (`tq.use` or
+    /// `include`) reads: `unknown` holds (option, name) pairs that name no
+    /// metric of the namespace at selection.
     ImportOptions {
+        consumer: String,
         import: crate::scope::Import,
         unknown: Vec<(String, String)>,
     },

@@ -100,6 +100,8 @@ pub struct Host {
     _lifetime: Option<Arc<Lifetime>>,
     remote: Option<crate::workspace_owner::Client>,
     saved_files: Option<typeql_core::SavedFiles>,
+    /// Parses caused by this model, on the engine thread and its helpers.
+    parse_work: typeql_protocol::lua::ParseWork,
 }
 struct Lifetime {
     sender: channel::UnboundedSender<Message>,
@@ -119,6 +121,9 @@ impl Host {
     pub(crate) fn saved_files(&self) -> Option<typeql_core::SavedFiles> {
         self.saved_files.clone()
     }
+    pub(crate) fn parse_work(&self) -> &typeql_protocol::lua::ParseWork {
+        &self.parse_work
+    }
     pub fn start(workspace: Workspace) -> Result<Self, String> {
         Ok(Self::remote(crate::workspace_owner::Client::connect(
             &workspace,
@@ -132,6 +137,7 @@ impl Host {
             _lifetime: None,
             remote: Some(client),
             saved_files: None,
+            parse_work: Default::default(),
         }
     }
     pub(crate) fn start_owned(workspace: Workspace) -> Result<Self, String> {
@@ -149,9 +155,12 @@ impl Host {
         let published: Published = Default::default();
         let read_models = published.clone();
         let (initialized, ready) = mpsc::channel();
+        let parse_work = typeql_protocol::lua::ParseWork::default();
+        let engine_parse_work = parse_work.clone();
         let thread = std::thread::Builder::new()
             .name("typeql-engine".into())
             .spawn(move || {
+                let _parse_work = engine_parse_work.enter();
                 let result = crate::saved::catch_request_panic("Semantic engine", || {
                     run_actor(
                         workspace,
@@ -192,6 +201,7 @@ impl Host {
             })),
             remote: None,
             saved_files: Some(saved_files),
+            parse_work,
         })
     }
     pub(crate) fn published(&self) -> Result<typeql_core::PublishedModel, String> {
@@ -426,7 +436,9 @@ impl Host {
     pub fn refresh(&self, workspace: Workspace) -> mpsc::Receiver<Result<(), RequestFailure>> {
         let (send, receive) = mpsc::channel();
         let sender = self.sender.clone();
+        let parse_work = self.parse_work.clone();
         std::thread::spawn(move || {
+            let _parse_work = parse_work.enter();
             let snapshot = crate::saved::catch_request_panic("Semantic inputs", || {
                 crate::inputs::Snapshot::scan(
                     &workspace.root,

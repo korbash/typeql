@@ -29,9 +29,11 @@ pub(crate) struct Output {
     pub returns: super::Type,
     pub nullable: bool,
 }
+/// `domain` is the object name of the aggregated dimension, for diagnostics.
 pub(crate) fn apply(
     method: Method,
     receiver: Operand,
+    domain: Option<&str>,
     key: Option<Key>,
     types: &crate::temporal::Types,
 ) -> Result<Output> {
@@ -67,7 +69,7 @@ pub(crate) fn apply(
         types.require("Number")?,
         types.require("Null")?,
     )?;
-    let (domain, group) = group(receiver.source, &receiver.source_key, key, types)?;
+    let (domain, group) = group(receiver.source, &receiver.source_key, domain, key, types)?;
     let operation = Aggregate::from_method(method)?;
     let plan = |value| {
         Expr::Node(Box::new(Expression {
@@ -103,6 +105,7 @@ pub(crate) fn apply(
 fn group(
     input: Source,
     source_key: &super::values::ResolvedSourceKey,
+    domain: Option<&str>,
     key: Option<Key>,
     types: &crate::temporal::Types,
 ) -> Result<(super::Type, Group)> {
@@ -119,7 +122,10 @@ fn group(
     crate::metrics::require_scalar(key.shape, "aggregation by")?;
     if key.source_key != *source_key {
         let hint = match &key.name {
-            Some(name) => format!("; for an aggregate over F use F.{name}"),
+            Some(name) => {
+                let domain = domain.unwrap_or("F");
+                format!("; for an aggregate over {domain} use {domain}.{name}")
+            }
             None => "; derive the key from the aggregated dimension".into(),
         };
         return Err(format!("aggregation key must be derived from the metric source{hint}").into());

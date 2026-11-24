@@ -120,14 +120,16 @@ pub(crate) fn typed_literal(
     if !matches!(carrier, Type::Base(_)) {
         return Err("value expects one scalar carrier".into());
     }
-    let name = declared
-        .base_name()
-        .or_else(|| carrier.base_name())
-        .unwrap_or("type");
+    let name = declared.subject_name()?;
+    // Strings are quoted as in Lua source; other values print as written.
+    let shown = match value {
+        Datum::String(text) => format!("'{text}'"),
+        value => value.to_string(),
+    };
     let invalid = || {
         crate::CoreError::Semantic(crate::error::SemanticError::new(
             crate::error::SemanticErrorKind::InvalidLiteral,
-            format!("invalid literal for {name}: {value}"),
+            format!("invalid literal for {name}: {shown}"),
         ))
     };
     let value = if *carrier == Type::builtin(BuiltinKind::Time) {

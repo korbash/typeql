@@ -59,17 +59,6 @@ function M.falsy(value, message)
 end
 
 
-function M.contains(text, fragment, message)
-  if not tostring(text):find(fragment, 1, true) then
-    error(
-      message
-        or ("expected text to contain " .. string.format("%q", fragment)),
-      2
-    )
-  end
-end
-
-
 function M.raises_exact(message, callback)
   local raises = assert(_G.typeql_spec_raises, "run the SDK specs through the Rust test runner")
   local mismatch = raises(message, callback)

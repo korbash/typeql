@@ -27,7 +27,8 @@ impl Evaluator {
         }
         let key =
             self.key_argument(&inputs, options.and_then(|value| value.option("by")), fetch)?;
-        let output = kernel::apply(method, receiver, key, &self.builtins)?;
+        let domain = Self::aggregated_domain_name(first, fetch)?;
+        let output = kernel::apply(method, receiver, domain.as_deref(), key, &self.builtins)?;
         let source = group_source(output.group);
         let scalar = crate::semantics::scalar(
             &output.returns,
@@ -81,6 +82,31 @@ impl Evaluator {
                 _ => None,
             },
         }))
+    }
+    /// The object name of the aggregated dimension: the object read as the
+    /// receiver, or as the receiver of the aggregated metric. A dimension
+    /// that is not read through its object name stays anonymous.
+    fn aggregated_domain_name(
+        input: &Input,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Option<String>> {
+        let object = |formula: &CellFormula| match &formula.operation {
+            Operation::NamedValue {
+                key: crate::storage::CellNameKey::Object { name, .. },
+                ..
+            } => Some(name.clone()),
+            _ => None,
+        };
+        Ok(
+            match (&input.formula.operation, input.formula.inputs.first()) {
+                (Operation::Member(_), Some(CellInput::Cell(receiver)))
+                    if matches!(input.value.value, Value::Metric(_)) =>
+                {
+                    object(&fetch(receiver)?.0)
+                }
+                _ => object(&input.formula),
+            },
+        )
     }
     pub(super) fn aggregate_input(
         &mut self,

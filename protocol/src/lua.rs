@@ -2,10 +2,58 @@
 //! Token boundaries are hashed too: `a b` must never alias `ab`. String tokens
 //! retain all bytes, including long-string newlines and significant whitespace.
 use sha2::{Digest, Sha256};
+use std::{
+    cell::RefCell,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
 use tree_sitter::{Node, Parser};
-static PARSE_WORK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub fn parse_work() -> u64 {
-    PARSE_WORK.load(std::sync::atomic::Ordering::Relaxed)
+
+/// Parse work of one owner (a model), counted on every thread that enters its
+/// scope. Parses outside any scope belong to no owner and are not counted.
+#[derive(Clone, Debug, Default)]
+pub struct ParseWork(Arc<AtomicU64>);
+
+thread_local! {
+    static CURRENT_PARSE_WORK: RefCell<Option<ParseWork>> = const { RefCell::new(None) };
+}
+
+impl ParseWork {
+    pub fn count(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+    /// Attribute parses on this thread to this owner until the scope drops;
+    /// the previous owner is restored afterwards.
+    pub fn enter(&self) -> ParseWorkScope {
+        let previous = CURRENT_PARSE_WORK.with(|current| current.replace(Some(self.clone())));
+        ParseWorkScope {
+            previous,
+            _thread: std::marker::PhantomData,
+        }
+    }
+    fn record() {
+        CURRENT_PARSE_WORK.with(|current| {
+            if let Some(work) = current.borrow().as_ref() {
+                work.0.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    }
+}
+
+/// Restores the previously entered owner; bound to the thread that entered.
+#[must_use]
+pub struct ParseWorkScope {
+    previous: Option<ParseWork>,
+    _thread: std::marker::PhantomData<*const ()>,
+}
+
+impl Drop for ParseWorkScope {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        CURRENT_PARSE_WORK.with(|current| *current.borrow_mut() = previous);
+    }
 }
 
 #[path = "lua_recovery.rs"]
@@ -38,7 +86,7 @@ impl Tokens {
         Self::parse_mode(source, true)
     }
     fn parse_mode(source: &str, tolerant: bool) -> Option<Self> {
-        PARSE_WORK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ParseWork::record();
         let mut parser = Parser::new();
         parser
             .set_language(&tree_sitter_lua::LANGUAGE.into())
@@ -510,5 +558,30 @@ mod edit_tests {
             .map(|i| format!("local y{i}={}\n", i + 1000))
             .collect::<String>();
         assert!(!token_edits_recover(&a, &b).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod parse_work_tests {
+    use super::*;
+    #[test]
+    fn parse_work_counts_only_the_entered_owner_on_its_thread() {
+        let model = ParseWork::default();
+        let other = ParseWork::default();
+        Tokens::parse("return 1").unwrap();
+        assert_eq!(model.count(), 0);
+        {
+            let _model = model.enter();
+            Tokens::parse("return 1").unwrap();
+            {
+                let _other = other.enter();
+                Tokens::recovering("return (").unwrap();
+            }
+            token_edits_recover("return 1", "return 2").unwrap();
+            let unscoped = std::thread::spawn(|| Tokens::parse("return 3").is_some());
+            assert!(unscoped.join().unwrap());
+        }
+        Tokens::parse("return 4").unwrap();
+        assert_eq!((model.count(), other.count()), (3, 1));
     }
 }

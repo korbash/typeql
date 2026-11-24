@@ -37,7 +37,7 @@ describe('Rust core boundary',function()
     expect.truthy(native.request(plain))
     local cyclic={};cyclic.self=cyclic
     local ok,message=pcall(native.request,{operation='storage',method='module_get',name='transport_probe',path=path,extra=cyclic})
-    expect.equal(ok,false);expect.contains(message,'cyclic')
+    expect.equal(ok,false);expect.equal(type(message),'table');expect.equal(tostring(message),'runtime error: cyclic Lua transport value')
     ok=pcall(native.request,{operation='storage',method='module_get',name='transport_probe',path=path,extra={callback=function() end}})
     expect.equal(ok,false)
   end)

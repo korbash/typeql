@@ -12,6 +12,7 @@ describe('SDK runtime package',function()
     local function cause(fn,...)
       local ok,err=pcall(fn,...)
       expect.equal(ok,false)
+      -- Strip only the chunk:line location (a file path); the cause is compared exactly.
       return tostring(err):match('^.-:%d+: (.*)$')
     end
     expect.equal(cause(function() return env.debug end),'undeclared global debug')

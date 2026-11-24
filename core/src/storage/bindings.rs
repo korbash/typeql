@@ -661,8 +661,9 @@ impl Store {
         })
     }
 
-    /// A current binding, valid or not. An invalid implementation remains a
-    /// candidate and reports its own cause when it is selected.
+    /// A current, not retiring binding. A recovery binding exists only while
+    /// its last validation passed: a rejected one is deleted, so a selected
+    /// implementation is valid.
     pub(crate) fn physical_is_declared(&self, binding: &str) -> Result<bool> {
         let key = CellNameKey::Project(ProjectName::Binding(binding.into()));
         Ok(self.cell_get_name(&key)?.is_some_and(|candidate| {
@@ -696,7 +697,7 @@ impl Store {
             self.physical_implementations(binding, scope, function, true, available)?;
         match selected.len() {
             0 => Err("inverse lookup needs an explicitly selected physical implementation".into()),
-            1 => self.physical_valid_implementation(selected.pop().expect("one implementation")),
+            1 => Ok(selected.pop().expect("one implementation")),
             _ => Err(ambiguous_implementations(
                 binding,
                 selected,
@@ -732,23 +733,13 @@ impl Store {
                 "property {name} of an inverse fact needs an explicitly selected physical implementation"
             )
             .into()),
-            1 => self.physical_valid_implementation(selected.pop().expect("one implementation")),
+            1 => Ok(selected.pop().expect("one implementation")),
             _ => Err(ambiguous_implementations(
                 binding,
                 selected,
                 format!("ambiguous physical implementations for property {name} of an inverse fact"),
             )),
         }
-    }
-
-    fn physical_valid_implementation(&self, selected: InverseBinding) -> Result<InverseBinding> {
-        let key = CellNameKey::Project(ProjectName::Binding(selected.binding.clone()));
-        if let Some(candidate) = self.cell_get_name(&key)? {
-            if let Value::Error(cause) = self.cell_result_required(&candidate.cell)?.value {
-                return Err(cause.into());
-            }
-        }
-        Ok(selected)
     }
 
     /// Recoveries that decode `function` for its exact domain from sources

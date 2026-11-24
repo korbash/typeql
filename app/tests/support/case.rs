@@ -166,7 +166,10 @@ return out"#;
         &source.replace("return out", "local retired=tq.case;return out"),
     );
     assert_eq!(report["errors"].as_array().unwrap().len(), 1);
-    assert_eq!(report["errors"][0]["message"], "tq.case is not part of the API");
+    assert_eq!(
+        report["errors"][0]["message"],
+        "tq.case is not part of the API"
+    );
 }
 
 #[test]
@@ -174,9 +177,7 @@ fn case_over_independent_base_union_uses_namespace_bindings_and_saved_substituti
     for union in ["ns.Human|ns.Bot", "tq.one_of{ns.Human,ns.Bot,ns.Human}"] {
         let mut initial = provider(1, "Number").replace(
             "ns.User=tq.dimension();ns.Bot=tq.dimension(ns.User);",
-            &format!(
-                "ns.Human=tq.dimension();ns.Bot=tq.dimension();ns.User={union};"
-            ),
+            &format!("ns.Human=tq.dimension();ns.Bot=tq.dimension();ns.User={union};"),
         );
         for (name, dtype) in [
             ("contact", "ns.Contact"),

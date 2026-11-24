@@ -52,11 +52,20 @@ Country.revenue=revenue
 return {catalog=Country,populated=revenue:defined():with_namespace(ns)}
 "#;
     let model = Model::new(&[
-        ("demo/model.lua", "require('demo.catalog');require('demo.populated');return true"),
+        (
+            "demo/model.lua",
+            "require('demo.catalog');require('demo.populated');return true",
+        ),
         ("demo/deals.lua", DEALS),
         ("demo/countries.lua", shared),
-        ("demo/catalog.lua", "return require('demo.countries').catalog"),
-        ("demo/populated.lua", "return require('demo.countries').populated"),
+        (
+            "demo/catalog.lua",
+            "return require('demo.countries').catalog",
+        ),
+        (
+            "demo/populated.lua",
+            "return require('demo.countries').populated",
+        ),
     ]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -96,7 +105,11 @@ local sales=Deal.buyer:upper():image{'email'}
 upper.Sales=sales
 return upper.Sales:with_namespace(upper)
 "#;
-    let model = Model::new(&[("demo/deals.lua", DEALS), ("demo/model.lua", source), ("demo/alternate.lua",alternate)]);
+    let model = Model::new(&[
+        ("demo/deals.lua", DEALS),
+        ("demo/model.lua", source),
+        ("demo/alternate.lua", alternate),
+    ]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let domain_key = |space| {
@@ -438,7 +451,54 @@ return out
     let model = Model::new(&[("demo/deals.lua", DEALS), ("demo/model.lua", source)]);
     let report = model.rebuild();
     assert!(
-        has_error(&report, "as_type cannot prove String; use a conversion or rounding operation"),
+        has_error(
+            &report,
+            "as_type cannot prove String; use a conversion or rounding operation"
+        ),
+        "{}",
+        report["errors"]
+    );
+}
+
+/// An invalid temporal literal names the declared unit, not its carrier.
+#[test]
+fn invalid_day_literal_names_the_day() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.file_namespace('typed_days')
+ns.Event=tq.dimension()
+local Event=ns.Event:with_namespace(ns)
+Event.day=tq.value(tq.Day,'2026-02-30')
+return Event
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert!(
+        has_error(&report, "invalid literal for Day: '2026-02-30'"),
+        "{}",
+        report["errors"]
+    );
+}
+
+/// The message names the target dimension, not its carrier or a placeholder.
+#[test]
+fn as_type_names_the_unproved_temporal_target() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.file_namespace('typed_casts')
+ns.Event=tq.dimension()
+local Event=ns.Event:with_namespace(ns)
+Event:declare('at',tq.Time)
+Event.hour=Event.at:as_type(tq.Hour)
+return Event
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert!(
+        has_error(
+            &report,
+            "as_type cannot prove Hour; use a conversion or rounding operation"
+        ),
         "{}",
         report["errors"]
     );
@@ -472,7 +532,9 @@ return out
             .unwrap()
             .iter()
             .filter(|row| row[0] == "report_keys"
-                && row[1].as_str().is_some_and(|key| key.starts_with("email\0")))
+                && row[1]
+                    .as_str()
+                    .is_some_and(|key| key.starts_with("email\0")))
             .count(),
         2
     );

@@ -4,9 +4,27 @@ use super::*;
 #[test]
 fn typed_unit_rejects_the_string_unit() {
     let (types, _) = setup();
-    let error = crate::membership::typed_literal(&types["Unit"], &"unit".into(), &types)
-        .unwrap_err();
-    assert_eq!(error.to_string(), "invalid literal for Unit: \"unit\"");
+    let error =
+        crate::membership::typed_literal(&types["Unit"], &"unit".into(), &types).unwrap_err();
+    assert_eq!(error.to_string(), "invalid literal for Unit: 'unit'");
+}
+
+/// The message names the declared type, not its carrier.
+#[test]
+fn invalid_temporal_literal_names_the_declared_unit() {
+    let (types, _) = temporal_types();
+    for (name, value) in [
+        ("Day", "2026-02-30"),
+        ("Hour", "2026-01-01T01:01:00Z"),
+        ("Time", "2026-02-30"),
+    ] {
+        let error =
+            crate::membership::typed_literal(&types[name], &value.into(), &types).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("invalid literal for {name}: '{value}'")
+        );
+    }
 }
 
 #[test]
@@ -104,7 +122,7 @@ fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_fac
     assert!(!fact.subtype(&other).unwrap());
     assert!(!contains(&item, &zero));
     let error = typed_literal(&item, &zero, &e.builtins).unwrap_err();
-    assert!(error.to_string().contains("invalid literal for Item"));
+    assert_eq!(error.to_string(), "invalid literal for Item: 0");
 
     let exact = |dtype: &Type, value| typed_literal(dtype, &value, &e.builtins).unwrap().0;
     let string = |value: &str| Datum::String(value.into());
