@@ -870,6 +870,17 @@ impl Store {
                 continue;
             }
             let formula = self.cell_formula(&cell)?.ok_or("missing decoder formula")?;
+            let property = match formula.operation {
+                Operation::Member(_) => self.inverse_fact_property(&formula)?,
+                _ => None,
+            };
+            if let Some((receiver, function)) = property {
+                // The property comes from its own implementation; the
+                // inverse that found the fact is validated as usual.
+                lookups.push(DecoderLookup::Property(function));
+                pending.push(receiver);
+                continue;
+            }
             match formula.operation {
                 Operation::ImplementationRead(key) => {
                     if !scope.sources.values().any(|source| source == &key) {
@@ -900,15 +911,6 @@ impl Store {
                         continue;
                     };
                     lookups.push(DecoderLookup::Inverse(function));
-                    pending.push(receiver);
-                }
-                Operation::Member(_) if self.inverse_fact_property(&formula)?.is_some() => {
-                    let (receiver, function) = self
-                        .inverse_fact_property(&formula)?
-                        .expect("checked property read");
-                    // The property comes from its own implementation; the
-                    // inverse that found the fact is validated as usual.
-                    lookups.push(DecoderLookup::Property(function));
                     pending.push(receiver);
                 }
                 Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_) => {}

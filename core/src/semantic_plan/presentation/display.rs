@@ -178,7 +178,11 @@ impl View<'_> {
         carrier: usize,
         kinds: &BTreeSet<StorageKind>,
     ) -> Result<usize> {
-        let suffix = kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>().join("_");
+        let suffix = kinds
+            .iter()
+            .map(|kind| kind.as_str())
+            .collect::<Vec<_>>()
+            .join("_");
         self.display_call(&format!("display_scalar_text_{suffix}"), carrier)
     }
 
@@ -294,7 +298,9 @@ impl View<'_> {
             // Unit labels read "all"; with other alternatives the label is text.
             _ if kinds.is_empty() => (self.display_type(label, &dtype)?, StorageKind::String),
             _ if kinds.len() > 1 => (self.display_mixed_text(label, &kinds)?, StorageKind::String),
-            Some(StorageKind::Date) => (self.display_call("display_date", label)?, StorageKind::Date),
+            Some(StorageKind::Date) => {
+                (self.display_call("display_date", label)?, StorageKind::Date)
+            }
             Some(kind) => (label, kind),
             None => return Err(DISPLAY_TYPE_ERROR.into()),
         };

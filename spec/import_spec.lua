@@ -21,6 +21,6 @@ describe('Explicit metric imports',function()
     actor.is_bot=actor:is(ns.Bot)
     ns:with_fields_in(provider).Actor=actor
     local imported=User:with_namespace(provider:only{'label','is_bot'}:rename{label='labelled'})
-    expect.raises('no metric label',function() return imported.label end)
+    expect.raises_exact('no metric label',function() return imported.label end)
   end)
 end)

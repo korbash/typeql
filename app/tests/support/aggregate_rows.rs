@@ -218,6 +218,10 @@ row:declare('stamp',tq.Time)
         "row.stamp:diff(row.stamp,{unt='hour'})",
         "row.amount:sum{by=row.stamp}:asof(row.stamp,{fallback='next',falback='none'})",
         "row:case{{true,1},defualt=0}",
+        "row:materialized_as{database='main',table='rows',tabel='rows'}",
+        "row:from(row:materialized_as{database='main',table='rows'},function(read) return read end,{identity='amount',identiy='amount'})",
+        "tq.catalog{schema=ns.Row,rows={},nmae='rows'}",
+        "tq.use(ns,{onyl={'amount'}})",
     ]
     .into_iter()
     .map(|formula| {
@@ -241,6 +245,10 @@ row:declare('stamp',tq.Time)
             vec!["unknown diff option unt"],
             vec!["unknown asof option falback"],
             vec!["unknown case option defualt"],
+            vec!["unknown materialized_as option tabel"],
+            vec!["unknown from option identiy"],
+            vec!["unknown catalog option nmae"],
+            vec!["unknown namespace view option onyl"],
         ]
     );
 }
@@ -339,7 +347,9 @@ fn durable_restart_rebinds_saved_asof_and_preserves_original_rows() {
         .parent()
         .unwrap();
     let fixture_source = fs::read_to_string(sdk.join("spec/asof_sql_fixtures.lua")).unwrap();
-    let (definitions, _) = fixture_source.split_once("\nreturn {\n  model=model,").unwrap();
+    let (definitions, _) = fixture_source
+        .split_once("\nreturn {\n  model=model,")
+        .unwrap();
     let provider = format!("{definitions}\nreturn model()");
     let model = Model::new(&[
         ("demo/rates.lua", &provider),
@@ -484,7 +494,10 @@ end
 return factory(rows,schema,function(input) return {key=input.note} end,
   {'key'}, {{},{'key'}}, measures)
 "#;
-    let model = Model::new(&[("demo/observations.lua", AGGREGATE_SOURCE), ("demo/model.lua", query)]);
+    let model = Model::new(&[
+        ("demo/observations.lua", AGGREGATE_SOURCE),
+        ("demo/model.lua", query),
+    ]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let result = aggregate_sql(&model, "demo/model.lua");
     let fixture = json!({"tables":[{"database":"main","name":"observations",

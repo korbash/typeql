@@ -834,9 +834,7 @@ mod metric_retarget_tests {
                         domain: domain.clone(),
                     },
                     expression,
-                    properties: crate::metric_properties::Properties {
-                        nullable: false,
-                    },
+                    properties: crate::metric_properties::Properties { nullable: false },
                     unique: false,
                 }),
                 StaticType::Metric(MetricType {

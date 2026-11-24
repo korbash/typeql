@@ -284,12 +284,8 @@ fn edits_and_explicit_cancellation_do_not_wait_for_unrelated_explorer_work() {
         .expect("editor queue blocked by Explorer");
     assert_eq!(reply["id"], 4);
     assert_eq!(reply["error"]["code"], -32603, "{reply}");
-    assert!(
-        reply["error"]["message"]
-            .as_str()
-            .is_some_and(|s| s.contains("No such file")
-                || s.contains("not found")
-                || s.contains("удалён")),
+    assert_eq!(
+        reply["error"]["message"], "Файл выражения удалён",
         "{reply}"
     );
 }

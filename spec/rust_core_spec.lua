@@ -89,7 +89,7 @@ describe('Rust core boundary',function()
       result.certain=Row:case{{true,Row.amount},default=0}
       return result
     end)
-    expect.raises('case condition must be a Bool expression; use x:is(...) to test membership',function() return Row:case{{Row.amount,'invalid'}} end)
+    expect.raises_exact('case condition must be a Bool expression; use x:is(...) to test membership',function() return Row:case{{Row.amount,'invalid'}} end)
   end)
 
   it('uses named literal unions as declared metric result dimensions',function()

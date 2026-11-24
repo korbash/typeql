@@ -123,7 +123,10 @@ io.write('script-errors-ready\n')
         .unwrap();
     assert_eq!(failed.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
-    assert!(crate::diagnostic_messages::has_error(&report, "no metric missing"), "{report}");
+    assert!(
+        crate::diagnostic_messages::has_error(&report, "no metric missing"),
+        "{report}"
+    );
 }
 #[test]
 fn semantic_commands_keep_their_protected_call_after_global_replacement() {
@@ -457,7 +460,12 @@ end)
         let request = || json!({"op":"spec_run","index":2});
         assert!(third.request(request()).is_err());
         let error = third.request(request()).unwrap_err();
-        let message = error.lines().next().unwrap().rsplit_once(": ").map(|(_, message)| message);
+        let message = error
+            .lines()
+            .next()
+            .unwrap()
+            .rsplit_once(": ")
+            .map(|(_, message)| message);
         assert_eq!(message, Some("unknown specification index"), "{error}");
         assert_eq!(load_specs(&mut third), names);
         assert_eq!(run_spec(&mut third, 1)["ok"], true);

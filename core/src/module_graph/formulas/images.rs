@@ -86,7 +86,9 @@ impl Graph {
         let mut inputs = Vec::with_capacity(fields.len());
         for (key, field) in fields {
             names.push(declaration_syntax::record_field(key, "product")?.to_owned());
-            let dtype = field.dimension().ok_or("product fields must be dimensions")?;
+            let dtype = field
+                .dimension()
+                .ok_or("product fields must be dimensions")?;
             inputs.push(CellInput::Cell(self.syntax_cell(dtype.clone())?));
         }
         let domain = complete(CellFormula {
@@ -138,7 +140,11 @@ impl Graph {
         receiver: CellId,
         formula: FormulaPublication,
     ) -> Result<()> {
-        let FormulaPublication { declaration, formula, construction } = formula;
+        let FormulaPublication {
+            declaration,
+            formula,
+            construction,
+        } = formula;
         let result: Result<()> = (|| {
             if declaration.qualified {
                 return Err("cannot prepare a field through a qualified local dimension".into());
@@ -159,9 +165,7 @@ impl Graph {
             }
             let field = complete_at(
                 CellFormula {
-                    operation: Operation::Formula {
-                        unique: false,
-                    },
+                    operation: Operation::Formula { unique: false },
                     inputs: vec![
                         CellInput::Cell(domain.clone()),
                         CellInput::Cell(self.syntax_cell(formula.reference)?),

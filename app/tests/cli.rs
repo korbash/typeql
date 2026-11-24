@@ -57,8 +57,10 @@ return Rows
     assert_eq!(metric["description"], "Verified amount");
     let invalid = run(&["inspect", "core.Rows", "--unknown-option"]);
     assert!(!invalid.status.success());
-    assert!(String::from_utf8_lossy(&invalid.stderr)
-        .contains("usage: typeql inspect FILE.lua|NAMESPACE.NAME [--json]"));
+    assert_eq!(
+        String::from_utf8_lossy(&invalid.stderr),
+        "typeql-lsp: usage: typeql inspect FILE.lua|NAMESPACE.NAME [--json]\n"
+    );
     let workspace = typeql_lsp::workspace::Workspace::load(&dir).unwrap();
     typeql_lsp::workspace_owner::stop(&workspace).unwrap();
     assert_eq!(first, read(&["preview", "core.Rows", "--inspect"]));

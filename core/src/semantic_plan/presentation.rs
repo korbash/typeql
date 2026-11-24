@@ -198,7 +198,9 @@ impl View<'_> {
         // The same immutable decoder formula can be used with different
         // explicitly selected representations in one SQL request.
         let key = (
-            self.decoder_scope.as_ref().map(|(binding, _)| binding.clone()),
+            self.decoder_scope
+                .as_ref()
+                .map(|(binding, _)| binding.clone()),
             *id,
         );
         if let Some(result) = self.cells.get(&key).filter(|_| self.pullbacks.is_empty()) {
@@ -272,9 +274,17 @@ impl View<'_> {
     fn typed_carrier(&mut self, value: usize, dtype: &Type) -> Result<usize> {
         // A CASE/COALESCE of different scalar carriers needs VARIANT arms
         // before SQL decides their common type and coerces a value.
-        let Some(mut node) = self.expressions.get(value).filter(|node| {
-            matches!(node.kind, ExpressionKind::Case { .. } | ExpressionKind::Coalesce { .. })
-        }).cloned() else {
+        let Some(mut node) = self
+            .expressions
+            .get(value)
+            .filter(|node| {
+                matches!(
+                    node.kind,
+                    ExpressionKind::Case { .. } | ExpressionKind::Coalesce { .. }
+                )
+            })
+            .cloned()
+        else {
             return Ok(value);
         };
         let null = Type::builtin(super::identity::BuiltinKind::Null);
@@ -565,7 +575,18 @@ impl View<'_> {
         }
         let (key, value, source) = self.independent(|view| {
             let key = view.expression(owner, formula, identity)?;
-            if let Expression { kind: ExpressionKind::Top { value, by, other, limit, .. }, .. } = *window {
+            if let Expression {
+                kind:
+                    ExpressionKind::Top {
+                        value,
+                        by,
+                        other,
+                        limit,
+                        ..
+                    },
+                ..
+            } = *window
+            {
                 let category = view.expression(owner, formula, value)?;
                 let score = view.expression(owner, formula, by)?;
                 let fallback = view.expression(owner, formula, other)?;
@@ -783,8 +804,7 @@ impl View<'_> {
             // declaration without replacing the wider function globally.
             let _ = self.source(receiver, &receiver_formula, &receiver_source)?;
             let key = self.source_key(&receiver_source, &receiver_formula)?;
-            if let Some((plan, name)) =
-                self.physical_columns.get(&(key, function.clone())).cloned()
+            if let Some((plan, name)) = self.physical_columns.get(&(key, function.clone())).cloned()
             {
                 return self.physical_reference(
                     domain,
@@ -815,7 +835,9 @@ impl View<'_> {
                 function_base = input;
             }
             let separate_nominal = match (function_base, receiver_base) {
-                (Source::Nominal { domain: a }, Source::Nominal { domain: b }) => a.hash()? != b.hash()?,
+                (Source::Nominal { domain: a }, Source::Nominal { domain: b }) => {
+                    a.hash()? != b.hash()?
+                }
                 _ => false,
             };
             if matches!(receiver_base, Source::Union(_) | Source::Product { .. })
@@ -997,7 +1019,9 @@ impl View<'_> {
                                 },
                             })),
                         )?;
-                        let branch = if population.grouping().is_some() || population.plan().is_none() {
+                        let branch = if population.grouping().is_some()
+                            || population.plan().is_none()
+                        {
                             self.plan(
                                 model::Plan::Result {
                                     result_source: population,
@@ -1051,7 +1075,11 @@ impl View<'_> {
                 };
                 Ok(model::Source::relation(id))
             }
-            Source::Product { left, right, roles: names } => {
+            Source::Product {
+                left,
+                right,
+                roles: names,
+            } => {
                 let key = format!("product:{}", self.source_key(source, formula)?);
                 let id = if let Some(id) = self.nominal_plans.get(&key) {
                     *id
@@ -1165,7 +1193,9 @@ impl View<'_> {
                     let StaticType::Metric(dtype) = value.r#type else {
                         return Err("image key is not a metric".into());
                     };
-                    let kind = dtype.result.display_scalar_kind(self.day.as_ref())?
+                    let kind = dtype
+                        .result
+                        .display_scalar_kind(self.day.as_ref())?
                         .unwrap_or(dtype.result.storage_kind()?);
                     let key = self.expression(owner, formula, key.clone())?;
                     let population = model::Source::Group {

@@ -103,7 +103,15 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     assert_consumer_unchanged(&model, &failed);
 
     eprintln!("aggregate invalid value: {}", failed["attempt"]);
-    crate::diagnostic_messages::assert_errors(&failed, &["sum requires a numeric metric", "sum requires a numeric metric", "avg requires a numeric metric", "sum requires a numeric metric"]);
+    crate::diagnostic_messages::assert_errors(
+        &failed,
+        &[
+            "sum requires a numeric metric",
+            "sum requires a numeric metric",
+            "avg requires a numeric metric",
+            "sum requires a numeric metric",
+        ],
+    );
     let rejected = inspect(&model, &failed, "total");
     assert_eq!(rejected["formula"]["operation"], "call");
     assert_eq!(rejected["formula"]["literals"]["method"], "sum");
@@ -247,7 +255,11 @@ fn owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover()
             "local value=input.",
         );
         let dot_labels: Vec<_> = completion["items"]
-            .as_array().unwrap().iter().map(|item| item["label"].as_str().unwrap()).collect();
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap())
+            .collect();
         assert_eq!(dot_labels, ["alias"]);
         let method_completion = editor_at(
             &model,
@@ -370,15 +382,22 @@ return true
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
-    let mut errors = report["errors"].as_array().unwrap().iter()
-        .map(|error| error["message"].as_str().unwrap()).collect::<Vec<_>>();
+    let mut errors = report["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|error| error["message"].as_str().unwrap())
+        .collect::<Vec<_>>();
     errors.sort_unstable();
-    assert_eq!(errors, [
-        "aggregation by requires a scalar key metric",
-        "aggregation by requires a scalar key metric",
-        "no method value for receiver",
-        "no metric filter",
-    ]);
+    assert_eq!(
+        errors,
+        [
+            "aggregation by requires a scalar key metric",
+            "aggregation by requires a scalar key metric",
+            "no method value for receiver",
+            "no metric filter",
+        ]
+    );
 }
 
 #[test]

@@ -1067,16 +1067,6 @@
             "additionalProperties": true
           }
         },
-        "unused": {
-          "anyOf": [
-            {
-              "const": false
-            },
-            {
-              "const": true
-            }
-          ]
-        },
         "parameters": {
           "type": "array",
           "items": {

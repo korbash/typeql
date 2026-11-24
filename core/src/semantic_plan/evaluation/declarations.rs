@@ -5,7 +5,13 @@ use crate::formula::Metadata;
 use crate::metric_properties::Properties;
 use crate::semantic_plan::{identity::BaseIdentity, values::SetPlan};
 fn is_defined(value: &Completed) -> bool {
-    matches!(value.value, Value::Set { plan: SetPlan::Defined(_), .. })
+    matches!(
+        value.value,
+        Value::Set {
+            plan: SetPlan::Defined(_),
+            ..
+        }
+    )
 }
 
 fn set_type(value: &Completed) -> Result<Type> {
@@ -21,8 +27,8 @@ pub(crate) fn is_base_declaration(
     allow_builtin: bool,
     fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
 ) -> Result<bool> {
-    use cell_operation::SetRecipe;
     use crate::{semantic_plan::identity::BuiltinKind, sets::Node};
+    use cell_operation::SetRecipe;
 
     loop {
         let (formula, value) = fetch(&cell)?;
@@ -143,7 +149,10 @@ impl Evaluator {
                         let left = dtype(0)?;
                         let right = dtype(1)?;
                         let null = self.builtins.require("Null")?;
-                        if &left != null && &right != null && inputs.iter().any(|(_, value)| is_defined(value)) {
+                        if &left != null
+                            && &right != null
+                            && inputs.iter().any(|(_, value)| is_defined(value))
+                        {
                             return Err("| accepts base dimensions, products and their unions; use intersection for derived dimensions".into());
                         }
                         let union = left.public_union(&right, null)?;
@@ -199,7 +208,11 @@ impl Evaluator {
                             Ok(Box::new(Source::Input(cell.clone())))
                         };
                         source = match recipe {
-                            Node::Product { left, right, fields } => Some(Source::Product {
+                            Node::Product {
+                                left,
+                                right,
+                                fields,
+                            } => Some(Source::Product {
                                 left: component(*left)?,
                                 right: component(*right)?,
                                 roles: fields.iter().map(|field| field.name.clone()).collect(),
@@ -220,9 +233,9 @@ impl Evaluator {
                             Node::Union { parts } => {
                                 parts.iter().try_fold(Type::empty(), |a, b| a.union(b))?
                             }
-                            Node::Intersection { parts } => parts
-                                .iter()
-                                .try_fold(Type::any(), |a, b| a.meet(b))?,
+                            Node::Intersection { parts } => {
+                                parts.iter().try_fold(Type::any(), |a, b| a.meet(b))?
+                            }
                             node => Type::from(node),
                         }
                     }
@@ -366,7 +379,9 @@ impl Evaluator {
                     }
                 }
                 Completed::new(
-                    Value::Literal { expression: Expr::unit() },
+                    Value::Literal {
+                        expression: Expr::unit(),
+                    },
                     StaticType::Literal(unit.clone()),
                 )
             }
@@ -421,11 +436,7 @@ impl Evaluator {
                 };
                 Completed::new(Value::Literal { expression }, StaticType::Literal(dtype))
             }
-            SourceField {
-                key,
-                unique,
-                ..
-            } => {
+            SourceField { key, unique, .. } => {
                 let (domain_id, domain) = input(0)?;
                 if !is_base_declaration(*domain_id, false, fetch)? {
                     return Err(invalid_base("declare requires a declared base dimension"));
@@ -450,9 +461,7 @@ impl Evaluator {
                         shape: crate::model::MetricShape::Scalar,
                         source,
                         expression,
-                        properties: Properties {
-                            nullable,
-                        },
+                        properties: Properties { nullable },
                         unique,
                     }),
                     StaticType::Metric(MetricType {
@@ -501,7 +510,9 @@ impl Evaluator {
                 let body_type = set_type(&body)?;
                 if matches!(formula.operation, DisplayFormula)
                     && (matches!(body.r#type, StaticType::Set(_))
-                        || returns.display_formula_kind(self.builtins.get("Day"))?.is_none())
+                        || returns
+                            .display_formula_kind(self.builtins.get("Day"))?
+                            .is_none())
                 {
                     return Err("_value requires a formula with one SQL scalar type".into());
                 }
@@ -526,9 +537,7 @@ impl Evaluator {
                         shape: crate::model::MetricShape::Scalar,
                         source,
                         expression,
-                        properties: Properties {
-                            nullable,
-                        },
+                        properties: Properties { nullable },
                         unique,
                     }),
                     StaticType::Metric(MetricType {

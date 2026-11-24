@@ -93,9 +93,7 @@ pub(super) fn scalar(
                 shape: crate::model::MetricShape::Scalar,
                 source: Source::Input(domain.clone()),
                 expression: expr,
-                properties: Properties {
-                    nullable,
-                },
+                properties: Properties { nullable },
                 unique: false,
             }),
             StaticType::Metric(MetricType {
@@ -256,7 +254,9 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
             vec![cell_operation::Argument::Table(
                 [(
                     cell_operation::TableKey::Name("unit".into()),
-                    cell_operation::Argument::Scalar(cell_operation::Datum::String("second".into())),
+                    cell_operation::Argument::Scalar(cell_operation::Datum::String(
+                        "second".into(),
+                    )),
                 )]
                 .into(),
             )],

@@ -12,7 +12,7 @@ describe('Named Cartesian products',function()
     ns.A=tq.dimension()
     ns.B=tq.dimension()
     local record=tq.product{buyer=ns.A,seller=ns.A,details=tq.product{flag=tq.Bool,text=tq.String}}
-    expect.raises('no metric',function() return record.absent end)
+    expect.raises_exact('no metric absent',function() return record.absent end)
   end)
   it('projects named and positional tuple components',function()
     local ns=projection_ns
@@ -74,7 +74,7 @@ describe('Named Cartesian products',function()
     out.optional_amount=Row.optional.amount
     out.enabled=Row.payload.enabled
     out.label=Row.payload.label
-    expect.raises('no metric',function() return Row.payload.left end)
+    expect.raises_exact('no metric left',function() return Row.payload.left end)
   end)
 
   it('disambiguates same-type roles in named cross joins',function()
@@ -96,7 +96,7 @@ describe('Named Cartesian products',function()
     out.buyer_email=Buyer.email
     out.seller_email=Seller.email
     out.enabled_value=grid.enabled.id
-    expect.raises('not applicable',function() return grid.email end)
-    expect.raises('same source',function() return tq.tuple{user=User.id,flag=Flag.id} end)
+    expect.raises_exact('metric email is not applicable to receiver domain',function() return grid.email end)
+    expect.raises_exact('product components must have the same source',function() return tq.tuple{user=User.id,flag=Flag.id} end)
   end)
 end)

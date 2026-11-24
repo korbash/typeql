@@ -84,9 +84,10 @@ mod tests {
         let revision = frontend_revision(&root).unwrap();
         fs::write(root.join("web/package.json"), "{\"changed\":true}").unwrap();
         assert_ne!(frontend_revision(&root).unwrap(), revision);
-        assert!(ensure_frontend(&settings)
-            .unwrap_err()
-            .contains("make web-build"));
+        assert_eq!(
+            ensure_frontend(&settings).unwrap_err(),
+            "Интерфейс отсутствует или устарел. В SDK выполните make web-build."
+        );
         assert!(!root.join("web/node_modules").exists());
         fs::remove_file(settings.static_dir.join("main.js")).unwrap();
         assert!(!assets_ready(&settings));

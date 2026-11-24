@@ -354,15 +354,22 @@ impl Evaluator {
         mut formula: CellFormula,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<bool> {
-        while matches!(formula.operation, Operation::NamedValue { .. } | Operation::PreparedFields(_)) {
+        while matches!(
+            formula.operation,
+            Operation::NamedValue { .. } | Operation::PreparedFields(_)
+        ) {
             let Some(CellInput::Cell(parent)) = formula.inputs.first() else {
                 return Ok(false);
             };
             formula = fetch(parent)?.0;
         }
-        Ok(matches!(formula.operation, Operation::SetExpression {
-            operator: crate::lua_boundary::SetOperator::NamedProduct, ..
-        }))
+        Ok(matches!(
+            formula.operation,
+            Operation::SetExpression {
+                operator: crate::lua_boundary::SetOperator::NamedProduct,
+                ..
+            }
+        ))
     }
 
     pub(super) fn select_candidates(
@@ -557,12 +564,19 @@ impl Evaluator {
             }
         }
         if !access.qualified {
-            if let Some((_, fields)) = cell_operation::prepared_descriptor(
-                receiver_formula, |id| fetch(id).map(|(formula, _)| formula),
-            )? {
-                for (name, cell) in fields.into_iter().filter(|(name, _)| wanted.is_none_or(|wanted| name == wanted)) {
+            if let Some((_, fields)) =
+                cell_operation::prepared_descriptor(receiver_formula, |id| {
+                    fetch(id).map(|(formula, _)| formula)
+                })?
+            {
+                for (name, cell) in fields
+                    .into_iter()
+                    .filter(|(name, _)| wanted.is_none_or(|wanted| name == wanted))
+                {
                     let (formula, value) = fetch(&cell)?;
-                    let Some(dtype) = Self::metric_shape(&cell, &mut fetch)? else { continue; };
+                    let Some(dtype) = Self::metric_shape(&cell, &mut fetch)? else {
+                        continue;
+                    };
                     let id = cells.len() + 1;
                     declarations.push(Declaration {
                         id,
@@ -574,7 +588,10 @@ impl Evaluator {
                     });
                     cells.push(cell.clone());
                     keys.push(None);
-                    exact_domains.push(Domain::metric(&formula, &value, &mut fetch)?.unwrap_or(Domain::typed(dtype.domain)));
+                    exact_domains.push(
+                        Domain::metric(&formula, &value, &mut fetch)?
+                            .unwrap_or(Domain::typed(dtype.domain)),
+                    );
                 }
             }
         }

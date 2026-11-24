@@ -323,7 +323,9 @@ impl Graph {
         let mut bindings = BTreeMap::new();
         let mut failed_source = false;
         for source in sources {
-            let name = source.name.filter(|name| !name.is_empty())
+            let name = source
+                .name
+                .filter(|name| !name.is_empty())
                 .ok_or("from sources require nonempty string names")?;
             let value = source.value.ok_or_else(|| {
                 format!("from source {name} must be an explicitly selected source handle or finite catalog")

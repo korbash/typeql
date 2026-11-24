@@ -181,11 +181,7 @@ fn whole_file_use_before_and_after_expression_has_the_same_cell() {
 fn own_export_without_use_is_not_visible_and_equal_domains_have_no_priority() {
     let source = format!("{BASE}Item:with_namespace(ns).total=Item.a+1");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
-    assert!(
-        has_error(&report, "no metric a"),
-        "{}",
-        report["errors"]
-    );
+    assert!(has_error(&report, "no metric a"), "{}", report["errors"]);
     let source=format!("{BASE}local other=tq.namespace('other');(Item):with_namespace(other):declare('a',tq.Number);tq.use('demo');tq.use('other');Item:with_namespace(ns).total=Item.a+1");
     let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
     crate::diagnostic_messages::assert_errors(&report, &["ambiguous metric a"; 2]);
@@ -237,14 +233,22 @@ fn top_level_use_checks_the_actual_frame_including_tail_calls_and_aliases() {
     for (code, line) in [
         ("tq.use 'demo'", None),
         ("local use=tq.use\nreturn use('demo')", None),
-        ("local function f()\n  tq.use('demo')\n  return true\nend\nf()\nreturn true", Some(3)),
-        ("local use=tq.use\nlocal function f()\n  return use('demo')\nend\nf()\nreturn true", Some(4)),
+        (
+            "local function f()\n  tq.use('demo')\n  return true\nend\nf()\nreturn true",
+            Some(3),
+        ),
+        (
+            "local use=tq.use\nlocal function f()\n  return use('demo')\nend\nf()\nreturn true",
+            Some(4),
+        ),
     ] {
         let source = format!("local tq=require('typeql')\n{code}");
         let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
         let errors = report["errors"].as_array().unwrap();
         if let Some(line) = line {
-            let [error] = errors.as_slice() else { panic!("{code}: {errors:?}") };
+            let [error] = errors.as_slice() else {
+                panic!("{code}: {errors:?}")
+            };
             assert_eq!(error["message"], "tq.use must be called at file top level");
             assert_eq!(error["line"], line);
             assert!(error["path"].as_str().unwrap().ends_with("/demo/model.lua"));
@@ -351,7 +355,10 @@ fn dot_only_api_rejects_named_local_signature_brackets_and_metric_calls() {
         "no method a for receiver",
         "tq.project is not part of the API",
     ] {
-        assert!(errors.iter().any(|error| error["message"] == message), "{report}");
+        assert!(
+            errors.iter().any(|error| error["message"] == message),
+            "{report}"
+        );
     }
 }
 
@@ -547,8 +554,14 @@ fn name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections
             .map(|place| place["name"].as_str().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(members, ["cycle.a", "cycle.b"]);
-        assert!(related[0]["path"].as_str().unwrap().ends_with("/demo/left.lua"));
-        assert!(related[1]["path"].as_str().unwrap().ends_with("/demo/right.lua"));
+        assert!(related[0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/demo/left.lua"));
+        assert!(related[1]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/demo/right.lua"));
     }
     for module in ["demo.left", "demo.right", "demo.dependent"] {
         assert!(
@@ -1628,7 +1641,10 @@ return true
         &provider.replace("'raw_amount',tq.Number", "'raw_amount',tq.String"),
     );
     assert!(
-        has_error(&changed, "literal type Number is incompatible with expected String"),
+        has_error(
+            &changed,
+            "literal type Number is incompatible with expected String"
+        ),
         "{}",
         changed["errors"]
     );
@@ -1980,10 +1996,7 @@ fn failed_module_before_late_use_keeps_its_cause_after_owner_reopen() {
         "error('before late import');tq.use('demo')",
     );
     let report = model.save("demo/model.lua", &broken);
-    assert!(
-        has_error(&report, "before late import"),
-        "{report}"
-    );
+    assert!(has_error(&report, "before late import"), "{report}");
     assert_eq!(fs::read(model.0.join("attempts")).unwrap().len(), 2);
     let stopped = model.command(&["owner", "stop"]);
     assert!(
@@ -1992,10 +2005,7 @@ fn failed_module_before_late_use_keeps_its_cause_after_owner_reopen() {
         String::from_utf8_lossy(&stopped.stderr)
     );
     let cold = model.rebuild();
-    assert!(
-        has_error(&cold, "before late import"),
-        "{cold}"
-    );
+    assert!(has_error(&cold, "before late import"), "{cold}");
     assert_eq!(cold["revision"], report["revision"], "{cold}");
     assert_eq!(
         fs::read(model.0.join("attempts")).unwrap().len(),
@@ -2029,7 +2039,11 @@ fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change
         ("demo/consumer.lua", consumer),
     ]);
     let first = model.rebuild();
-    assert_eq!(messages(&first["errors"]).collect::<Vec<_>>(), ["no metric three", "no metric two"], "{first}");
+    assert_eq!(
+        messages(&first["errors"]).collect::<Vec<_>>(),
+        ["no metric three", "no metric two"],
+        "{first}"
+    );
     let expanded = model.save(
         "demo/provider.lua",
         &provider.replace(
@@ -2040,7 +2054,11 @@ fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change
     assert!(has_error(&expanded, "no metric three"), "{expanded}");
     assert_ne!(named(&first, "out", "two"), named(&expanded, "out", "two"));
     let switched = model.save("demo/bridge.lua", &bridge.replace("'first'", "'second'"));
-    assert_eq!(messages(&switched["errors"]).collect::<Vec<_>>(), ["no metric one", "no metric three"], "{switched}");
+    assert_eq!(
+        messages(&switched["errors"]).collect::<Vec<_>>(),
+        ["no metric one", "no metric three"],
+        "{switched}"
+    );
     assert_ne!(
         named(&expanded, "out", "two"),
         named(&switched, "out", "two")

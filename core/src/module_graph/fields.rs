@@ -1,23 +1,31 @@
 //! Exact-domain metric publications lower scoped declarations to immutable cells.
-use super::*;
 use super::declaration_syntax;
+use super::*;
 use crate::lua_boundary::{FieldPublication, FormulaPublication, LuaDatum, MetricPublication};
 use crate::semantic_plan::identity::MetricDeclKey;
 use crate::storage::{CellInput, CellNameKey};
 
 impl Graph {
     pub(super) fn publish_field(&mut self, field: FieldPublication) -> Result<()> {
-        let FieldPublication { declaration, returns, domain_location, options } = field;
+        let FieldPublication {
+            declaration,
+            returns,
+            domain_location,
+            options,
+        } = field;
         let site = crate::lua_boundary::ExpressionSite {
             reference: declaration.reference.clone(),
             location: Some(declaration.location.clone()),
         };
         let options = (|| -> Result<_> {
-            let result = self.syntax_cell(returns.ok_or("source metric requires a declared result dimension")?)?;
+            let result = self.syntax_cell(
+                returns.ok_or("source metric requires a declared result dimension")?,
+            )?;
             let mut inverse = false;
             let mut doc = None;
             if let Some(options) = options.as_ref().filter(|options| !options.is_null()) {
-                let options = declaration_syntax::options(options, "declare options must be a table")?;
+                let options =
+                    declaration_syntax::options(options, "declare options must be a table")?;
                 declaration_syntax::option_names(options, &["inverse", "doc"], "declare")?;
                 if let Some(option) = declaration_syntax::option(options, "inverse") {
                     inverse = match option.scalar().map(|value| &value.value) {
@@ -26,7 +34,12 @@ impl Graph {
                     };
                 }
                 if let Some(option) = declaration_syntax::option(options, "doc") {
-                    doc = Some(option.string().ok_or("declare option doc must be a string")?.to_owned());
+                    doc = Some(
+                        option
+                            .string()
+                            .ok_or("declare option doc must be a string")?
+                            .to_owned(),
+                    );
                 }
             }
             Ok((result, inverse, doc))
@@ -40,7 +53,8 @@ impl Graph {
         };
         if self.error_message(&result)?.is_some() {
             // The invalid result expression already owns its diagnostic.
-            self.values.insert(declaration.reference, AddressValue::Cell(result));
+            self.values
+                .insert(declaration.reference, AddressValue::Cell(result));
             return Ok(());
         }
         self.publish_metric(declaration, true, domain_location, doc, |_, key, domain| {
@@ -87,18 +101,28 @@ impl Graph {
         }
         if declaration.name == "_value" {
             if declaration.qualified {
-                self.constructor_error(&site, "_value", "cannot set _value through a qualified receiver".into())?;
+                self.constructor_error(
+                    &site,
+                    "_value",
+                    "cannot set _value through a qualified receiver".into(),
+                )?;
             } else {
                 self.publish_display_value(formula)?;
             }
         } else {
-            self.publish_metric(formula.declaration, false, None, None, |graph, _, domain| {
-                let body = graph.syntax_cell(formula.formula.reference)?;
-                Ok(CellFormula {
-                    operation: Operation::Formula { unique: false },
-                    inputs: vec![CellInput::Cell(domain), CellInput::Cell(body)],
-                })
-            })?;
+            self.publish_metric(
+                formula.declaration,
+                false,
+                None,
+                None,
+                |graph, _, domain| {
+                    let body = graph.syntax_cell(formula.formula.reference)?;
+                    Ok(CellFormula {
+                        operation: Operation::Formula { unique: false },
+                        inputs: vec![CellInput::Cell(domain), CellInput::Cell(body)],
+                    })
+                },
+            )?;
         }
         self.values.insert(next, preserve);
         Ok(())
@@ -135,7 +159,8 @@ impl Graph {
                 if c.store.cell_display_value(&bounds)?.is_some() {
                     return Err("duplicate _value display setting for dimension".into());
                 }
-                let key = CellNameKey::Project(crate::storage::ProjectName::DisplayValue(bounds.key()?));
+                let key =
+                    CellNameKey::Project(crate::storage::ProjectName::DisplayValue(bounds.key()?));
                 c.store.cell_put_name(
                     &key,
                     &CellName {
@@ -163,7 +188,8 @@ impl Graph {
             )?,
             Err(error) => return Err(error),
         };
-        self.values.insert(declaration.reference, AddressValue::Cell(cell));
+        self.values
+            .insert(declaration.reference, AddressValue::Cell(cell));
         Ok(())
     }
 
@@ -247,7 +273,9 @@ impl Graph {
                             definition: location.clone(),
                             doc: match explicit_doc {
                                 Some(text) => PublicationDoc::Explicit(text),
-                                None => PublicationDoc::source(c.store.source_documentation(&location)?),
+                                None => {
+                                    PublicationDoc::source(c.store.source_documentation(&location)?)
+                                }
                             },
                         },
                     },
@@ -336,40 +364,65 @@ impl Graph {
             .ok_or("prepared fields require a dimension")?
             .key()?;
         let scope = FileScope {
-            imports: vec![Import { namespace: namespace.clone().into(), views: vec![] }],
+            imports: vec![Import {
+                namespace: namespace.clone().into(),
+                views: vec![],
+            }],
         };
         let mut evaluator = cell_evaluator()?;
         crate::context::with(|c| {
             let mut fetch = |cell: &CellId| {
                 Ok((
-                    c.store.cell_formula(cell)?.ok_or("missing prepared field formula")?,
+                    c.store
+                        .cell_formula(cell)?
+                        .ok_or("missing prepared field formula")?,
                     c.store.cell_result_required(cell)?,
                 ))
             };
-            fields.map(|(name, cell)| {
-                let key = MetricDeclKey { namespace: namespace.clone(), name: name.into(), domain: domain_key.clone() };
-                if let Value::Error(cause) = c.store.cell_result_required(cell)?.value {
-                    return Err(cause.into());
-                }
-                c.store.cell_check_metric_declaration(&key, domain)?;
-                let (visible, _) = Evaluator::visible_metrics(
-                    &scope,
-                    Some(name),
-                    &mut |key| c.store.cell_selector_bindings(key),
-                    &mut fetch,
-                )?;
-                let mut family = Vec::new();
-                for (binding, _) in visible {
-                    if binding.domain().is_none() { continue; }
-                    if c.store.saved_name_context().is_some_and(|(owner, _)| c.store.cell_declaration_retiring(&owner, &binding)) {
-                        continue;
+            fields
+                .map(|(name, cell)| {
+                    let key = MetricDeclKey {
+                        namespace: namespace.clone(),
+                        name: name.into(),
+                        domain: domain_key.clone(),
+                    };
+                    if let Value::Error(cause) = c.store.cell_result_required(cell)?.value {
+                        return Err(cause.into());
                     }
-                    family.extend(c.store.cell_selector_bindings(&binding)?.into_iter().map(|binding| binding.cell));
-                }
-                family.push(cell.clone());
-                evaluator.check_metric_domains(&namespace.clone().into(), name, family.iter(), &mut fetch)?;
-                Ok((key, cell.clone()))
-            }).collect()
+                    c.store.cell_check_metric_declaration(&key, domain)?;
+                    let (visible, _) = Evaluator::visible_metrics(
+                        &scope,
+                        Some(name),
+                        &mut |key| c.store.cell_selector_bindings(key),
+                        &mut fetch,
+                    )?;
+                    let mut family = Vec::new();
+                    for (binding, _) in visible {
+                        if binding.domain().is_none() {
+                            continue;
+                        }
+                        if c.store.saved_name_context().is_some_and(|(owner, _)| {
+                            c.store.cell_declaration_retiring(&owner, &binding)
+                        }) {
+                            continue;
+                        }
+                        family.extend(
+                            c.store
+                                .cell_selector_bindings(&binding)?
+                                .into_iter()
+                                .map(|binding| binding.cell),
+                        );
+                    }
+                    family.push(cell.clone());
+                    evaluator.check_metric_domains(
+                        &namespace.clone().into(),
+                        name,
+                        family.iter(),
+                        &mut fetch,
+                    )?;
+                    Ok((key, cell.clone()))
+                })
+                .collect()
         })
     }
 }

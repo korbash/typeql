@@ -8,8 +8,8 @@
 //! early publication -> module_replacement_keeps_outputs_redeclared_after_a_foreign_reference;
 //! presentation -> namespace_memo_presentation_tracks_current_source_without_changing_identity.
 //! C1-C4 and old barrier/lexical-nominal cases are superseded by that active suite.
-use crate::diagnostic_messages::{has_error, messages};
 use super::{lsp_binary::lsp_test_binary, saved_lsp::Lsp};
+use crate::diagnostic_messages::{has_error, messages};
 use serde_json::{json, Value};
 use std::{fs, process::Command};
 
@@ -96,7 +96,9 @@ fn c4_graph_only_invalid_result_is_diagnostic_and_cli_failure() {
     assert_cli_model_error(
         &lsp,
         &[
-            observed["result"]["value"]["Error"]["message"].as_str().unwrap(),
+            observed["result"]["value"]["Error"]["message"]
+                .as_str()
+                .unwrap(),
             "stored column is absent from the current representation view",
         ],
     );
@@ -124,11 +126,15 @@ fn c4_provider_name_repair_rebuilds_errors_without_consumer_lua() {
     let cold = lsp.rebuild();
     let mut causes = messages(&cold["errors"]).collect::<Vec<_>>();
     causes.sort_unstable();
-    assert_eq!(causes, [
-        "no metric missing_metric",
-        "no metric missing_metric",
-        "no metric other_missing",
-    ], "{cold}");
+    assert_eq!(
+        causes,
+        [
+            "no metric missing_metric",
+            "no metric missing_metric",
+            "no metric other_missing",
+        ],
+        "{cold}"
+    );
     assert_current_safe_interface(&mut lsp);
     let executions = fs::read(lsp.root.join("consumer-executions")).unwrap();
     let errors = lsp.inspect(201, json!({"module":"demo.consumer"}));
@@ -245,7 +251,11 @@ fn assert_current_safe_interface(lsp: &mut Lsp) {
 }
 
 fn assert_cli_model_error(lsp: &Lsp, expected: &[&str]) {
-    crate::diagnostic_messages::assert_cli_model_error(lsp.run(&["check"]), lsp.run(&["sql"]), expected);
+    crate::diagnostic_messages::assert_cli_model_error(
+        lsp.run(&["check"]),
+        lsp.run(&["sql"]),
+        expected,
+    );
 }
 
 // A changed provider and unchanged consumer distinguish graph propagation from
@@ -754,10 +764,7 @@ fn c2_same_name_and_domain_with_different_call_arguments_reports_duplicate_publi
         ],
     );
     let first = lsp.rebuild();
-    assert!(
-        has_error(&first, "duplicate export target.a"),
-        "{first}"
-    );
+    assert!(has_error(&first, "duplicate export target.a"), "{first}");
     let accepted = owned_name_cell(&first, "demo.left", "a");
     let result = lsp.inspect(89, json!({"cell":accepted}));
     assert_eq!(
@@ -1237,7 +1244,10 @@ fn c4_saved_products_preserve_original_errors_and_repair_independently_without_l
         json!({"cell":module_cell(&report,"demo.consumer","total")}),
     );
     let cause = total["result"]["value"]["Error"]["message"].clone();
-    assert_eq!(cause, "literal type Number is incompatible with expected String", "{total}");
+    assert_eq!(
+        cause, "literal type Number is incompatible with expected String",
+        "{total}"
+    );
     let body = lsp.inspect(281, json!({"cell":total["formula"]["inputs"][1]["Cell"]}));
     assert_eq!(body["formula"]["operation"], "product");
     assert_eq!(body["result"]["value"]["Error"]["message"], cause);
@@ -1253,7 +1263,14 @@ fn c4_saved_products_preserve_original_errors_and_repair_independently_without_l
     );
     assert_eq!(uses["result"]["value"]["Error"]["message"], cause);
     let expected = cause.as_str().unwrap();
-    assert_cli_model_error(&lsp, &[expected, "unary - is not available for metric type String", expected]);
+    assert_cli_model_error(
+        &lsp,
+        &[
+            expected,
+            "unary - is not available for metric type String",
+            expected,
+        ],
+    );
     let independent = lsp.inspect(
         283,
         json!({"cell":module_cell(&report,"demo.consumer","independent")}),

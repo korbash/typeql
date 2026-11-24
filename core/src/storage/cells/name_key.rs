@@ -259,7 +259,9 @@ impl NameKey {
             } => Self::metric_prefix(namespace, name),
             Self::Diagnostic { module, .. } => Self::diagnostic_prefix(Some(module)),
             Self::Project(ProjectName::CallOutput { call, .. }) => Self::call_output_prefix(call),
-            Self::Project(ProjectName::LocalDimension { path, .. }) => Self::local_dimension_prefix(path),
+            Self::Project(ProjectName::LocalDimension { path, .. }) => {
+                Self::local_dimension_prefix(path)
+            }
             Self::Project(ProjectName::DisplayValue(_)) => Self::DISPLAY_PREFIX.to_vec(),
             Self::Project(ProjectName::Recovery { source, .. }) => Self::recovery_prefix(source),
             Self::Project(ProjectName::Binding(_)) => Self::BINDING_PREFIX.to_vec(),

@@ -40,11 +40,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_tuple_inp
         operation: Operation::Call {
             method: Method::from_name(method).unwrap(),
             arguments: vec![Syntax::Table(
-                [(
-                    TableKey::Name("by".into()),
-                    Syntax::Input(1),
-                )]
-                .into(),
+                [(TableKey::Name("by".into()), Syntax::Input(1))].into(),
             )],
         },
         inputs: vec![CellInput::Cell(*receiver), CellInput::Cell(*key)],
@@ -108,7 +104,10 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_tuple_inp
     let Some(crate::sets::Node::Product { left, right, .. }) = domain_type.set_node() else {
         panic!("product")
     };
-    assert_eq!(left.hash().unwrap(), item.union(&null).unwrap().hash().unwrap());
+    assert_eq!(
+        left.hash().unwrap(),
+        item.union(&null).unwrap().hash().unwrap()
+    );
     assert_eq!(right.hash().unwrap(), types["String"].hash().unwrap());
     let Value::Metric(plan) = &two_result.value else {
         panic!("{two_result:?}");
@@ -371,11 +370,7 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
         operation: Operation::Call {
             method: Method::Sum,
             arguments: vec![Syntax::Table(
-                [(
-                    TableKey::Name("by".into()),
-                    Syntax::Input(1),
-                )]
-                .into(),
+                [(TableKey::Name("by".into()), Syntax::Input(1))].into(),
             )],
         },
     };
@@ -422,9 +417,7 @@ fn value(
                 source: Source::Input(domain.clone()),
 
                 expression,
-                properties: Properties {
-                    nullable,
-                },
+                properties: Properties { nullable },
                 unique: false,
             }),
             StaticType::Metric(MetricType {
@@ -458,11 +451,7 @@ fn saved_aggregate_nullable_values_empty_key_domain_and_nonnull_false_zero_empty
             method: Method::from_name(method).unwrap(),
             arguments: if key.is_some() {
                 vec![Syntax::Table(
-                    [(
-                        TableKey::Name("by".into()),
-                        Syntax::Input(1),
-                    )]
-                    .into(),
+                    [(TableKey::Name("by".into()), Syntax::Input(1))].into(),
                 )]
             } else {
                 vec![]
@@ -635,9 +624,7 @@ fn aggregate_presentation_preserves_pre_group_filters_and_fact_counts() {
                     source: Source::Input(domain.clone()),
 
                     expression,
-                    properties: Properties {
-                        nullable,
-                    },
+                    properties: Properties { nullable },
                     unique: false,
                 }),
                 StaticType::Metric(MetricType {
@@ -664,17 +651,10 @@ fn aggregate_presentation_preserves_pre_group_filters_and_fact_counts() {
             operation: crate::storage::cell_operation::Operation::Call {
                 method: crate::storage::cell_operation::Method::from_name(method).unwrap(),
                 arguments: vec![crate::storage::cell_operation::Argument::Table(
-                    [(
-                        TableKey::Name("by".into()),
-                        Syntax::Input(1),
-                    )]
-                    .into(),
+                    [(TableKey::Name("by".into()), Syntax::Input(1))].into(),
                 )],
             },
-            inputs: vec![
-                CellInput::Cell(receiver.clone()),
-                CellInput::Cell(key),
-            ],
+            inputs: vec![CellInput::Cell(receiver.clone()), CellInput::Cell(key)],
         };
         let completed = evaluate(&mut evaluator, &formula, &cells);
         let cell = insert(&mut cells, formula, completed);
@@ -730,11 +710,7 @@ fn aggregate_presentation_preserves_pre_group_filters_and_fact_counts() {
         operation: crate::storage::cell_operation::Operation::Call {
             method: crate::storage::cell_operation::Method::Sum,
             arguments: vec![crate::storage::cell_operation::Argument::Table(
-                [(
-                    TableKey::Name("by".into()),
-                    Syntax::Input(1),
-                )]
-                .into(),
+                [(TableKey::Name("by".into()), Syntax::Input(1))].into(),
             )],
         },
         inputs: vec![CellInput::Cell(filtered), CellInput::Cell(filtered_key)],

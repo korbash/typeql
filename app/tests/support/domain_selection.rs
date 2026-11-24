@@ -92,7 +92,10 @@ return Outside"
 #[test]
 fn d5_equal_domains_written_differently_repeat_the_exact_key() {
     for domains in [("A|B", "B|A|A"), ("A|B", "A|(B|A)")] {
-        let source=format!("{DOMAINS}ns.X={};ns.Y={};ns.X.value=1;ns.Y.value='text';return true",domains.0,domains.1);
+        let source = format!(
+            "{DOMAINS}ns.X={};ns.Y={};ns.X.value=1;ns.Y.value='text';return true",
+            domains.0, domains.1
+        );
         let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
         assert!(
             has_error(&report, "duplicate export core.value"),
@@ -364,7 +367,10 @@ fn d6_domain_changes_repeat_registration_and_reselect_without_consumer_lua() {
         "demo/extra.lua",
         &provider.replace("core.Subject=core.C", "core.Subject=core.B|core.C"),
     );
-    crate::diagnostic_messages::assert_errors(&changed, &["incompatible metric domains extra.value: overlap without nesting"; 2]);
+    crate::diagnostic_messages::assert_errors(
+        &changed,
+        &["incompatible metric domains extra.value: overlap without nesting"; 2],
+    );
     let repaired = model.save("demo/extra.lua", provider);
     assert_eq!(repaired["errors"], json!([]), "{repaired}");
     assert_eq!(
@@ -509,7 +515,14 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
         "ns.Subject=B;B:with_namespace(tq.namespace('out')).value=2",
     );
     let collision = model.save("demo/provider.lua", &collision_source);
-    crate::diagnostic_messages::assert_errors(&collision, &["duplicate metric domain out.value", "duplicate metric domain out.value", "ambiguous metric value"]);
+    crate::diagnostic_messages::assert_errors(
+        &collision,
+        &[
+            "duplicate metric domain out.value",
+            "duplicate metric domain out.value",
+            "ambiguous metric value",
+        ],
+    );
     let fixed = model.save("demo/provider.lua", &provider);
     assert_eq!(fixed["errors"], json!([]), "{}", fixed["errors"]);
     assert_eq!(
@@ -543,10 +556,7 @@ local slots = tq.namespace('slots')
 
 #[test]
 fn d5_one_proven_inclusion_registers_and_selects_exactly_until_email_becomes_required() {
-    let setup = EXACT_DOMAINS.replace(
-        "tq.one_of{User.email, User.email}",
-        "User.email:defined()",
-    );
+    let setup = EXACT_DOMAINS.replace("tq.one_of{User.email, User.email}", "User.email:defined()");
     let provider = format!("{setup}
 User:with_namespace(slots).value = 1
 Email:with_namespace(slots).value = 2
@@ -692,18 +702,18 @@ fn d5_exact_filters_with_the_same_type_keep_separate_registrations() {
     assert_ne!(key(&cells[0]), key(&cells[1]));
     let errors = report["errors"].as_array().unwrap();
     assert!(
-        errors.iter().any(|error| error["message"]
-            .as_str()
-            .is_some_and(|message| message == "incompatible metric domains slots.value: compatibility is not proved")
-            && error["related"]
-                .as_array()
-                .is_some_and(|places| places.len() >= 2)),
+        errors.iter().any(
+            |error| error["message"].as_str().is_some_and(|message| message
+                == "incompatible metric domains slots.value: compatibility is not proved")
+                && error["related"]
+                    .as_array()
+                    .is_some_and(|places| places.len() >= 2)
+        ),
         "{errors:?}"
     );
     assert!(
-        errors
-            .iter()
-            .all(|error| error["message"] == "incompatible metric domains slots.value: compatibility is not proved"),
+        errors.iter().all(|error| error["message"]
+            == "incompatible metric domains slots.value: compatibility is not proved"),
         "{errors:?}"
     );
 }
@@ -782,7 +792,10 @@ return true
     assert_eq!(first["errors"], json!([]), "{}", first["errors"]);
     let changed_source = provider.replace("core.Subject = core.Other", "core.Subject = Phone");
     let changed = model.save("demo/provider.lua", &changed_source);
-    crate::diagnostic_messages::assert_errors(&changed, &["incompatible metric domains slots.value: compatibility is not proved"; 2]);
+    crate::diagnostic_messages::assert_errors(
+        &changed,
+        &["incompatible metric domains slots.value: compatibility is not proved"; 2],
+    );
     assert_eq!(metric_cells(&changed, "slots", "value").len(), 2);
 
     let repaired_source = provider.replace(
@@ -867,11 +880,14 @@ return true
 
     let collision_source = provider.replace("core.Subject = core.Other", "core.Subject = Email");
     let collision = model.save("demo/provider.lua", &collision_source);
-    crate::diagnostic_messages::assert_errors(&collision, &[
-        "duplicate metric domain slots.value",
-        "duplicate metric domain slots.value",
-        "ambiguous metric value",
-    ]);
+    crate::diagnostic_messages::assert_errors(
+        &collision,
+        &[
+            "duplicate metric domain slots.value",
+            "duplicate metric domain slots.value",
+            "ambiguous metric value",
+        ],
+    );
     let freed_source = collision_source.replace("Email:with_namespace(slots).value = 1\n", "");
     let freed = model.save("demo/provider.lua", &freed_source);
     assert_eq!(freed["errors"], json!([]), "{}", freed["errors"]);

@@ -43,7 +43,7 @@ describe('Dimension and independent metric core', function()
     local Actor=tq.one_of{User,Bot}
     local AnyActor=tq.one_of{Actor,Service}
     local nested=AnyActor:with_namespace(metrics).bot_type
-    assert.raises('metric email is not applicable',function() return Bot:with_namespace(ns).email end)
+    assert.raises_exact('metric email is not applicable to receiver domain',function() return Bot:with_namespace(ns).email end)
     AnyActor.title=nested.title
     ns:with_fields_in(tq.file_namespace('actor_detail')).AnyActor=AnyActor
   end)
@@ -59,7 +59,7 @@ describe('Dimension and independent metric core', function()
     User:declare('email',tq.String|nil)
     User:declare('phone',tq.String|nil)
     assert.truthy(symbolic.sets.is(User))
-    assert.raises('cannot return null',function()
+    assert.raises_exact('invertible metric cannot return null on its domain',function()
       User:declare('broken',tq.Number|nil,{inverse=true})
     end)
   end)
@@ -71,7 +71,7 @@ describe('Dimension and independent metric core', function()
     local example_amount = Item:with_namespace(raw).label
     local nested = { example_amount = Item:with_namespace(raw).label }
     assert.truthy(example_amount);assert.truthy(nested.example_amount)
-    assert.raises('no metric amount', function() return Item.amount end)
+    assert.raises_exact('no metric amount', function() return Item.amount end)
   end)
 
   it('uses an explicit decoder for a stored normalization',function()
@@ -85,7 +85,7 @@ describe('Dimension and independent metric core', function()
     stored.user_id=User.id
     stored.normalized=User.email:lower()
     local source=stored:materialized_as{database='fixture',table='normalized_users'}
-    assert.raises('explicit builder',function() User:from(source) end)
+    assert.raises_exact('from requires an explicit builder function',function() User:from(source) end)
     User:from(source,function(read)
       local raw=read:with_namespace(source.columns)
       local out=read:with_namespace(tq.file_namespace('decoded_normalization'))

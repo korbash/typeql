@@ -34,7 +34,9 @@ impl Evaluator {
             self.builtins.require("Null")?,
             output.nullable,
         )?;
-        let properties = crate::metric_properties::Properties { nullable: scalar.nullable };
+        let properties = crate::metric_properties::Properties {
+            nullable: scalar.nullable,
+        };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,

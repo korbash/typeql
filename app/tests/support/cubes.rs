@@ -398,13 +398,22 @@ local People = Deal.buyer:image{'person'}
 People.orders = Deal:count{by=Deal.buyer}
 return People
 "#;
-    let model = Model::new(&[("demo/model.lua", source), ("demo/trading.lua", CUBE_SOURCE)]);
+    let model = Model::new(&[
+        ("demo/model.lua", source),
+        ("demo/trading.lua", CUBE_SOURCE),
+    ]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
-    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["orders", "person"]);
+    assert_eq!(
+        column_names(&display(&model, "demo/model.lua")),
+        ["orders", "person"]
+    );
     let query = aggregate_sql(&model, "demo/model.lua");
     let aggregated = source.replace("'same'", "Deal:count{by=Deal.buyer}");
-    assert_eq!(model.save("demo/model.lua", &aggregated)["errors"], json!([]));
+    assert_eq!(
+        model.save("demo/model.lua", &aggregated)["errors"],
+        json!([])
+    );
     let aggregate = aggregate_sql(&model, "demo/model.lua");
     let fixture = json!({
         "tables":cube_tables(),
@@ -447,15 +456,18 @@ return out
                                 {"row":14,"seller":"Ivan"},{"row":15,"seller":null}]}]
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);
-    for label in [
-        "User.id:inverse(User.id)",
-        "tq.tuple(User.label, User.id)",
-    ] {
-        let invalid = source.replace("schema.User._value=User.label", &format!("schema.User._value={label}"));
+    for label in ["User.id:inverse(User.id)", "tq.tuple(User.label, User.id)"] {
+        let invalid = source.replace(
+            "schema.User._value=User.label",
+            &format!("schema.User._value={label}"),
+        );
         let report = model.save("demo/model.lua", &invalid);
         let errors = report["errors"].as_array().unwrap();
         assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0]["message"], "_value requires a formula with one SQL scalar type");
+        assert_eq!(
+            errors[0]["message"],
+            "_value requires a formula with one SQL scalar type"
+        );
     }
     let mixed = source.replace(
         "schema.User._value=User.label",
@@ -502,10 +514,19 @@ return People
     assert_eq!(model.rebuild()["errors"], json!([]));
     let query = aggregate_sql(&model, "demo/model.lua");
     let different_types = source.replace("schema.Bot._value=Bot.label", "schema.Bot._value=Bot.id");
-    assert_eq!(model.save("demo/model.lua", &different_types)["errors"], json!([]));
+    assert_eq!(
+        model.save("demo/model.lua", &different_types)["errors"],
+        json!([])
+    );
     let mixed = aggregate_sql(&model, "demo/model.lua");
-    let corrected = different_types.replace("local ref=", "local Actor=schema.User | schema.Bot\nActor._value='same'\nlocal ref=");
-    assert_eq!(model.save("demo/model.lua", &corrected)["errors"], json!([]));
+    let corrected = different_types.replace(
+        "local ref=",
+        "local Actor=schema.User | schema.Bot\nActor._value='same'\nlocal ref=",
+    );
+    assert_eq!(
+        model.save("demo/model.lua", &corrected)["errors"],
+        json!([])
+    );
     let explicit = aggregate_sql(&model, "demo/model.lua");
     let fixture = json!({
         "tables":cube_tables(),
@@ -556,7 +577,10 @@ return out
     let previous = display(&model, "demo/model.lua");
     let inherited = aggregate_sql(&model, "demo/model.lua");
     let configured = source.replace("return out", "Either._value='shared'\nreturn out");
-    assert_eq!(model.save("demo/model.lua", &configured)["errors"], json!([]));
+    assert_eq!(
+        model.save("demo/model.lua", &configured)["errors"],
+        json!([])
+    );
     assert_eq!(display(&model, "demo/model.lua"), previous);
     let exact = aggregate_sql(&model, "demo/model.lua");
     let expected = [
@@ -567,10 +591,12 @@ return out
         (14, Some("Ivan"), Some("member")),
         (15, None, None),
     ];
-    let expected_rows = |explicit| expected.map(|(row, person, seller)| {
-        json!({"row":row,"person":person.map(|name| if explicit {"shared"} else {name}),
+    let expected_rows = |explicit| {
+        expected.map(|(row, person, seller)| {
+            json!({"row":row,"person":person.map(|name| if explicit {"shared"} else {name}),
                "seller":seller})
-    });
+        })
+    };
     let fixture = json!({
         "tables":cube_tables(),
         "queries":[

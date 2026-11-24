@@ -70,12 +70,10 @@ function M.contains(text, fragment, message)
 end
 
 
-function M.raises(fragment, callback)
-  return assert(_G.typeql_spec_raises, "run the SDK specs through the Rust test runner")(fragment, callback)
-end
-
 function M.raises_exact(message, callback)
-  return assert(_G.typeql_spec_raises, "run the SDK specs through the Rust test runner")(message, callback, true)
+  local raises = assert(_G.typeql_spec_raises, "run the SDK specs through the Rust test runner")
+  local mismatch = raises(message, callback)
+  if mismatch then error(mismatch, 0) end
 end
 
 function M.transport(expected, callback)

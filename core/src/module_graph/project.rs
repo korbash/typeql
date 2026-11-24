@@ -92,16 +92,23 @@ impl Graph {
                 crate::context::with(|c| c.store.check_executing_file(&path))?;
                 if !top_level {
                     return self.constructor_error(
-                        &crate::lua_boundary::ExpressionSite { reference, location: Some(location) },
+                        &crate::lua_boundary::ExpressionSite {
+                            reference,
+                            location: Some(location),
+                        },
                         "set_default_namespace",
                         "tq.set_default_namespace must be called at file top level".into(),
                     );
                 }
-                let Some(AddressValue::Namespace(namespace)) = namespace.as_deref()
+                let Some(AddressValue::Namespace(namespace)) = namespace
+                    .as_deref()
                     .and_then(|namespace| self.values.get(namespace))
                 else {
                     return self.constructor_error(
-                        &crate::lua_boundary::ExpressionSite { reference, location: Some(location) },
+                        &crate::lua_boundary::ExpressionSite {
+                            reference,
+                            location: Some(location),
+                        },
                         "set_default_namespace",
                         "default requires an original namespace".into(),
                     );
@@ -356,7 +363,12 @@ impl Graph {
         let location = declaration.location.clone();
         let name = declaration.name.clone().unwrap_or_default();
         let namespace = match self.values.get(&declaration.namespace) {
-            Some(AddressValue::Namespace(name) | AddressValue::FieldDestination { namespace: name, .. }) => Some(name.clone()),
+            Some(
+                AddressValue::Namespace(name)
+                | AddressValue::FieldDestination {
+                    namespace: name, ..
+                },
+            ) => Some(name.clone()),
             _ => None,
         };
         match self.bind_export(declaration, &location) {
@@ -394,9 +406,13 @@ impl Graph {
 
         let (namespace, fields_namespace) = match self.address_value(&declaration.namespace)? {
             AddressValue::Namespace(namespace) => (namespace.clone(), None),
-            AddressValue::FieldDestination { namespace, fields } => (namespace.clone(), Some(fields.as_str())),
+            AddressValue::FieldDestination { namespace, fields } => {
+                (namespace.clone(), Some(fields.as_str()))
+            }
             AddressValue::Cell(cell) => {
-                if let Some(message) = self.error_message(cell)? { return Err(message.into()); }
+                if let Some(message) = self.error_message(cell)? {
+                    return Err(message.into());
+                }
                 return Err("unknown export namespace".into());
             }
             _ => return Err("unknown export namespace".into()),
@@ -431,7 +447,9 @@ impl Graph {
                         && c.store.cell_declaration_retiring(&module, &key)
                 })
             });
-            let initial_declaration = declaration.base_reference.as_deref()
+            let initial_declaration = declaration
+                .base_reference
+                .as_deref()
                 .is_some_and(|reference| previous.metadata.declaration_ref() == Some(reference))
                 || matches!(&declaration.value, Some(DimensionInput::Address(reference)) if previous.metadata.declaration_ref() == Some(reference.as_str()));
             if !retiring && (previous.metadata.is_exported() || !initial_declaration) {
@@ -479,7 +497,9 @@ impl Graph {
                 )
             });
         }
-        let value = declaration.value.ok_or("namespace object has no logical declaration")?;
+        let value = declaration
+            .value
+            .ok_or("namespace object has no logical declaration")?;
         let input = self.returned_reference(value.clone())?;
         let local = self.local_dimension(self.syntax_cell(value)?, false)?;
         if declaration.qualified && local {
@@ -511,14 +531,19 @@ impl Graph {
         if local {
             let descriptor = crate::context::with(|c| c.store.cell_formula(&cell))?
                 .ok_or("missing object declaration formula")?;
-            if let Some((domain, prepared)) = cell_operation::prepared_descriptor(descriptor, |id| {
-                crate::context::with(|c| c.store.cell_formula(id))?
-                    .ok_or_else(|| "missing prepared dimension formula".into())
-            })? {
+            if let Some((domain, prepared)) =
+                cell_operation::prepared_descriptor(descriptor, |id| {
+                    crate::context::with(|c| c.store.cell_formula(id))?
+                        .ok_or_else(|| "missing prepared dimension formula".into())
+                })?
+            {
                 cell = domain;
                 source = None;
                 fields = self.prepare_export_fields(
-                    &cell, prepared.iter().map(|(name, cell)| (name.as_str(), cell)), fields_namespace, location,
+                    &cell,
+                    prepared.iter().map(|(name, cell)| (name.as_str(), cell)),
+                    fields_namespace,
+                    location,
                 )?;
             };
         } else if fields_namespace.is_some() {
@@ -548,22 +573,25 @@ impl Graph {
             }
             .with_construction(declaration.construction);
             for (key, field) in &fields {
-                c.store.cell_put_name(&key.name_key(), &CellName {
-                    source: None,
-                    cell: field.clone(),
-                    metadata: NameMetadata::new(
-                        origin.clone(),
-                        NameProvenance::Declaration {
-                            kind: NameKind::MetricDeclaration,
-                            reference: declaration.reference.clone(),
-                            exported_at: None,
-                            publication: Publication {
-                                definition: location.clone(),
-                                doc: PublicationDoc::Undocumented,
+                c.store.cell_put_name(
+                    &key.name_key(),
+                    &CellName {
+                        source: None,
+                        cell: field.clone(),
+                        metadata: NameMetadata::new(
+                            origin.clone(),
+                            NameProvenance::Declaration {
+                                kind: NameKind::MetricDeclaration,
+                                reference: declaration.reference.clone(),
+                                exported_at: None,
+                                publication: Publication {
+                                    definition: location.clone(),
+                                    doc: PublicationDoc::Undocumented,
+                                },
                             },
-                        },
-                    ),
-                })?;
+                        ),
+                    },
+                )?;
             }
             c.store.cell_put_name(
                 &key,

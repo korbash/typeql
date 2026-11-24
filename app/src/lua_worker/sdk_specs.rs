@@ -151,17 +151,19 @@ fn install_assertions(
     let transport = vm.transport.clone();
     lua.globals().set(
         "typeql_spec_raises",
-        lua.create_function(move |_, (expected, body, exact): (Option<String>, Function, Option<bool>)| {
+        // Returns the mismatch as a plain string; spec/support.lua raises it.
+        lua.create_function(move |_, (expected, body): (String, Function)| {
             flush.call::<()>(())?;
             scopes.borrow_mut().push(Vec::new());
             let outcome = probe.call::<(bool, LuaValue)>(body);
             let flushed = flush.call::<()>(());
             let references = scopes.borrow_mut().pop().expect("active assertion scope");
             let (ok, failure) = outcome?;
+            let unexpected_success = Ok(Some("expected callback to fail".to_owned()));
             let failure = if ok {
                 flushed?;
                 if references.is_empty() {
-                    return Err(external("expected callback to fail"));
+                    return unexpected_success;
                 }
                 // Fence the one-way declaration notifications before reading from
                 // Rust. The engine check travels only through the Rust test channel.
@@ -170,22 +172,17 @@ fn install_assertions(
                     .exchange(json!({"operation":"storage","method":"stats"}))
                     .map_err(external)?;
                 match host.check_spec_references(session, references) {
-                    Ok(()) => return Err(external("expected callback to fail")),
+                    Ok(()) => return unexpected_success,
                     Err(error) if error.code() != "invalid-request" => return Err(external(error)),
                     Err(error) => error.to_string(),
                 }
             } else {
                 tostring.call::<String>(failure)?
             };
-            if let Some(expected) = expected {
-                if exact == Some(true) && failure != expected {
-                    return Err(external(format!("expected error {expected:?}, got {failure}")));
-                }
-                if exact != Some(true) && !failure.contains(&expected) {
-                    return Err(external(format!("expected error containing {expected:?}, got {failure}")));
-                }
-            }
-            Ok(())
+            Ok(
+                (failure != expected)
+                    .then(|| format!("expected error {expected:?}, got {failure}")),
+            )
         })?,
     )?;
 

@@ -82,7 +82,9 @@ impl Evaluator {
                 input_source: Some(source.clone()),
             },
         }));
-        let properties = crate::metric_properties::Properties { nullable: other.nullable };
+        let properties = crate::metric_properties::Properties {
+            nullable: other.nullable,
+        };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: plan.shape,

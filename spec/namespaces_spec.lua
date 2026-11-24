@@ -24,7 +24,7 @@ describe('Namespaces',function()
       expect.truthy(symbolic.sets.is(tq.namespace('NamespaceOriginRight').Code))
     end
     build(false)
-    expect.raises('duplicate export NamespaceOriginRight.Code',function() build(true) end)
+    expect.raises_exact('duplicate export NamespaceOriginRight.Code',function() build(true) end)
     right.OtherCode=right.Code
   end)
   -- 5.1: explicit source.columns + namespace object collision executes in
@@ -35,19 +35,19 @@ describe('Namespaces',function()
     expect.truthy(rawequal(core,tq.namespace('NamespaceValidation')))
     expect.truthy(rawequal(core,tq.namespace('NamespaceValidation')))
     for _,invalid in ipairs{false,1,{}} do
-      expect.raises('non-empty string',function() tq.namespace(invalid) end)
+      expect.raises_exact('namespace name must be a non-empty string',function() tq.namespace(invalid) end)
     end
-    expect.raises('non-empty string',function() tq.namespace(nil) end)
-    expect.raises('non-empty string',function() tq.namespace('') end)
-    expect.raises('non-empty string',function() tq.namespace('bad\0name') end)
-    expect.raises('identifier',function() core['bad.name']=tq.Number end)
-    expect.raises('identifier',function() core[1]=tq.Number end)
-    expect.raises('identifier',function() core[{}]=tq.Number end)
-    expect.raises('identifier',function() core['']=tq.Number end)
+    expect.raises_exact('namespace name must be a non-empty string',function() tq.namespace(nil) end)
+    expect.raises_exact('namespace name must be a non-empty string',function() tq.namespace('') end)
+    expect.raises_exact('namespace name must be a non-empty string',function() tq.namespace('bad\0name') end)
+    expect.raises_exact('export name must be an identifier',function() core['bad.name']=tq.Number end)
+    expect.raises_exact('export name must be an identifier',function() core[1]=tq.Number end)
+    expect.raises_exact('export name must be an identifier',function() core[{}]=tq.Number end)
+    expect.raises_exact('export name must be an identifier',function() core['']=tq.Number end)
     for _,invalid in ipairs{false,1,'value',{},core} do
-      expect.raises('dimensions, metrics or functions',function() core.invalid=invalid end)
+      expect.raises_exact('namespace exports must be dimensions, metrics or functions',function() core.invalid=invalid end)
     end
-    expect.raises('dimensions, metrics or functions',function() core.missing=nil end)
+    expect.raises_exact('namespace exports must be dimensions, metrics or functions',function() core.missing=nil end)
     core.Number=tq.Number
     local dynamic='Text';core[dynamic]=tq.String
     expect.truthy(symbolic.sets.is(tq.namespace('NamespaceValidation').Number))
@@ -70,42 +70,42 @@ describe('Namespaces',function()
     ns.Domain:with_namespace(ns).amount=7
     expect.truthy(symbolic.is_expr(ns.Items.compound_amount))
     expect.truthy(symbolic.is_expr(ns.Archive.compound_amount))
-    expect.raises('metric compound_amount is not applicable',function() return ns.Other.compound_amount end)
+    expect.raises_exact('metric compound_amount is not applicable to receiver domain',function() return ns.Other.compound_amount end)
   end)
   it('shares registration with export and preserves the original binding',function()
     local ns=tq.namespace('NamespaceReplacement')
     ns.Value=tq.Number
     local function duplicate(value)
-      expect.raises('duplicate export NamespaceReplacement.Value',function() ns.Value=value end)
+      expect.raises_exact('duplicate export NamespaceReplacement.Value',function() ns.Value=value end)
       expect.truthy(symbolic.sets.is(ns.Value))
     end
     local memoized=tq.Number
     local function factory(key) ns[key]=memoized end
-    expect.raises('duplicate export NamespaceReplacement.Value',function() factory('Value') end)
+    expect.raises_exact('duplicate export NamespaceReplacement.Value',function() factory('Value') end)
     factory('OtherValue')
     expect.truthy(symbolic.sets.is(ns.OtherValue))
     duplicate(tq.Number);duplicate(tq.String);duplicate(nil);duplicate(function() return true end)
     local action=function() return true end
     ns.Action=action
-    expect.raises('duplicate export NamespaceReplacement.Action',function() ns.Action=action end)
+    expect.raises_exact('duplicate export NamespaceReplacement.Action',function() ns.Action=action end)
     expect.truthy(rawequal(ns.Action,action))
-    expect.raises('duplicate export NamespaceReplacement.Action',function() ns.Action=tq.Number end)
-    expect.raises('duplicate export NamespaceReplacement.Action',function() ns.Action=function() return false end end)
+    expect.raises_exact('duplicate export NamespaceReplacement.Action',function() ns.Action=tq.Number end)
+    expect.raises_exact('duplicate export NamespaceReplacement.Action',function() ns.Action=function() return false end end)
     expect.truthy(rawequal(ns.Action,action))
     -- A named base declaration admits one exact publication.
     ns.Row=tq.dimension()
     local Row=ns.Row:with_namespace(ns)
     Row:declare('amount',tq.Number)
     local amount=Row.amount
-    expect.raises('duplicate export NamespaceReplacement.amount',function() Row.amount=amount end)
+    expect.raises_exact('duplicate export NamespaceReplacement.amount',function() Row.amount=amount end)
     Row.amount_alias=amount
   end)
   it('refreshes file imports and receiver lookup after direct registration',function()
     local ns=tq.namespace('NamespaceLate')
     ns.Row=tq.dimension()
     local Row=tq.namespace('NamespaceLate').Row
-    expect.raises('no metric double',function() return Row:with_namespace(ns).double end)
-    expect.raises('no metric late_double',function() return Row.late_double end)
+    expect.raises_exact('no metric double',function() return Row:with_namespace(ns).double end)
+    expect.raises_exact('no metric late_double',function() return Row.late_double end)
     Row:with_namespace(ns):declare('amount',tq.Number)
     Row:with_namespace(ns).double=Row.late_amount*2
     expect.truthy(symbolic.is_expr(Row.late_double))
@@ -121,6 +121,6 @@ describe('Namespaces',function()
     report:include(tq.namespace('NamespaceResolutionRaw'):only{'value'})
     Row:with_namespace(report).inherited=Row:with_namespace(raw).value
     -- A reexport does not acquire priority over another equal-domain candidate.
-    expect.raises('ambiguous',function() return Row.conflicting_value end)
+    expect.raises_exact('ambiguous metric conflicting_value',function() return Row.conflicting_value end)
   end)
 end)

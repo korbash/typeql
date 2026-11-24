@@ -183,9 +183,7 @@ fn constant(
                 source: Source::Input(domain.clone()),
 
                 expression,
-                properties: Properties {
-                    nullable: false,
-                },
+                properties: Properties { nullable: false },
                 unique: false,
             }),
             StaticType::Metric(MetricType {
@@ -481,9 +479,7 @@ fn coalesce_null_fallback_retains_domain_and_distinct_formula_hashes() {
                     shape: crate::model::MetricShape::Scalar,
                     source: Source::Input(domain.clone()),
                     expression: null_expr,
-                    properties: Properties {
-                        nullable: true,
-                    },
+                    properties: Properties { nullable: true },
                     unique: false,
                 }),
                 StaticType::Metric(MetricType {
@@ -666,9 +662,7 @@ fn saved_conditionals_preserve_false_zero_empty_and_null_else_paths() {
                         shape: crate::model::MetricShape::Scalar,
                         source: Source::Input(domain.clone()),
                         expression,
-                        properties: Properties {
-                            nullable: false,
-                        },
+                        properties: Properties { nullable: false },
                         unique: false,
                     }),
                     StaticType::Metric(MetricType {
@@ -1051,9 +1045,7 @@ fn direct_input_saved_chain_compiles_like_the_flat_owned_plan_with_local_inputs(
                     shape: crate::model::MetricShape::Scalar,
                     source: Source::Input(domain.clone()),
                     expression,
-                    properties: Properties {
-                        nullable: false,
-                    },
+                    properties: Properties { nullable: false },
                     unique: false,
                 }),
                 StaticType::Metric(MetricType {

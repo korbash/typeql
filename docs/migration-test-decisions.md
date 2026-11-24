@@ -1261,7 +1261,7 @@ Runtime skips этой инвентаризацией не измеряются;
 | `app/tests/saved_syntax.rs` | `saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
 | `app/tests/support/aggregates.rs` | `aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execution` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
 | `app/tests/support/aggregates.rs` | `owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
-| `app/tests/support/aggregates.rs` | `expression_export_comments_are_authoritative_in_sdk_inspection` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/support/aggregates.rs` | `expression_export_comments_are_authoritative_in_saved_inspection` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
 | `app/tests/support/aggregates.rs` | `logical_interface_operations_keep_the_symbolic_receiver` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
 | `app/tests/support/application.rs` | `application_provider_body_rebinding_and_error_repair_preserve_consumer_lua_and_domain` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
 | `app/tests/support/case.rs` | `case_public_literals_order_defaults_and_retired_names` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
@@ -1503,7 +1503,7 @@ I.describe receiver-facade пока не переносит этот doc: его
 | `app/tests/file_visibility.rs` | `selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata` | step 4: 4.5 receiver/namespace editor positions, exact display names and transformed import provenance |
 | `app/tests/support/aggregates.rs` | `aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execution` | step 5: 5.4 Key type-alias and product receiver operands lose Name dependencies; key changes leave paired/dependent domains stale |
 | `app/tests/support/aggregates.rs` | `owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover` | step 4: 4.5 exact Name metadata, definition/completion and method hover rendering |
-| `app/tests/support/aggregates.rs` | `expression_export_comments_are_authoritative_in_sdk_inspection` | step 4: 4.5 SDK inspection must project saved Name docs through receiver metric reads; Name metadata is active |
+| `app/tests/support/aggregates.rs` | `expression_export_comments_are_authoritative_in_saved_inspection` | step 4: 4.5 SDK inspection must project saved Name docs through receiver metric reads; Name metadata is active |
 | `app/tests/support/aggregates.rs` | `logical_interface_operations_keep_the_symbolic_receiver` | step 5: 5.4 interface-driven Lua construction depends on the old semantic observation kernel |
 | `app/tests/target_acceptance.rs` | `c4_graph_only_invalid_result_is_diagnostic_and_cli_failure` | step 5: 5.1 retained SQL --list and check scenario needs explicit physical query bindings |
 | `app/tests/target_acceptance.rs` | `c2_an_unchanged_exported_factory_body_executes_zero_times` | step 5: 5.4 retained legacy entry-factory and memo-output Cell/Name projection requires owned constructor migration |
@@ -1637,7 +1637,7 @@ String:contains и target Receiver:case не относятся к удалён�
   `saved_type_aliases_use_executed_include_and_metric_views` (прежнее имя заканчивалось
   на `map_views`); `selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata`.
 - `owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover`;
-  `expression_export_comments_are_authoritative_in_sdk_inspection`;
+  `expression_export_comments_are_authoritative_in_saved_inspection`;
   `saved_name_documentation_keeps_explorer_links_after_metadata_edits`.
 
 В старых телах были namespace-чтения метрик, `tq.metric`, `tq.import` и `map`.

@@ -274,7 +274,9 @@ impl Evaluator {
             .clone(),
             None => metric(first)?.1.domain.clone(),
         };
-        let properties = crate::metric_properties::Properties { nullable: scalar.nullable };
+        let properties = crate::metric_properties::Properties {
+            nullable: scalar.nullable,
+        };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,

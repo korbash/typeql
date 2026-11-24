@@ -1,20 +1,20 @@
 //! Active file-scope/namespace acceptance against the matching executable.
 #[path = "support/dimension_case.rs"]
 mod dimension_case;
+#[path = "support/module_diagnostics.rs"]
+mod module_diagnostics;
+#[path = "support/physical_bindings.rs"]
+mod physical_bindings;
 #[path = "support/recovery_rebuild.rs"]
 mod recovery_rebuild;
 #[path = "support/saved_lua_contracts.rs"]
 mod saved_lua_contracts;
 #[path = "support/saved_types.rs"]
 mod saved_types;
-#[path = "support/types_sql.rs"]
-mod types_sql;
-#[path = "support/module_diagnostics.rs"]
-mod module_diagnostics;
-#[path = "support/physical_bindings.rs"]
-mod physical_bindings;
 #[path = "../examples/support/sql.rs"]
 mod sql_execution;
+#[path = "support/types_sql.rs"]
+mod types_sql;
 use crate::diagnostic_messages::{assert_errors, has_error, messages};
 use serde_json::{json, Value};
 use std::{
@@ -3866,17 +3866,72 @@ fn model_code_cannot_reach_sdk_internals_or_load_binary_chunks() {
     let loadfile = format!("{binary} assert(loadfile(path, 'b'))");
     let dofile = format!("{binary} dofile(path)");
     assert_statement_errors(&[
-        ("local d = package.loaded['typeql.runtime.declarations']", "undeclared global package", 3, false),
-        ("local g = debug.getupvalue", "undeclared global debug", 3, false),
-        ("local n = require('typeql.native')", "module is unavailable to model code: typeql.native", 3, false),
-        ("local h = require('typeql._host')", "module is unavailable to model code: typeql._host", 3, false),
-        ("local r = require('typeql.runtime.declarations')", "module is unavailable to model code: typeql.runtime.declarations", 3, false),
-        ("local g = require('debug')", "module is unavailable to model code: debug", 3, false),
-        ("local p = require('package')", "module is unavailable to model code: package", 3, false),
-        ("local f = assert(load('return package'))()", "[string \"return package\"]:1: undeclared global package", 1, false),
-        ("local f = assert(load(string.dump(function() end), 'dump', 'b'))", "attempt to load a binary chunk (mode is 't')", 3, false),
-        (&loadfile, "attempt to load a binary chunk (mode is 't')", 3, false),
-        (&dofile, "attempt to load a binary chunk (mode is 't')", 3, false),
+        (
+            "local d = package.loaded['typeql.runtime.declarations']",
+            "undeclared global package",
+            3,
+            false,
+        ),
+        (
+            "local g = debug.getupvalue",
+            "undeclared global debug",
+            3,
+            false,
+        ),
+        (
+            "local n = require('typeql.native')",
+            "module is unavailable to model code: typeql.native",
+            3,
+            false,
+        ),
+        (
+            "local h = require('typeql._host')",
+            "module is unavailable to model code: typeql._host",
+            3,
+            false,
+        ),
+        (
+            "local r = require('typeql.runtime.declarations')",
+            "module is unavailable to model code: typeql.runtime.declarations",
+            3,
+            false,
+        ),
+        (
+            "local g = require('debug')",
+            "module is unavailable to model code: debug",
+            3,
+            false,
+        ),
+        (
+            "local p = require('package')",
+            "module is unavailable to model code: package",
+            3,
+            false,
+        ),
+        (
+            "local f = assert(load('return package'))()",
+            "[string \"return package\"]:1: undeclared global package",
+            1,
+            false,
+        ),
+        (
+            "local f = assert(load(string.dump(function() end), 'dump', 'b'))",
+            "attempt to load a binary chunk (mode is 't')",
+            3,
+            false,
+        ),
+        (
+            &loadfile,
+            "attempt to load a binary chunk (mode is 't')",
+            3,
+            false,
+        ),
+        (
+            &dofile,
+            "attempt to load a binary chunk (mode is 't')",
+            3,
+            false,
+        ),
     ]);
 }
 

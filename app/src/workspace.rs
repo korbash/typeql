@@ -382,7 +382,10 @@ mod tests {
             workspace.verify().unwrap_err(),
             "typeql.lock does not match the SDK dependency in typeql.json; run typeql lock"
         );
-        assert!(workspace.lock(true).is_err());
+        assert_eq!(
+            workspace.lock(true).unwrap_err(),
+            "typeql.lock does not match the SDK dependency in typeql.json; run typeql lock"
+        );
         assert_eq!(bytes, fs::read(root.join("typeql.lock")).unwrap());
         workspace.lock(false).unwrap();
         workspace.verify().unwrap();
@@ -390,7 +393,10 @@ mod tests {
         let mut tampered = workspace.lock(true).unwrap();
         tampered["revision"] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into();
         fs::write(root.join("typeql.lock"), tampered.to_string()).unwrap();
-        assert!(workspace.verify().is_err());
+        assert_eq!(
+            workspace.verify().unwrap_err(),
+            "typeql.lock does not match the SDK dependency in typeql.json; run typeql lock"
+        );
         workspace.lock(false).unwrap();
         config.as_object_mut().unwrap().remove("sdk");
         fs::write(root.join("typeql.json"), config.to_string()).unwrap();
@@ -511,7 +517,13 @@ mod tests {
         .unwrap();
         assert_eq!(Workspace::load(&root).unwrap().entrypoint, "local.model");
         fs::write(root.join("customer/typeql.local.json"), "{broken}").unwrap();
-        assert!(Workspace::load(&root).is_err());
+        assert_eq!(
+            Workspace::load(&root).unwrap_err(),
+            format!(
+                "{}: key must be a string at line 1 column 2",
+                root.join("customer/typeql.local.json").display()
+            )
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }
