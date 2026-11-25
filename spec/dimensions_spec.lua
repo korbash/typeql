@@ -91,6 +91,36 @@ describe('Dimension and independent metric core', function()
     User:from{tables.STORED}
   end)
 
+  it('inverts a complete tuple of image projections',function()
+    local names=tq.file_namespace('image_projection_inverse')
+    names.Event=tq.dimension()
+    local Event=names.Event:with_namespace(names)
+    Event:declare('project_id',tq.String)
+    Event:declare('token',tq.String|nil)
+    Event:declare('other_token',tq.String|nil)
+    local key=tq.tuple(Event.project_id,Event.token)
+    names:with_fields_in(names).Result=key:image{'project','token'}
+    local Result=names.Result:with_namespace(names)
+    Result.id=tq.tuple{project=Result.project,token=Result.token}
+    local target=tq.tuple{project=Event.project_id,token=Event.token}
+    local out=Event:with_namespace(tq.file_namespace('image_projection_outputs'))
+    out.exists=Result.id:inverse(target):is_not()
+    Event.device=Result.id:inverse(target)
+    out.project=Event.device:with_namespace(names).project
+    assert.raises_exact('inverse receiver is incompatible with the lookup key',function()
+      return Result.id:inverse(Event.project_id)
+    end)
+    Result.incomplete=tq.tuple{a=Result.project,b=Result.project}
+    assert.raises_exact('metric is not invertible',function()
+      return Result.incomplete:inverse(tq.tuple{a=Event.project_id,b=Event.project_id})
+    end)
+    names:with_fields_in(names).Other=tq.tuple(Event.project_id,Event.other_token):image{'other_project','other_token'}
+    local Other=names.Other:with_namespace(names)
+    assert.raises_exact('product components must have the same source',function()
+      return tq.tuple{project=Result.project,token=Other.other_token}
+    end)
+  end)
+
   it('recovers a nullable reference through a separately declared inverse key',function()
     local ns=tq.file_namespace('buyer_emails')
     ns.User=tq.dimension()

@@ -299,6 +299,30 @@ local function inverse_keys()
   }
 end
 
+local function image_projection_inverse()
+  local events = table_seed('image_projection_events',
+    {'id', 'project_id', 'token', 'requested_project', 'requested_token'}, {
+      {id=1, project_id='first', token='x', requested_project='first', requested_token='y'},
+      {id=2, project_id='first', token='y', requested_project='second', requested_token=null},
+      {id=3, project_id='second', token=null, requested_project='missing', requested_token='x'},
+      {id=4, project_id=null, token=null, requested_project=null, requested_token=null},
+    })
+  events.database = 'fixture'
+  return {
+    normalize_dates=false,
+    tables={events},
+    queries={{
+      selector='sql.image_projection_inverse.Event', view='sql.image_projection_inverse.output',
+      expected={
+        {id=1, exists=true, project='first', token='y', has_token=true, reversed_project='first', extended_exists=true},
+        {id=2, exists=true, project='second', token=null, has_token=false, reversed_project='second', extended_exists=false},
+        {id=3, exists=false, project=null, token=null, has_token=null, reversed_project=null, extended_exists=false},
+        {id=4, exists=true, project=null, token=null, has_token=false, reversed_project=null, extended_exists=true},
+      },
+    }},
+  }
+end
+
 -- Row keys (semantics §5.4): DEALS keyed by DEAL_ID, a dangling BUYER_ID gives
 -- a null buyer, a null scalar key row is not a fact, the unused RAW_FLAG is
 -- never read, DAILY is read by its (DAY, COUNTRY) projections (its JP row has
@@ -471,6 +495,7 @@ return {
     three_sources=three_sources(),
     robux=robux(),
     inverse_keys=inverse_keys(),
+    image_projection_inverse=image_projection_inverse(),
     row_keys=row_keys(),
     shapes=require('spec.sql_shapes_fixtures'),
   },

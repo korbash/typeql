@@ -122,6 +122,8 @@ impl Evaluator {
             )),
         };
         let properties = crate::metric_properties::Properties { nullable: false };
+        let cells = inputs.iter().map(|input| input.cell).collect::<Vec<_>>();
+        let unique = crate::invertibility::image_projection_tuple(fields, &cells, fetch)?;
         Completed::new(
             Value::Metric(MetricPlan {
                 shape,
@@ -129,7 +131,7 @@ impl Evaluator {
                 expression: result.expression,
 
                 properties,
-                unique: false,
+                unique,
             }),
             StaticType::Metric(MetricType {
                 domain,

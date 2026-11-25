@@ -529,6 +529,10 @@ impl Evaluator {
                 if unique && nullable {
                     return Err("invertible metric cannot return null on its domain".into());
                 }
+                let unique = unique
+                    || (!nullable
+                        && matches!(&expression, Expr::Apply { .. })
+                        && matches!(&body.value, Value::Metric(plan) if plan.unique));
 
                 // A literal on the universal formal domain has no population.
                 // Nominal declarations retain their rows, even with literal bodies.

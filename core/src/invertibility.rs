@@ -7,15 +7,17 @@
 //! collide; there is no search for algebraic equivalences.
 use crate::formula::Operator;
 use crate::semantic_plan::{
+    domains::Domain,
     identity::BuiltinKind,
     values::{Completed, StaticType, Value},
-    Type,
+    Expr, Type,
 };
 use crate::storage::{
     cell_operation::{Datum, Method, Operation},
     CellFormula, CellId, CellInput,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 pub(crate) type Fetch<'a> = dyn FnMut(&CellId) -> Result<(CellFormula, Completed)> + 'a;
@@ -37,6 +39,8 @@ pub(crate) enum InvertibilityRule {
     Arithmetic,
     /// A formula with an explicit `:with_inverse` of an injective input.
     Explicit,
+    /// A tuple covering the original image fact by its projections.
+    ImageProjections,
 }
 
 /// A proof that a metric is total and injective on its exact domain.
@@ -80,6 +84,88 @@ pub(crate) fn member_inputs(
         [receiver, selected] => Some((*receiver, *selected)),
         _ => None,
     })
+}
+
+/// The original domain and path of a prepared projection read on the image.
+fn image_projection(
+    mut cell: CellId,
+    fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+) -> Result<Option<(Domain, Vec<String>)>> {
+    let origin = cell;
+    loop {
+        let (formula, value) = fetch(&cell)?;
+        let Value::Metric(plan) = value.value else {
+            return Ok(None);
+        };
+        cell = match (formula.operation, plan.expression) {
+            (Operation::PreparedProjection(path), _) => {
+                let Some(CellInput::Cell(image)) = formula.inputs.first() else {
+                    return Ok(None);
+                };
+                let (image_formula, image_value) = fetch(image)?;
+                let Some(image_domain) = Domain::dimension(&image_formula, &image_value, fetch)?
+                else {
+                    return Ok(None);
+                };
+                let (origin_formula, origin_value) = fetch(&origin)?;
+                let Some(domain) = Domain::metric(&origin_formula, &origin_value, fetch)? else {
+                    return Ok(None);
+                };
+                return Ok(
+                    (image_domain.is_image() && domain.equivalent(&image_domain)?)
+                        .then_some((domain, path)),
+                );
+            }
+            (Operation::Member(_), Expr::Apply { function, receiver })
+                if matches!(fetch(&receiver)?.1.value, Value::Set { .. }) =>
+            {
+                function
+            }
+            (Operation::NamedValue { .. }, Expr::Input(input)) => input,
+            _ => return Ok(None),
+        };
+    }
+}
+
+/// The direct projections cover the tuple's source image. The product
+/// evaluator has already checked that all nonconstant components share
+/// one source. Component nulls are values of the image fact.
+pub(crate) fn image_projection_tuple(
+    fields: &[crate::storage::cell_operation::Component],
+    inputs: &[CellId],
+    fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+) -> Result<bool> {
+    let mut image: Option<Domain> = None;
+    let mut paths = BTreeSet::new();
+    for field in fields {
+        let Some(input) = field.value.input().and_then(|index| inputs.get(index)) else {
+            continue;
+        };
+        let Some((domain, path)) = image_projection(*input, fetch)? else {
+            continue;
+        };
+        if let Some(image) = &image {
+            if !image.equivalent(&domain)? {
+                return Ok(false);
+            }
+        } else {
+            image = Some(domain);
+        }
+        paths.insert((path.len(), path));
+    }
+    // Two sibling projections recover their parent. Reducing the deepest
+    // paths first leaves the root exactly when the original fact is covered.
+    while let Some((length, mut path)) = paths.pop_last() {
+        let Some(side) = path.pop() else {
+            return Ok(true);
+        };
+        path.push(if side == "left" { "right" } else { "left" }.into());
+        if paths.remove(&(length, path.clone())) {
+            path.pop();
+            paths.insert((path.len(), path));
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `metric` is total injective by the first rule set, with its proof.
@@ -169,6 +255,10 @@ fn invertibility_at(
             }),
             None => None,
         },
+        Operation::Product { .. } if plan.unique => Some(Invertibility::new(
+            InvertibilityRule::ImageProjections,
+            Vec::new(),
+        )),
         Operation::Product { fields, .. } => {
             let mut proof = None;
             for (position, field) in fields.iter().enumerate() {

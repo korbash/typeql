@@ -13,6 +13,7 @@ require('finite_actors')
 require('three_sources')
 require('robux')
 require('inverse_keys')
+require('image_projection_inverse')
 require('row_keys')
 require('shapes')
 
