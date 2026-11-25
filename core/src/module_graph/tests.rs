@@ -617,7 +617,7 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
             .unwrap();
     let sql = crate::sql::compile_graph(graph).unwrap().sql;
     assert!(
-        sql.contains("ARRAY_CONSTRUCT(ARRAY_CONSTRUCT(0, FALSE), '')"),
+        sql.contains("'' AS \"note\"") && !sql.contains("ARRAY_CONSTRUCT"),
         "{sql}"
     );
 }

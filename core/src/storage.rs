@@ -106,7 +106,7 @@ impl Store {
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 65; // Persisted refinement operation and constant-key recipes.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 39; // Tagged product narrowing and invertible image projection tuples.
+pub(crate) const SEMANTICS_VERSION: u32 = 40; // Stable metric selection and guarded tagged projections.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");

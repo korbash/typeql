@@ -238,6 +238,7 @@ struct Renderer {
     semantic: HashMap<String, usize>,
     overrides: HashMap<usize, String>,
     input_filters: HashSet<usize>,
+    guard: Option<String>,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -257,6 +258,13 @@ enum Join {
     },
 }
 impl Renderer {
+    fn guard_key(&self, key: String) -> String {
+        match &self.guard {
+            Some(guard) => format!("CASE WHEN {guard} THEN {key} END"),
+            None => key,
+        }
+    }
+
     fn at(plan: Id, alias: String) -> Self {
         Self {
             context: HashMap::from([(plan, alias)]),
@@ -868,17 +876,33 @@ impl Compiler {
                 ..
             } => {
                 let mut parts = vec!["CASE".into()];
+                let outer = r.guard.clone();
                 for b in branches {
-                    parts.push(format!(
-                        "WHEN {} THEN {}",
-                        self.render(b.when, r)?,
-                        variant_carrier(meta.value_kind, self.render(b.then_value, r)?)
-                    ));
+                    let when = self.render(b.when, r)?;
+                    if meta.ordered_case {
+                        let pending = r.guard.take();
+                        let test = |suffix| match &pending {
+                            Some(previous) => format!(
+                                "CASE WHEN {previous} THEN ({when}) {suffix} ELSE FALSE END"
+                            ),
+                            None => format!("({when}) {suffix}"),
+                        };
+                        r.guard = Some(test("IS TRUE"));
+                        let then_value =
+                            variant_carrier(meta.value_kind, self.render(b.then_value, r)?);
+                        parts.push(format!("WHEN {when} THEN {then_value}"));
+                        r.guard = Some(test("IS NOT TRUE"));
+                    } else {
+                        let then_value =
+                            variant_carrier(meta.value_kind, self.render(b.then_value, r)?);
+                        parts.push(format!("WHEN {when} THEN {then_value}"));
+                    }
                 }
                 parts.push(format!(
                     "ELSE {}",
                     variant_carrier(meta.value_kind, self.render(*default, r)?)
                 ));
+                r.guard = outer;
                 parts.push("END".into());
                 parts.join(" ")
             }
@@ -1122,6 +1146,13 @@ impl Compiler {
                 .ok_or("fact_tag expects a fact-valued value")?;
             return Ok(format!("CAST(GET({}, 0) AS VARCHAR)", self.render(key, r)?));
         }
+        if let Some(slot) = self.tuple_slot(name, operands)? {
+            // An aggregate stage may already have materialized the tuple
+            // under an alias. Its original inputs then belong to the past stage.
+            if !r.overrides.contains_key(&self.key(operands[0])?) {
+                return self.render(slot, r);
+            }
+        }
         let args = self.render_list(operands.clone(), r)?;
         let arg = |i: usize| {
             args.get(i).ok_or_else(|| {
@@ -1197,7 +1228,9 @@ impl Compiler {
                 };
                 let value = format!("GET({}, {index})", arg(0)?);
                 let kind = kind.strip_prefix("keyed_").unwrap_or(kind);
-                let target =
+                let target = if kind == "integer" {
+                    Some("NUMBER(38,0)")
+                } else {
                     crate::storage_kind::StorageKind::from_name(kind).and_then(|kind| match kind {
                         StorageKind::String => Some("VARCHAR"),
                         StorageKind::Number => Some("DOUBLE"),
@@ -1206,7 +1239,8 @@ impl Compiler {
                         StorageKind::Date => Some("DATE"),
                         StorageKind::Time => Some("TIME"),
                         _ => None,
-                    });
+                    })
+                };
                 target
                     .map(|t| format!("CAST({value} AS {t})"))
                     .unwrap_or(value)
@@ -1303,6 +1337,7 @@ impl Compiler {
             }
         }
         let rendered = self.render(typed.unwrap_or(*parent), r)?;
+        let rendered = r.guard_key(rendered);
         let (identity, fields) = if typed.is_some() {
             (FACT.to_string(), BTreeSet::new())
         } else {
@@ -1336,6 +1371,7 @@ impl Compiler {
     /// gives null, as `IN` does.
     fn member_join(&mut self, value: String, set: &str, r: &mut Renderer) -> String {
         let set = self.cte(set, Some("members"));
+        let value = r.guard_key(value);
         let key = format!("member:{set}:{value}");
         let alias = if let Some(alias) = r.join_by_key.get(&key) {
             alias.clone()
@@ -1621,6 +1657,7 @@ impl Compiler {
         let source = value_source.as_ref();
         let (parent, key_expression) = self.relation_keys(e)?;
         let parent = self.render(parent, r)?;
+        let parent = r.guard_key(parent);
         let key = format!("{parent}->{}", self.key(id)?);
         let window = matches!(
             self.expr(*value)?,
@@ -1798,14 +1835,15 @@ impl Compiler {
         ]);
         let candidates = self.cte(&lines.join("\n"), Some("top"));
         let exact = self.render(key, r)?;
-        let joined = format!("top:{candidates}:{exact}");
+        let probe = r.guard_key(exact.clone());
+        let joined = format!("top:{candidates}:{probe}");
         let matched = if let Some(m) = r.join_by_key.get(&joined) {
             m.clone()
         } else {
             let m = format!("__top_match_{}", r.joins.len() + 1);
             r.join_by_key.insert(joined, m.clone());
             r.joins.push(Join::Sql(format!(
-                "LEFT JOIN {candidates} AS {} ON {exact} = {}.\"__value\"",
+                "LEFT JOIN {candidates} AS {} ON {probe} = {}.\"__value\"",
                 quote(&m),
                 quote(&m)
             )));
@@ -1979,7 +2017,7 @@ impl Compiler {
             .into());
         }
         let local = if matches!(p.plan, Plan::Result { .. }) {
-            self.branch_local(&p, &selected, &[])?
+            self.branch_local(&p, &selected, &[], false)?
         } else {
             None
         };
@@ -2665,10 +2703,16 @@ impl Compiler {
                 expressions.extend(self.expr(*aggregate)?.meta.dimension_filter);
             }
             let wanted = self.required(&expressions, plan)?;
-            let input = self.compile_plan(plan, Some(wanted))?;
             let alias = self.alias(plan, "q");
-            let renderer = Renderer::at(plan, alias.clone());
-            (input, alias, renderer)
+            if let Some((input, renderer)) =
+                self.branch_row_stage(plan, &expressions, &wanted, &alias, &[])?
+            {
+                (input, alias, renderer)
+            } else {
+                let input = self.compile_plan(plan, Some(wanted))?;
+                let renderer = Renderer::at(plan, alias.clone());
+                (input, alias, renderer)
+            }
         } else {
             let (input, renderer) =
                 self.aggregate_input_stage(plan, dependencies, input_population.as_ref())?;

@@ -1110,3 +1110,289 @@ return out
     }
     assert_eq!(failures, vec![]);
 }
+
+const GUARDED_LOOKUP: &str = r#"
+local tq = require('typeql')
+local n = tq.namespace('guarded_lookup')
+tq.use(n)
+n.Entry = tq.dimension()
+local Entry = n.Entry
+local numeric_key = tq.product{source=tq.value(tq.String,'number'),native_id=tq.Integer}
+local text_key = tq.product{source=tq.value(tq.String,'text'),native_id=TEXT_TYPE}
+Entry:with_namespace(n):declare('id', numeric_key | text_key, {inverse=true})
+local is_numeric = NUMERIC_TEST
+n.Detail = tq.dimension()
+local Detail = n.Detail
+Detail:with_namespace(n):declare('id',tq.Integer,{inverse=true})
+Detail:with_namespace(n):declare('label',tq.String)
+local numbers = Entry:filter(Entry.id.source:eq('number')):materialized_as{database='db',table='NUMBERS',key={'ID'}}
+numbers.ID = numbers.id.native_id
+n.NUMBERS = numbers
+TEXT_TABLE
+Entry:from{n.NUMBERS,n.STRINGS}
+local details = Detail:materialized_as{database='db',table='DETAILS'}
+details.ID = details.id
+details.LABEL = details.label
+n.DETAILS = details
+Detail:from{n.DETAILS}
+local out = Entry:with_namespace(tq.namespace('guarded_out'))
+RESULT
+return out
+"#;
+
+fn guarded_lookup_model(composite: bool, membership: bool, result: &str) -> String {
+    let (text_type, text_columns) = if composite {
+        (
+            "tq.product{first=tq.String,second=tq.String}",
+            "strings.ID = strings.id.native_id.first\nstrings.SECOND = strings.id.native_id.second",
+        )
+    } else {
+        ("tq.String", "strings.ID = strings.id.native_id")
+    };
+    let condition = if membership {
+        "Entry.id:is(numeric_key)"
+    } else {
+        "Entry.id.source:eq('number')"
+    };
+    let columns = format!("local strings = Entry:filter(Entry.id.source:eq('text')):materialized_as{{database='db',table='STRINGS',key={{'ID'}}}}\n{text_columns}\nn.STRINGS = strings");
+    GUARDED_LOOKUP
+        .replace("TEXT_TYPE", text_type)
+        .replace("NUMERIC_TEST", condition)
+        .replace("TEXT_TABLE", &columns)
+        .replace("RESULT", result)
+}
+
+#[test]
+fn tagged_case_lookup_executes_inside_its_physical_part() {
+    let mut failures = Vec::new();
+    for composite in [false, true] {
+        for membership in [false, true] {
+            let source = guarded_lookup_model(composite, membership,
+                "out.label = Entry:case{{is_numeric,Detail.id:inverse(Entry.id.native_id).label},default='text entry'}");
+            let model = Model::new(&[("demo/model.lua", &source)]);
+            let report = model.rebuild();
+            if report["errors"] != json!([]) {
+                failures.push(format!("{composite}/{membership}: {}", report["errors"]));
+                continue;
+            }
+            let sql = compile(&model);
+            if sql.contains("TYPEOF")
+                || sql.contains("GET(ARRAY_CONSTRUCT")
+                || sql.contains(" AS DOUBLE)")
+                || sql.rsplit("UNION ALL").next().unwrap().contains(" JOIN ")
+            {
+                failures.push(format!("{composite}/{membership}: {sql}"));
+                continue;
+            }
+            assert_eq!(
+                sql_execution::check(
+                    &json!({
+                "tables":[
+                    {"database":"db","name":"NUMBERS","fields":[{"name":"ID","kind":"number"}],"rows":[{"ID":7},{"ID":9}]},
+                    {"database":"db","name":"STRINGS","fields":[{"name":"ID","kind":"string"},{"name":"SECOND","kind":"string"}],
+                     "rows":[{"ID":"not numeric","SECOND":"also not numeric"}]},
+                    {"database":"db","name":"DETAILS","fields":[{"name":"ID","kind":"number"},{"name":"LABEL","kind":"string"}],
+                     "rows":[{"ID":7,"LABEL":"seven"}]}],
+                "queries":[{"name":"guarded tagged lookup","sql":sql,"parameters":[],
+                    "expected":[{"label":"seven"},{"label":null},{"label":"text entry"}]}]}),
+                    false
+                ),
+                1
+            );
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn an_unrelated_declaration_does_not_detach_the_case_guard() {
+    let source = guarded_lookup_model(
+        false,
+        false,
+        r#"
+out.before = is_numeric
+out.after = Entry.id.source:eq('number')
+out.v = Entry:case{{is_numeric,Entry.id.native_id+1},default=0}
+local filtered = Entry:filter(Entry:case{{is_numeric,Entry.id.native_id:gt(5)},default=true})
+out.kept = Entry:is(filtered)
+"#,
+    );
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    let report = model.rebuild();
+    assert_errors(&report, &[]);
+    let body = |name| {
+        let cell = metric(&report, "guarded_out", name);
+        model.rpc("typeql/inspect", json!({"cell":cell}))["formula"]["inputs"][1].clone()
+    };
+    let initial = body("before");
+    assert!(initial["Cell"].is_string(), "{initial}");
+    assert_eq!(initial, body("after"));
+}
+
+#[test]
+fn guarded_lookup_of_the_same_filtered_population_needs_no_membership_join() {
+    let source = guarded_lookup_model(
+        false,
+        false,
+        r#"
+local numbers = Entry:filter(is_numeric)
+out.label = Entry:case{{is_numeric,Detail.id:inverse(numbers.id.native_id).label},default='text entry'}
+"#,
+    );
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert_eq!(sql.matches(r#""db"."NUMBERS""#).count(), 1, "{sql}");
+    assert!(
+        !sql.contains("DISTINCT") && !sql.contains("_members") && !sql.contains("GET("),
+        "{sql}"
+    );
+}
+
+#[test]
+fn tagged_case_aggregate_keys_are_computed_before_the_common_grouping() {
+    let source = guarded_lookup_model(
+        false,
+        false,
+        r#"
+local key = Entry:case{{is_numeric,Detail.id:inverse(Entry.id.native_id)}}
+local groups = key:image{'detail'}
+groups.total = Entry:count{by=key}
+groups.label = groups.detail.label
+"#,
+    )
+    .replace("return out", "return groups");
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert!(
+        sql.contains("GROUP BY") && sql.contains("UNION ALL"),
+        "{sql}"
+    );
+    assert!(
+        !sql.contains("GET(ARRAY_CONSTRUCT") && !sql.contains(" AS DOUBLE)"),
+        "{sql}"
+    );
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+        "tables":[
+            {"database":"db","name":"NUMBERS","fields":[{"name":"ID","kind":"number"}],"rows":[{"ID":7},{"ID":9}]},
+            {"database":"db","name":"STRINGS","fields":[{"name":"ID","kind":"string"}],"rows":[{"ID":"not numeric"}]},
+            {"database":"db","name":"DETAILS","fields":[{"name":"ID","kind":"number"},{"name":"LABEL","kind":"string"}],
+             "rows":[{"ID":7,"LABEL":"seven"}]}],
+        "queries":[{"name":"group on guarded lookup","sql":sql,"parameters":[],
+            "expected":[{"detail":7,"id":7,"label":"seven","total":1}]}]}),
+            false
+        ),
+        1
+    );
+}
+
+#[test]
+fn projected_integer_keys_keep_bits_in_filters_joins_and_groups() {
+    const NATIVES: &str = r#"
+local tq = require('typeql')
+local n = tq.namespace('integer_keys')
+tq.use(n)
+n.Entry = tq.dimension()
+local Entry = n.Entry
+local key = tq.product{source=tq.value(tq.String,'number'),native_id=tq.Integer}
+Entry:with_namespace(n):declare('id',key,{inverse=true})
+n.Detail = tq.dimension()
+local Detail = n.Detail
+Detail:with_namespace(n):declare('id',tq.Integer,{inverse=true})
+Detail:with_namespace(n):declare('label',tq.String)
+local numbers = Entry:materialized_as{database='db',table='NUMBERS',key={'ID'}}
+numbers.ID = numbers.id.native_id
+n.NUMBERS = numbers
+Entry:from{n.NUMBERS}
+local details = Detail:materialized_as{database='db',table='DETAILS'}
+details.ID = details.id
+details.LABEL = details.label
+n.DETAILS = details
+Detail:from{n.DETAILS}
+local out = Entry:with_namespace(tq.namespace('integer_out'))
+local value = Entry.id.native_id
+RESULT
+"#;
+    for (result, expected) in [
+        ("out.label=Detail.id:inverse(value).label; return out",
+         json!([{"label":"lower"},{"label":"higher"}])),
+        ("out.label=Detail.id:inverse(value).label; return Entry:filter(value:eq(9007199254740993)):with_namespace(tq.namespace('integer_out'))",
+         json!([{"label":"higher"}])),
+        ("local keys=value:image{'id'}; keys.total=Entry:count{by=value}; return keys",
+         json!([{"id":9007199254740992_i64,"total":1},{"id":9007199254740993_i64,"total":1}])),
+    ] {
+        let source = NATIVES.replace("RESULT", result);
+        let model = Model::new(&[("demo/model.lua", &source)]);
+        assert_errors(&model.rebuild(), &[]);
+        let sql = compile(&model);
+        assert!(!sql.contains("GET(ARRAY_CONSTRUCT") && !sql.contains(" AS DOUBLE)"), "{sql}");
+        assert_eq!(sql_execution::check(&json!({
+            "tables":[
+                {"database":"db","name":"NUMBERS","fields":[{"name":"ID","kind":"integer"}],
+                 "rows":[{"ID":9007199254740992_i64},{"ID":9007199254740993_i64}]},
+                {"database":"db","name":"DETAILS","fields":[{"name":"ID","kind":"integer"},{"name":"LABEL","kind":"string"}],
+                 "rows":[{"ID":9007199254740992_i64,"LABEL":"lower"},{"ID":9007199254740993_i64,"LABEL":"higher"}]}],
+            "queries":[{"name":result,"sql":sql,"parameters":[],"expected":expected}]}),false),1);
+    }
+}
+
+#[test]
+fn lookup_keys_in_later_case_conditions_keep_their_sql_guard() {
+    let source = r#"
+local tq = require('typeql')
+local n = tq.namespace('late_guard')
+tq.use(n)
+n.Entry = tq.dimension()
+local Entry = n.Entry
+local numeric = tq.product{source=tq.value(tq.String,'number'),native_id=tq.Integer}
+local textual = tq.product{source=tq.value(tq.String,'text'),native_id=tq.String}
+Entry:with_namespace(n):declare('id',numeric|textual,{inverse=true})
+Entry:with_namespace(n):declare('skip',tq.Bool|nil)
+n.Detail = tq.dimension()
+local Detail = n.Detail
+Detail:with_namespace(n):declare('id',tq.Integer,{inverse=true})
+Detail:with_namespace(n):declare('label',tq.String)
+local entries = Entry:materialized_as{database='db',table='ENTRIES',key={'ID'}}
+entries.ID = entries.id
+entries.SKIP = entries.skip
+n.ENTRIES = entries
+Entry:from{n.ENTRIES}
+local details = Detail:materialized_as{database='db',table='DETAILS'}
+details.ID = details.id
+details.LABEL = details.label
+n.DETAILS = details
+Detail:from{n.DETAILS}
+local probe = Detail.id:inverse(Entry.id.native_id).label
+local out = Entry:with_namespace(tq.namespace('late_out'))
+out.label = Entry:case{{Entry.skip,'skipped'},{Entry.id.source:eq('text'),'text entry'},
+    {probe:eq('seven'),probe},default='missing'}
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert!(
+        sql.lines().any(|line| line.contains(" ON CASE WHEN ")
+            && line.contains("IS NOT TRUE")
+            && line.contains(" AS NUMBER(38,0)")),
+        "{sql}"
+    );
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+        "tables":[
+            {"database":"db","name":"ENTRIES","fields":[{"name":"ID","kind":"any"},{"name":"SKIP","kind":"boolean"}],
+             "rows":[{"ID":[7,"number"]},{"ID":[9,"number"],"SKIP":false},{"ID":["not numeric","text"],"SKIP":false},
+                     {"ID":["still not numeric","text"],"SKIP":true}]},
+            {"database":"db","name":"DETAILS","fields":[{"name":"ID","kind":"number"},{"name":"LABEL","kind":"string"}],
+             "rows":[{"ID":7,"LABEL":"seven"}]}],
+        "queries":[{"name":"late CASE condition","sql":sql,"parameters":[],
+            "expected":[{"label":"seven"},{"label":"missing"},{"label":"text entry"},{"label":"skipped"}]}]}),
+            false
+        ),
+        1
+    );
+}

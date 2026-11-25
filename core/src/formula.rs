@@ -193,6 +193,9 @@ pub struct Metadata<E = Id, P = Id, S = Box<crate::model::Source>> {
     pub metric_type: Option<StorageKind>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub negated: bool,
+    /// Ordered logical branches impose their reachability on SQL lookup keys.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ordered_case: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nonfinite: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -289,6 +292,7 @@ impl<E, P, S> Default for Metadata<E, P, S> {
             value_kind: None,
             metric_type: None,
             negated: false,
+            ordered_case: false,
             nonfinite: false,
             asof: None,
             source_type: None,
@@ -327,6 +331,7 @@ impl<E, P, S> Metadata<E, P, S> {
             value_kind: self.value_kind,
             metric_type: self.metric_type,
             negated: self.negated,
+            ordered_case: self.ordered_case,
             nonfinite: self.nonfinite,
             asof: self.asof,
             source_type: self.source_type.map(&mut *source).transpose()?,

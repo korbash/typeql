@@ -701,6 +701,17 @@ impl Evaluator {
                 name: wanted.unwrap().into(),
             });
         }
+        // An exact declaration with a provably disjoint domain cannot affect
+        // a resolved read. Its family subscription still handles future changes.
+        if mode == RankMode::Resolve && selected.len() == 1 {
+            for (id, (key, domain)) in keys.iter().zip(&exact_domains).enumerate() {
+                if let Some(key) = key.as_ref().filter(|key| key.domain().is_some()) {
+                    if selected[0].id != id + 1 && domain.disjoint(&exact_receiver)? {
+                        checked.remove(key);
+                    }
+                }
+            }
+        }
         let mut result = formula.clone();
         result.inputs = std::iter::once(CellInput::Cell(receiver.clone()))
             .chain(

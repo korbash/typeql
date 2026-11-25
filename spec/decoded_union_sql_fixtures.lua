@@ -33,7 +33,7 @@ return function(empty)
         {id=3,buyer=42,is_bot=false,position=2},
       }},
       {selector='sql.decoded_union.mixed',expected={{label='42'},{label='42'},{label='43'},{label='0.125'}},shape={
-        contains={'TO_VARIANT("u4"."value") AS "value"', 'UNION', 'TO_VARIANT("u6"."value") AS "value"'},
+        contains={'TO_VARIANT("u5"."value") AS "value"', 'UNION', 'TO_VARIANT("u7"."value") AS "value"'},
       }},
       {selector='sql.decoded_union.nullable_day',expected={{day='2024-01-01T00:00:00Z'},{day=null},{day=null}},shape={
         contains={' AS DATE)'},excludes={'TO_CHAR('},
@@ -56,12 +56,12 @@ return function(empty)
       {selector='sql.decoded_union.year_cube',expected={{year='2024',orders=3},{year='all',orders=3}}},
       {selector='sql.decoded_union.mixed_fact_union',expected={{facts=3}},shape={
         contains={
-          'TO_VARIANT("u4"."__typeql_fact_identity") AS "__typeql_fact_identity"',
-          'TO_VARIANT("u8"."__typeql_fact_identity") AS "__typeql_fact_identity"',
+          'TO_VARIANT("u5"."__typeql_fact_identity") AS "__typeql_fact_identity"',
+          'TO_VARIANT("u9"."__typeql_fact_identity") AS "__typeql_fact_identity"',
         },
       }},
       {selector='sql.decoded_union.mixed_fact_case',expected={{facts=3}},shape={
-        contains={'THEN TO_VARIANT("q7"."metric_', 'ELSE TO_VARIANT("q7"."metric_', '_fact_key")', 'COUNT(DISTINCT'},
+        contains={'THEN TO_VARIANT(CASE WHEN', 'ELSE TO_VARIANT("b3"."amount") END AS "__typeql_row_2"', 'THEN ARRAY_CONSTRUCT(', 'COUNT(DISTINCT "q2"."__typeql_row_2")'},
       }},
       {selector='sql.decoded_union.canonical_amount',expected={
         {amount='all'}, {amount='42'}, {amount='0.125'},

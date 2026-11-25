@@ -12,7 +12,8 @@ use super::*;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum LiteralKey {
     Boolean(bool),
-    Number(u64),
+    Integer(i128),
+    Float(u64),
     String(String),
 }
 
@@ -22,10 +23,17 @@ impl LiteralKey {
         Some(match value {
             Datum::Boolean(value) => Self::Boolean(*value),
             Datum::String(value) => Self::String(value.clone()),
-            value => {
-                let number = value.as_f64()?;
-                Self::Number(if number == 0.0 { 0 } else { number.to_bits() })
+            Datum::Integer(value) => Self::Integer((*value).into()),
+            Datum::Unsigned(value) => Self::Integer((*value).into()),
+            Datum::Number(value)
+                if value.fract() == 0.0
+                    && *value >= i64::MIN as f64
+                    && *value < (u64::MAX as f64) =>
+            {
+                Self::Integer(*value as i128)
             }
+            Datum::Number(value) => Self::Float(value.to_bits()),
+            _ => return None,
         })
     }
 }
@@ -261,12 +269,18 @@ impl Compiler {
             })
         };
         match &expression.kind {
+            ExpressionKind::Field { plan, .. } if *plan == scope.input => return Ok(Some(id)),
             ExpressionKind::Field { plan, name } if *plan == scope.result => {
-                let Some(value) = self
-                    .plan(*plan)?
+                let result = self.plan(*plan)?;
+                let name = if name == FACT {
+                    result.identity.as_deref().unwrap_or(name)
+                } else {
+                    name
+                };
+                let Some(value) = result
                     .schema
                     .into_iter()
-                    .find(|column| column.name == *name)
+                    .find(|column| column.name == name)
                     .and_then(|column| column.expression)
                 else {
                     return Ok(None);
@@ -305,6 +319,42 @@ impl Compiler {
                     })?));
                 }
             }
+            ExpressionKind::InQuery {
+                value,
+                candidate,
+                candidate_source,
+            } if self.key(*value)? == self.key(*candidate)?
+                && matches!(self.expr(*value)?.kind, ExpressionKind::Field { plan, name } if plan == scope.result && name == FACT) =>
+            {
+                let mut predicates = Vec::new();
+                let mut source = candidate_source.as_ref();
+                while let Source::Filter {
+                    input,
+                    dimension_filter,
+                    ..
+                } = source
+                {
+                    let Some(predicate) = self.branch_value(*dimension_filter, scope, memo)? else {
+                        return Ok(None);
+                    };
+                    predicates.push(predicate);
+                    source = input;
+                }
+                if *source == Source::relation(scope.result) {
+                    let mut result = boolean(self, true)?;
+                    for predicate in predicates.into_iter().rev() {
+                        result = self.graph.expressions.add(Expression {
+                            meta: Default::default(),
+                            kind: ExpressionKind::Boolean {
+                                operator: Operator::And,
+                                left: result,
+                                right: predicate,
+                            },
+                        })?;
+                    }
+                    return Ok(Some(result));
+                }
+            }
             ExpressionKind::InQuery { .. } | ExpressionKind::Coalesce { .. } => {
                 if let Some(tested) = self.tested_branch(id, scope.union, &scope.branches)? {
                     return Ok(Some(boolean(self, tested == scope.index)?));
@@ -317,7 +367,13 @@ impl Compiler {
                         Some(tested) if tested != scope.index => continue,
                         Some(_) => None,
                         None => match self.branch_value(arm.when, scope, memo)? {
-                            Some(when) => Some(when),
+                            Some(when) => match self.constant(when, 0)? {
+                                Some(crate::datum::Datum::Boolean(true)) => None,
+                                Some(
+                                    crate::datum::Datum::Boolean(false) | crate::datum::Datum::Null,
+                                ) => continue,
+                                _ => Some(when),
+                            },
                             None => return Ok(None),
                         },
                     };
@@ -396,6 +452,11 @@ impl Compiler {
         if failed {
             return Ok(None);
         }
+        if let ExpressionKind::Call { name, arguments } = &kind {
+            if let Some(value) = self.tuple_slot(name, arguments)? {
+                return Ok(Some(value));
+            }
+        }
         if !changed {
             return Ok(Some(id));
         }
@@ -432,6 +493,54 @@ impl Compiler {
         })?))
     }
 
+    /// A tuple constructed in the same row exposes its component directly.
+    /// Materializing it as VARIANT and extracting it again loses numeric
+    /// precision and is unnecessary for both the carrier and the fact key.
+    pub(super) fn tuple_slot(&mut self, name: &str, arguments: &[Id]) -> Result<Option<Id>> {
+        let index = if name.starts_with("tuple_left_") {
+            0
+        } else if name.starts_with("tuple_right_") {
+            1
+        } else if name.starts_with("tuple_element_") {
+            let Some(&index) = arguments.get(1) else {
+                return Ok(None);
+            };
+            let ExpressionKind::Literal { value } = self.expr(index)?.kind else {
+                return Ok(None);
+            };
+            match value {
+                crate::datum::Datum::Integer(index) => match usize::try_from(index) {
+                    Ok(index) => index,
+                    Err(_) => return Ok(None),
+                },
+                crate::datum::Datum::Unsigned(index) => match usize::try_from(index) {
+                    Ok(index) => index,
+                    Err(_) => return Ok(None),
+                },
+                _ => return Ok(None),
+            }
+        } else {
+            return Ok(None);
+        };
+        let Some(&tuple) = arguments.first() else {
+            return Ok(None);
+        };
+        let mut tuple = self.expr(tuple)?;
+        if let ExpressionKind::Call { name, arguments } = &tuple.kind {
+            if name == "to_variant" {
+                if let [inner] = arguments.as_slice() {
+                    tuple = self.expr(*inner)?;
+                }
+            }
+        }
+        Ok(match tuple.kind {
+            ExpressionKind::Call { name, arguments } if name == "tuple" => {
+                arguments.get(index).copied()
+            }
+            _ => None,
+        })
+    }
+
     /// The constant value of `id` when it depends only on literals: a
     /// projection of a tuple built with a literal role, a comparison of
     /// literals and boolean logic over them. A branch whose pushed filter is
@@ -448,40 +557,10 @@ impl Compiler {
         };
         Ok(match self.expr(id)?.kind {
             ExpressionKind::Literal { value } => Some(value),
+            ExpressionKind::Null {} => Some(Datum::Null),
             ExpressionKind::Call { name, arguments } => {
-                let index = if name.starts_with("tuple_left_") {
-                    Some(0)
-                } else if name.starts_with("tuple_right_") {
-                    Some(1)
-                } else if name.starts_with("tuple_element_") {
-                    match arguments.get(1) {
-                        Some(&index) => match self.constant(index, depth + 1)? {
-                            Some(value) => value.as_f64().map(|index| index as usize),
-                            None => None,
-                        },
-                        None => None,
-                    }
-                } else {
-                    None
-                };
-                let tuple = match (index, arguments.first()) {
-                    (Some(index), Some(&tuple)) => match self.expr(tuple)?.kind {
-                        ExpressionKind::Call { name, arguments } if name == "tuple" => {
-                            arguments.get(index).copied()
-                        }
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                match tuple {
-                    // A string or boolean role keeps its literal through the
-                    // cast of the projection.
-                    Some(role) => match self.constant(role, depth + 1)? {
-                        Some(value @ (Datum::String(_) | Datum::Boolean(_) | Datum::Null)) => {
-                            Some(value)
-                        }
-                        _ => None,
-                    },
+                match self.tuple_slot(&name, &arguments)? {
+                    Some(role) => self.constant(role, depth + 1)?,
                     None => None,
                 }
             }
@@ -544,6 +623,97 @@ impl Compiler {
         })
     }
 
+    /// Materialize row-only cases and tuple projections before a common
+    /// aggregate or window. Their consumers still run over the full input.
+    pub(super) fn branch_row_stage(
+        &mut self,
+        plan: Id,
+        expressions: &[Id],
+        wanted: &BTreeSet<String>,
+        alias: &str,
+        filters: &[Id],
+    ) -> Result<Option<(String, Renderer)>> {
+        if wanted.contains(FACT) || !matches!(self.plan(plan)?.plan, Plan::Result { .. }) {
+            return Ok(None);
+        }
+        let mut pending = expressions.to_vec();
+        let mut seen = HashSet::new();
+        let mut values = Vec::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let stage = self.contains(id, |node| {
+                matches!(
+                    node,
+                    ExpressionKind::Aggregate { .. }
+                        | ExpressionKind::Window { .. }
+                        | ExpressionKind::Group { .. }
+                        | ExpressionKind::Top { .. }
+                        | ExpressionKind::TopKey { .. }
+                )
+            })?;
+            if stage {
+                // An arm of a case cannot be materialized on its own.
+                if !matches!(self.expr(id)?.kind, ExpressionKind::Case { .. }) {
+                    pending.extend(self.children(id)?);
+                }
+                continue;
+            }
+            let mut nodes = Vec::new();
+            self.walk(id, &mut nodes)?;
+            let useful = nodes.iter().any(|id| {
+                self.graph
+                    .expressions
+                    .get(*id)
+                    .is_some_and(|expr| match &expr.kind {
+                        ExpressionKind::Case { .. } => expr.meta.ordered_case,
+                        ExpressionKind::Call { name, .. } => name.starts_with("tuple_"),
+                        _ => false,
+                    })
+            });
+            if useful && !self.required(&[id], plan)?.is_empty() {
+                values.push(id);
+                if let Some(key) = self.fact_key(id)? {
+                    values.push(key);
+                }
+            }
+        }
+        if values.is_empty() {
+            return Ok(None);
+        }
+        let result = self.plan(plan)?;
+        let mut selected = result
+            .schema
+            .iter()
+            .filter(|column| wanted.contains(&column.name))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut renderer = Renderer::at(plan, alias.to_owned());
+        let mut sequence = 0;
+        for expression in self.unique(values)? {
+            let name = loop {
+                sequence += 1;
+                let candidate = format!("__typeql_row_{sequence}");
+                if !result.schema.iter().any(|column| column.name == candidate) {
+                    break candidate;
+                }
+            };
+            renderer.overrides.insert(
+                self.key(expression)?,
+                format!("{}.{}", quote(alias), quote(&name)),
+            );
+            selected.push(Column {
+                name,
+                expression: Some(expression),
+                ..Default::default()
+            });
+        }
+        Ok(self
+            .branch_local(&result, &selected, filters, true)?
+            .map(|sql| (sql, renderer)))
+    }
+
     /// SQL of a result population over a disjoint union, evaluated per
     /// branch and concatenated. `filters` are predicates over the result
     /// columns moved into every branch; a branch whose filter is a constant
@@ -553,6 +723,7 @@ impl Compiler {
         result: &Relation,
         selected: &[Column],
         filters: &[Id],
+        allow_single: bool,
     ) -> Result<Option<String>> {
         let Plan::Result {
             result_source: Source::Plan { id: union },
@@ -560,12 +731,11 @@ impl Compiler {
         else {
             return Ok(None);
         };
-        let Plan::Union { branches } = self.plan(union)?.plan else {
-            return Ok(None);
+        let branches = match self.plan(union)?.plan {
+            Plan::Union { branches } if self.disjoint_union(&branches)? => branches,
+            Plan::Project { .. } | Plan::Table { .. } if allow_single => vec![union],
+            _ => return Ok(None),
         };
-        if !self.disjoint_union(&branches)? {
-            return Ok(None);
-        }
         let identity = result
             .identity
             .as_ref()
@@ -644,6 +814,15 @@ impl Compiler {
                         empty = true
                     }
                     _ => pushed.push(filter),
+                }
+            }
+            // Only current-row fields can move to the physical read. A
+            // populated outer scope may still supply fields to the old plan.
+            for value in values.iter().chain(&predicates).chain(&pushed) {
+                if self.contains(*value, |node| {
+                    matches!(node, ExpressionKind::Field { plan, .. } if *plan != input.input)
+                })? {
+                    return Ok(None);
                 }
             }
             resolved.push((input, values, predicates, pushed, empty));
@@ -769,11 +948,17 @@ impl Compiler {
             .filter(|column| wanted.contains(&column.name))
             .cloned()
             .collect::<Vec<_>>();
-        let Some(sql) = self.branch_local(&result, &selected, &filters)? else {
-            return Ok(None);
-        };
         let alias = self.alias(*id, "q");
-        let mut renderer = Renderer::at(*id, alias.clone());
+        let (sql, mut renderer) = if let Some(stage) =
+            self.branch_row_stage(*id, &expressions, &wanted, &alias, &filters)?
+        {
+            stage
+        } else {
+            let Some(sql) = self.branch_local(&result, &selected, &filters, false)? else {
+                return Ok(None);
+            };
+            (sql, Renderer::at(*id, alias.clone()))
+        };
         let columns = self.aggregate_columns(entries, &mut renderer)?;
         Ok(Some(self.select(
             columns,

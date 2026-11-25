@@ -1011,7 +1011,10 @@ impl Evaluator {
             default
         } else {
             Expr::Node(Box::new(Expression {
-                meta: Metadata::default(),
+                meta: Metadata {
+                    ordered_case: true,
+                    ..Metadata::default()
+                },
                 kind: ExpressionKind::Case { branches, default },
             }))
         };

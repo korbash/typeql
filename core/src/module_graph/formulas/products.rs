@@ -80,8 +80,11 @@ impl Graph {
             let (Cell(condition), Cell(value)) = (&inputs[index], &inputs[index + 1]) else {
                 unreachable!()
             };
-            guards.push((*condition, true));
-            inputs[index + 1] = Cell(Self::case_value_in_scope(*value, &guards, site)?);
+            let condition = Self::case_value_in_scope(*condition, &guards, site)?;
+            let value = *value;
+            inputs[index] = Cell(condition);
+            guards.push((condition, true));
+            inputs[index + 1] = Cell(Self::case_value_in_scope(value, &guards, site)?);
             guards.last_mut().expect("current guard").1 = false;
         }
         if let Some(Cell(default)) = inputs.last_mut() {
@@ -101,9 +104,13 @@ impl Graph {
         use crate::semantic_plan::values::Value;
         crate::context::with(|c| {
             let store = &c.store;
-            if guards.is_empty()
-                || !matches!(store.cell_result_required(&value)?.value, Value::Error(_))
-            {
+            if guards.is_empty() {
+                return Ok(value);
+            }
+            let invalid = matches!(store.cell_result_required(&value)?.value, Value::Error(_));
+            // The evaluator narrows ordinary legal values in place. A mixed
+            // product projection also needs a branch-specific SQL carrier.
+            if !invalid && !Self::case_has_mixed_projection(value)? {
                 return Ok(value);
             }
             let mut memo = BTreeMap::new();
@@ -111,7 +118,10 @@ impl Graph {
             if matches!(store.cell_result_required(&refined)?.value, Value::Error(_)) {
                 return Ok(value);
             }
-            let Some(site) = site.and_then(|site| site.location.as_ref()) else {
+            let Some(site) = site
+                .filter(|_| invalid)
+                .and_then(|site| site.location.as_ref())
+            else {
                 return Ok(refined);
             };
             let module = store.saved_name_context().map(|(module, _)| module);
@@ -130,6 +140,40 @@ impl Graph {
                 }
             }
             Ok(refined)
+        })
+    }
+
+    fn case_has_mixed_projection(value: CellId) -> Result<bool> {
+        use crate::semantic_plan::evaluation::current_fact_input;
+        use crate::semantic_plan::values::StaticType;
+        use crate::storage::CellInput::Cell;
+        crate::context::with(|c| {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut pending = vec![value];
+            while let Some(cell) = pending.pop() {
+                if !seen.insert(cell) {
+                    continue;
+                }
+                let formula = c
+                    .store
+                    .cell_formula(&cell)?
+                    .ok_or("missing case value recipe")?;
+                if matches!(&formula.operation, Operation::Member(member) if member.projection) {
+                    if let StaticType::Metric(dtype) = c.store.cell_result_required(&cell)?.r#type {
+                        if dtype.result.storage_kind()? == crate::storage_kind::StorageKind::Any {
+                            return Ok(true);
+                        }
+                    }
+                }
+                for input in &formula.inputs {
+                    if let Cell(child) = input {
+                        if current_fact_input(&formula, child) {
+                            pending.push(*child);
+                        }
+                    }
+                }
+            }
+            Ok(false)
         })
     }
 

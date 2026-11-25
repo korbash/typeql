@@ -1251,9 +1251,13 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
             "receiver, selected broad metric and scope must all remain inputs"
         );
     }
+    let family = crate::storage::CellNameKey::MetricFamily {
+        namespace: later_key.member().unwrap().0.clone(),
+        name: later_key.member().unwrap().1.into(),
+    };
     assert!(
-        first.inputs.contains(&CellInput::Name(later_key.clone())),
-        "the missing alternative remains a checked Name dependency"
+        first.inputs.contains(&CellInput::Name(family.clone())),
+        "the missing alternative's family remains a checked Name dependency"
     );
     bindings.insert(later_key.clone(), vec![other1.clone()]);
     let conflict = select(&mut evaluator, &first, &bindings);
@@ -1375,7 +1379,7 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
     );
 
     assert!(db
-        .name_users(&later_key)
+        .name_users(&family)
         .unwrap()
         .contains(&crate::storage::CellUser::Cell(conflict.id().unwrap())));
     assert!(db

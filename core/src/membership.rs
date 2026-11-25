@@ -176,6 +176,11 @@ pub(crate) enum Check {
     Not(Box<Check>),
     Union(Vec<Check>),
     Intersection(Vec<Check>),
+    Project {
+        input: Box<Type>,
+        path: Vec<String>,
+        check: Box<Check>,
+    },
     Product {
         input: Box<Type>,
         left: Box<Check>,
@@ -307,6 +312,35 @@ fn product_check(
                 .any(|(want, have)| want.name != have.name || want.path != have.path)
         {
             return Ok(None);
+        }
+    }
+    // A literal role can decide membership without reading any other
+    // component when it separates the entire alternatives.
+    if parts.len() > 1 {
+        for (index, field) in fields.iter().enumerate() {
+            let Some(Node::Literal { value, .. }) = field.dtype.set_node() else {
+                continue;
+            };
+            let crate::datum::Datum::String(_) = value else {
+                continue;
+            };
+            let mut distinguishes = true;
+            for part in parts {
+                let Some(Node::Product { fields: actual, .. }) = part.set_node() else {
+                    unreachable!()
+                };
+                if !actual[index].dtype.disjoint(&field.dtype)? && !part.subtype(target)? {
+                    distinguishes = false;
+                    break;
+                }
+            }
+            if distinguishes {
+                return Ok(Some(Check::Project {
+                    input: Box::new(input.clone()),
+                    path: field.path.clone(),
+                    check: Box::new(Check::Equal(value.clone())),
+                }));
+            }
         }
     }
     let null = types.require("Null")?;

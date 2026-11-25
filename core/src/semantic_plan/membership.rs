@@ -95,6 +95,11 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
             }
             value
         }
+        Check::Project { input, path, check } => {
+            let null = Type::builtin(super::identity::BuiltinKind::Null);
+            let (field, _) = super::product::project(raw.clone(), input, path, &null)?;
+            build(check, &field, populations)?
+        }
         Check::Product { input, left, right } => {
             let null = Type::builtin(super::identity::BuiltinKind::Null);
             let component = |side: &str, check: &Check| {

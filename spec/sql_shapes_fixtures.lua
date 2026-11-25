@@ -82,8 +82,8 @@ return {
       {id=5, is_bot=false, is_user=false, nobuyer=true},
       {id=6, is_bot=false, is_user=false, nobuyer=true},
       {id=7, is_bot=false, is_user=false, nobuyer=true},
-    }, shape=shape(3394, {semi_joins=0, fact_joins=0},
-      reads{shape_orders=1, shape_users=1, shape_bots=1, ['LEFT JOIN']=2})},
+    }, shape=shape(3660, {semi_joins=0, fact_joins=0},
+      reads{shape_orders=1, shape_users=1, shape_bots=1, ['LEFT JOIN']=2, ['ON CASE WHEN']=2})},
     -- The CARD part contradicts `kind = 'cash'`: it is not read.
     {selector='sql.shapes.queries.cash_big', view='sql.shapes.purchases', expected={
       {id=3, amount=16}, {id=5, amount=40},

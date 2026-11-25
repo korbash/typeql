@@ -159,6 +159,15 @@ impl VisitorMut for Translate {
                     *e = expr(&format!("TO_TIMESTAMP_TZ({inner})"));
                 } else if data_type.to_string() == "DATE" {
                     *e = expr(&format!("TO_DATE({inner})"));
+                } else if matches!(inner.as_ref(), Expr::Function(call) if call.name.to_string().eq_ignore_ascii_case("GET"))
+                {
+                    match data_type.to_string().replace(' ', "").as_str() {
+                        "DOUBLE" => *e = expr(&format!("TO_DOUBLE({inner})")),
+                        "NUMBER(38,0)" | "INTEGER" => {
+                            *e = expr(&format!("TYPEQL_VARIANT_INTEGER({inner})"))
+                        }
+                        _ => {}
+                    }
                 }
             }
             Expr::BinaryOp {
@@ -306,6 +315,15 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
         "FLOOR" => json!(a[0].as_f64().ok_or("FLOOR value")?.floor()),
         "TYPEQL_DIVISOR" if a[0].as_f64() == Some(0.0) => return Err("Division by zero".into()),
         "TYPEQL_DIVISOR" => a[0].clone(),
+        "TO_DOUBLE" if a[0].is_null() => Json::Null,
+        "TYPEQL_VARIANT_INTEGER" if a[0].is_null() => Json::Null,
+        "TYPEQL_VARIANT_INTEGER" => {
+            let value = a[0]
+                .as_i64()
+                .or_else(|| a[0].as_str()?.parse().ok())
+                .ok_or_else(|| format!("cannot convert VARIANT {} to INTEGER", a[0]))?;
+            json!(value)
+        }
         "TO_DOUBLE" => {
             // JSON and SQLite do not share Snowflake's nonfinite FLOAT
             // values. Preserve the sentinel spellings for these comparisons.
@@ -453,6 +471,7 @@ fn register(db: &Connection) {
         ("TO_JSON", 1),
         ("PARSE_JSON", 1),
         ("TO_DOUBLE", 1),
+        ("TYPEQL_VARIANT_INTEGER", 1),
         ("TO_NUMBER", 3),
         ("TO_TIMESTAMP_TZ", 1),
         ("TO_DATE", 1),
@@ -671,6 +690,7 @@ pub fn check(group: &Json, dates: bool) -> usize {
                     quote(f["name"].as_str().unwrap()),
                     match f["kind"].as_str().unwrap() {
                         "number" => "REAL",
+                        "integer" => "INTEGER",
                         "string" | "date" | "datetime" | "time" => "TEXT",
                         "boolean" => "INTEGER",
                         "any" => "",
